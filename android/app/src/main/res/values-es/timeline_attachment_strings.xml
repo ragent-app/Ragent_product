@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="timeline_attachment_unavailable">Este archivo adjunto no está disponible en este ordenador.</string>
+    <string name="timeline_attachment_download_failed">No se pudo descargar este archivo adjunto. Inténtalo de nuevo.</string>
+    <string name="timeline_attachment_forbidden">Ya no tienes acceso a este archivo adjunto.</string>
+    <string name="timeline_attachment_missing">Este archivo adjunto ya no existe.</string>
+    <string name="timeline_attachment_offline">No se puede conectar con este ordenador. Comprueba la conexión y reinténtalo.</string>
+    <string name="timeline_attachment_save_failed">No se pudo guardar este archivo adjunto. Inténtalo de nuevo.</string>
+    <string name="timeline_attachment_no_viewer">Ninguna aplicación pudo abrir este archivo adjunto. Puedes guardarlo en su lugar.</string>
+    <string name="timeline_attachment_downloading">Descargando…</string>
+    <string name="timeline_attachment_ready">Abre o guarda este archivo adjunto.</string>
+    <string name="timeline_attachment_retry">Reintentar</string>
+    <string name="timeline_attachment_open">Abrir</string>
+    <string name="timeline_attachment_save">Guardar</string>
+    <string name="timeline_attachment_cancel">Cancelar</string>
+    <string name="timeline_attachment_open_with">Abrir con</string>
+    <string name="timeline_attachment_saved">Guardado.</string>
+    <string name="timeline_attachment_close">Cerrar</string>
+    <string name="timeline_attachment_preview_loading">Cargando vista previa…</string>
+    <string name="timeline_attachment_preview_failed">No se pudo previsualizar este archivo. Puedes guardarlo o abrirlo con otra aplicación.</string>
+    <string name="timeline_attachment_preview_truncated">Se muestra el principio de este archivo. Guárdalo o ábrelo con otra aplicación para ver el archivo completo.</string>
+</resources>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_permission_title">通知已關閉</string>
+    <string name="push_permission_detail">請在系統設定中開啟通知，以接收任務更新與審核請求。</string>
+    <string name="push_open_settings">開啟設定</string>
+    <string name="push_not_now">暫不</string>
+    <string name="push_status_title">通知狀態</string>
+    <string name="push_status_enabled">系統通知：已開啟</string>
+    <string name="push_status_disabled">系統通知：已關閉</string>
+    <string name="push_status_registered">雲端已確認註冊 %1$d 台電腦。</string>
+    <string name="push_status_pending">雲端註冊正在等待確認。</string>
+    <string name="push_status_explanation">提交給 Android 的通知仍可能被通知類別或系統設定隱藏。</string>
+    <string name="push_retry">重試註冊</string>
+    <string name="push_status_channel_off">一或多個通知類別已關閉，請檢查系統設定。</string>
+    <string name="push_status_scope">通知支援此帳號擁有且已配對的電腦，暫不支援共用工作區電腦。</string>
+    <string name="push_status_computer_registered">%1$s：已註冊</string>
+    <string name="push_status_computer_unregistered">%1$s：未註冊</string>
+    <string name="push_responsibility_plan">有一項責任計畫正在等待您的核准。</string>
+    <string name="push_responsibility_needs_input">有一項責任需要您的輸入。</string>
+    <string name="push_responsibility_blocked">有一項責任受阻，需要您處理。</string>
+    <string name="push_responsibility_budget_rejected">一項責任觸發了准入預算限制。</string>
+    <string name="push_responsibility_attempt_failed">一項責任的執行嘗試失敗。</string>
+    <string name="push_responsibility_workflow_completed">一項責任工作流程已完成，等待驗收。</string>
+    <string name="push_responsibility_default">有一項責任需要您處理。</string>
+</resources>

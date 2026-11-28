@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_shortcut_new">Nouvelle tâche</string>
+    <string name="capture_shortcut_target">Nouvelle tâche sur %1$s</string>
+    <string name="capture_shortcut_removed">Cet ordinateur n’est plus jumelé.</string>
+</resources>

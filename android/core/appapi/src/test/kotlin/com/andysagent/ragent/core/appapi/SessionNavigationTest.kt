@@ -7,12 +7,14 @@ class SessionNavigationTest {
         val request = SessionNavigationRequest("s-1", "inst_pc-b")
         assertEquals(request, parseSessionNavigationUri(sessionNavigationUri(request)))
     }
-    @Test fun renamedSchemesPreserveNavigationValidation() {
+    @Test fun sessionSchemeValidatesRagentAndRejectsLegacyRiollant() {
         val expected = SessionNavigationRequest("s-1", "inst_pc-b")
-        listOf("ragent", "riollant", "ragent").forEach { scheme ->
-            assertEquals(expected, parseSessionNavigationUri("$scheme://session/s-1?instanceId=inst_pc-b"))
-            assertFailsWith<AppApiException> { parseSessionNavigationUri("$scheme://session/s-1?instanceId=inst_pc-b&approve=true") }
-        }
+        assertEquals(expected, parseSessionNavigationUri("ragent://session/s-1?instanceId=inst_pc-b"))
+        assertFailsWith<AppApiException> { parseSessionNavigationUri("ragent://session/s-1?instanceId=inst_pc-b&approve=true") }
+        assertEquals(
+            ApiErrorCode.INVALID_ARGUMENT,
+            assertFailsWith<AppApiException> { parseSessionNavigationUri("riollant://session/s-1?instanceId=inst_pc-b") }.error.code,
+        )
     }
     @Test fun legacyTargetMustBeChosenBeforeLinkCanBeProduced() {
         val request = SessionNavigationRequest("s1").validated()

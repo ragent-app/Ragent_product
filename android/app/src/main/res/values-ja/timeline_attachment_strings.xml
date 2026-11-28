@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="timeline_attachment_unavailable">このコンピューターでは添付ファイルを利用できません。</string>
+    <string name="timeline_attachment_download_failed">添付ファイルをダウンロードできませんでした。もう一度お試しください。</string>
+    <string name="timeline_attachment_forbidden">この添付ファイルへのアクセス権がなくなりました。</string>
+    <string name="timeline_attachment_missing">この添付ファイルはもう存在しません。</string>
+    <string name="timeline_attachment_offline">このコンピューターに接続できません。接続を確認して再試行してください。</string>
+    <string name="timeline_attachment_save_failed">添付ファイルを保存できませんでした。もう一度お試しください。</string>
+    <string name="timeline_attachment_no_viewer">この添付ファイルを開けるアプリがありません。代わりに保存できます。</string>
+    <string name="timeline_attachment_downloading">ダウンロード中…</string>
+    <string name="timeline_attachment_ready">この添付ファイルを開くか保存します。</string>
+    <string name="timeline_attachment_retry">再試行</string>
+    <string name="timeline_attachment_open">開く</string>
+    <string name="timeline_attachment_save">保存</string>
+    <string name="timeline_attachment_cancel">キャンセル</string>
+    <string name="timeline_attachment_open_with">アプリで開く</string>
+    <string name="timeline_attachment_saved">保存しました。</string>
+    <string name="timeline_attachment_close">閉じる</string>
+    <string name="timeline_attachment_preview_loading">プレビューを読み込み中…</string>
+    <string name="timeline_attachment_preview_failed">このファイルをプレビューできませんでした。保存するか別のアプリで開いてください。</string>
+    <string name="timeline_attachment_preview_truncated">このファイルの先頭のみを表示しています。全体を見るには保存するか別のアプリで開いてください。</string>
+</resources>

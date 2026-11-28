@@ -319,7 +319,6 @@ class MainActivity : ComponentActivity() {
     private var pendingResponsibilityNavigation by mutableStateOf<com.andysagent.ragent.feature.workbench.ResponsibilityNavigationRequest?>(null)
     private var sessionNavigationError by mutableStateOf<ApiErrorCode?>(null)
     private var navigationIntakeKey: String? = null
-    private var currentPhase3RFrame by mutableIntStateOf(0)
 
     private fun reportComputerConnectionFailure(error: Throwable) {
         when (val failure = computerConnectionFailureUi(error)) {
@@ -349,7 +348,7 @@ class MainActivity : ComponentActivity() {
     /** Single intake path for cold start and hot start: pairing deep links and notification taps. */
     private fun consumeIncomingIntent(intent: Intent?) {
         intent ?: return
-        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme in setOf("ragent", "riollant", "ragent") && intent.data?.host == "pair") {
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == "ragent" && intent.data?.host == "pair") {
             val accountHandoff = isValidAccountHandoffPairingUri(intent.data.toString())
             Log.i("PairingIntake", "Received pair URI; accountHandoff=$accountHandoff")
             pendingPairingUri = intent.data.toString()
@@ -398,7 +397,6 @@ class MainActivity : ComponentActivity() {
             }
             activePairingOnboarding = null
         }
-        System.err.println(">>> MainActivity onCreate: phase3r_export=${intent.getBooleanExtra("phase3r_export", false)}, phase3r_frame=${intent.getIntExtra("phase3r_frame", -1)}")
         val transparentSystemBar = SystemBarStyle.auto(
             lightScrim = AndroidColor.TRANSPARENT,
             darkScrim = AndroidColor.TRANSPARENT,

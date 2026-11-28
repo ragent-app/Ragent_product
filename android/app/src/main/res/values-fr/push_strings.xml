@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_permission_title">Les notifications sont désactivées</string>
+    <string name="push_permission_detail">Activez les notifications dans les paramètres système pour recevoir les mises à jour des tâches et les demandes d’approbation.</string>
+    <string name="push_open_settings">Ouvrir les paramètres</string>
+    <string name="push_not_now">Pas maintenant</string>
+    <string name="push_status_title">État des notifications</string>
+    <string name="push_status_enabled">Notifications système : activées</string>
+    <string name="push_status_disabled">Notifications système : désactivées</string>
+    <string name="push_status_registered">Enregistrement cloud confirmé pour %1$d ordinateurs.</string>
+    <string name="push_status_pending">L’enregistrement cloud attend une confirmation.</string>
+    <string name="push_status_explanation">Une notification envoyée à Android peut toujours être masquée par les paramètres du canal ou du système.</string>
+    <string name="push_retry">Réessayer l’enregistrement</string>
+    <string name="push_status_channel_off">Une ou plusieurs catégories de notifications sont désactivées. Vérifiez les paramètres système.</string>
+    <string name="push_status_scope">Les notifications couvrent les ordinateurs jumelés appartenant à ce compte. Les ordinateurs d’espaces de travail partagés ne sont pas encore pris en charge.</string>
+    <string name="push_status_computer_registered">%1$s : enregistré</string>
+    <string name="push_status_computer_unregistered">%1$s : non enregistré</string>
+    <string name="push_responsibility_plan">Un plan de responsabilité attend votre approbation.</string>
+    <string name="push_responsibility_needs_input">Une responsabilité nécessite votre réponse.</string>
+    <string name="push_responsibility_blocked">Une responsabilité est bloquée et requiert votre attention.</string>
+    <string name="push_responsibility_budget_rejected">Une responsabilité a été bloquée par son budget d’admission.</string>
+    <string name="push_responsibility_attempt_failed">Une tentative d’exécution de responsabilité a échoué.</string>
+    <string name="push_responsibility_workflow_completed">Un flux de travail de responsabilité est terminé et attend une vérification.</string>
+    <string name="push_responsibility_default">Une responsabilité requiert votre attention.</string>
+</resources>

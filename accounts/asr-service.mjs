@@ -6,8 +6,10 @@ import {
   ACCOUNT_ASR_PROVIDER,
   ACCOUNT_ASR_CONSENT_POLICY_VERSION,
   accountAsrPeriodStart,
+  accountAsrUtcDayStart,
   estimateAccountAsrCostMicroUsd,
   normalizeAccountAsrPeriod,
+  resolveAccountAsrGlobalBudget,
   resolveAccountAsrLimits,
 } from './asr-policy.mjs';
 
@@ -172,22 +174,42 @@ export function createAccountAsrService({
       return cached.result;
     }
 
-    const reservation = await repository.reserve({
-      accountId: principal.accountId,
-      deviceId: principal.deviceId,
-      requestId,
-      periodStart,
-      providerName: ACCOUNT_ASR_PROVIDER,
-      modelId: ACCOUNT_ASR_MODEL,
-      priceVersion: ACCOUNT_ASR_PRICE_VERSION,
-      policyVersion: limits.policyVersion,
-      audioSha256,
-      audioBytes: audio.length,
-      audioDurationMs: inspected.durationMs,
-      monthlyLimitMs: limits.monthlyLimitMs,
-      unlimited: limits.unlimited === true,
-      maxConcurrent: maxConcurrentPerAccount,
-    });
+    const globalBudget = resolveAccountAsrGlobalBudget(env);
+    const estimatedCostMicroUsd = estimateAccountAsrCostMicroUsd(inspected.durationMs);
+    const dayStart = accountAsrUtcDayStart(now);
+
+    let reservation;
+    try {
+      reservation = await repository.reserve({
+        accountId: principal.accountId,
+        deviceId: principal.deviceId,
+        requestId,
+        periodStart,
+        providerName: ACCOUNT_ASR_PROVIDER,
+        modelId: ACCOUNT_ASR_MODEL,
+        priceVersion: ACCOUNT_ASR_PRICE_VERSION,
+        policyVersion: limits.policyVersion,
+        audioSha256,
+        audioBytes: audio.length,
+        audioDurationMs: inspected.durationMs,
+        monthlyLimitMs: limits.monthlyLimitMs,
+        unlimited: limits.unlimited === true,
+        maxConcurrent: maxConcurrentPerAccount,
+        globalDailyBudgetMicroUsd: globalBudget.enforced ? globalBudget.dailyBudgetMicroUsd : null,
+        estimatedCostMicroUsd,
+        dayStart,
+      });
+    } catch (error) {
+      if (error?.code === 'asr_global_daily_budget_exceeded') {
+        audit({
+          event: 'account_asr.global_daily_budget_exceeded',
+          accountId: principal.accountId,
+          dayStart,
+          dailyBudgetMicroUsd: globalBudget.dailyBudgetMicroUsd,
+        });
+      }
+      throw error;
+    }
     if (reservation.kind === 'result_expired') {
       throw asrError('asr_idempotency_result_expired', 409,
         'This request has already been processed. Record a new utterance to try again.');

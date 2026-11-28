@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createOpenAiTranscriber } from '../accounts/asr-openai.mjs';
 import { ACCOUNT_ASR_MAX_AUDIO_BYTES, inspectAccountAsrWav } from '../accounts/asr-audio.mjs';
-import { accountAsrPeriodStart, estimateAccountAsrCostMicroUsd, resolveAccountAsrLimits,
+import { accountAsrPeriodStart, accountAsrUtcDayStart, DEFAULT_ASR_GLOBAL_DAILY_BUDGET_MICROUSD,
+  estimateAccountAsrCostMicroUsd, resolveAccountAsrGlobalBudget, resolveAccountAsrLimits,
   ACCOUNT_ASR_CONSENT_POLICY_VERSION } from '../accounts/asr-policy.mjs';
 import { createAccountAsrService } from '../accounts/asr-service.mjs';
 import { createAccountAsrPostgresStore } from '../accounts/asr-postgres-store.mjs';
@@ -47,6 +48,23 @@ class MemoryRepository {
     if (!input.unlimited && usage.usedMs + usage.reservedMs + input.audioDurationMs > input.monthlyLimitMs) {
       throw Object.assign(new Error('quota'), { code: 'asr_monthly_quota_exceeded', statusCode: 429 });
     }
+    if (!input.unlimited && Number.isSafeInteger(input.globalDailyBudgetMicroUsd)
+      && input.globalDailyBudgetMicroUsd > 0 && input.dayStart) {
+      let dailySpentMicroUsd = 0;
+      for (const existingRow of this.requests.values()) {
+        if (existingRow.dayStart !== input.dayStart) continue;
+        if (existingRow.state === 'succeeded') dailySpentMicroUsd += existingRow.providerCostMicroUsd || 0;
+        else if (['reserved', 'processing', 'unknown'].includes(existingRow.state)) {
+          dailySpentMicroUsd += estimateAccountAsrCostMicroUsd(existingRow.reservedDurationMs);
+        }
+      }
+      if (dailySpentMicroUsd + (input.estimatedCostMicroUsd || 0) > input.globalDailyBudgetMicroUsd) {
+        throw Object.assign(
+          new Error('Cloud speech recognition has reached its daily service limit. Please try again later.'),
+          { code: 'asr_global_daily_budget_exceeded', statusCode: 503 },
+        );
+      }
+    }
     const row = { ...input, reservedDurationMs: input.audioDurationMs, key, state: 'reserved', errorCode: null };
     this.requests.set(key, row); usage.reservedMs += input.audioDurationMs; usage.requestCount += 1;
     return { kind: 'reserved', reservedDurationMs: input.audioDurationMs };
@@ -62,6 +80,7 @@ class MemoryRepository {
     if (!row || row.state !== 'processing') throw Object.assign(new Error('state'), { code: 'asr_request_state_conflict', statusCode: 409 });
     row.state = 'succeeded'; row.errorCode = null;
     usage.reservedMs -= row.reservedDurationMs; usage.usedMs += input.billableDurationMs;
+    row.reservedDurationMs = 0; row.providerCostMicroUsd = input.costMicroUsd;
     usage.providerCostMicroUsd += input.costMicroUsd;
   }
   async fail(input) {
@@ -70,6 +89,7 @@ class MemoryRepository {
     if (row && ['reserved', 'processing'].includes(row.state)) {
       row.state = 'failed'; row.errorCode = input.errorCode;
       usage.reservedMs -= row.reservedDurationMs;
+      row.reservedDurationMs = 0;
     }
   }
   async markUnknown(input) {
@@ -112,6 +132,25 @@ assert.equal(resolveAccountAsrLimits('test').unlimited, true);
 assert.equal(resolveAccountAsrLimits('free').unlimited, undefined);
 assert.equal(estimateAccountAsrCostMicroUsd(1000), 75);
 assert.equal(accountAsrPeriodStart(Date.UTC(2026, 10, 10)), '2026-11-01');
+assert.equal(DEFAULT_ASR_GLOBAL_DAILY_BUDGET_MICROUSD, 10_000_000);
+assert.deepEqual(resolveAccountAsrGlobalBudget({}), { dailyBudgetMicroUsd: 10_000_000, enforced: true });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: '' }),
+  { dailyBudgetMicroUsd: 10_000_000, enforced: true });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: 'not-a-number' }),
+  { dailyBudgetMicroUsd: 10_000_000, enforced: true });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: '-50' }),
+  { dailyBudgetMicroUsd: 10_000_000, enforced: true });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: '500' }),
+  { dailyBudgetMicroUsd: 500, enforced: true });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: '0' }),
+  { dailyBudgetMicroUsd: null, enforced: false });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: 'unlimited' }),
+  { dailyBudgetMicroUsd: null, enforced: false });
+assert.deepEqual(resolveAccountAsrGlobalBudget({ RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: ' UNLIMITED ' }),
+  { dailyBudgetMicroUsd: null, enforced: false });
+assert.equal(accountAsrUtcDayStart(Date.UTC(2026, 10, 10, 23, 59, 59, 999)), '2026-11-10T00:00:00.000Z');
+assert.throws(() => accountAsrUtcDayStart('invalid-clock'), TypeError);
+assert.throws(() => accountAsrUtcDayStart(null), TypeError);
 
 let providerRequest;
 const transcriber = createOpenAiTranscriber({
@@ -486,6 +525,187 @@ try {
 } finally {
   await unavailableSchemaServer.close();
   rmSync(readinessTempDir, { recursive: true, force: true });
+}
+
+// Global daily budget circuit breaker (Postgres lock ordering + idempotency + service enforcement)
+{
+  const budgetPgCalls = [];
+  let mockedDailySpentMicroUsd = '100';
+  let mockedExistingRow = null;
+  const fixedNow = Date.UTC(2026, 10, 28, 12, 0, 0);
+  const budgetPgClient = {
+    async query(sql, params = []) {
+      const normalized = String(sql).replace(/\s+/g, ' ').trim();
+      budgetPgCalls.push({ sql: normalized, params });
+      if (normalized.includes('select used_audio_ms, reserved_audio_ms from account_asr_usage')) {
+        return { rows: [{ used_audio_ms: '0', reserved_audio_ms: '0' }] };
+      }
+      if (normalized.includes('select state, audio_sha256, audio_duration_ms')) {
+        return { rows: mockedExistingRow ? [mockedExistingRow] : [] };
+      }
+      if (normalized.includes('select count(*)::int as count')) return { rows: [{ count: 0 }] };
+      if (normalized.includes('daily_spent_microusd')) {
+        return { rows: [{ daily_spent_microusd: mockedDailySpentMicroUsd }] };
+      }
+      return { rowCount: 1, rows: [] };
+    },
+    release() {},
+  };
+  const budgetPgStore = createAccountAsrPostgresStore({
+    pool: { connect: async () => budgetPgClient },
+    schema: 'tenant_asr_budget',
+    clock: () => fixedNow,
+  });
+
+  budgetPgCalls.length = 0;
+  await assert.rejects(() => budgetPgStore.reserve({
+    accountId: 'acct_pg_budget', deviceId: 'adev_pg_budget', requestId: 'pg-budget-exceeded-1234',
+    periodStart: '2026-11-01', audioSha256: 'b'.repeat(64), audioBytes: 32_044, audioDurationMs: 1000,
+    monthlyLimitMs: 60_000, priceVersion: 'test-price', policyVersion: 'test-policy',
+    globalDailyBudgetMicroUsd: 150, estimatedCostMicroUsd: 75, dayStart: '2026-11-28T00:00:00.000Z',
+  }), { code: 'asr_global_daily_budget_exceeded', statusCode: 503 });
+  const advisoryIdx = budgetPgCalls.findIndex((c) => c.sql.includes('pg_advisory_xact_lock(742918301)'));
+  const usageLockIdx = budgetPgCalls.findIndex((c) => c.sql.includes('select used_audio_ms, reserved_audio_ms from account_asr_usage'));
+  const existingIdx = budgetPgCalls.findIndex((c) => c.sql.includes('select state, audio_sha256, audio_duration_ms'));
+  const spendIdx = budgetPgCalls.findIndex((c) => c.sql.includes('daily_spent_microusd'));
+  assert.ok(advisoryIdx >= 0 && advisoryIdx < usageLockIdx, 'advisory lock must precede account_asr_usage lock');
+  assert.ok(existingIdx < spendIdx, 'idempotency lookup must precede daily budget spend check');
+  assert.deepEqual(budgetPgCalls[spendIdx].params, ['2026-11-28T00:00:00.000Z', 270_000]);
+
+  // Idempotent reclaim of an already-reserved request must bypass global daily budget rejection.
+  budgetPgCalls.length = 0;
+  mockedDailySpentMicroUsd = '150';
+  mockedExistingRow = {
+    state: 'reserved', audio_sha256: 'b'.repeat(64), audio_duration_ms: 1000,
+    reserved_duration_ms: 1000, error_code: null, updated_at: new Date(fixedNow - 180_000),
+  };
+  const reclaimed = await budgetPgStore.reserve({
+    accountId: 'acct_pg_budget', deviceId: 'adev_pg_budget', requestId: 'pg-budget-reclaim-1234',
+    periodStart: '2026-11-01', audioSha256: 'b'.repeat(64), audioBytes: 32_044, audioDurationMs: 1000,
+    monthlyLimitMs: 60_000, priceVersion: 'test-price', policyVersion: 'test-policy',
+    globalDailyBudgetMicroUsd: 150, estimatedCostMicroUsd: 75, dayStart: '2026-11-28T00:00:00.000Z',
+  });
+  assert.deepEqual(reclaimed, { kind: 'reserved', reclaimed: true, reservedDurationMs: 1000 });
+  assert.equal(budgetPgCalls.some((c) => c.sql.includes('daily_spent_microusd')), false);
+
+  // Unlimited (`test`) plan skips global budget advisory lock and spend check.
+  budgetPgCalls.length = 0;
+  mockedExistingRow = null;
+  const unlimitedPg = await budgetPgStore.reserve({
+    accountId: 'acct_pg_budget', deviceId: 'adev_pg_budget', requestId: 'pg-budget-unlimited-1234',
+    periodStart: '2026-11-01', audioSha256: 'b'.repeat(64), audioBytes: 32_044, audioDurationMs: 1000,
+    monthlyLimitMs: Number.MAX_SAFE_INTEGER, unlimited: true, priceVersion: 'test-price', policyVersion: 'test-policy',
+    globalDailyBudgetMicroUsd: 150, estimatedCostMicroUsd: 75, dayStart: '2026-11-28T00:00:00.000Z',
+  });
+  assert.deepEqual(unlimitedPg, { kind: 'reserved', reclaimed: false, reservedDurationMs: 1000 });
+  assert.equal(budgetPgCalls.some((c) => c.sql.includes('pg_advisory_xact_lock(742918301)')), false);
+  assert.equal(budgetPgCalls.some((c) => c.sql.includes('daily_spent_microusd')), false);
+}
+
+{
+  const budgetRepo = new MemoryRepository();
+  for (const accountId of ['acct_budget_a', 'acct_budget_b', 'acct_budget_test']) {
+    await budgetRepo.setConsent({ accountId, deviceId: `dev_${accountId}`,
+      action: 'accepted', policyVersion: ACCOUNT_ASR_CONSENT_POLICY_VERSION });
+  }
+  const budgetAudits = [];
+  let budgetProviderCalls = 0;
+  let releaseInFlight;
+  let inFlightGate = null;
+  const authByToken = async ({ credential: token }) => {
+    if (token === 'tok_a') return { accountId: 'acct_budget_a', deviceId: 'dev_acct_budget_a', plan: 'free' };
+    if (token === 'tok_b') return { accountId: 'acct_budget_b', deviceId: 'dev_acct_budget_b', plan: 'free' };
+    return { accountId: 'acct_budget_test', deviceId: 'dev_acct_budget_test', plan: 'test' };
+  };
+  const budgetService = createAccountAsrService({
+    authenticateAccount: authByToken,
+    repository: budgetRepo,
+    transcribe: async (_audio, { requestId: id }) => {
+      budgetProviderCalls += 1;
+      if (inFlightGate) await inFlightGate;
+      return { text: `ok-${id}`, languageCode: 'en' };
+    },
+    enabled: true,
+    env: { RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: '150' },
+    clock: () => Date.UTC(2026, 10, 28, 8, 0, 0),
+    audit: (event) => budgetAudits.push(event),
+  });
+
+  // (a) Requests within the 150 microUSD daily budget succeed (2 x 75 = 150).
+  const firstRes = await budgetService.transcribeAudio({
+    credential: 'tok_a', requestId: 'budget-within-limit-0001', audio,
+  });
+  assert.equal(firstRes.text, 'ok-budget-within-limit-0001');
+
+  // (e) Hold the second request in-flight (fills 75 + 75 = 150), verify concurrent
+  // idempotent retry of that already-reserved request succeeds even while budget is full.
+  inFlightGate = new Promise((resolve) => { releaseInFlight = resolve; });
+  const secondPromise = budgetService.transcribeAudio({
+    credential: 'tok_b', requestId: 'budget-within-limit-0002', audio,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // (b) Another new request exceeds the daily budget -> 503 + audit event.
+  await assert.rejects(() => budgetService.transcribeAudio({
+    credential: 'tok_a', requestId: 'budget-over-limit-00003', audio,
+  }), { code: 'asr_global_daily_budget_exceeded', statusCode: 503 });
+  assert.deepEqual(budgetAudits.find((e) => e.event === 'account_asr.global_daily_budget_exceeded'), {
+    event: 'account_asr.global_daily_budget_exceeded',
+    accountId: 'acct_budget_a',
+    dayStart: '2026-11-28T00:00:00.000Z',
+    dailyBudgetMicroUsd: 150,
+  });
+
+  // Retry of the already-reserved in-flight request succeeds while budget is full.
+  const retrySameInFlight = budgetService.transcribeAudio({
+    credential: 'tok_b', requestId: 'budget-within-limit-0002', audio,
+  });
+  releaseInFlight();
+  inFlightGate = null;
+  const [secondRes, retryRes] = await Promise.all([secondPromise, retrySameInFlight]);
+  assert.equal(secondRes.text, 'ok-budget-within-limit-0002');
+  assert.deepEqual(retryRes, secondRes);
+  assert.equal(budgetProviderCalls, 2);
+
+  // Replay after settlement also succeeds while budget is full (and across a fresh
+  // service instance sharing the repo, returns 409 result_expired rather than 503).
+  assert.deepEqual(await budgetService.transcribeAudio({
+    credential: 'tok_b', requestId: 'budget-within-limit-0002', audio,
+  }), secondRes);
+  const secondInstance = createAccountAsrService({
+    authenticateAccount: authByToken,
+    repository: budgetRepo,
+    transcribe: async () => ({ text: 'unexpected' }),
+    enabled: true,
+    env: { RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: '150' },
+    clock: () => Date.UTC(2026, 10, 28, 8, 5, 0),
+  });
+  await assert.rejects(() => secondInstance.transcribeAudio({
+    credential: 'tok_b', requestId: 'budget-within-limit-0002', audio,
+  }), { code: 'asr_idempotency_result_expired', statusCode: 409 });
+
+  // (d) The `test` (unlimited: true) plan bypasses the global daily budget even when full.
+  const testPlanRes = await budgetService.transcribeAudio({
+    credential: 'tok_test', requestId: 'budget-test-plan-000004', audio,
+  });
+  assert.equal(testPlanRes.text, 'ok-budget-test-plan-000004');
+
+  // (c) 'unlimited' and '0' disable the global daily budget cap.
+  for (const [idx, envValue] of ['unlimited', '0'].entries()) {
+    const uncappedService = createAccountAsrService({
+      authenticateAccount: authByToken,
+      repository: budgetRepo,
+      transcribe: async () => ({ text: `uncapped-${idx}` }),
+      enabled: true,
+      env: { RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD: envValue },
+      clock: () => Date.UTC(2026, 10, 28, 9, 0, 0),
+    });
+    const uncappedRes = await uncappedService.transcribeAudio({
+      credential: 'tok_a', requestId: `budget-uncapped-${idx}-123456`, audio,
+    });
+    assert.equal(uncappedRes.text, `uncapped-${idx}`);
+    assert.equal(budgetRepo.requests.get(`acct_budget_a:budget-uncapped-${idx}-123456`).globalDailyBudgetMicroUsd, null);
+  }
 }
 
 console.log('account ASR tests passed');

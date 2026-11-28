@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_choose_computer">選擇來源電腦</string>
+    <string name="navigation_cannot_open">無法開啟此工作階段</string>
+    <string name="navigation_legacy_source">這則舊通知未標明電腦，請選擇發送通知的電腦。</string>
+    <string name="navigation_no_computers">沒有已配對的電腦。請配對來源電腦後重新開啟通知。</string>
+    <string name="navigation_target_missing">來源電腦已解除配對，此連結無法開啟另一台電腦。</string>
+    <string name="navigation_session_missing">在來源電腦上找不到此工作階段。</string>
+    <string name="navigation_not_authorized">請使用有效權限重新連線來源電腦，然後再次開啟此連結。</string>
+    <string name="navigation_invalid">此導覽請求無效或使用不支援的版本。</string>
+    <string name="navigation_unavailable">來源電腦暫時無法連線，或選取項目已變更。請重新開啟連結以重試。</string>
+    <string name="navigation_close">關閉</string>
+</resources>

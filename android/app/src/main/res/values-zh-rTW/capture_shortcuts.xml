@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_shortcut_new">新任務</string>
+    <string name="capture_shortcut_target">在 %1$s 上建立任務</string>
+    <string name="capture_shortcut_removed">這台電腦已解除配對。</string>
+</resources>

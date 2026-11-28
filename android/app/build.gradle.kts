@@ -110,7 +110,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = playVersionCode ?: 99999
-        versionName = playVersionName ?: "0.0.2"
+        versionName = playVersionName ?: "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -154,6 +154,12 @@ android {
             }
         }
         getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             // Never let a release artifact inherit the debug certificate. Without
             // the configured release keystore, the release build must stay
             // unsigned instead of producing an APK that cannot upgrade a

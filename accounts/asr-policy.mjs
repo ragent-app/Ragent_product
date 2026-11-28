@@ -5,11 +5,36 @@ export const ACCOUNT_ASR_MODEL = 'gpt-transcribe';
 export const ACCOUNT_ASR_PRICE_VERSION = 'openai-gpt-transcribe-2026-11';
 export const ACCOUNT_ASR_PRICE_MICROUSD_PER_HOUR = 270_000;
 
+// Default monthly caps documented in docs/account-asr-service-plan.md;
+// operators can override via RAGENT_ACCOUNTS_ASR_FREE_MINUTES (and PLUS/PRO).
 const DEFAULT_MINUTES = Object.freeze({ free: 15, plus: 120, pro: 600 });
+export const DEFAULT_ASR_GLOBAL_DAILY_BUDGET_MICROUSD = 10_000_000;
 
 function positiveMinutes(value, fallback) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 100_000 ? parsed : fallback;
+}
+
+export function resolveAccountAsrGlobalBudget(env = process.env) {
+  const raw = env?.RAGENT_ACCOUNTS_ASR_GLOBAL_DAILY_BUDGET_MICROUSD;
+  if (raw == null) {
+    return { dailyBudgetMicroUsd: DEFAULT_ASR_GLOBAL_DAILY_BUDGET_MICROUSD, enforced: true };
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) {
+    return { dailyBudgetMicroUsd: DEFAULT_ASR_GLOBAL_DAILY_BUDGET_MICROUSD, enforced: true };
+  }
+  if (trimmed.toLowerCase() === 'unlimited') {
+    return { dailyBudgetMicroUsd: null, enforced: false };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (parsed === 0) return { dailyBudgetMicroUsd: null, enforced: false };
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return { dailyBudgetMicroUsd: parsed, enforced: true };
+    }
+  }
+  return { dailyBudgetMicroUsd: DEFAULT_ASR_GLOBAL_DAILY_BUDGET_MICROUSD, enforced: true };
 }
 
 export function resolveAccountAsrLimits(plan, env = process.env) {
@@ -37,6 +62,15 @@ export function accountAsrPeriodStart(now = Date.now()) {
   const at = new Date(now);
   if (!Number.isFinite(at.getTime())) throw new TypeError('A valid clock value is required');
   return `${at.getUTCFullYear()}-${String(at.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+export function accountAsrUtcDayStart(now = Date.now()) {
+  if (now === null || (typeof now !== 'number' && typeof now !== 'string' && !(now instanceof Date))) {
+    throw new TypeError('A valid clock value is required');
+  }
+  const at = new Date(now);
+  if (!Number.isFinite(at.getTime())) throw new TypeError('A valid clock value is required');
+  return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate())).toISOString();
 }
 
 export function normalizeAccountAsrPeriod(value, now = Date.now()) {

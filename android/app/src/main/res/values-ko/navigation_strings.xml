@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_choose_computer">원본 컴퓨터 선택</string>
+    <string name="navigation_cannot_open">이 세션을 열 수 없습니다</string>
+    <string name="navigation_legacy_source">이 이전 알림에는 컴퓨터 정보가 없습니다. 알림을 보낸 컴퓨터를 선택하세요.</string>
+    <string name="navigation_no_computers">페어링된 컴퓨터가 없습니다. 원본 컴퓨터를 페어링한 후 알림을 다시 여세요.</string>
+    <string name="navigation_target_missing">원본 컴퓨터의 페어링이 해제되었습니다. 이 링크로 다른 컴퓨터를 열 수 없습니다.</string>
+    <string name="navigation_session_missing">원본 컴퓨터에서 이 세션을 찾을 수 없습니다.</string>
+    <string name="navigation_not_authorized">유효한 권한으로 원본 컴퓨터에 다시 연결한 후 이 링크를 다시 여세요.</string>
+    <string name="navigation_invalid">이 탐색 요청은 잘못되었거나 지원되지 않는 버전을 사용합니다.</string>
+    <string name="navigation_unavailable">원본 컴퓨터에 연결할 수 없거나 선택이 변경되었습니다. 링크를 다시 열어 재시도하세요.</string>
+    <string name="navigation_close">닫기</string>
+</resources>

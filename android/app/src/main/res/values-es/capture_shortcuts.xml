@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_shortcut_new">Nueva tarea</string>
+    <string name="capture_shortcut_target">Nueva tarea en %1$s</string>
+    <string name="capture_shortcut_removed">Este ordenador ya no está vinculado.</string>
+</resources>

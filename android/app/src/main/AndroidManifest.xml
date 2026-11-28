@@ -38,15 +38,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ragent" android:host="pair" />
-                <data android:scheme="riollant" android:host="pair" />
-                <data android:scheme="ragent" android:host="pair" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="ragent" android:host="session" />
-                <data android:scheme="riollant" android:host="session" />
                 <data android:scheme="ragent" android:host="session" />
             </intent-filter>
         </activity>
@@ -89,9 +85,6 @@
         </activity>
         <activity android:name=".ShareReceiverActivity" android:exported="false" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".TemporaryShareReceiverActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
-        <activity
-            android:name=".Phase3RActivity"
-            android:exported="true" />
         <service
             android:name=".DocumentExportService"
             android:exported="false"

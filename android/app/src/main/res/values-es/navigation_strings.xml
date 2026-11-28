@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_choose_computer">Elige el ordenador de origen</string>
+    <string name="navigation_cannot_open">No se puede abrir esta sesión</string>
+    <string name="navigation_legacy_source">Esta notificación antigua no identifica su ordenador. Elige el ordenador que la envió.</string>
+    <string name="navigation_no_computers">No hay ordenadores vinculados disponibles. Vincula el ordenador de origen y vuelve a abrir la notificación.</string>
+    <string name="navigation_target_missing">El ordenador de origen ya no está vinculado. Este enlace no puede abrir otro ordenador.</string>
+    <string name="navigation_session_missing">No se encontró esta sesión en el ordenador de origen.</string>
+    <string name="navigation_not_authorized">Vuelve a conectarte al ordenador de origen con acceso válido y abre este enlace de nuevo.</string>
+    <string name="navigation_invalid">Esta solicitud de navegación no es válida o usa una versión no compatible.</string>
+    <string name="navigation_unavailable">No se pudo contactar con el ordenador de origen o su selección cambió. Abre el enlace de nuevo para reintentar.</string>
+    <string name="navigation_close">Cerrar</string>
+</resources>

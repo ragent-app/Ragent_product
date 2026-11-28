@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_choose_computer">送信元のコンピューターを選択</string>
+    <string name="navigation_cannot_open">このセッションを開けません</string>
+    <string name="navigation_legacy_source">この古い通知にはコンピューター情報がありません。通知を送信したコンピューターを選択してください。</string>
+    <string name="navigation_no_computers">ペアリング済みのコンピューターがありません。送信元のコンピューターをペアリングしてから、通知をもう一度開いてください。</string>
+    <string name="navigation_target_missing">送信元のコンピューターはペアリング解除されています。このリンクで別のコンピューターを開くことはできません。</string>
+    <string name="navigation_session_missing">送信元のコンピューターにこのセッションが見つかりませんでした。</string>
+    <string name="navigation_not_authorized">有効なアクセス権で送信元のコンピューターに再接続してから、このリンクをもう一度開いてください。</string>
+    <string name="navigation_invalid">このナビゲーションリクエストは無効か、未対応のバージョンを使用しています。</string>
+    <string name="navigation_unavailable">送信元のコンピューターに到達できないか、選択が変更されました。リンクをもう一度開いて再試行してください。</string>
+    <string name="navigation_close">閉じる</string>
+</resources>

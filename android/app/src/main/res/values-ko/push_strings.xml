@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_permission_title">알림이 꺼져 있습니다</string>
+    <string name="push_permission_detail">작업 업데이트와 승인 요청을 받으려면 시스템 설정에서 알림을 켜세요.</string>
+    <string name="push_open_settings">설정 열기</string>
+    <string name="push_not_now">나중에</string>
+    <string name="push_status_title">알림 상태</string>
+    <string name="push_status_enabled">시스템 알림: 켜짐</string>
+    <string name="push_status_disabled">시스템 알림: 꺼짐</string>
+    <string name="push_status_registered">%1$d대의 컴퓨터에 대해 클라우드 등록이 확인되었습니다.</string>
+    <string name="push_status_pending">클라우드 등록 확인을 기다리는 중입니다.</string>
+    <string name="push_status_explanation">Android에 전달된 알림이라도 알림 카테고리 또는 시스템 설정에 의해 숨겨질 수 있습니다.</string>
+    <string name="push_retry">등록 다시 시도</string>
+    <string name="push_status_channel_off">하나 이상의 알림 카테고리가 꺼져 있습니다. 시스템 설정을 확인하세요.</string>
+    <string name="push_status_scope">알림은 이 계정이 소유하고 페어링된 컴퓨터를 대상으로 합니다. 공유 작업 공간 컴퓨터는 아직 지원되지 않습니다.</string>
+    <string name="push_status_computer_registered">%1$s: 등록됨</string>
+    <string name="push_status_computer_unregistered">%1$s: 등록되지 않음</string>
+    <string name="push_responsibility_plan">책임 계획이 승인을 기다리고 있습니다.</string>
+    <string name="push_responsibility_needs_input">책임에 입력이 필요합니다.</string>
+    <string name="push_responsibility_blocked">책임이 차단되어 확인이 필요합니다.</string>
+    <string name="push_responsibility_budget_rejected">책임이 허용 예산 제한에 의해 차단되었습니다.</string>
+    <string name="push_responsibility_attempt_failed">책임 실행 시도에 실패했습니다.</string>
+    <string name="push_responsibility_workflow_completed">책임 워크플로가 완료되어 검토를 기다리고 있습니다.</string>
+    <string name="push_responsibility_default">책임에 확인이 필요합니다.</string>
+</resources>

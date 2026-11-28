@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_shortcut_new">새 작업</string>
+    <string name="capture_shortcut_target">%1$s에서 새 작업</string>
+    <string name="capture_shortcut_removed">이 컴퓨터의 페어링이 해제되었습니다.</string>
+</resources>

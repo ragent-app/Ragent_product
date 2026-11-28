@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="push_permission_title">通知がオフです</string>
+    <string name="push_permission_detail">タスクの更新や承認リクエストを受け取るには、システム設定で通知を有効にしてください。</string>
+    <string name="push_open_settings">設定を開く</string>
+    <string name="push_not_now">今はしない</string>
+    <string name="push_status_title">通知ステータス</string>
+    <string name="push_status_enabled">システム通知: 有効</string>
+    <string name="push_status_disabled">システム通知: オフ</string>
+    <string name="push_status_registered">%1$d 台のコンピューターでクラウド登録が確認されました。</string>
+    <string name="push_status_pending">クラウド登録の確認を待っています。</string>
+    <string name="push_status_explanation">Android に送信された通知でも、チャンネルやシステム設定によって非表示になる場合があります。</string>
+    <string name="push_retry">登録を再試行</string>
+    <string name="push_status_channel_off">1 つ以上の通知カテゴリーがオフになっています。システム設定を確認してください。</string>
+    <string name="push_status_scope">通知はこのアカウントが所有するペアリング済みコンピューターが対象です。共有ワークスペースのコンピューターにはまだ対応していません。</string>
+    <string name="push_status_computer_registered">%1$s: 登録済み</string>
+    <string name="push_status_computer_unregistered">%1$s: 未登録</string>
+    <string name="push_responsibility_plan">責任プランがあなたの承認を待っています。</string>
+    <string name="push_responsibility_needs_input">責任に入力が必要です。</string>
+    <string name="push_responsibility_blocked">責任がブロックされており、対応が必要です。</string>
+    <string name="push_responsibility_budget_rejected">責任は許容予算の制限によりブロックされました。</string>
+    <string name="push_responsibility_attempt_failed">責任の実行試行に失敗しました。</string>
+    <string name="push_responsibility_workflow_completed">責任ワークフローが完了し、確認待ちです。</string>
+    <string name="push_responsibility_default">責任に対応が必要です。</string>
+</resources>

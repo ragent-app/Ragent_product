@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="timeline_attachment_unavailable">這台電腦上的附件無法使用。</string>
+    <string name="timeline_attachment_download_failed">無法下載此附件，請再試一次。</string>
+    <string name="timeline_attachment_forbidden">您已無權存取此附件。</string>
+    <string name="timeline_attachment_missing">此附件已不存在。</string>
+    <string name="timeline_attachment_offline">無法連線這台電腦，請檢查連線後重試。</string>
+    <string name="timeline_attachment_save_failed">無法儲存此附件，請再試一次。</string>
+    <string name="timeline_attachment_no_viewer">沒有應用程式可以開啟此附件，您可以改為儲存。</string>
+    <string name="timeline_attachment_downloading">正在下載…</string>
+    <string name="timeline_attachment_ready">開啟或儲存此附件。</string>
+    <string name="timeline_attachment_retry">重試</string>
+    <string name="timeline_attachment_open">開啟</string>
+    <string name="timeline_attachment_save">儲存</string>
+    <string name="timeline_attachment_cancel">取消</string>
+    <string name="timeline_attachment_open_with">開啟方式</string>
+    <string name="timeline_attachment_saved">已儲存。</string>
+    <string name="timeline_attachment_close">關閉</string>
+    <string name="timeline_attachment_preview_loading">正在載入預覽…</string>
+    <string name="timeline_attachment_preview_failed">無法預覽此檔案；您可以儲存或使用其他應用程式開啟。</string>
+    <string name="timeline_attachment_preview_truncated">僅顯示檔案開頭。請儲存或使用其他應用程式開啟以檢視完整檔案。</string>
+</resources>

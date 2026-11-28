@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="navigation_choose_computer">Choisir l’ordinateur source</string>
+    <string name="navigation_cannot_open">Impossible d’ouvrir cette session</string>
+    <string name="navigation_legacy_source">Cette ancienne notification n’identifie pas son ordinateur. Choisissez l’ordinateur qui l’a envoyée.</string>
+    <string name="navigation_no_computers">Aucun ordinateur jumelé n’est disponible. Jumelez l’ordinateur source, puis rouvrez la notification.</string>
+    <string name="navigation_target_missing">L’ordinateur source n’est plus jumelé. Ce lien ne peut pas ouvrir un autre ordinateur.</string>
+    <string name="navigation_session_missing">Cette session est introuvable sur l’ordinateur source.</string>
+    <string name="navigation_not_authorized">Reconnectez-vous à l’ordinateur source avec un accès valide, puis rouvrez ce lien.</string>
+    <string name="navigation_invalid">Cette demande de navigation n’est pas valide ou utilise une version non prise en charge.</string>
+    <string name="navigation_unavailable">L’ordinateur source est inaccessible ou sa sélection a changé. Rouvrez le lien pour réessayer.</string>
+    <string name="navigation_close">Fermer</string>
+</resources>

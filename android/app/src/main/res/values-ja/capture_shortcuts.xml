@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="capture_shortcut_new">新しいタスク</string>
+    <string name="capture_shortcut_target">%1$s で新しいタスク</string>
+    <string name="capture_shortcut_removed">このコンピューターはペアリング解除されました。</string>
+</resources>

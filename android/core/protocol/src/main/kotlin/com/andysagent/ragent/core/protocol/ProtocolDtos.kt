@@ -1142,7 +1142,7 @@ data class RuntimeApprovalDecisionRequestDto(
 
 fun parsePairingUri(value: String): PairingUriDto {
     val uri = URI(value)
-    require(uri.scheme in setOf(RagentProtocol.PAIRING_SCHEME, "riollant", "ragent") && uri.host == RagentProtocol.PAIRING_HOST) {
+    require(uri.scheme == RagentProtocol.PAIRING_SCHEME && uri.host == RagentProtocol.PAIRING_HOST) {
         "Unsupported Ragent pairing URI"
     }
     val query = uri.rawQuery.orEmpty().split('&')

@@ -1,5 +1,5 @@
-import { ACCOUNT_ASR_MODEL, ACCOUNT_ASR_PRICE_VERSION, ACCOUNT_ASR_PROVIDER,
-  estimateAccountAsrCostMicroUsd } from './asr-policy.mjs';
+import { ACCOUNT_ASR_MODEL, ACCOUNT_ASR_PRICE_MICROUSD_PER_HOUR, ACCOUNT_ASR_PRICE_VERSION,
+  ACCOUNT_ASR_PROVIDER, estimateAccountAsrCostMicroUsd } from './asr-policy.mjs';
 
 function asrError(code, statusCode, message = code) {
   return Object.assign(new Error(message), { code, statusCode });
@@ -62,8 +62,18 @@ export function createAccountAsrPostgresStore({ pool, schema = 'public', clock =
 
   async function reserve({ accountId, deviceId, requestId, periodStart, audioSha256,
     audioBytes, audioDurationMs, monthlyLimitMs, providerName = ACCOUNT_ASR_PROVIDER, modelId = ACCOUNT_ASR_MODEL,
-    priceVersion, policyVersion, maxConcurrent = 2, unlimited = false }) {
+    priceVersion, policyVersion, maxConcurrent = 2, unlimited = false,
+    globalDailyBudgetMicroUsd = null, estimatedCostMicroUsd = 0, dayStart = null }) {
+    const enforceGlobalBudget = !unlimited
+      && Number.isSafeInteger(globalDailyBudgetMicroUsd)
+      && globalDailyBudgetMicroUsd > 0
+      && Boolean(dayStart);
     return transaction(async (client) => {
+      if (enforceGlobalBudget) {
+        // Acquire the global budget advisory lock before account_asr_usage so
+        // concurrent reservations share one lock order without deadlocking.
+        await client.query('select pg_advisory_xact_lock(742918301)');
+      }
       await client.query(`insert into account_asr_usage (account_id, period_start)
         values ($1, $2::date) on conflict (account_id, period_start) do nothing`, [accountId, periodStart]);
       const usageResult = await client.query(`select used_audio_ms, reserved_audio_ms
@@ -105,6 +115,24 @@ export function createAccountAsrPostgresStore({ pool, schema = 'public', clock =
       const reservedMs = number(usage.reserved_audio_ms);
       if (!unlimited && usedMs + reservedMs + audioDurationMs > monthlyLimitMs) {
         throw asrError('asr_monthly_quota_exceeded', 429, 'The account has reached its monthly speech recognition limit.');
+      }
+      if (enforceGlobalBudget) {
+        const spendResult = await client.query(`select coalesce(sum(case
+            when state='succeeded' then coalesce(provider_cost_microusd, 0)
+            else ceil(reserved_duration_ms::numeric * $2 / 3600000)
+          end), 0)::bigint as daily_spent_microusd
+          from account_asr_requests
+          where created_at >= $1::timestamptz
+            and state in ('reserved','processing','unknown','succeeded')`,
+        [dayStart, ACCOUNT_ASR_PRICE_MICROUSD_PER_HOUR]);
+        const dailySpentRaw = spendResult.rows[0]?.daily_spent_microusd;
+        const dailySpentParsed = dailySpentRaw == null ? 0 : Number(dailySpentRaw);
+        const dailySpentMicroUsd = Number.isSafeInteger(dailySpentParsed) && dailySpentParsed >= 0
+          ? dailySpentParsed : Number.MAX_SAFE_INTEGER;
+        if (dailySpentMicroUsd + number(estimatedCostMicroUsd) > globalDailyBudgetMicroUsd) {
+          throw asrError('asr_global_daily_budget_exceeded', 503,
+            'Cloud speech recognition has reached its daily service limit. Please try again later.');
+        }
       }
       await client.query(`insert into account_asr_requests
         (account_id, request_id, device_id, period_start, state, audio_sha256, audio_bytes,
