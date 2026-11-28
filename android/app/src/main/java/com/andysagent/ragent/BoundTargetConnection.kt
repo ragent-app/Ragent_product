@@ -8,7 +8,7 @@ import com.andysagent.ragent.core.network.*
 import com.andysagent.ragent.core.model.RuntimeConnectionState
 import com.andysagent.ragent.core.p2p.P2PSessionFactory
 import com.andysagent.ragent.core.p2p.P2PSession
-import com.andysagent.ragent.core.p2p.WebRTCDataChannelTransport
+import com.andysagent.ragent.core.p2p.QuicIceTransport
 import com.andysagent.ragent.core.protocol.ProtocolCodec
 import com.andysagent.ragent.core.protocol.ConnectionBootstrapReportRequestDto
 import com.andysagent.ragent.core.protocol.ConnectionBootstrapTurnReleaseRequestDto
@@ -92,7 +92,7 @@ internal class BoundTargetConnection(
         },
         p2pCandidateProvider = { plan?.p2pCandidate },
         p2pSessionFactory = P2PSessionFactory { candidate ->
-            WebRTCDataChannelTransport(candidate, application, sharedHttpClient = SharedOkHttpClient.baseClient)
+            QuicIceTransport(candidate, sharedHttpClient = SharedOkHttpClient.baseClient)
         },
         onP2PSessionReady = { transport.setP2PSession(it) },
         onP2PSessionClosed = { transport.clearP2PSession(it) },
@@ -100,7 +100,7 @@ internal class BoundTargetConnection(
             try {
                 val window = (signedCandidatePlan?.takeIf { it.turnCarrier === carrier }
                     ?: plan?.takeIf { it.turnCarrier === carrier })?.retentionWindow()
-                PlannedTurnSession(carrier, window, WebRTCDataChannelTransport(carrier.p2pCandidate, application, sharedHttpClient = SharedOkHttpClient.baseClient)) { id ->
+                PlannedTurnSession(carrier, window, QuicIceTransport(carrier.p2pCandidate, sharedHttpClient = SharedOkHttpClient.baseClient)) { id ->
                     releaseTurnConnection(id, "turn-session-closed")
                 }
             } catch (error: Exception) {

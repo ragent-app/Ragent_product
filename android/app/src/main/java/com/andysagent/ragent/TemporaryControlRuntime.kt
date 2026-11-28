@@ -9,7 +9,7 @@ import com.andysagent.ragent.core.auth.TemporaryControlTransport
 import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.p2p.P2PSessionFactory
-import com.andysagent.ragent.core.p2p.WebRTCDataChannelTransport
+import com.andysagent.ragent.core.p2p.QuicIceTransport
 import com.andysagent.ragent.core.protocol.TemporaryControlProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -22,7 +22,7 @@ internal class TemporaryControlRuntime(application: Application, broker: RagentT
     private val journal = AndroidTemporaryControlClaimJournal(application)
     private val pairing = TemporaryControlPairingClient(broker, identity, journal, nowMs)
     @Volatile private var activeTransport: TemporaryControlTransport? = null
-    private val carrier = TemporaryCarrierConnector(P2PSessionFactory { WebRTCDataChannelTransport(it, application) }, scope, nowMs,
+    private val carrier = TemporaryCarrierConnector(P2PSessionFactory { QuicIceTransport(it) }, scope, nowMs,
         onRecoveryRequired = { _, _ -> activeTransport?.carrierLost() })
 
     data class Connected(val instanceId: String, val transport: TemporaryControlTransport)

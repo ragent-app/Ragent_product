@@ -20,6 +20,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 /**
  * OkHttp WebSocket signaling client for the Ragent P2P protocol.
@@ -72,6 +75,9 @@ class P2PSignalingClient(
         fun onIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int)
         fun onError(error: String)
         fun onCarrierHandoffRequested(timeoutMs: Long, handoffId: String) = Unit
+        fun onQuicAnswer(payloadJson: String) = Unit
+        fun onQuicRestartAnswer(payloadJson: String) = Unit
+        fun onQuicCandidate(payloadJson: String) = Unit
     }
 
     // ── State ─────────────────────────────────────────────────────────
@@ -133,32 +139,39 @@ class P2PSignalingClient(
 
     /**
      * Sign [payloadJson] and send it as a `{ type: "signal", ... }` message.
-     * Thread-safe: may be called from WebRTC ICE-candidate callbacks.
+     * Thread-safe: may be called from ICE-candidate callbacks.
      *
      * @param payloadJson  pre-serialized signal payload, e.g.
-     *                     `{"type":"offer","sdp":"v=0..."}`.
+     *                     `{"type":"quic_offer",...}`.
      */
     fun sendSignal(payloadJson: String): Boolean = synchronized(sendLock) {
         if (!joined) return false
         val socket = webSocket ?: return false
+        // Parse via Kotlinx Serialization so key order stays deterministic on both
+        // Android and JVM (org.json on JVM uses HashMap and scrambles key order).
+        val parsedPayload = Json.parseToJsonElement(payloadJson).jsonObject
+        val canonicalPayload = Json.encodeToString(JsonObject.serializer(), parsedPayload)
         val seq = ++outgoingSeq
         val timestamp = System.currentTimeMillis()
-        val mac = P2PProtocol.sign(roomId, secret, seq, payloadJson, timestamp)
+        val mac = P2PProtocol.sign(roomId, secret, seq, canonicalPayload, timestamp)
 
-        val envelope = JSONObject()
-        envelope.put("v", 1)
-        envelope.put("roomId", roomId)
-        envelope.put("seq", seq)
-        envelope.put("timestamp", timestamp)
-        envelope.put("payload", JSONObject(payloadJson))
-        envelope.put("mac", mac)
+        val wire = buildString(canonicalPayload.length + 256) {
+            append("{\"type\":\"signal\",\"roomId\":")
+            append(JSONObject.quote(roomId))
+            append(",\"envelope\":{\"v\":1,\"roomId\":")
+            append(JSONObject.quote(roomId))
+            append(",\"seq\":")
+            append(seq)
+            append(",\"timestamp\":")
+            append(timestamp)
+            append(",\"payload\":")
+            append(canonicalPayload)
+            append(",\"mac\":")
+            append(JSONObject.quote(mac))
+            append("}}")
+        }
 
-        val message = JSONObject()
-        message.put("type", "signal")
-        message.put("roomId", roomId)
-        message.put("envelope", envelope)
-
-        socket.send(message.toString())
+        socket.send(wire)
     }
 
     /** Graceful shutdown: cancel reconnect, close socket. */
@@ -342,6 +355,28 @@ class P2PSignalingClient(
                         if (candidate.isNotEmpty()) {
                             diagnostic("remote candidate verified seq=$envSeq")
                             callback.onIceCandidate(candidate, sdpMid, sdpMLineIndex)
+                        }
+                    }
+                    "quic_answer" -> {
+                        if (envPayload.optString("ufrag", "").isNotBlank() &&
+                            envPayload.optString("pwd", "").isNotBlank() &&
+                            envPayload.optString("certSha256", "").isNotBlank()
+                        ) {
+                            callback.onQuicAnswer(envPayload.toString())
+                        }
+                    }
+                    "quic_restart_answer" -> {
+                        if (envPayload.optString("ufrag", "").isNotBlank() &&
+                            envPayload.optString("pwd", "").isNotBlank()
+                        ) {
+                            callback.onQuicRestartAnswer(envPayload.toString())
+                        }
+                    }
+                    "quic_candidate" -> {
+                        val candidate = envPayload.optString("candidate", "")
+                        if (candidate.isNotEmpty()) {
+                            diagnostic("remote quic candidate verified seq=$envSeq")
+                            callback.onQuicCandidate(envPayload.toString())
                         }
                     }
                 }

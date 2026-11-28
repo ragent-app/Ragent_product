@@ -2,11 +2,11 @@ package com.andysagent.ragent
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.andysagent.ragent.core.p2p.P2PCandidate
 import com.andysagent.ragent.core.p2p.IceServer
+import com.andysagent.ragent.core.p2p.P2PCandidate
 import com.andysagent.ragent.core.p2p.P2PHttpRequest
 import com.andysagent.ragent.core.p2p.P2PProtocol
-import com.andysagent.ragent.core.p2p.WebRTCDataChannelTransport
+import com.andysagent.ragent.core.p2p.QuicIceTransport
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -15,10 +15,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Real Android -> signaling -> Pion -> upstream HTTP journey.
+ * Real Android -> signaling -> Go QUIC/ICE sidecar -> upstream HTTP journey.
  *
  * The test is intentionally opt-in because it needs a host-side signaling
- * server and Pion sidecar. The host runner passes the room credentials as
+ * server and QUIC/ICE sidecar. The host runner passes the room credentials as
  * instrumentation arguments; they are never printed.
  */
 @RunWith(AndroidJUnit4::class)
@@ -35,24 +35,20 @@ class AndroidP2PDataChannelE2ETest {
         assumeTrue("P2P E2E requires p2pRoomId", !roomId.isNullOrBlank())
         assumeTrue("P2P E2E requires p2pSecret", !secret.isNullOrBlank())
 
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val transport = WebRTCDataChannelTransport(
+        val transport = QuicIceTransport(
             candidate = P2PCandidate(
                 signalingUrl = signalingUrl!!,
                 roomId = roomId!!,
                 secret = secret!!,
-                // A supplied STUN server permits cross-network testing; with
-                // no argument this remains the original host-candidate test.
                 iceServers = stunUrl?.let { listOf(IceServer(it)) } ?: emptyList(),
             ),
-            appContext = context,
             connectTimeoutMs = 30_000L,
             requestTimeoutMs = 15_000L,
         )
 
         try {
             val connected = transport.connect()
-            assertTrue("real WebRTC DataChannel must open: ${connected.exceptionOrNull()}", connected.isSuccess)
+            assertTrue("real QUIC/ICE tunnel must open: ${connected.exceptionOrNull()}", connected.isSuccess)
             assertTrue("transport must report OPEN", transport.isOpen)
 
             val response = transport.request(
@@ -70,11 +66,9 @@ class AndroidP2PDataChannelE2ETest {
 
             assertEquals(200, response.status)
             assertEquals("yes", response.headers["X-Ragent-P2p"])
-            assertEquals(
-                "hello-android-p2p",
-                P2PProtocol.decodeBodyToString(response.bodyBase64),
-            )
-            println("ANDROID_P2P_DATACHANNEL_E2E_OK status=${response.status} bodyBytes=${response.bodyBase64.length}")
+            val bodyBytes = response.decodedBodyBytes()
+            assertEquals("hello-android-p2p", String(bodyBytes, Charsets.UTF_8))
+            println("ANDROID_P2P_QUIC_E2E_OK status=${response.status} bodyBytes=${bodyBytes.size}")
         } finally {
             transport.close()
         }

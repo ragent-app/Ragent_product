@@ -417,6 +417,18 @@ class ConnectivitySupervisor(
             }
         }
 
+        if (session.isOpen && session.supportsIceRestart) {
+            val restarted = try {
+                session.restartIce(2_500L)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (!stillForeground() || stopped || (if (isTurn) turnSession !== session else p2pSession !== session)) return
+            if (restarted) return
+        }
+
         if (isTurn) handleUnexpectedTurnClose(session, "foreground-probe-failed")
         else handleUnexpectedP2PClose(session, "foreground-probe-failed")
     }
@@ -1205,6 +1217,10 @@ class ConnectivitySupervisor(
                         transport = transportKindFor(session, isTurn = isTurn),
                         clearLastError = true,
                     )
+                } else if (!isForeground() && session.isOpen) {
+                    // Preserve open carriers while backgrounded so OS freezer or radio gating
+                    // waits for foreground resume instead of prematurely destroying the session.
+                    failures = (failures + 1).coerceAtMost(2)
                 } else {
                     failures++
                     if (failures >= 2) {

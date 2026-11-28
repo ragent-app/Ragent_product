@@ -21,7 +21,7 @@ import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.auth.TemporaryPairingTicket
 import com.andysagent.ragent.core.p2p.P2PSessionFactory
-import com.andysagent.ragent.core.p2p.WebRTCDataChannelTransport
+import com.andysagent.ragent.core.p2p.QuicIceTransport
 import com.andysagent.ragent.core.protocol.TemporaryAccessProtocol
 import com.andysagent.ragent.core.protocol.VerifiedTemporaryConnection
 import kotlinx.coroutines.CoroutineScope
@@ -72,7 +72,7 @@ internal class TemporaryAccessRuntime(
     private val activeByInstance = ConcurrentHashMap<String, Active>()
     private val pairing = TemporaryPairingClient(broker, identity, claims, nowMs)
     private val carrier = TemporaryCarrierConnector(P2PSessionFactory { candidate ->
-        WebRTCDataChannelTransport(candidate, application)
+        QuicIceTransport(candidate)
     }, scope, nowMs, onRecoveryRequired = { instanceId, _ ->
         activeByInstance.remove(instanceId)
         if (mutableSnapshot.value.instanceId == instanceId)

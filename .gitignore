@@ -67,3 +67,7 @@ __pycache__/
 *.py[cod]
 /p2p/ragent-p2p-host*
 /native/windows-cli-read-bridge/*.exe
+
+# Generated Android gomobile AAR output (rebuilt via scripts/build-android-quic-aar.ps1)
+android/core/p2p/libs/ragent-quic-p2p.aar
+android/core/p2p/libs/ragent-quic-p2p-sources.jar

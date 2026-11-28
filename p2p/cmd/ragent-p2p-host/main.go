@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	"ragent/p2p/internal/quicp2p"
 )
 
 const maxRequestBodyBytes = 25 << 20
@@ -39,6 +41,11 @@ type controlMessage struct {
 	Candidate     string          `json:"candidate,omitempty"`
 	SDPMid        *string         `json:"sdpMid,omitempty"`
 	SDPMLineIndex *uint16         `json:"sdpMLineIndex,omitempty"`
+	Ufrag         string          `json:"ufrag,omitempty"`
+	Pwd           string          `json:"pwd,omitempty"`
+	CertSha256    string          `json:"certSha256,omitempty"`
+	Alpn          string          `json:"alpn,omitempty"`
+	HandoffID     string          `json:"handoffId,omitempty"`
 	Payload       json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -1000,17 +1007,20 @@ func main() {
 	}
 
 	iceServers := []webrtc.ICEServer{{URLs: []string{stunURL}}}
+	quicICEServers := []quicp2p.ICEServerConfig{{URLs: []string{stunURL}}}
 	if encoded := os.Getenv("RAGENT_P2P_ICE_SERVERS_JSON"); encoded != "" {
 		var configured []iceServerConfig
 		if err := json.Unmarshal([]byte(encoded), &configured); err != nil || len(configured) == 0 {
 			panic("RAGENT_P2P_ICE_SERVERS_JSON is invalid")
 		}
 		iceServers = make([]webrtc.ICEServer, 0, len(configured))
+		quicICEServers = make([]quicp2p.ICEServerConfig, 0, len(configured))
 		for _, server := range configured {
 			if len(server.URLs) == 0 {
 				panic("configured ICE server has no URLs")
 			}
 			iceServers = append(iceServers, webrtc.ICEServer{URLs: server.URLs, Username: server.Username, Credential: server.Credential})
+			quicICEServers = append(quicICEServers, quicp2p.ICEServerConfig{URLs: server.URLs, Username: server.Username, Credential: server.Credential})
 		}
 	}
 	browserAuth, err := loadBrowserAuthConfig()
@@ -1023,6 +1033,28 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	runHostSignalLoop(os.Stdin, localBase, iceServers, quicICEServers, relayOnly, browserAuth, false, emit)
+}
+
+func runHostSignalLoop(
+	in io.Reader,
+	localBase string,
+	iceServers []webrtc.ICEServer,
+	quicICEServers []quicp2p.ICEServerConfig,
+	relayOnly bool,
+	browserAuth *browserAuthConfig,
+	includeLoopback bool,
+	emitFn func(any),
+) {
+	if emitFn == nil {
+		emitFn = emit
+	}
+	var webrtcSetting webrtc.SettingEngine
+	webrtcSetting.SetICETimeouts(30*time.Second, 60*time.Second, 5*time.Second)
+	if includeLoopback {
+		webrtcSetting.SetIncludeLoopbackCandidate(true)
+	}
+	webrtcAPI := webrtc.NewAPI(webrtc.WithSettingEngine(webrtcSetting))
 	config := peerConnectionConfiguration(iceServers, relayOnly)
 	// A mobile app restart creates a new SDP offer. A Pion PeerConnection is
 	// deliberately single-negotiation in this host: it cannot safely accept a
@@ -1031,9 +1063,10 @@ func main() {
 	// adding fresh ICE candidates to a stale, closed connection.
 	var peer *webrtc.PeerConnection
 	var pushState *peerPushState
+	var quicSession *quicp2p.HostSession
 	var peerGeneration atomic.Uint64
 	createPeer := func() (*webrtc.PeerConnection, *peerPushState, error) {
-		createdPeer, err := webrtc.NewPeerConnection(config)
+		createdPeer, err := webrtcAPI.NewPeerConnection(config)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1047,15 +1080,15 @@ func main() {
 				return
 			}
 			if candidate == nil {
-				emit(controlMessage{Type: "ice_complete"})
+				emitFn(controlMessage{Type: "ice_complete"})
 				return
 			}
 			value := candidate.ToJSON()
-			emit(controlMessage{Type: "candidate", Candidate: value.Candidate, SDPMid: value.SDPMid, SDPMLineIndex: value.SDPMLineIndex})
+			emitFn(controlMessage{Type: "candidate", Candidate: value.Candidate, SDPMid: value.SDPMid, SDPMLineIndex: value.SDPMLineIndex})
 		})
 		createdPeer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 			if isCurrentPeer() {
-				emit(map[string]any{"type": "state", "state": state.String()})
+				emitFn(map[string]any{"type": "state", "state": state.String()})
 			}
 		})
 		createdPeer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
@@ -1064,7 +1097,7 @@ func main() {
 			}
 		})
 		createdPeer.OnDataChannel(func(channel *webrtc.DataChannel) {
-			attachDataChannel(channel, localBase, browserAuth, &activeChannels, isCurrentPeer, emit, createdPushState)
+			attachDataChannel(channel, localBase, browserAuth, &activeChannels, isCurrentPeer, emitFn, createdPushState)
 		})
 		return createdPeer, createdPushState, nil
 	}
@@ -1073,9 +1106,12 @@ func main() {
 		if peer != nil {
 			_ = peer.Close()
 		}
+		if quicSession != nil {
+			_ = quicSession.Close()
+		}
 	}()
 
-	scanner := bufio.NewScanner(os.Stdin)
+	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), 2<<20)
 	for scanner.Scan() {
 		var message controlMessage
@@ -1094,10 +1130,15 @@ func main() {
 				continue
 			}
 			previousPeer := peer
+			previousQuic := quicSession
 			peer = nextPeer
 			pushState = nextPushState
+			quicSession = nil
 			if previousPeer != nil {
 				_ = previousPeer.Close()
+			}
+			if previousQuic != nil {
+				_ = previousQuic.Close()
 			}
 			if peer.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: message.SDP}) != nil {
 				_ = peer.Close()
@@ -1113,7 +1154,7 @@ func main() {
 			if peer.SetLocalDescription(answer) != nil {
 				continue
 			}
-			emit(controlMessage{Type: "answer", SDP: answer.SDP})
+			emitFn(controlMessage{Type: "answer", SDP: answer.SDP})
 		case "ice_restart_offer":
 			if peer == nil || peer.ConnectionState() == webrtc.PeerConnectionStateClosed || peer.ConnectionState() == webrtc.PeerConnectionStateFailed {
 				fmt.Fprintf(os.Stderr, "[p2p-host] ice_restart_offer ignored: no active peer\n")
@@ -1132,16 +1173,85 @@ func main() {
 				fmt.Fprintf(os.Stderr, "[p2p-host] ice_restart SetLocalDescription failed: %v\n", err)
 				continue
 			}
-			emit(controlMessage{Type: "answer", SDP: answer.SDP})
+			emitFn(controlMessage{Type: "answer", SDP: answer.SDP})
 		case "candidate":
 			if peer != nil {
 				if err := peer.AddICECandidate(webrtc.ICECandidateInit{Candidate: message.Candidate, SDPMid: message.SDPMid, SDPMLineIndex: message.SDPMLineIndex}); err != nil {
 					fmt.Fprintf(os.Stderr, "[p2p-host] AddICECandidate error: %v\n", err)
 				}
 			}
+		case "quic_offer":
+			if browserAuth != nil {
+				fmt.Fprintf(os.Stderr, "[p2p-host] quic_offer rejected: browser_auth active\n")
+				continue
+			}
+			generation := peerGeneration.Add(1)
+			isCurrent := func() bool { return peerGeneration.Load() == generation }
+			if peer != nil {
+				_ = peer.Close()
+				peer = nil
+				pushState = nil
+			}
+			if quicSession != nil {
+				_ = quicSession.Close()
+				quicSession = nil
+			}
+			nextQuic, err := quicp2p.StartHostSession(context.Background(), quicp2p.HostSessionConfig{
+				LocalBase:       localBase,
+				IceServers:      quicICEServers,
+				RelayOnly:       relayOnly,
+				IncludeLoopback: includeLoopback,
+				Emit: func(value any) {
+					if isCurrent() {
+						emitFn(value)
+					}
+				},
+			}, quicp2p.SignalMessage{
+				Type:       message.Type,
+				Ufrag:      message.Ufrag,
+				Pwd:        message.Pwd,
+				CertSha256: message.CertSha256,
+				ALPN:       message.Alpn,
+				HandoffID:  message.HandoffID,
+			})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[p2p-host] quic_offer start failed: %v\n", err)
+				peerGeneration.Add(1)
+				continue
+			}
+			quicSession = nextQuic
+		case "quic_restart_offer":
+			if browserAuth != nil {
+				fmt.Fprintf(os.Stderr, "[p2p-host] quic_restart_offer rejected: browser_auth active\n")
+				continue
+			}
+			if quicSession == nil {
+				fmt.Fprintf(os.Stderr, "[p2p-host] quic_restart_offer ignored: no active quic session\n")
+				continue
+			}
+			if err := quicSession.HandleRestartOffer(quicp2p.SignalMessage{
+				Type:      message.Type,
+				Ufrag:     message.Ufrag,
+				Pwd:       message.Pwd,
+				HandoffID: message.HandoffID,
+			}); err != nil {
+				fmt.Fprintf(os.Stderr, "[p2p-host] quic_restart_offer failed: %v\n", err)
+			}
+		case "quic_candidate":
+			if browserAuth != nil || quicSession == nil {
+				continue
+			}
+			if err := quicSession.AddRemoteCandidate(message.Candidate); err != nil {
+				fmt.Fprintf(os.Stderr, "[p2p-host] quic AddRemoteCandidate error: %v\n", err)
+			}
 		case "push_invalidation":
-			if browserAuth == nil && pushState != nil {
-				pushState.sendPushInvalidation(message.Payload)
+			if browserAuth == nil {
+				if pushState != nil {
+					pushState.sendPushInvalidation(message.Payload)
+				}
+				if quicSession != nil {
+					_ = quicSession.SendPushInvalidation(message.Payload)
+				}
 			}
 		}
 	}

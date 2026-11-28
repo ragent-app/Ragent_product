@@ -7,7 +7,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** A terminal failure wins even if the channel reports OPEN at the same time. */
 internal fun connectionChannelReady(failure: String?, closed: Boolean, open: Boolean): Boolean {
     failure?.let { throw IllegalStateException(it) }
-    check(!closed) { "WebRTC connection was closed" }
+    check(!closed) { "P2P connection was closed" }
     return open
 }
 

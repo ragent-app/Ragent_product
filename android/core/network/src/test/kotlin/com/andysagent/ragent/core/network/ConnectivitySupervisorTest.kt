@@ -1544,6 +1544,127 @@ class ConnectivitySupervisorTest {
         }
     }
 
+    @Test
+    fun `background health probe failures do not tear down an active carrier while backgrounded`() = runTest {
+        var inForeground = false
+        val session = FakeSession(Result.success(Unit)).apply {
+            supportsKeepalive = true
+            livenessProbeHandler = { false }
+        }
+        var recoveries = 0
+        val supervisor = ConnectivitySupervisor(
+            endpointProvider = { "" },
+            credentialProvider = { "rda_test" },
+            monitor = FakeNetworkMonitor(),
+            scope = this,
+            turnSessionFactory = { session },
+            onRecoveryRequired = { recoveries++ },
+            isForeground = { inForeground },
+        )
+        try {
+            supervisor.start()
+            supervisor.applyBootstrap(plan())
+            runCurrent()
+
+            advanceTimeBy(15_000)
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+            advanceTimeBy(15_000)
+            runCurrent()
+
+            assertTrue(session.livenessProbes >= 3)
+            assertTrue(session.isOpen, "Background probe failures must not tear down an open session")
+            assertEquals(0, recoveries)
+            assertEquals(ConnectionStatus.Connected, supervisor.state.value.status)
+
+            // Once foregrounded again, persistent failures can still recover.
+            inForeground = true
+            advanceTimeBy(15_000)
+            runCurrent()
+            assertFalse(session.isOpen)
+            assertEquals(1, recoveries)
+        } finally {
+            supervisor.stop()
+        }
+    }
+
+    @Test
+    fun `foreground probe failure tries restartIce first and keeps session alive on success`() = runTest {
+        val session = FakeSession(Result.success(Unit)).apply {
+            supportsKeepalive = true
+            livenessProbeHandler = { false }
+            iceRestartSupported = true
+            iceRestartResult = true
+        }
+        var recoveries = 0
+        val supervisor = ConnectivitySupervisor(
+            endpointProvider = { "" },
+            credentialProvider = { "rda_test" },
+            monitor = FakeNetworkMonitor(),
+            scope = this,
+            turnSessionFactory = { session },
+            onRecoveryRequired = { recoveries++ },
+            foregroundProbeTimeoutMs = ConnectivitySupervisor.FOREGROUND_FAST_PROBE_TIMEOUT_MS,
+            foregroundProbeRetryTimeoutMs = ConnectivitySupervisor.FOREGROUND_FAST_PROBE_RETRY_TIMEOUT_MS,
+        )
+        try {
+            supervisor.start()
+            supervisor.applyBootstrap(plan())
+            runCurrent()
+
+            val job = launch { supervisor.verifyForegroundCarrier { true } }
+            runCurrent()
+            job.join()
+
+            assertEquals(2, session.livenessProbes)
+            assertEquals(1, session.iceRestartAttempts)
+            assertTrue(session.isOpen)
+            assertEquals(0, recoveries)
+            assertEquals(ConnectionStatus.Connected, supervisor.state.value.status)
+        } finally {
+            supervisor.stop()
+        }
+    }
+
+    @Test
+    fun `foreground probe failure falls back to teardown when restartIce fails`() = runTest {
+        val session = FakeSession(Result.success(Unit)).apply {
+            supportsKeepalive = true
+            livenessProbeHandler = { false }
+            iceRestartSupported = true
+            iceRestartResult = false
+        }
+        var recoveries = 0
+        val supervisor = ConnectivitySupervisor(
+            endpointProvider = { "" },
+            credentialProvider = { "rda_test" },
+            monitor = FakeNetworkMonitor(),
+            scope = this,
+            turnSessionFactory = { session },
+            onRecoveryRequired = { recoveries++ },
+            foregroundProbeTimeoutMs = ConnectivitySupervisor.FOREGROUND_FAST_PROBE_TIMEOUT_MS,
+            foregroundProbeRetryTimeoutMs = ConnectivitySupervisor.FOREGROUND_FAST_PROBE_RETRY_TIMEOUT_MS,
+        )
+        try {
+            supervisor.start()
+            supervisor.applyBootstrap(plan())
+            runCurrent()
+
+            val job = launch { supervisor.verifyForegroundCarrier { true } }
+            runCurrent()
+            job.join()
+
+            assertEquals(2, session.livenessProbes)
+            assertEquals(1, session.iceRestartAttempts)
+            assertFalse(session.isOpen)
+            assertEquals(1, recoveries)
+            assertEquals(ConnectionStatus.Degraded, supervisor.state.value.status)
+        } finally {
+            supervisor.stop()
+        }
+    }
+
     private fun supervisor(
         scope: kotlinx.coroutines.CoroutineScope,
         maxRetries: Int = 0,

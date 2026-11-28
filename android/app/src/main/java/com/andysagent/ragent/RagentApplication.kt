@@ -53,8 +53,6 @@ import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.network.SwitchingRagentTransport
 import com.andysagent.ragent.core.network.TurnCarrier
 import com.andysagent.ragent.core.network.TransportKind
-import com.andysagent.ragent.core.p2p.P2PSessionFactory
-import com.andysagent.ragent.core.p2p.WebRTCDataChannelTransport
 import com.andysagent.ragent.core.protocol.parsePairingUri
 import com.andysagent.ragent.core.protocol.PairingUriDto
 import kotlinx.serialization.json.jsonArray

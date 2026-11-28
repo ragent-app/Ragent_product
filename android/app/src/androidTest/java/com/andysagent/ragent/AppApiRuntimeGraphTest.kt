@@ -56,7 +56,7 @@ import com.andysagent.ragent.core.p2p.IceServer
 import com.andysagent.ragent.core.p2p.P2PCandidate
 import com.andysagent.ragent.core.p2p.P2PHttpRequest
 import com.andysagent.ragent.core.p2p.P2PProtocol
-import com.andysagent.ragent.core.p2p.WebRTCDataChannelTransport
+import com.andysagent.ragent.core.p2p.QuicIceTransport
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -170,8 +170,8 @@ class AppApiRuntimeGraphTest {
             val p2pRoom = requireNotNull(args.getString("p2pRoomId"))
             val p2pSecret = requireNotNull(args.getString("p2pSecret"))
             val stunUrl = args.getString("p2pStunUrl")?.takeIf { it.startsWith("stun:") }
-            val p2p = WebRTCDataChannelTransport(P2PCandidate(p2pUrl, p2pRoom, p2pSecret,
-                stunUrl?.let { listOf(IceServer(it)) } ?: emptyList()), application,
+            val p2p = QuicIceTransport(P2PCandidate(p2pUrl, p2pRoom, p2pSecret,
+                stunUrl?.let { listOf(IceServer(it)) } ?: emptyList()),
                 connectTimeoutMs = 30_000L, requestTimeoutMs = 15_000L)
             pc.brokerP2p = p2p
             try { p2p.connect().getOrThrow() } catch (error: Throwable) { p2p.close(); throw error }
@@ -1673,7 +1673,7 @@ class AppApiRuntimeGraphTest {
 
     private class Pc(val id: String) {
         var brokerPort: Int = 0
-        var brokerP2p: WebRTCDataChannelTransport? = null
+        var brokerP2p: QuicIceTransport? = null
         val healthReads = AtomicInteger()
         var healthCode = 200
         var healthBody = """{"ok":true,"status":"ready"}"""
@@ -1782,7 +1782,7 @@ class AppApiRuntimeGraphTest {
                     val headers = request.headers + mapOf("Authorization" to "Bearer rdt_${"a".repeat(64)}", "Content-Type" to "application/json")
                     val response = p2p.request(P2PHttpRequest(id = UUID.randomUUID().toString(), method = request.method,
                         path = request.path, headers = headers, bodyBase64 = request.body?.let(P2PProtocol::encodeBody) ?: "")).getOrThrow()
-                    return ApiResponse(response.status, P2PProtocol.decodeBodyToString(response.bodyBase64), response.headers)
+                    return ApiResponse(response.status, String(response.decodedBodyBytes(), Charsets.UTF_8), response.headers)
                 }
                 return fixtureRequest(pc.brokerPort, request)
             }

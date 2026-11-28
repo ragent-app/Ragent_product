@@ -12,21 +12,23 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
 
-    // The real WebRTC runtime is required for the Android main source set.
-    // The JVM-only replacement below is deliberately isolated to tests.
-    sourceSets {
-        getByName("test") {
-            kotlin.srcDir("src/webrtc-stubs/kotlin")
-        }
+val ensureQuicP2pAar = tasks.register("ensureQuicP2pAar") {
+    dependsOn(":core:p2p-native:ensureQuicP2pAar")
+}
+
+tasks.configureEach {
+    if (name == "preBuild") {
+        dependsOn(ensureQuicP2pAar)
     }
 }
 
 dependencies {
+    implementation(project(":core:p2p-native"))
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.stream.webrtc.android)
 
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.kotlin.test.junit)

@@ -70,6 +70,69 @@ class P2PSignalingClientTest {
         client.close()
     }
 
+    @Test
+    fun `verified quic_answer, quic_restart_answer, and quic_candidate dispatch to callbacks`() = runTest {
+        val roomId = "room-quic"
+        val secret = "quic-secret"
+        var quicAnswerJson: String? = null
+        var quicRestartAnswerJson: String? = null
+        var quicCandidateJson: String? = null
+
+        val client = P2PSignalingClient(
+            signalingBaseUrl = "http://localhost:0",
+            roomId = roomId,
+            secret = secret,
+            callback = object : P2PSignalingClient.SignalingCallback {
+                override fun onAnswer(sdp: String) = Unit
+                override fun onIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int) = Unit
+                override fun onError(error: String) = Unit
+                override fun onQuicAnswer(payloadJson: String) { quicAnswerJson = payloadJson }
+                override fun onQuicRestartAnswer(payloadJson: String) { quicRestartAnswerJson = payloadJson }
+                override fun onQuicCandidate(payloadJson: String) { quicCandidateJson = payloadJson }
+            },
+            scope = this,
+        )
+
+        fun wrapSignal(seq: Int, payload: JSONObject): String {
+            val timestamp = System.currentTimeMillis()
+            val mac = P2PProtocol.sign(roomId, secret, seq, payload.toString(), timestamp)
+            val envelope = JSONObject().apply {
+                put("v", 1); put("roomId", roomId); put("seq", seq)
+                put("timestamp", timestamp); put("payload", payload); put("mac", mac)
+            }
+            return JSONObject().apply {
+                put("type", "signal"); put("roomId", roomId); put("envelope", envelope)
+            }.toString()
+        }
+
+        val answerPayload = JSONObject().apply {
+            put("type", "quic_answer")
+            put("ufrag", "host-ufrag")
+            put("pwd", "host-pwd")
+            put("certSha256", "a".repeat(64))
+            put("alpn", "ragent-quic-v1")
+        }
+        client.handleMessage(wrapSignal(1, answerPayload))
+        assertTrue(quicAnswerJson?.contains("host-ufrag") == true)
+
+        val candidatePayload = JSONObject().apply {
+            put("type", "quic_candidate")
+            put("candidate", "candidate:1 1 udp 2130706431 127.0.0.1 50000 typ host")
+        }
+        client.handleMessage(wrapSignal(2, candidatePayload))
+        assertTrue(quicCandidateJson?.contains("candidate:1 1 udp") == true)
+
+        val restartPayload = JSONObject().apply {
+            put("type", "quic_restart_answer")
+            put("ufrag", "restart-ufrag")
+            put("pwd", "restart-pwd")
+        }
+        client.handleMessage(wrapSignal(3, restartPayload))
+        assertTrue(quicRestartAnswerJson?.contains("restart-ufrag") == true)
+
+        client.close()
+    }
+
     // ── Signal dispatch: ICE candidate ────────────────────────────────
 
     @Test
