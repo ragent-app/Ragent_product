@@ -1498,6 +1498,7 @@ class ConnectivitySupervisorTest {
             runCurrent()
 
             assertEquals(1, session.iceRestartAttempts)
+            assertEquals(listOf(4_500L), session.iceRestartTimeouts)
             assertEquals(0, recoveries, "Successful ICE restart must avoid teardown recovery")
             assertEquals(ConnectionStatus.Connected, supervisor.state.value.status)
             assertEquals(true, session.isOpen)
@@ -1537,6 +1538,7 @@ class ConnectivitySupervisorTest {
             runCurrent()
 
             assertEquals(1, session.iceRestartAttempts)
+            assertEquals(listOf(4_500L), session.iceRestartTimeouts)
             assertEquals(listOf("default-network-changed"), reasons)
             assertEquals(false, session.isOpen)
         } finally {
@@ -1619,6 +1621,7 @@ class ConnectivitySupervisorTest {
 
             assertEquals(2, session.livenessProbes)
             assertEquals(1, session.iceRestartAttempts)
+            assertEquals(listOf(4_500L), session.iceRestartTimeouts)
             assertTrue(session.isOpen)
             assertEquals(0, recoveries)
             assertEquals(ConnectionStatus.Connected, supervisor.state.value.status)
@@ -1657,6 +1660,7 @@ class ConnectivitySupervisorTest {
 
             assertEquals(2, session.livenessProbes)
             assertEquals(1, session.iceRestartAttempts)
+            assertEquals(listOf(4_500L), session.iceRestartTimeouts)
             assertFalse(session.isOpen)
             assertEquals(1, recoveries)
             assertEquals(ConnectionStatus.Degraded, supervisor.state.value.status)
@@ -1796,6 +1800,7 @@ class ConnectivitySupervisorTest {
         var iceRestartSupported = false
         var iceRestartResult = false
         var iceRestartAttempts = 0
+        val iceRestartTimeouts = mutableListOf<Long>()
         val mutableResolvedCarrier = MutableStateFlow(P2PIceCarrier.Unknown)
         override val resolvedCarrier: StateFlow<P2PIceCarrier> = mutableResolvedCarrier.asStateFlow()
 
@@ -1809,6 +1814,7 @@ class ConnectivitySupervisorTest {
 
         override suspend fun restartIce(timeoutMs: Long): Boolean {
             iceRestartAttempts++
+            iceRestartTimeouts += timeoutMs
             return iceRestartResult
         }
 

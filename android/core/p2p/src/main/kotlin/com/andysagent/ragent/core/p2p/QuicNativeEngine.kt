@@ -3,6 +3,7 @@ package com.andysagent.ragent.core.p2p
 import mobile.Mobile
 import mobile.Session
 import mobile.SessionListener
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Receives asynchronous lifecycle, signaling, and push invalidation events from [QuicNativeEngine]. */
 interface QuicEngineListener {
@@ -61,8 +62,16 @@ class GomobileQuicEngine private constructor(
     }
 
     companion object {
+        private val warmedUp = AtomicBoolean(false)
+
         fun touch() {
             Mobile.touch()
+        }
+
+        /** Idempotently pre-load `libgojni.so` and initialize the Go runtime off the main thread. */
+        fun warmUp() {
+            if (!warmedUp.compareAndSet(false, true)) return
+            runCatching { touch() }.onFailure { warmedUp.set(false) }
         }
 
         val Factory: QuicEngineFactory = QuicEngineFactory { configJson, listener ->

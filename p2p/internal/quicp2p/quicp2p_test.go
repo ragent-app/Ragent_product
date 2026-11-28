@@ -10,10 +10,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/pion/ice/v4"
 )
 
 type testClientCallbacks struct {
@@ -500,5 +503,250 @@ func TestRestartICESucceedsInPlaceWithoutDroppingHTTP(t *testing.T) {
 
 	if got := doGet("/after"); got != "pong:/after" {
 		t.Fatalf("unexpected post-restart response: %q", got)
+	}
+}
+
+func flattenICEServerURLs(servers []ICEServerConfig) []string {
+	var out []string
+	for _, s := range servers {
+		out = append(out, s.URLs...)
+	}
+	return out
+}
+
+func TestPruneICEServersReducesTurnAndDropsPlaintext80(t *testing.T) {
+	// 1. Cloudflare-like mixed UDP + TCP + TLS TURN set -> keeps udp:3478 + turns:443, drops tcp:3478 & tcp:80.
+	cloudflare := []ICEServerConfig{
+		{
+			URLs: []string{
+				"stun:stun.example:3478",
+				"stun:stun.example:19302",
+			},
+		},
+		{
+			URLs: []string{
+				"turn:turn.example:3478?transport=udp",
+				"turn:turn.example:3478?transport=tcp",
+				"turn:turn.example:80?transport=tcp",
+				"turns:turn.example:443?transport=tcp",
+			},
+			Username:   "u1",
+			Credential: "p1",
+		},
+	}
+	gotNormal := PruneICEServers(cloudflare, false)
+	wantNormal := []string{
+		"stun:stun.example:3478",
+		"turn:turn.example:3478?transport=udp",
+		"turns:turn.example:443?transport=tcp",
+	}
+	if urls := flattenICEServerURLs(gotNormal); !reflect.DeepEqual(urls, wantNormal) {
+		t.Fatalf("normal prune mismatch:\n got: %v\nwant: %v", urls, wantNormal)
+	}
+
+	// 2. relayOnly=true strips stun: URLs completely.
+	gotRelay := PruneICEServers(cloudflare, true)
+	wantRelay := []string{
+		"turn:turn.example:3478?transport=udp",
+		"turns:turn.example:443?transport=tcp",
+	}
+	if urls := flattenICEServerURLs(gotRelay); !reflect.DeepEqual(urls, wantRelay) {
+		t.Fatalf("relayOnly prune mismatch:\n got: %v\nwant: %v", urls, wantRelay)
+	}
+
+	// 3. TCP-only fallback (no UDP TURN) -> keeps single highest-priority TLS/TCP TURN (turns:443).
+	tcpOnly := []ICEServerConfig{
+		{
+			URLs: []string{
+				"turn:turn.example:3478?transport=tcp",
+				"turn:turn.example:80?transport=tcp",
+				"turns:turn.example:5349?transport=tcp",
+				"turns:turn.example:443?transport=tcp",
+			},
+			Username:   "u1",
+			Credential: "p1",
+		},
+	}
+	gotTCPOnly := PruneICEServers(tcpOnly, true)
+	wantTCPOnly := []string{"turns:turn.example:443?transport=tcp"}
+	if urls := flattenICEServerURLs(gotTCPOnly); !reflect.DeepEqual(urls, wantTCPOnly) {
+		t.Fatalf("TCP-only prune mismatch:\n got: %v\nwant: %v", urls, wantTCPOnly)
+	}
+
+	// 4. Plain TCP fallback without TLS -> prefers 443 > 3478 > 80.
+	plainTCP := []ICEServerConfig{
+		{
+			URLs: []string{
+				"turn:turn.example:80?transport=tcp",
+				"turn:turn.example:3478?transport=tcp",
+			},
+			Username:   "u1",
+			Credential: "p1",
+		},
+	}
+	if urls := flattenICEServerURLs(PruneICEServers(plainTCP, false)); !reflect.DeepEqual(urls, []string{"turn:turn.example:3478?transport=tcp"}) {
+		t.Fatalf("plain TCP fallback mismatch: %v", urls)
+	}
+
+	// 5. Single turn:...:80?transport=tcp with no higher-priority fallback is kept.
+	single80 := []ICEServerConfig{
+		{
+			URLs:       []string{"turn:turn.example:80?transport=tcp"},
+			Username:   "u1",
+			Credential: "p1",
+		},
+	}
+	if urls := flattenICEServerURLs(PruneICEServers(single80, false)); !reflect.DeepEqual(urls, []string{"turn:turn.example:80?transport=tcp"}) {
+		t.Fatalf("single port-80 TURN should be kept, got: %v", urls)
+	}
+
+	// 6. Grouping across separate entries with matching normalized host + auth merges & prunes deterministically.
+	splitEntries := []ICEServerConfig{
+		{URLs: []string{"turn:TURN.Example:80?transport=tcp"}, Username: "u1", Credential: "p1"},
+		{URLs: []string{"turn:turn.example:3478?transport=udp"}, Username: "u1", Credential: "p1"},
+		{URLs: []string{"turns:turn.example:443?transport=tcp"}, Username: "u1", Credential: "p1"},
+	}
+	wantMerged := []string{
+		"turn:turn.example:3478?transport=udp",
+		"turns:turn.example:443?transport=tcp",
+	}
+	if urls := flattenICEServerURLs(PruneICEServers(splitEntries, false)); !reflect.DeepEqual(urls, wantMerged) {
+		t.Fatalf("split-entry merge prune mismatch: got %v want %v", urls, wantMerged)
+	}
+
+	// 7. PruneICEServers skips TURN URLs missing credentials; BuildAgentConfig preserves validation errors.
+	unauth := []ICEServerConfig{
+		{URLs: []string{"turn:turn.example:3478?transport=udp"}},
+	}
+	if urls := flattenICEServerURLs(PruneICEServers(unauth, false)); len(urls) != 0 {
+		t.Fatalf("expected unauthenticated TURN URL to be skipped, got %v", urls)
+	}
+	if _, err := BuildAgentConfig([]ICEServerConfig{
+		{URLs: []string{"stun:bad.example:notaport"}, Username: "", Credential: ""},
+	}, true, "", ""); err == nil {
+		t.Fatal("expected BuildAgentConfig to reject invalid stun URL even when relayOnly=true")
+	}
+	if _, err := BuildAgentConfig([]ICEServerConfig{
+		{URLs: []string{"http://invalid.example:3478"}},
+	}, false, "", ""); err == nil {
+		t.Fatal("expected BuildAgentConfig to reject unsupported ICE URL scheme")
+	}
+	if _, err := BuildAgentConfig([]ICEServerConfig{
+		{URLs: []string{"turn:turn.example:80?transport=tcp"}},
+	}, false, "", ""); err == nil {
+		t.Fatal("expected BuildAgentConfig to reject TURN URL missing credentials")
+	}
+}
+
+func TestShouldFilterHostCandidate(t *testing.T) {
+	if ShouldFilterHostCandidate(nil, false) {
+		t.Fatal("nil candidate should not be filtered")
+	}
+
+	mustCand := func(raw string) ice.Candidate {
+		t.Helper()
+		c, err := ice.UnmarshalCandidate(raw)
+		if err != nil {
+			t.Fatalf("UnmarshalCandidate(%q) failed: %v", raw, err)
+		}
+		return c
+	}
+
+	cases := []struct {
+		name            string
+		raw             string
+		includeLoopback bool
+		wantFiltered    bool
+	}{
+		{"fake_ip_198_18", "1 1 UDP 2130706431 198.18.0.1 50000 typ host", false, true},
+		{"fake_ip_198_19", "1 1 UDP 2130706431 198.19.255.254 50000 typ host", true, true},
+		{"link_local_v4", "2 1 UDP 2130706431 169.254.10.1 50001 typ host", false, true},
+		{"link_local_v6", "3 1 UDP 2130706431 fe80::1 50002 typ host", false, true},
+		{"loopback_v4_excluded", "4 1 UDP 2130706431 127.0.0.1 50003 typ host", false, true},
+		{"loopback_v4_included", "4 1 UDP 2130706431 127.0.0.1 50003 typ host", true, false},
+		{"loopback_v6_excluded", "5 1 UDP 2130706431 ::1 50004 typ host", false, true},
+		{"loopback_v6_included", "5 1 UDP 2130706431 ::1 50004 typ host", true, false},
+		{"lan_192_168", "6 1 UDP 2130706431 192.168.1.50 50005 typ host", false, false},
+		{"lan_10", "7 1 UDP 2130706431 10.0.0.5 50006 typ host", false, false},
+		{"lan_172_16", "8 1 UDP 2130706431 172.16.12.3 50007 typ host", false, false},
+		{"cgnat_100_64", "9 1 UDP 2130706431 100.64.1.2 50008 typ host", false, false},
+		{"public_v4", "10 1 UDP 2130706431 203.0.113.10 50009 typ host", false, false},
+		{"srflx_never_filtered", "11 1 UDP 1694498815 198.18.0.1 50010 typ srflx raddr 0.0.0.0 rport 0", false, false},
+		{"prflx_never_filtered", "12 1 UDP 1853824767 169.254.10.1 50011 typ prflx raddr 0.0.0.0 rport 0", false, false},
+		{"relay_never_filtered", "13 1 UDP 16777215 127.0.0.1 50012 typ relay raddr 0.0.0.0 rport 0", false, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cand := mustCand(tc.raw)
+			if got := ShouldFilterHostCandidate(cand, tc.includeLoopback); got != tc.wantFiltered {
+				t.Fatalf("ShouldFilterHostCandidate(%q, includeLoopback=%v) = %v, want %v",
+					tc.raw, tc.includeLoopback, got, tc.wantFiltered)
+			}
+		})
+	}
+}
+
+func TestBuildAgentConfigFastTimersAndSingleTurnAllocation(t *testing.T) {
+	servers := []ICEServerConfig{
+		{URLs: []string{"stun:stun.example.test:3478"}},
+		{
+			URLs: []string{
+				"turn:turn.example.test:3478?transport=udp",
+				"turn:turn.example.test:3478?transport=tcp",
+				"turn:turn.example.test:80?transport=tcp",
+				"turns:turn.example.test:443?transport=tcp",
+			},
+			Username:   "u1",
+			Credential: "p1",
+		},
+	}
+
+	cfg, err := BuildAgentConfig(servers, false, "ufrag1", "pwd1")
+	if err != nil {
+		t.Fatalf("BuildAgentConfig failed: %v", err)
+	}
+	if len(cfg.Urls) != 3 {
+		t.Fatalf("expected 3 pruned URLs (1 stun + 1 udp turn + 1 tls turn), got %d: %v", len(cfg.Urls), cfg.Urls)
+	}
+	if cfg.CheckInterval == nil || *cfg.CheckInterval != 50*time.Millisecond {
+		t.Fatalf("unexpected CheckInterval: %v", cfg.CheckInterval)
+	}
+	if cfg.HostAcceptanceMinWait == nil || *cfg.HostAcceptanceMinWait != 0 {
+		t.Fatalf("unexpected HostAcceptanceMinWait: %v", cfg.HostAcceptanceMinWait)
+	}
+	if cfg.SrflxAcceptanceMinWait == nil || *cfg.SrflxAcceptanceMinWait != 150*time.Millisecond {
+		t.Fatalf("unexpected SrflxAcceptanceMinWait: %v", cfg.SrflxAcceptanceMinWait)
+	}
+	if cfg.PrflxAcceptanceMinWait == nil || *cfg.PrflxAcceptanceMinWait != 250*time.Millisecond {
+		t.Fatalf("unexpected PrflxAcceptanceMinWait: %v", cfg.PrflxAcceptanceMinWait)
+	}
+	if cfg.RelayAcceptanceMinWait == nil || *cfg.RelayAcceptanceMinWait != 500*time.Millisecond {
+		t.Fatalf("unexpected RelayAcceptanceMinWait: %v", cfg.RelayAcceptanceMinWait)
+	}
+	if cfg.STUNGatherTimeout == nil || *cfg.STUNGatherTimeout != 1500*time.Millisecond {
+		t.Fatalf("unexpected STUNGatherTimeout: %v", cfg.STUNGatherTimeout)
+	}
+	if cfg.DisconnectedTimeout == nil || *cfg.DisconnectedTimeout != 45*time.Second ||
+		cfg.FailedTimeout == nil || *cfg.FailedTimeout != 120*time.Second ||
+		cfg.KeepaliveInterval == nil || *cfg.KeepaliveInterval != 10*time.Second {
+		t.Fatalf("unexpected resilience timeouts: disc=%v fail=%v keep=%v", cfg.DisconnectedTimeout, cfg.FailedTimeout, cfg.KeepaliveInterval)
+	}
+	if cfg.IPFilter != nil || cfg.InterfaceFilter != nil {
+		t.Fatalf("IPFilter and InterfaceFilter must remain nil to preserve single shared relay allocation")
+	}
+
+	relayCfg, err := BuildAgentConfig(servers, true, "ufrag2", "pwd2")
+	if err != nil {
+		t.Fatalf("BuildAgentConfig relayOnly failed: %v", err)
+	}
+	if len(relayCfg.Urls) != 2 {
+		t.Fatalf("expected 2 pruned URLs in relayOnly mode (1 udp turn + 1 tls turn), got %d: %v", len(relayCfg.Urls), relayCfg.Urls)
+	}
+	if relayCfg.RelayAcceptanceMinWait == nil || *relayCfg.RelayAcceptanceMinWait != 0 {
+		t.Fatalf("expected RelayAcceptanceMinWait=0 in relayOnly mode, got %v", relayCfg.RelayAcceptanceMinWait)
+	}
+	if relayCfg.IPFilter != nil || relayCfg.InterfaceFilter != nil {
+		t.Fatalf("IPFilter and InterfaceFilter must remain nil in relayOnly mode")
 	}
 }

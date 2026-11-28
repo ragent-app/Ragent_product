@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -74,12 +75,19 @@ class QuicIceTransportTest {
         val sockets = LinkedBlockingQueue<WebSocket>()
         private var outboundSeq = 0
 
-        fun enqueueSessionUpgrade() {
+        fun enqueueSessionUpgrade(
+            onJoinReceived: (() -> Unit)? = null,
+            joinGate: CountDownLatch? = null,
+        ) {
             server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val msg = JSONObject(text)
                     when (msg.optString("type")) {
                         "join" -> {
+                            onJoinReceived?.invoke()
+                            if (joinGate != null) {
+                                assertTrue(joinGate.await(5, TimeUnit.SECONDS), "Timed out waiting for test joinGate")
+                            }
                             webSocket.send(
                                 JSONObject()
                                     .put("type", "joined")
@@ -533,5 +541,124 @@ class QuicIceTransportTest {
             bridge.shutdown()
             signaling.shutdown()
         }
+    }
+
+    @Test
+    fun `early outbound signals emitted before signaling join are buffered and flushed in strict FIFO order`() = runBlocking {
+        val roomId = P2PProtocol.createP2PRoomId("parallel-buffer-secret")
+        val secret = "parallel-buffer-secret"
+        val joinReceivedByServer = CountDownLatch(1)
+        val engineEmittedBeforeJoin = CountDownLatch(1)
+        val releaseJoinAck = CountDownLatch(1)
+
+        val signaling = SignalingFixture(roomId, secret)
+        signaling.enqueueSessionUpgrade(
+            onJoinReceived = { joinReceivedByServer.countDown() },
+            joinGate = releaseJoinAck,
+        )
+        signaling.start()
+
+        val bridge = MockWebServer()
+        bridge.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"bridge":"ok"}"""),
+        )
+        bridge.start()
+
+        lateinit var createdEngine: FakeEngine
+        lateinit var capturedListener: QuicEngineListener
+
+        val cand1 = "candidate:1 1 udp 100 10.0.0.2 50001 typ host"
+        val cand2 = "candidate:2 1 udp 100 10.0.0.3 50002 typ srflx"
+
+        val transport = QuicIceTransport(
+            candidate = candidate(signaling.url(), roomId, secret),
+            sharedHttpClient = OkHttpClient(),
+            engineFactory = QuicEngineFactory { _, listener ->
+                capturedListener = listener
+                FakeEngine(bridge, listener, initialCarrier = "p2p").also { eng ->
+                    createdEngine = eng
+                    eng.onStartHook = { _, l ->
+                        l.onOutboundSignal("""{"type":"quic_offer","ufrag":"mobU","pwd":"mobP","certSha256":"${"d".repeat(64)}","alpn":"ragent-quic-v1"}""")
+                        l.onOutboundSignal("""{"type":"quic_candidate","candidate":"$cand1"}""")
+                        l.onOutboundSignal("""{"type":"quic_candidate","candidate":"$cand2"}""")
+                        engineEmittedBeforeJoin.countDown()
+                    }
+                }
+            },
+            connectTimeoutMs = 5_000L,
+            requestTimeoutMs = 5_000L,
+        )
+
+        try {
+            val connectJob = async(kotlinx.coroutines.Dispatchers.IO) { transport.connect() }
+
+            // Wait until both signaling join is pending at the server AND the engine has
+            // already emitted quic_offer + 2 quic_candidates off its parallel start().
+            assertTrue(joinReceivedByServer.await(3, TimeUnit.SECONDS), "Signaling server must receive join")
+            assertTrue(engineEmittedBeforeJoin.await(3, TimeUnit.SECONDS), "Engine must emit signals before join ack")
+            assertTrue(signaling.clientSignals.isEmpty(), "Buffered signals must not be sent before joined ack")
+            assertFalse(connectJob.isCompleted, "connect() must not fail or finish before joined ack")
+
+            // Unblock the server's joined ack; buffered signals should flush in exact FIFO order.
+            releaseJoinAck.countDown()
+
+            val socket = assertNotNull(signaling.sockets.poll(3, TimeUnit.SECONDS))
+            val first = assertNotNull(signaling.clientSignals.poll(3, TimeUnit.SECONDS))
+            val second = assertNotNull(signaling.clientSignals.poll(3, TimeUnit.SECONDS))
+            val third = assertNotNull(signaling.clientSignals.poll(3, TimeUnit.SECONDS))
+
+            assertEquals("quic_offer", first.getString("type"))
+            assertEquals("quic_candidate", second.getString("type"))
+            assertEquals(cand1, second.getString("candidate"))
+            assertEquals("quic_candidate", third.getString("type"))
+            assertEquals(cand2, third.getString("candidate"))
+
+            // Deliver quic_answer from host and complete connection.
+            signaling.sendServerSignal(
+                socket,
+                JSONObject()
+                    .put("type", "quic_answer")
+                    .put("ufrag", "hostU")
+                    .put("pwd", "hostP")
+                    .put("certSha256", "e".repeat(64))
+                    .put("alpn", "ragent-quic-v1"),
+            )
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (createdEngine.handledSignals.isEmpty() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10)
+            }
+            assertTrue(createdEngine.handledSignals.any { it.contains("quic_answer") })
+
+            capturedListener.onConnected("p2p")
+            val connectResult = connectJob.await()
+            assertTrue(connectResult.isSuccess, "Expected connect() success, got ${connectResult.exceptionOrNull()}")
+            assertTrue(transport.isOpen)
+            assertEquals(P2PIceCarrier.P2P, transport.resolvedCarrier.value)
+
+            val resp = transport.request(
+                P2PHttpRequest(
+                    id = "req-buffered-ok",
+                    method = "GET",
+                    path = "/api/ping",
+                ),
+            ).getOrThrow()
+            assertEquals(200, resp.status)
+            assertEquals("""{"bridge":"ok"}""", String(resp.decodedBodyBytes(), Charsets.UTF_8))
+        } finally {
+            releaseJoinAck.countDown()
+            transport.close()
+            bridge.shutdown()
+            signaling.shutdown()
+        }
+    }
+
+    @Test
+    fun `GomobileQuicEngine warmUp is idempotent and safe without native library on JVM`() {
+        GomobileQuicEngine.warmUp()
+        GomobileQuicEngine.warmUp()
     }
 }

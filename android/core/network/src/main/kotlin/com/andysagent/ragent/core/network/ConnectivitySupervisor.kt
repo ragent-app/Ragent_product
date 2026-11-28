@@ -113,6 +113,7 @@ class ConnectivitySupervisor(
         const val CAPABILITY_PROBE_DEBOUNCE_MS = 2_000L
         const val TURN_CONNECT_TIMEOUT_MS = 20_000L
         const val P2P_CONNECT_TIMEOUT_MS = 20_000L
+        const val ICE_RESTART_TIMEOUT_MS = 4_500L
     }
 
     private sealed class CarrierProbeOutcome {
@@ -241,7 +242,7 @@ class ConnectivitySupervisor(
                 val activeSession = p2pSession ?: turnSession
                 if (activeSession != null && activeSession.supportsIceRestart) {
                     iceRestartJob = scope.launch {
-                        val restarted = runCatching { activeSession.restartIce(2_500L) }.getOrDefault(false)
+                        val restarted = runCatching { activeSession.restartIce(ICE_RESTART_TIMEOUT_MS) }.getOrDefault(false)
                         if (stopped || (p2pSession ?: turnSession) !== activeSession) return@launch
                         if (restarted) {
                             retryCount = 0
@@ -419,7 +420,7 @@ class ConnectivitySupervisor(
 
         if (session.isOpen && session.supportsIceRestart) {
             val restarted = try {
-                session.restartIce(2_500L)
+                session.restartIce(ICE_RESTART_TIMEOUT_MS)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

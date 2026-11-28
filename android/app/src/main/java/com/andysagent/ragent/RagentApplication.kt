@@ -131,6 +131,9 @@ class RagentApplication : Application(), com.andysagent.ragent.integration.appfu
         // bind/start timeout loading the entire runtime on the main thread.
         // Lazy remains the single instance; only lifecycle registration is Main.
         Thread({
+            runCatching { com.andysagent.ragent.core.p2p.GomobileQuicEngine.warmUp() }
+        }, "RagentQuicWarmup").start()
+        Thread({
             runCatching { removeRetiredPhoneWhisperModels() }
                 .onFailure { android.util.Log.w("VoiceSettingsMigration", "Could not remove retired phone Whisper files", it) }
             runCatching { ResultMaintenanceSchedule.ensureScheduled(this) }

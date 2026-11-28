@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/stun/v3"
 	"github.com/quic-go/quic-go"
 )
 
@@ -69,6 +71,10 @@ type ClientSession struct {
 	restarting       atomic.Bool
 	pendingRestartMu sync.Mutex
 	pendingRestartC  []ice.Candidate
+	startAt          time.Time
+	answerAt         time.Time
+	iceConnectedAt   time.Time
+	prunedTurnURLs   int
 
 	connected atomic.Bool
 	closed    atomic.Bool
@@ -139,6 +145,12 @@ func (s *ClientSession) Start() error {
 		return err
 	}
 	agentCfg.IncludeLoopback = s.cfg.IncludeLoopback
+	prunedTurnURLs := 0
+	for _, u := range agentCfg.Urls {
+		if u != nil && (u.Scheme == stun.SchemeTypeTURN || u.Scheme == stun.SchemeTypeTURNS) {
+			prunedTurnURLs++
+		}
+	}
 
 	agent, err := ice.NewAgent(agentCfg)
 	if err != nil {
@@ -164,6 +176,7 @@ func (s *ClientSession) Start() error {
 	s.bridgeServer = server
 	s.bridgePort = tcpAddr.Port
 	s.agent = agent
+	s.prunedTurnURLs = prunedTurnURLs
 	s.mu.Unlock()
 
 	go func() {
@@ -172,6 +185,9 @@ func (s *ClientSession) Start() error {
 
 	if err := agent.OnCandidate(func(cand ice.Candidate) {
 		if cand == nil || s.closed.Load() {
+			return
+		}
+		if ShouldFilterHostCandidate(cand, s.cfg.IncludeLoopback) {
 			return
 		}
 		s.emitSignal(SignalMessage{
@@ -228,6 +244,10 @@ func (s *ClientSession) Start() error {
 		return err
 	}
 
+	s.mu.Lock()
+	s.startAt = time.Now()
+	s.mu.Unlock()
+
 	s.emitSignal(SignalMessage{
 		Type:       "quic_offer",
 		Ufrag:      localUfrag,
@@ -258,6 +278,14 @@ func (s *ClientSession) emitSignal(msg SignalMessage) {
 }
 
 func (s *ClientSession) runConnect() {
+	s.mu.Lock()
+	startAt := s.startAt
+	turnURLs := s.prunedTurnURLs
+	s.mu.Unlock()
+	if startAt.IsZero() {
+		startAt = time.Now()
+	}
+
 	dialCtx, cancel := context.WithTimeout(s.ctx, s.cfg.ConnectTimeout)
 	defer cancel()
 
@@ -269,6 +297,10 @@ func (s *ClientSession) runConnect() {
 		s.closeWithReason("connect_timeout", err)
 		return
 	}
+	answerAt := time.Now()
+	s.mu.Lock()
+	s.answerAt = answerAt
+	s.mu.Unlock()
 
 	iceConn, err := s.agent.Dial(dialCtx, answer.Ufrag, answer.Pwd)
 	if err != nil {
@@ -279,6 +311,10 @@ func (s *ClientSession) runConnect() {
 		_ = iceConn.Close()
 		return
 	}
+	iceConnectedAt := time.Now()
+	s.mu.Lock()
+	s.iceConnectedAt = iceConnectedAt
+	s.mu.Unlock()
 
 	pktConn := newICEPacketConn(iceConn)
 	tr := &quic.Transport{Conn: pktConn}
@@ -290,6 +326,7 @@ func (s *ClientSession) runConnect() {
 		s.closeWithReason("quic_dial_failed", err)
 		return
 	}
+	quicConnectedAt := time.Now()
 
 	carrier := ResolveCarrier(s.agent)
 
@@ -309,6 +346,16 @@ func (s *ClientSession) runConnect() {
 
 	s.connected.Store(true)
 	s.markReady(nil)
+
+	log.Printf(
+		"quicp2p: quic_connected carrier=%s answerMs=%d iceMs=%d quicMs=%d totalMs=%d turnUrls=%d",
+		carrier,
+		answerAt.Sub(startAt).Milliseconds(),
+		iceConnectedAt.Sub(answerAt).Milliseconds(),
+		quicConnectedAt.Sub(iceConnectedAt).Milliseconds(),
+		quicConnectedAt.Sub(startAt).Milliseconds(),
+		turnURLs,
+	)
 
 	if s.cfg.Callbacks != nil {
 		s.cfg.Callbacks.OnConnected(carrier)
@@ -404,6 +451,9 @@ func (s *ClientSession) HandleSignal(rawJSON string) error {
 		cand, err := ice.UnmarshalCandidate(msg.Candidate)
 		if err != nil {
 			return err
+		}
+		if ShouldFilterHostCandidate(cand, s.cfg.IncludeLoopback) {
+			return nil
 		}
 		if s.restarting.Load() {
 			s.pendingRestartMu.Lock()
@@ -665,8 +715,14 @@ func (s *ClientSession) ProbeLiveness(timeoutMs int64) bool {
 // RestartICE performs an in-place ICE restart without tearing down the QUIC connection,
 // returning true once a new ICE candidate pair is active and ProbeLiveness succeeds.
 func (s *ClientSession) RestartICE(timeoutMs int64) bool {
-	if s.closed.Load() || !s.connected.Load() {
+	restartStart := time.Now()
+	fail := func(stage string) bool {
+		log.Printf("quicp2p: quic_restart_failed stage=%s elapsedMs=%d", stage, time.Since(restartStart).Milliseconds())
 		return false
+	}
+
+	if s.closed.Load() || !s.connected.Load() {
+		return fail("not_connected")
 	}
 	if timeoutMs <= 0 {
 		timeoutMs = 15000
@@ -677,13 +733,13 @@ func (s *ClientSession) RestartICE(timeoutMs int64) bool {
 	defer s.restartMu.Unlock()
 
 	if s.closed.Load() || !s.connected.Load() {
-		return false
+		return fail("not_connected")
 	}
 	s.mu.Lock()
 	agent := s.agent
 	s.mu.Unlock()
 	if agent == nil {
-		return false
+		return fail("no_agent")
 	}
 
 	waiter := make(chan SignalMessage, 1)
@@ -720,11 +776,11 @@ drained:
 	}()
 
 	if err := agent.Restart("", ""); err != nil {
-		return false
+		return fail("restart")
 	}
 	ufrag, pwd, err := agent.GetLocalUserCredentials()
 	if err != nil {
-		return false
+		return fail("credentials")
 	}
 	s.emitSignal(SignalMessage{
 		Type:      "quic_restart_offer",
@@ -732,6 +788,9 @@ drained:
 		Pwd:       pwd,
 		HandoffID: s.cfg.HandoffID,
 	})
+	if err := agent.GatherCandidates(); err != nil {
+		return fail("gather")
+	}
 
 	ctx, cancel := context.WithDeadline(s.ctx, deadline)
 	defer cancel()
@@ -740,11 +799,11 @@ drained:
 	select {
 	case answer = <-waiter:
 	case <-ctx.Done():
-		return false
+		return fail("answer_timeout")
 	}
 
 	if err := agent.SetRemoteCredentials(answer.Ufrag, answer.Pwd); err != nil {
-		return false
+		return fail("remote_credentials")
 	}
 
 	s.pendingRestartMu.Lock()
@@ -755,9 +814,6 @@ drained:
 
 	for _, cand := range queued {
 		_ = agent.AddRemoteCandidate(cand)
-	}
-	if err := agent.GatherCandidates(); err != nil {
-		return false
 	}
 
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -770,7 +826,7 @@ drained:
 		case <-s.restartPairCh:
 		case <-ticker.C:
 		case <-ctx.Done():
-			return false
+			return fail("pair_timeout")
 		}
 	}
 
@@ -778,7 +834,11 @@ drained:
 	if remainingMs < 250 {
 		remainingMs = 250
 	}
-	return s.ProbeLiveness(remainingMs)
+	if !s.ProbeLiveness(remainingMs) {
+		return fail("probe_liveness")
+	}
+	log.Printf("quicp2p: quic_restart_ok carrier=%s elapsedMs=%d", ResolveCarrier(agent), time.Since(restartStart).Milliseconds())
+	return true
 }
 
 // Close closes the ClientSession idempotently.

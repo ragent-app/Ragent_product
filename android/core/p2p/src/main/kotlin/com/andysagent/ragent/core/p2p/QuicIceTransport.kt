@@ -5,8 +5,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +65,7 @@ class QuicIceTransport(
         const val DEFAULT_REQUEST_TIMEOUT_MS = 60_000L
         private const val LARGE_REQUEST_TIMEOUT_MS = 180_000L
         private const val MAX_STREAM_BODY_BYTES = 64L * 1024L * 1024L
+        private const val MAX_PENDING_OUTBOUND_SIGNALS = 256
         private const val BRIDGE_TOKEN_HEADER = "X-Ragent-Bridge-Token"
         private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
         private val SHA256_HEX_REGEX = Regex("^[a-f0-9]{64}$")
@@ -75,6 +79,9 @@ class QuicIceTransport(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val stateLock = Any()
+    private val outboundSignalLock = Any()
+    private var signalingReady = false
+    private val pendingOutboundSignals = ArrayDeque<String>()
     private val iceRestartMutex = Mutex()
     private val activeCalls: MutableSet<Call> = Collections.newSetFromMap(ConcurrentHashMap())
 
@@ -164,7 +171,17 @@ class QuicIceTransport(
 
     private val engineListener = object : QuicEngineListener {
         override fun onOutboundSignal(jsonMsg: String) {
-            if (closeNotified) return
+            val shouldSendNow = synchronized(outboundSignalLock) {
+                if (closeNotified) return
+                if (!signalingReady) {
+                    if (pendingOutboundSignals.size < MAX_PENDING_OUTBOUND_SIGNALS) {
+                        pendingOutboundSignals.addLast(jsonMsg)
+                    }
+                    return
+                }
+                true
+            }
+            if (!shouldSendNow) return
             val sent = signaling?.sendSignal(jsonMsg) == true
             if (!sent && !isOpen && !closeNotified) {
                 failConnection("Unable to send QUIC signal")
@@ -258,6 +275,7 @@ class QuicIceTransport(
             if (rejectReason != null) return Result.failure(IllegalStateException(rejectReason))
             if (isOpen) return Result.success(Unit)
 
+            val connectStartNanos = nanoClock()
             val sig = P2PSignalingClient(
                 signalingBaseUrl = candidate.signalingUrl,
                 roomId = candidate.roomId,
@@ -266,18 +284,46 @@ class QuicIceTransport(
                 scope = scope,
                 sharedClient = sharedHttpClient,
             )
-            signaling = sig
-            sig.connect()
-
             val createdEngine = engineFactory.create(buildConfigJson(), engineListener)
             synchronized(stateLock) {
                 if (closeNotified) {
-                    createdEngine.close()
+                    runCatching { createdEngine.close() }
+                    runCatching { sig.close() }
                     throw IllegalStateException(connectFailure ?: "P2P transport closed")
                 }
+                signaling = sig
                 engine = createdEngine
             }
-            withContext(Dispatchers.IO) { createdEngine.start() }
+
+            val sigDeferred = scope.async(Dispatchers.IO) { sig.connect() }
+            val startDeferred = scope.async(Dispatchers.IO) { createdEngine.start() }
+
+            sigDeferred.await()
+            if (closeNotified) {
+                throw IllegalStateException(connectFailure ?: "P2P transport closed")
+            }
+
+            // Drain any outbound signals emitted while signaling was still connecting
+            // in strict FIFO order before exposing signalingReady = true to Go callbacks.
+            while (true) {
+                val nextBatch = synchronized(outboundSignalLock) {
+                    if (closeNotified) return@synchronized null
+                    if (pendingOutboundSignals.isEmpty()) {
+                        signalingReady = true
+                        emptyList()
+                    } else {
+                        pendingOutboundSignals.toList().also { pendingOutboundSignals.clear() }
+                    }
+                } ?: throw IllegalStateException(connectFailure ?: "P2P transport closed")
+                if (nextBatch.isEmpty()) break
+                for (buffered in nextBatch) {
+                    if (!sig.sendSignal(buffered) && !isOpen && !closeNotified) {
+                        throw IllegalStateException("Unable to send buffered QUIC signal")
+                    }
+                }
+            }
+
+            startDeferred.await()
 
             val connectedCarrier = withTimeoutOrNull(connectTimeoutMs.coerceAtLeast(1L)) {
                 connectedDeferred.await()
@@ -298,10 +344,16 @@ class QuicIceTransport(
             }
             check(established) { connectFailure ?: "QUIC connection closed during setup" }
             updateCarrier(connectedCarrier.ifBlank { runCatching { createdEngine.carrier() }.getOrDefault("") })
+            val elapsedMs = ((nanoClock() - connectStartNanos).coerceAtLeast(0L)) / 1_000_000L
+            val resolved = mutableResolvedCarrier.value.name.lowercase()
+            runCatching {
+                android.util.Log.i("Ragent.QuicIce", "connected carrier=$resolved elapsedMs=$elapsedMs")
+            }
             Result.success(Unit)
         } catch (cancelled: CancellationException) {
             close()
-            throw cancelled
+            currentCoroutineContext().ensureActive()
+            Result.failure(IllegalStateException(connectFailure ?: "P2P transport closed", cancelled))
         } catch (error: Exception) {
             close()
             Result.failure(error)
@@ -429,6 +481,10 @@ class QuicIceTransport(
             engine = null
             currentSignaling = signaling
             signaling = null
+        }
+        synchronized(outboundSignalLock) {
+            signalingReady = false
+            pendingOutboundSignals.clear()
         }
         unexpectedCloseListener = null
         carrierSuspectListener = null

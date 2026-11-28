@@ -29,12 +29,13 @@ type HostSessionConfig struct {
 // HostSession terminates one remote mobile QUIC-over-ICE session and proxies
 // streams against LocalBase.
 type HostSession struct {
-	localBase     string
-	identity      *PinnedIdentity
-	agent         *ice.Agent
-	emitFn        func(any)
-	httpTransport *http.Transport
-	httpClient    *http.Client
+	localBase       string
+	identity        *PinnedIdentity
+	agent           *ice.Agent
+	includeLoopback bool
+	emitFn          func(any)
+	httpTransport   *http.Transport
+	httpClient      *http.Client
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -108,18 +109,22 @@ func StartHostSession(ctx context.Context, cfg HostSessionConfig, offer SignalMe
 	}
 
 	s := &HostSession{
-		localBase:     strings.TrimRight(cfg.LocalBase, "/"),
-		identity:      identity,
-		agent:         agent,
-		emitFn:        cfg.Emit,
-		httpTransport: httpTransport,
-		httpClient:    httpClient,
-		ctx:           sessionCtx,
-		cancel:        cancel,
+		localBase:       strings.TrimRight(cfg.LocalBase, "/"),
+		identity:        identity,
+		agent:           agent,
+		includeLoopback: cfg.IncludeLoopback,
+		emitFn:          cfg.Emit,
+		httpTransport:   httpTransport,
+		httpClient:      httpClient,
+		ctx:             sessionCtx,
+		cancel:          cancel,
 	}
 
 	if err := agent.OnCandidate(func(cand ice.Candidate) {
 		if cand == nil || s.closed.Load() {
+			return
+		}
+		if ShouldFilterHostCandidate(cand, s.includeLoopback) {
 			return
 		}
 		s.emit(SignalMessage{
@@ -420,6 +425,9 @@ func (s *HostSession) AddRemoteCandidate(raw string) error {
 	cand, err := ice.UnmarshalCandidate(raw)
 	if err != nil {
 		return err
+	}
+	if ShouldFilterHostCandidate(cand, s.includeLoopback) {
+		return nil
 	}
 	return s.agent.AddRemoteCandidate(cand)
 }
