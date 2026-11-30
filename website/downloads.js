@@ -81,7 +81,17 @@
         const items = distinct.filter(a => a.platform === platform);
         if (!items.length && platform === 'Android local runtime') continue;
         if (!items.length) {
-          const card = el('article', '', 'download-item'); card.append(el('h3', platform), el('p', t(platform === 'Android' ? 'The Android app is currently in closed testing.' : 'No public package is available yet.')), el('span', t('Not available'), 'unavailable')); grid.append(card);
+          const card = el('article', '', 'download-item');
+          if (platform === 'Android') {
+            card.append(
+              el('h3', 'Android · Google Play'),
+              el('p', t('Available on Google Play. Requires Ragent installed on your Windows, macOS or Linux computer.')),
+              link(t('Get it on Google Play ↗'), 'https://play.google.com/store/apps/details?id=com.agentoncloud.android', 'button')
+            );
+          } else {
+            card.append(el('h3', platform), el('p', t('No public package is available yet.')), el('span', t('Not available'), 'unavailable'));
+          }
+          grid.append(card);
         }
         for (const asset of items) {
           const card = el('article', '', 'download-item');
@@ -104,7 +114,15 @@
               card.append(el('p', `${t(verified('rocky') ? 'Rocky Linux 9.8: installation compatibility verified.' : 'Rocky Linux 9.8: validation pending.')} ${t(verified('rhel') ? 'RHEL 9: installation compatibility verified.' : 'RHEL 9: validation pending.')}`),
                 link(t('Linux validation details ↗'), `https://github.com/${repo}/blob/main/docs/linux-release-acceptance.md`));
             }
-            if (platform === 'Android') card.append(el('p', t('The GitHub APK is signed separately from the Google Play build. Uninstall the other version before switching.')));
+            if (platform === 'Android') {
+              const playLink = link(t('Get it on Google Play ↗'), 'https://play.google.com/store/apps/details?id=com.agentoncloud.android', 'text-link');
+              playLink.target = '_blank';
+              playLink.rel = 'noopener';
+              card.append(
+                playLink,
+                el('p', t('The GitHub APK is signed separately from the Google Play build. Uninstall the other version before switching.'))
+              );
+            }
           }
           grid.append(card);
         }

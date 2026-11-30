@@ -5,13 +5,13 @@ Ragent 是一个 AI 工作台，将计算机上运行的智能体工具与 Web �
 
 > 当前源码已公开供审阅；各安装包的验证范围和限制请查看发布说明。
 
-电脑端安装包可在 [官网下载页](https://www.agentoncloud.com/download.html)和 [GitHub Releases](https://github.com/ragent-app/Ragent_product/releases/latest) 获取，支持 Windows 11 x86-64、macOS 13 及以上 Apple Silicon，以及 Ubuntu 24.04 x86-64 和 ARM64。当前公开版本为 0.0.2。
+电脑端安装包可在 [官网下载页](https://www.agentoncloud.com/download.html)和 [GitHub Releases](https://github.com/ragent-app/Ragent_product/releases/latest) 获取，支持 Windows 11 x86-64、macOS 13 及以上 Apple Silicon，以及 Linux x86-64/ARM64（DEB 与 RHEL 9 RPM）。当前公开版本为 **0.1.0**。
 电脑端通过公开版本和内部构建标识检查更新；内置更新功能之前的旧版需要先手动更新一次。
-Android 应用目前在 Google Play 封闭测试，也可从 GitHub Releases 下载单独签名的 APK。
+Android 客户端现已在 [Google Play 正式上线](https://play.google.com/store/apps/details?id=com.agentoncloud.android)，也可从 GitHub Releases 下载单独签名的通用 APK（两种渠道签名独立，切换前请先卸载另一版本）。使用手机端前需先在电脑上安装并配对 Ragent 主机端。
 
 ## 主要功能
 
-- 在电脑上运行智能体会话，通过网页或 Android 客户端查看进度、历史和结果。
+- 在电脑上运行智能体会话（支持 Codex、Claude Code、Antigravity、OpenCode 等多种 Harness 与自定义运行时），通过网页或 [Google Play Android 客户端](https://play.google.com/store/apps/details?id=com.agentoncloud.android)查看实时流式输出、深浅双主题与 Expressive UI、多智能体团队协作视图及 Usage 用量统计。
 - 按需管理工作区和文件、配置可用的 Harness 与模型服务，并处理审批请求。
 - 配对可信设备；远程连接方式取决于网络、账号和部署配置。
 
@@ -21,9 +21,9 @@ Android 应用目前在 Google Play 封闭测试，也可从 GitHub Releases 下
 
 *浏览器中的桌面管理器连接隔离的临时实例，画面不含个人数据。*
 
-<img src="docs/media/android-session.png" alt="Android 应用中已完成的示例会话" width="300">
+<img src="docs/media/android-session.png" alt="Ragent 0.1.0 Android 客户端示例会话" width="300">
 
-*Android 测试版本连接共享演示实例的实际画面。*
+*Ragent 0.1.0 Android 客户端连接演示主机的实际画面。*
 
 ## 源码入口
 
@@ -57,6 +57,15 @@ node scripts/launch-test-instance.mjs --port 45678 --ttl 600
 英文 [README](README.md#android-contributor-build) 包含贡献者调试构建步骤。
 该模式使用自行生成的调试密钥，不包含生产 Google 服务配置，不适用于
 Google Play 发布，也不能用于验证正式 Google 登录或推送。
+
+## 社区与反馈
+
+- 官网与电脑端下载：<https://www.agentoncloud.com>
+- Google Play 商店：<https://play.google.com/store/apps/details?id=com.agentoncloud.android>
+- 支持邮箱：`support@agentoncloud.com`
+- Discord 社区：<https://discord.gg/CPfMxbbx59>
+- 隐私政策：<https://support.agentoncloud.com/privacy/>
+- 账号与数据删除：<https://support.agentoncloud.com/account-deletion/>
 
 ## 许可证
 

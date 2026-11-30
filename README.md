@@ -9,21 +9,28 @@ across devices while the execution host remains under the user's control.
 > **Early access:** the source is public for review. Check the release notes
 > for each package's verification scope and remaining limitations.
 
-Desktop packages are available from the [download page](https://www.agentoncloud.com/download.html)
-and [GitHub Releases](https://github.com/ragent-app/Ragent_product/releases/latest):
-Windows 11 x86-64, macOS 13 or later on Apple Silicon, and Ubuntu 24.04 on
-x86-64 and ARM64. The current public release is 0.0.2.
+Desktop packages (Windows 11 x86-64, macOS 13+ Apple Silicon, Linux x86-64/ARM64
+DEB & RHEL 9 RPM) are available from the [download page](https://www.agentoncloud.com/download.html)
+and [GitHub Releases](https://github.com/ragent-app/Ragent_product/releases/latest).
+The current public release is **0.1.0**.
 Desktop updates compare the public version and internal build identity; versions
 installed before the in-app updater must first be updated manually.
+
+The Android companion app (`0.1.0`) is available on
+[Google Play](https://play.google.com/store/apps/details?id=com.agentoncloud.android);
+a separately signed universal APK is also published on GitHub Releases
+(uninstall the other channel before switching). Install the Ragent host on your
+computer before pairing the Android client.
 
 ## At a glance
 
 - Run a work session on a computer and follow it from the web workbench or
-  Android client, with streamed responses and session history. The Android app
-  is in closed testing on Google Play; a separately signed Android APK is also
-  available from GitHub Releases.
-- Integrate agent runtimes, including Codex and Claude, through Harness and
-  provider adapters; supported features and installed versions vary.
+  the [Google Play Android app](https://play.google.com/store/apps/details?id=com.agentoncloud.android),
+  with streamed responses, Expressive Dark/Light themes, multi-agent team views,
+  and Usage Stats.
+- Integrate agent runtimes—including Codex, Claude Code, Antigravity, OpenCode,
+  and custom Harnesses—through Harness and provider adapters; supported features
+  and installed versions vary.
 - Manage projects, files, runtime settings and approval requests on the host.
 - Connect devices through pairing and optional account, signaling and relay
   services. The deployment, network path and account features determine which
@@ -46,9 +53,9 @@ version.
 
 *Desktop manager shown in a browser connected to a disposable local instance; no personal data is shown.*
 
-<img src="docs/media/android-session.png" alt="Android app showing a completed example session" width="300">
+<img src="docs/media/android-session.png" alt="Ragent 0.1.0 Android app showing a live session" width="300">
 
-*Android test build connected to a shared demonstration instance.*
+*Ragent 0.1.0 Android app connected to a paired demonstration host.*
 
 ## Explore the code
 
@@ -119,7 +126,7 @@ the required Windows build tools installed, build the combined installer with:
 
 ```powershell
 ./packaging/windows/build-windows-setup.ps1 -SourceRoot (Get-Location).Path `
-  -OutputPath G:/AgentoC/Ragent-setup.exe -Version 0.0.1.0 -MsiProductVersion '<next-internal-version>'
+  -OutputPath G:/AgentoC/Ragent-setup.exe -Version 0.1.0.0 -MsiProductVersion '<next-internal-version>'
 ```
 
 Use a new MSI product version for each release. The build stages the desktop
@@ -162,6 +169,15 @@ defaults to an intentionally invalid account endpoint and OAuth client. Supply
 `-PragentGoogleServerClientId=<your-web-oauth-client-id>` when testing against
 your own services. The complete Google setup and full functional verification
 are still being prepared.
+
+## Community & Support
+
+- Website & Host Downloads: <https://www.agentoncloud.com>
+- Google Play Store: <https://play.google.com/store/apps/details?id=com.agentoncloud.android>
+- Support Email: `support@agentoncloud.com`
+- Discord: <https://discord.gg/CPfMxbbx59>
+- Privacy Notice: <https://support.agentoncloud.com/privacy/>
+- Account & Data Deletion: <https://support.agentoncloud.com/account-deletion/>
 
 ## Licensing
 
