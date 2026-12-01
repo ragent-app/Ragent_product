@@ -82,6 +82,20 @@ class ProviderOAuthFlowTest {
         assertEquals("Invalid callback", vm.state.value.error)
     }
 
+    @Test fun `agy multi-line prose with spaces is rejected without concatenating into credential`() = runTest(dispatcher) {
+        val transport = OAuthTransport().apply {
+            agentType = "agy"
+            phase = "awaiting-input"
+            requiresInput = true
+            url = "https://accounts.google.com/o/oauth2/v2/auth?state=agy-test"
+        }
+        val vm = WebParityViewModel(WebParityRepository(transport))
+        vm.onEvent(WebParityEvent.StartProviderOAuth("agy", "AGY account")); runCurrent()
+        vm.onEvent(WebParityEvent.SubmitProviderOAuthCredential("Copy this code:\n4/0AbCD-efGH")); runCurrent()
+        assertTrue(transport.requests.none { it.path.endsWith("/input") })
+        assertEquals("Credential must be a single line", vm.state.value.error)
+    }
+
     @Test fun `transient poll failures recover without stopping monitorProviderOAuth`() = runTest(dispatcher) {
         val transport = OAuthTransport().apply { transientPollFailures = 2 }
         val vm = WebParityViewModel(WebParityRepository(transport))

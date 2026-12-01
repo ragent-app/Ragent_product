@@ -44,6 +44,20 @@ const windowsEnv = await buildAgyRuntimeEnv({ HOME: '/host-home' }, {
 assert.equal(windowsEnv.USERPROFILE, windowsHome);
 assert.equal(windowsEnv.APPDATA, join(windowsHome, 'AppData', 'Roaming'));
 assert.equal(windowsEnv.LOCALAPPDATA, join(windowsHome, 'AppData', 'Local'));
+assert.ok(windowsEnv.SSH_CONNECTION, 'Windows AgY runtime must set SSH_CONNECTION to bypass Windows Credential Manager');
+
+const darwinHome = join(root, 'darwin-home');
+const darwinEnv = await buildAgyRuntimeEnv({ HOME: '/host-home' }, {
+  homeDir: darwinHome,
+  platform: 'darwin',
+});
+assert.ok(darwinEnv.SSH_CONNECTION, 'macOS AgY runtime must set SSH_CONNECTION to bypass macOS Keychain');
+
+const preservedSshEnv = await buildAgyRuntimeEnv({ HOME: '/host-home', SSH_CONNECTION: '10.0.0.2 54321 10.0.0.1 22' }, {
+  homeDir: windowsHome,
+  platform: 'win32',
+});
+assert.equal(preservedSshEnv.SSH_CONNECTION, '10.0.0.2 54321 10.0.0.1 22');
 
 const controlHome = join(root, 'control-home');
 const runHomeA = join(root, 'run-a');

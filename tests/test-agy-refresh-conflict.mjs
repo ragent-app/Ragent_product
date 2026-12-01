@@ -115,6 +115,38 @@ try {
   assert.equal((await credentialLedger.getRecord('provider:agy:agy-account')).credentialVersion, 2);
   assert.equal((await registry.getAuthProfile('agy-account-auth')).accountMetadata.credentialVersion, 2);
 
+  // Verify agy-acp runs that refresh their token inside `--app-data-dir sessions/<id>`
+  // are recognized by isAgyRun() and reconciled back into the SecretStore.
+  const acpHome = resolveAgyRunHome(providerHomesRoot, 'agy-account', 'run-acp-1');
+  const currentSecret = (await secretStore.resolveSecret('agy-account-secret')).tokens.tokenFile;
+  await mkdir(join(acpHome, '.gemini', 'antigravity-cli'), { recursive: true });
+  await mkdir(join(acpHome, '.gemini', 'sessions', 'sess-acp-1'), { recursive: true });
+  await writeFile(join(acpHome, AGY_AUTH_RELATIVE_PATH), currentSecret, 'utf8');
+  await writeFile(join(acpHome, '.gemini', 'sessions', 'sess-acp-1', 'antigravity-oauth-token'), 'acp-refreshed-token', 'utf8');
+  await writeFile(join(acpHome, '.ragent-oauth-state.json'), JSON.stringify({
+    version: 1,
+    storageRef: 'agy-account-secret',
+    sourceFingerprint: agyTokenFingerprint(currentSecret),
+  }) + '\n', 'utf8');
+  const acpSync = await reconcileAgyRunCredential({
+    run: {
+      id: 'run-acp-1',
+      sessionId: 'sess-acp-1',
+      runtimeFamily: 'agy-acp',
+      agyProviderProfileId: 'agy-account',
+      agyGeminiDir: join(acpHome, '.gemini'),
+      agyAppDataRelDir: 'sessions/sess-acp-1',
+    },
+    configDir,
+    providerHomesRoot,
+    registry,
+    secretStore,
+    credentialLedger,
+    sourceInstanceId: 'instance-test',
+  });
+  assert.equal(acpSync.status, 'synced');
+  assert.equal((await secretStore.resolveSecret('agy-account-secret')).tokens.tokenFile, 'acp-refreshed-token');
+
   console.log('test-agy-refresh-conflict: token refresh uses account lock and compare-and-swap');
 } finally {
   await rm(root, { recursive: true, force: true });

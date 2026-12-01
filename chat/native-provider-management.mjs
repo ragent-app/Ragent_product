@@ -17,8 +17,6 @@ import {
   AGY_AUTH_RELATIVE_PATH,
   buildAgyRuntimeEnv,
   buildAgyRuntimeLaunchSpec,
-  buildAgyRuntimeShellCommand,
-  shellQuote,
 } from '../lib/agy-runtime.mjs';
 import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
 import { getHarnessDefinition } from '../lib/harness-registry.mjs';
@@ -51,9 +49,12 @@ const SUPPORTED_AGENT_TYPES = new Set(['codex', 'claude', 'agy', ...HARNESS_AGEN
 const LOGIN_AGENT_TYPES = new Set(['codex', 'agy']);
 export const AGY_OFFICIAL_PROVIDER_ID = 'agy-official';
 export const CODEX_DEVICE_LOGIN_URL = 'https://auth.openai.com/codex/device';
-// AgY only emits its browser OAuth handoff from print mode. An empty argv
-// starts the interactive TUI and never exposes the URL to the control plane.
-const AGY_BROWSER_LOGIN_PROMPT = 'Sign in to Ragent in your browser.';
+// `agy acp --login` (AgY 1.5+) is the dedicated non-TUI OAuth login flow:
+// it reads the pasted authorization code or callback URL directly from piped
+// stdin without requiring a PTY/CONIN$, does not impose print-mode's 60s
+// timeout, always starts a fresh login, and exits cleanly once the token file
+// is persisted without running an extra model turn.
+const AGY_LOGIN_ARGS = Object.freeze(['acp', '--login']);
 const loginJobs = new Map();
 const provisionQueue = createSerialTaskQueue();
 const providerIoBudget = getAdaptiveConcurrencyBudget('providerIO');
@@ -425,6 +426,20 @@ export function projectLoginOutput(value, { agentType = '' } = {}) {
     ? ''
     : (text.match(/\b[A-Z0-9]{4,}(?:-[A-Z0-9]{3,})+\b/)?.[0] || '');
   return { url, code };
+}
+
+export function isCompleteAgyLoginUrl(value, url = '') {
+  const candidate = trim(url);
+  if (!candidate) return false;
+  const stripped = String(value || '')
+    .slice(-12_000)
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
+  const text = unwrapPtyUrls(stripped);
+  const index = text.indexOf(candidate);
+  if (index < 0) return false;
+  const remainder = text.slice(index + candidate.length);
+  return /^[\s"'<>),.;]/.test(remainder);
 }
 
 function safeJob(job) {
@@ -1834,39 +1849,10 @@ export async function startNativeOAuthLogin({
   }
   const args = agentType === 'codex'
     ? ['login', '--device-auth']
-    : ['--print', AGY_BROWSER_LOGIN_PROMPT];
-  let spawnSpec;
-  if (agentType === 'agy' && process.platform !== 'win32') {
-    const scriptCommand = await resolveToolCommandPathAsync('script').catch(() => null);
-    if (scriptCommand) {
-      const launcherCommand = buildAgyRuntimeShellCommand({ command, args });
-      // The PTY is necessary for the CLI's interactive input, but its
-      // default echo would copy the authorization text into captured output.
-      const terminalCommand = `stty cols 2048 -echo 2>/dev/null || stty -echo || exit 1; exec ${launcherCommand}`;
-      if (process.platform === 'darwin') {
-        // macOS script(1) rejects both Node's AF_UNIX socketpair stdio and
-        // named FIFOs with ENOTSUP ("Operation not supported on socket"),
-        // whereas an anonymous kernel pipe(2) returns ENOTTY and enters
-        // non-tty input mode. Feed script via `cat | script` and pass cat's
-        // PID over a short-lived FIFO so `cat` is killed when script exits.
-        const darwinPipeline = [
-          'p=$(mktemp -d "${TMPDIR:-/tmp}/ragent-pty-XXXXXX") || exit 1',
-          'f="$p/pid"',
-          'mkfifo -m 600 "$f" || { rm -rf "$p"; exit 1; }',
-          `/bin/sh -c 'printf "%s\\n" "$$" > "$1"; exec cat 2>/dev/null' _ "$f" | { read -r cp < "$f"; rm -rf "$p"; ${shellQuote(scriptCommand)} -q /dev/null sh -c ${shellQuote(terminalCommand)}; rc=$?; [ -n "$cp" ] && kill "$cp" 2>/dev/null || true; exit "$rc"; }`,
-        ].join('; ');
-        spawnSpec = buildPlatformSpawnSpec('/bin/sh', ['-c', darwinPipeline], { env });
-      } else {
-        const scriptArgs = ['-q', '-e', '-f', '-c', terminalCommand, '/dev/null'];
-        spawnSpec = buildPlatformSpawnSpec(scriptCommand, scriptArgs, { env });
-      }
-    }
-  }
-  if (!spawnSpec) {
-    spawnSpec = agentType === 'agy'
-      ? buildAgyRuntimeLaunchSpec({ command, args, env })
-      : buildPlatformSpawnSpec(command, args, { env });
-  }
+    : [...AGY_LOGIN_ARGS];
+  const spawnSpec = agentType === 'agy'
+    ? buildAgyRuntimeLaunchSpec({ command, args, env })
+    : buildPlatformSpawnSpec(command, args, { env });
   const child = await spawnManagedProviderProcess(spawnSpec, {
     stdio: ['pipe', 'pipe', 'pipe'],
     ...(process.platform !== 'win32' ? { detached: true } : {}),
@@ -1876,14 +1862,20 @@ export async function startNativeOAuthLogin({
   const capture = (chunk) => {
     job.raw = `${job.raw}${chunk}`.slice(-12_000);
     const projected = projectLoginOutput(job.raw, { agentType: job.agentType });
+    if (job.agentType === 'agy') {
+      if (projected.url && isCompleteAgyLoginUrl(job.raw, projected.url)) {
+        job.url = projected.url;
+        if (job.state === 'pending') {
+          job.state = 'awaiting-input';
+          job.phase = 'awaiting-browser-input';
+        }
+      }
+      return;
+    }
     if (projected.url) job.url = projected.url;
-    if (job.agentType !== 'agy' && projected.code) job.code = projected.code;
+    if (projected.code) job.code = projected.code;
     if (job.agentType === 'codex') {
       job.phase = job.code ? 'awaiting-device-auth' : job.url ? 'generating-device-code' : 'starting';
-    }
-    if (job.agentType === 'agy' && job.url && job.state === 'pending') {
-      job.state = 'awaiting-input';
-      job.phase = 'awaiting-browser-input';
     }
   };
   child.stdout.on('data', capture);

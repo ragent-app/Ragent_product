@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import {
+  isCompleteAgyLoginUrl,
   normalizeAgyLoginInput,
   projectLoginOutput,
 } from '../chat/native-provider-management.mjs';
@@ -79,4 +80,31 @@ assert.throws(
   'Blank input must be rejected',
 );
 
-console.log('test-agy-oauth-login-parsing: ANSI/OSC stripping, PTY URL unwrap, https preference, and input normalization OK');
+// 5. `agy acp --login` output & chunk-boundary URL completeness check.
+const acpLoginPrompt = [
+  'Open this link in a browser to log in with Google:',
+  '',
+  '  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=test-client&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=acp-state-99',
+  '',
+  'Then paste the authorization code, or the full URL of the page you land on, and press Enter:',
+].join('\n');
+const acpProjected = projectLoginOutput(acpLoginPrompt, { agentType: 'agy' });
+assert.deepEqual(acpProjected, {
+  url: 'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=test-client&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=acp-state-99',
+  code: '',
+});
+assert.equal(isCompleteAgyLoginUrl(acpLoginPrompt, acpProjected.url), true);
+
+const partialChunk = 'Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=partial';
+const partialProjected = projectLoginOutput(partialChunk, { agentType: 'agy' });
+assert.equal(
+  isCompleteAgyLoginUrl(partialChunk, partialProjected.url),
+  false,
+  'A mid-URL chunk without trailing whitespace/newline must not be treated as ready',
+);
+assert.equal(
+  isCompleteAgyLoginUrl(`${partialChunk}&state=done\n`, `${partialProjected.url}&state=done`),
+  true,
+);
+
+console.log('test-agy-oauth-login-parsing: ANSI/OSC stripping, PTY URL unwrap, https preference, completeness, and input normalization OK');

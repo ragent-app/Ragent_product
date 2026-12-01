@@ -71,11 +71,11 @@ exit 0
 `);
 await install('agy', `
 printf '%s\\n' "arg1=\$1" "arg2=\${2-}" >> "\$RAGENT_TEST_AGY_ARGS_FILE"
-if [ "\${1-}" != "--print" ] || [ -z "\${2-}" ]; then
-  printf '%s\\n' 'AgY OAuth login requires print mode with a non-empty prompt' >&2
+if [ "\${1-}" != "acp" ] || [ "\${2-}" != "--login" ]; then
+  printf '%s\\n' 'AgY OAuth login requires acp --login' >&2
   exit 19
 fi
-printf '%s\\n' 'https://accounts.google.com/o/oauth2/auth?state=agy-test' >&2
+printf '%s\\n' 'Open this link in a browser to log in with Google:' '' '  https://accounts.google.com/o/oauth2/auth?state=agy-test' '' 'Then paste the authorization code, or the full URL of the page you land on, and press Enter:' >&2
 IFS= read -r credential
 target="\${AGY_HOME:-\$HOME}"
 if [ "$credential" = "https://example.test/callback?text=browser-credential&state=preserve" ]; then
@@ -261,7 +261,7 @@ const agyReady = await waitForJob(agy.id, (job) => job.state === 'awaiting-input
 assert.match(agyReady.url, /^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?/);
 assert.equal(Object.hasOwn(agyReady, 'raw'), false);
 const agyArgs = await readFile(agyArgsFile, 'utf8');
-assert.match(agyArgs, /arg1=--print\narg2=Sign in to Ragent in your browser\./, 'AgY OAuth must use print mode so the CLI emits its browser URL');
+assert.match(agyArgs, /arg1=acp\narg2=--login/, 'AgY OAuth must use acp --login so piped stdin works without a PTY or 60s print timeout');
 const agyInput = await management.sendNativeOAuthLoginInput(agy.id, 'https://example.test/callback?text=browser-credential&state=preserve');
 assert.equal(agyInput.inputSubmitted, true);
 assert.equal(agyInput.requiresInput, false);

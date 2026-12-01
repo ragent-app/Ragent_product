@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -96,6 +96,35 @@ try {
   });
   assert.equal((await stat(join(ensured.appDataDir, 'conversations'))).isDirectory(), true);
   assert.equal((await stat(join(ensured.appDataDir, 'brain'))).isDirectory(), true);
+
+  // When a prepared account token exists under `.gemini/antigravity-cli/`,
+  // ensureAgySessionStorage must mirror it into `.gemini/sessions/<id>/` so
+  // `agy acp --app-data-dir sessions/<id>` finds the token in file storage mode,
+  // without overwriting a refreshed token already present in the session dir.
+  const tokenHome = join(tempRoot, 'home-token-mirror');
+  await mkdir(join(tokenHome, '.gemini', 'antigravity-cli'), { recursive: true });
+  await writeFile(join(tokenHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'account-token-v1', 'utf8');
+  const mirrored = await ensureAgySessionStorage({
+    homeDir: tokenHome,
+    sessionId: 'ses-token-1',
+    environment: {},
+  });
+  assert.equal(
+    (await readFile(join(mirrored.appDataDir, 'antigravity-oauth-token'), 'utf8')).trim(),
+    'account-token-v1',
+    'ensureAgySessionStorage must mirror antigravity-oauth-token into session appDataDir',
+  );
+  await writeFile(join(mirrored.appDataDir, 'antigravity-oauth-token'), 'refreshed-token-v2', 'utf8');
+  await ensureAgySessionStorage({
+    homeDir: tokenHome,
+    sessionId: 'ses-token-1',
+    environment: {},
+  });
+  assert.equal(
+    (await readFile(join(mirrored.appDataDir, 'antigravity-oauth-token'), 'utf8')).trim(),
+    'refreshed-token-v2',
+    'ensureAgySessionStorage must preserve an already-refreshed session token',
+  );
 
   const envHome = join(tempRoot, 'home-env');
   const runtimeEnv = await buildAgyRuntimeEnv(

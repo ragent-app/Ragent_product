@@ -490,8 +490,16 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
             ?: error("OAuth job could not be read")).also { require(it.id == jobId) { "Provider login job changed" } }
 
     suspend fun submitProviderOAuthCredential(jobId: String, credential: String) {
-        val normalized = credential.replace("\r", "").replace("\n", "").trim()
-        require(normalized.isNotEmpty()) { "Credential is required" }
+        val trimmed = credential.trim()
+        require(trimmed.isNotEmpty()) { "Credential is required" }
+        val normalized = if ('\r' in trimmed || '\n' in trimmed) {
+            val lines = trimmed.split(Regex("\\r?\\n")).map(String::trim).filter(String::isNotEmpty)
+            require(lines.isNotEmpty()) { "Credential is required" }
+            require(lines.none { line -> line.any(Char::isWhitespace) }) { "Credential must be a single line" }
+            lines.joinToString("")
+        } else {
+            trimmed
+        }
         request("POST", "/api/native-provider-oauth/jobs/${path(jobId)}/input", jsonObject {
             put("credential", normalized)
         })
