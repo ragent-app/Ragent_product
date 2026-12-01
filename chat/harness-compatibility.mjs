@@ -44,6 +44,26 @@ export function isAdapterCompatible(id, version, policy = null) {
     && admitted(compatibility.compatibleVersions);
 }
 
+export function isVersionAboveAdapterSupport(id, version, policy = null) {
+  const compatibility = getHarnessAdapterCompatibility(id, policy);
+  const value = String(version || '').trim().replace(/^v/i, '');
+  if (!compatibility || !value || !isConcreteVersion(value)) return false;
+  if (isAdapterCompatible(id, value, policy)) return false;
+  if (compatibility.minimumVersion && compareVersions(value, compatibility.minimumVersion) < 0) return false;
+  if (compatibility.maximumVersion && compareVersions(value, compatibility.maximumVersion) > 0) return true;
+  const maxPatternMajor = compatibility.compatibleVersions.reduce((best, pattern) => {
+    const match = /^(\d+)\.x$/.exec(pattern);
+    if (!match) return best;
+    const major = Number.parseInt(match[1], 10);
+    return Number.isInteger(major) ? Math.max(best, major) : best;
+  }, -1);
+  if (maxPatternMajor >= 0) {
+    const actualMajor = Number.parseInt(value.split('.')[0], 10);
+    if (Number.isInteger(actualMajor) && actualMajor > maxPatternMajor) return true;
+  }
+  return false;
+}
+
 function isConcreteVersion(value) {
   return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(value);
 }

@@ -20,7 +20,7 @@ const {
   upgradeHarness,
   assertHarnessInstallationVerified,
 } = await import('../lib/harness-registry.mjs');
-import { isAdapterCompatible } from '../chat/harness-compatibility.mjs';
+import { isAdapterCompatible, isVersionAboveAdapterSupport } from '../chat/harness-compatibility.mjs';
 
 const harnesses = await listHarnesses();
 assert.deepEqual(harnesses.map((harness) => harness.id), [
@@ -84,7 +84,15 @@ assert.equal(isAdapterCompatible('claude', '2.1.200', { minimumVersion: '2.1.200
   'a central minimum must not lower the local permission-mode requirement');
 assert.equal(isAdapterCompatible('claude', '2.1.311'), false);
 assert.equal(isAdapterCompatible('agy', '1.5.12'), true, 'probed AgY 1.5.12 runtime must be admitted');
-assert.equal(isAdapterCompatible('agy', '1.5.13'), false, 'unreviewed AgY versions above observed 1.5.12 must fail closed');
+assert.equal(isAdapterCompatible('agy', '1.5.20'), true, 'probed AgY 1.5.20 runtime must be admitted');
+assert.equal(isAdapterCompatible('agy', '1.6.0'), true, 'AgY 1.x minor/patch releases must be admitted');
+assert.equal(isAdapterCompatible('agy', '1.5.20-alpha.1'), false, 'AgY prerelease builds must fail closed');
+assert.equal(isAdapterCompatible('agy', '2.0.0'), false, 'unreviewed AgY 2.x major versions must fail closed');
+assert.equal(isVersionAboveAdapterSupport('agy', '2.0.0'), true, 'AgY 2.0.0 is above 1.x support and must not trigger futile latest reinstall');
+assert.equal(isVersionAboveAdapterSupport('agy', '1.5.20'), false, 'compatible AgY 1.5.20 is not above support');
+assert.equal(isVersionAboveAdapterSupport('agy', '1.5.20-alpha.1'), false, 'prerelease on 1.x is not classified as above major ceiling');
+assert.equal(isVersionAboveAdapterSupport('claude', '2.1.311'), true, 'Claude 2.1.311 exceeds maximumVersion 2.1.310');
+assert.equal(isVersionAboveAdapterSupport('claude', '2.1.246'), false, 'Claude 2.1.246 is below minimumVersion, not above support');
 assert.equal(isAdapterCompatible('kimi-code', '0.38.0'), false,
   'Kimi 0.x cannot consume the 2.x provider config; require managed upgrade');
 for (const [id, version] of Object.entries({ pi: '1.4.0', 'deepseek-harness': '0.2.1-rc.2',
@@ -114,7 +122,7 @@ assert.equal(await getHarnessDefinition('does-not-exist'), null);
 assert.equal((await getHarnessDefinition('kilo-code')).id, 'kilo');
 assert.equal((await getHarnessDefinition('antigravity')).id, 'agy');
 assert.equal(harnesses.find((harness) => harness.id === 'goose').integration, 'adapter-planned');
-assert.throws(() => assertHarnessInstallationVerified({ name: 'AgY', detectedVersion: '1.5.13',
+assert.throws(() => assertHarnessInstallationVerified({ name: 'AgY', detectedVersion: '2.0.0',
   compatibilityStatus: 'incompatible' }, 'latest'), { code: 'HARNESS_INSTALLED_VERSION_UNVERIFIED' },
   'a floating installer must not convert an unreviewed payload into an admitted runtime');
 assert.throws(() => assertHarnessInstallationVerified({ name: 'Codex', detectedVersion: '0.153.4',
