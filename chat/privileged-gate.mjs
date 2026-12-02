@@ -586,9 +586,7 @@ export async function verifyPosixPathEffects({ context, cwd, effects } = {}) {
     verifiedCwd = canonicalCwd;
     const readOnly = effects.every(effect => effect.kind === 'read' || effect.kind === 'list');
     if ((!within(lexicalCwd, lexicalRoot) || !within(canonicalCwd, canonicalRoot)) && !readOnly) throw new Error('cwd outside workspace');
-    const roots = [...context.protectedRoots, ...systemPathRootsForPlatform('posix'),
-      ...(Array.isArray(context.systemPathRoots) ? context.systemPathRoots : [])];
-    const protectedRoots = await Promise.all(roots.map(async entry => {
+    const resolveRootEntries = (entries) => Promise.all(entries.map(async entry => {
       const value = typeof entry === 'string' ? entry : entry?.path;
       if (typeof value !== 'string' || !path.posix.isAbsolute(value)) throw new Error('invalid protected root');
       const lexical = path.posix.resolve(value); let current = lexical; const suffix = [];
@@ -602,7 +600,25 @@ export async function verifyPosixPathEffects({ context, cwd, effects } = {}) {
         }
       }
     }));
-    if (protectedRoots.some(item => withinProtected(lexicalCwd, item.lexical) || withinProtected(canonicalCwd, item.canonical))) throw new Error('cwd in protected scope');
+    const controlProtectedRoots = await resolveRootEntries(context.protectedRoots);
+    const systemProtectedRoots = await resolveRootEntries([
+      ...systemPathRootsForPlatform('posix'),
+      ...(Array.isArray(context.systemPathRoots) ? context.systemPathRoots : []),
+    ]);
+    // macOS per-user temporary roots live under /private/var/folders (via /var symlink).
+    // Allow an explicitly admitted workspace rooted there (or /var/tmp, /var/www)
+    // without weakening protection for system /var subtrees or control-plane roots.
+    const admittedVarWorkspace = (context.platform === 'darwin' && withinProtected(canonicalRoot, '/private/var/folders'))
+      || withinProtected(canonicalRoot, '/var/tmp')
+      || withinProtected(canonicalRoot, '/private/var/tmp')
+      || withinProtected(canonicalRoot, '/var/www');
+    const isBlockedRoot = (lexicalPath, canonicalPath, inWorkspace) => (
+      controlProtectedRoots.some(item => withinProtected(lexicalPath, item.lexical) || (canonicalPath && withinProtected(canonicalPath, item.canonical)))
+      || (!(inWorkspace && admittedVarWorkspace)
+        && systemProtectedRoots.some(item => withinProtected(lexicalPath, item.lexical) || (canonicalPath && withinProtected(canonicalPath, item.canonical))))
+    );
+    const cwdInWorkspace = within(lexicalCwd, lexicalRoot) && within(canonicalCwd, canonicalRoot);
+    if (isBlockedRoot(lexicalCwd, canonicalCwd, cwdInWorkspace)) throw new Error('cwd in protected scope');
     const inputTargets = new Set(effects.filter(effect => ['read', 'list'].includes(effect.kind)).map(effect => protectionKey(path.posix.resolve(lexicalCwd, effect.path))));
     const outputTargets = effects.filter(effect => ['write', 'append'].includes(effect.kind)).map(effect => protectionKey(path.posix.resolve(lexicalCwd, effect.path)));
     if (new Set(outputTargets).size !== outputTargets.length || outputTargets.some(target => inputTargets.has(target))) throw new Error('overlapping file targets');
@@ -613,7 +629,7 @@ export async function verifyPosixPathEffects({ context, cwd, effects } = {}) {
       const target = path.posix.resolve(lexicalCwd, operand);
       const outside = !within(target, lexicalRoot);
       if ((outside && (!readOnly || typeof process.getuid !== 'function')) || target.split('/').some(part => sensitive.test(part.normalize('NFD')))
-          || protectedRoots.some(item => withinProtected(target, item.lexical))) throw new Error('protected target');
+          || isBlockedRoot(target, '', !outside)) throw new Error('protected target');
       let current = '/'; const parts = target.split('/').filter(Boolean);
       for (let i = 0; i < parts.length; i += 1) {
         current = path.posix.join(current, parts[i]);
@@ -629,7 +645,8 @@ export async function verifyPosixPathEffects({ context, cwd, effects } = {}) {
       }
       const parent = await realpath(path.posix.dirname(target));
       const canonical = path.posix.join(parent, path.posix.basename(target));
-      if ((!outside && !within(canonical, canonicalRoot)) || protectedRoots.some(item => withinProtected(canonical, item.canonical))) throw new Error('canonical target outside scope');
+      const canonicalInside = !outside && within(canonical, canonicalRoot);
+      if ((!outside && !within(canonical, canonicalRoot)) || isBlockedRoot(target, canonical, canonicalInside)) throw new Error('canonical target outside scope');
     }
   } catch { verified = false; }
   return { verified, cwd: verifiedCwd };
@@ -657,9 +674,9 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       : ['Glob', 'Grep', 'LS', 'List'].includes(toolName)
         ? 'list'
         : 'write';
-    const cwd = typeof options.cwd === 'string' && path.posix.isAbsolute(options.cwd)
-      ? options.cwd
-      : (typeof context?.trustedWorkspaceRoot === 'string' ? context.trustedWorkspaceRoot : '');
+    const cwd = typeof context?.trustedWorkspaceRoot === 'string' && path.posix.isAbsolute(context.trustedWorkspaceRoot)
+      ? context.trustedWorkspaceRoot
+      : (typeof options.cwd === 'string' && path.posix.isAbsolute(options.cwd) ? options.cwd : '');
     const eligible = options.localExecution === true
       && context?.schemaVersion === 1
       && ['linux', 'darwin'].includes(context.platform)
