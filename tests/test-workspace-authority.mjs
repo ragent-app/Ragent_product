@@ -68,6 +68,15 @@ test('signed workspace status is exact, revocable and bound to its owner proof',
   assert.throws(() => verifyWorkspaceAuthorityAssertion(active.body.assertion, jwks, { issuer, instanceId: instance.instanceId,
     keyFingerprint: instance.keyFingerprint, ownerAccountId, accountId, grantId: 'iag_' + 'b'.repeat(24),
     requestId: original.requestId, nonce: original.nonce, startedAt, clock: () => now }), { code: 'workspace_authority_assertion_invalid' });
+  const activeClaims = JSON.parse(Buffer.from(active.body.assertion.split('.')[1], 'base64url').toString('utf8'));
+  assert.equal(verify(jwt({ ...activeClaims, iat: activeClaims.iat + 15, exp: activeClaims.exp + 15 })).expiresAt, startedAt + 30_000,
+    'Local clock behind UTC within 120s must verify while capping expiry to startedAt + 30s');
+  assert.equal(verify(jwt({ ...activeClaims, iat: activeClaims.iat - 45, exp: activeClaims.exp - 45 })).expiresAt, startedAt + 30_000,
+    'Local clock ahead of UTC within 120s must verify while capping expiry to startedAt + 30s');
+  assert.throws(() => verify(jwt({ ...activeClaims, iat: activeClaims.iat + 121, exp: activeClaims.exp + 121 })),
+    { code: 'workspace_authority_assertion_invalid' });
+  assert.throws(() => verify(jwt({ ...activeClaims, iat: activeClaims.iat - 121, exp: activeClaims.exp - 121 })),
+    { code: 'workspace_authority_assertion_invalid' });
   now += 30_001;
   assert.throws(() => verify(active.body.assertion), { code: 'workspace_authority_assertion_invalid' });
 });

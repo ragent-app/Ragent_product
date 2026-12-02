@@ -83,6 +83,18 @@ try {
   const future = signed({ ...originalClaims, iat: originalClaims.iat + 4, exp: originalClaims.exp + 4 });
   assert.equal(verifyBindingAuthorityAssertion(future, jwks, expected).expiresAt, startedAt + 30_000,
     'Server clock skew cannot extend the local request-start deadline');
+  const behindLocal = signed({ ...originalClaims, iat: originalClaims.iat + 15, exp: originalClaims.exp + 15 });
+  assert.equal(verifyBindingAuthorityAssertion(behindLocal, jwks, expected).expiresAt, startedAt + 30_000,
+    'Unsynced local clock behind UTC within 120s must verify while keeping local 30s deadline');
+  const aheadLocal = signed({ ...originalClaims, iat: originalClaims.iat - 45, exp: originalClaims.exp - 45 });
+  assert.equal(verifyBindingAuthorityAssertion(aheadLocal, jwks, expected).expiresAt, startedAt + 30_000,
+    'Unsynced local clock ahead of UTC within 120s must verify while keeping local 30s deadline');
+  const tooFarFuture = signed({ ...originalClaims, iat: originalClaims.iat + 121, exp: originalClaims.exp + 121 });
+  assert.throws(() => verifyBindingAuthorityAssertion(tooFarFuture, jwks, expected),
+    { code: 'owner_auth_authority_assertion_invalid' });
+  const tooFarPast = signed({ ...originalClaims, iat: originalClaims.iat - 121, exp: originalClaims.exp - 121 });
+  assert.throws(() => verifyBindingAuthorityAssertion(tooFarPast, jwks, expected),
+    { code: 'owner_auth_authority_assertion_invalid' });
   now += 30_000;
   assert.throws(() => verifyBindingAuthorityAssertion(first.body.assertion, jwks, expected));
   const slowRequest = request(); readDelay = 30_000;
