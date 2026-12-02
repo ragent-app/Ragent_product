@@ -186,6 +186,13 @@ export class RagentCloudAuthClient {
     });
   }
 
+  async renameDevice(deviceId, alias) {
+    return this._json(`/v1/owner-auth/account/devices/${encodeURIComponent(deviceId)}/rename`, {
+      method: 'POST',
+      body: { alias: String(alias || '').trim() },
+    });
+  }
+
   async connectToComputerRendezvous({ targetInstance, deviceIdentity, signal = null, onStage = null }) {
     const requestId = randomId('wrdv', 16);
     onStage?.('creating_rendezvous');

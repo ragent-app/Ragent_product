@@ -25,6 +25,7 @@ import {
 } from './theme.js';
 import { bindPullToRefresh, createFloatingDockController } from './dock.js';
 import { renderUsageStatsPage } from './usage-view.js';
+import { createNativeChatController } from './chat-view.js';
 
 const LAST_INSTANCE_KEY = 'ragent.webRemote.lastInstanceId';
 const DESKTOP_BREAKPOINT = 1140;
@@ -37,7 +38,6 @@ const STAGES = [
 ];
 
 const accountsBasePath = window.__RAGENT_ACCOUNTS_BASE_PATH__ || '/accounts';
-const workbenchUrl = window.__RAGENT_WORKBENCH_URL__ || './workbench.html';
 const cloudAuth = new RagentCloudAuthClient({ accountsBasePath });
 
 // ---- DOM References ----
@@ -105,7 +105,7 @@ const els = {
   chatEmptyDesc: document.getElementById('chatEmptyDesc'),
   chatEmptyPrimaryBtn: document.getElementById('chatEmptyPrimaryBtn'),
   chatEmptySecondaryBtn: document.getElementById('chatEmptySecondaryBtn'),
-  workbenchFrame: document.getElementById('workbenchFrame'),
+  nativeChatMount: document.getElementById('nativeChatMount'),
 
   // Settings
   settingsOverviewMount: document.getElementById('settingsOverviewMount'),
@@ -165,9 +165,6 @@ const state = {
   connPathInfo: null,
   connDetail: '',
   capabilities: null,
-  workbenchMountedInstanceId: '',
-  workbenchReady: false,
-  pendingFrameActions: [],
 
   // Remote workspace catalog
   projects: [],
@@ -315,60 +312,42 @@ function updateHorizonAura() {
   els.horizonAura.dataset.phase = phase;
 }
 
-// ---- Frame Bridge Communication ----
-function sendToWorkbench(payload) {
-  if (!els.workbenchFrame?.contentWindow || !state.workbenchMountedInstanceId) {
-    if (payload.queueIfPending) state.pendingFrameActions.push(payload);
-    return;
-  }
-  if (!state.workbenchReady && payload.queueIfPending) {
-    state.pendingFrameActions.push(payload);
-    return;
-  }
-  try {
-    els.workbenchFrame.contentWindow.postMessage(payload, window.location.origin);
-  } catch {}
-}
+// ---- Native Chat Controller ----
+let chatController = null;
+let activeQrStream = null;
 
-function flushPendingFrameActions() {
-  if (!state.workbenchReady || !els.workbenchFrame?.contentWindow) return;
-  const queue = state.pendingFrameActions.splice(0);
-  for (const item of queue) {
-    try {
-      els.workbenchFrame.contentWindow.postMessage(item, window.location.origin);
-    } catch {}
+function stopActiveQrStream() {
+  if (activeQrStream) {
+    for (const track of activeQrStream.getTracks()) {
+      try { track.stop(); } catch {}
+    }
+    activeQrStream = null;
   }
 }
 
-window.addEventListener('message', (event) => {
-  if (event.origin !== window.location.origin) return;
-  const msg = event.data;
-  if (!msg || typeof msg !== 'object') return;
-  if (msg.type === 'ragent:workbench-ready') {
-    state.workbenchReady = true;
-    sendToWorkbench({ type: 'ragent:set-theme', theme: state.theme });
-    sendToWorkbench({ type: 'ragent:set-language', language: state.language });
-    sendToWorkbench({ type: 'ragent:set-viewport-mode', desktop: isDesktop() });
-    flushPendingFrameActions();
-  } else if (msg.type === 'ragent:workbench-session-changed') {
-    if (msg.sessionId) state.activeSessionId = String(msg.sessionId);
-    if (msg.title) state.activeSessionTitle = String(msg.title);
-    if (msg.runStatus) state.activeRunStatus = String(msg.runStatus);
-    updateConnectionIndicators();
-    updateHorizonAura();
-    if (state.tab === 'sessions') renderSessionsSurface();
-  } else if (msg.type === 'ragent:workbench-theme-changed' && msg.theme) {
-    state.theme = applyShellTheme(msg.theme, { persist: false });
-    if (state.tab === 'settings') renderSettingsSurface();
-  } else if (msg.type === 'ragent:workbench-language-changed' && msg.language) {
-    state.language = applyShellLanguage(msg.language, { persist: false });
-    if (state.tab === 'settings') renderSettingsSurface();
-  } else if (msg.type === 'ragent:workbench-keyboard') {
-    dockController?.setKeyboardOpen(Boolean(msg.open));
-  } else if (msg.type === 'ragent:workbench-request-back') {
-    exitChatOverlay();
-  }
-});
+function ensureChatController() {
+  if (chatController) return chatController;
+  chatController = createNativeChatController({
+    mountEl: els.nativeChatMount,
+    getTransport: () => state.transport,
+    getActiveComputer: () => state.activeComputer,
+    getActiveProjectId: () => state.selectedProjectId || '',
+    getProjects: () => state.projects,
+    onSessionStateChange: (info) => {
+      if (info.sessionId !== undefined) state.activeSessionId = info.sessionId;
+      if (info.title) state.activeSessionTitle = info.title;
+      if (info.runStatus) state.activeRunStatus = info.runStatus;
+      updateConnectionIndicators();
+      updateHorizonAura();
+      if (state.tab === 'sessions') renderSessionsSurface();
+    },
+    onCatalogDirty: () => scheduleRemoteCatalogRefresh(),
+    onToast: (msg) => showToast(msg),
+    onOpenSheet: (cfg) => openSheet(cfg),
+    onCloseSheet: () => closeSheet(),
+  });
+  return chatController;
+}
 
 // ---- Connection Indicators & RunDetailsIsland ----
 function updateConnectionIndicators() {
@@ -413,15 +392,21 @@ function updateConnectionIndicators() {
   }
 
   // Update RunDetailsIsland pill
+  const runDetails = chatController?.getRunDetails?.();
   els.islandDot.className = `status-dot ${dotClass}`;
   els.islandTitle.textContent = state.activeSessionTitle || (comp ? (comp.alias || comp.instanceId) : 'Ragent');
+  const runBadge = state.activeRunStatus === 'waiting'
+    ? '待审批 · '
+    : state.activeRunStatus === 'running'
+      ? `运行中${runDetails?.stepTraces?.length ? ` (${runDetails.stepTraces.length}步)` : ''} · `
+      : '';
   els.islandSubtitle.textContent = status === 'ready'
-    ? `${comp?.alias || '已连接'} · ${pathDetail}`
+    ? `${runBadge}${comp?.alias || '已连接'} · ${pathDetail}`
     : pathDetail;
 
-  // Toggle workbench vs empty state
-  const connected = status === 'ready' && Boolean(state.workbenchMountedInstanceId);
-  els.workbenchFrame.hidden = !connected;
+  // Toggle native chat vs empty state
+  const connected = status === 'ready' && Boolean(comp);
+  els.nativeChatMount.hidden = !connected;
   els.chatEmptyState.hidden = connected;
   if (!connected) {
     const onlineCount = state.computers.filter((c) => c.online).length;
@@ -530,13 +515,24 @@ function selectTab(nextTab, { pushHistory = true } = {}) {
 }
 
 function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, projectId = '' } = {}) {
+  const ctrl = ensureChatController();
   if (state.tab !== 'sessions') selectTab('sessions', { pushHistory: false });
+  if (projectId) state.selectedProjectId = projectId;
   if (sessionId) {
     state.activeSessionId = sessionId;
     if (sessionTitle) state.activeSessionTitle = sessionTitle;
-    sendToWorkbench({ type: 'ragent:open-session', sessionId, queueIfPending: true });
+    void ctrl.openSession(sessionId);
   } else if (startNew) {
-    sendToWorkbench({ type: 'ragent:new-session', projectId: projectId || state.selectedProjectId || '', queueIfPending: true });
+    state.activeSessionId = '';
+    state.activeSessionTitle = '新对话';
+    ctrl.startNewSession();
+  } else if (!state.activeSessionId && state.sessions.length > 0) {
+    const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
+    if (latest) {
+      state.activeSessionId = latest.id;
+      state.activeSessionTitle = latest.title;
+      void ctrl.openSession(latest.id);
+    }
   }
   if (!isDesktop()) {
     state.chatOpen = true;
@@ -579,6 +575,7 @@ function openSheet({ title, subtitle = '', renderBody }) {
 }
 
 function closeSheet() {
+  stopActiveQrStream();
   if (!state.sheetOpen) return;
   els.sheetOverlay.hidden = true;
   state.sheetOpen = false;
@@ -694,9 +691,7 @@ async function ensureTransport() {
       deviceIdentity: state.deviceIdentity,
       onAuthRequired: () => {
         state.transport?.disconnect?.({ releaseTurn: true });
-        els.workbenchFrame.src = 'about:blank';
-        state.workbenchMountedInstanceId = '';
-        state.workbenchReady = false;
+        chatController?.destroy?.();
         void showLoginView('登录会话或设备授权已失效，请重新登录。');
       },
       onConnectionStateChange: (event) => {
@@ -711,6 +706,7 @@ async function ensureTransport() {
     state.transport.installGlobal(window);
     state.realtimeUnsub?.();
     state.realtimeUnsub = state.transport.subscribeRealtime((payload) => {
+      chatController?.handleRealtimeEvent?.(payload);
       const type = String(payload?.type || '').toLowerCase();
       if (type.includes('approval') || type.includes('question')) {
         state.activeRunStatus = 'waiting';
@@ -756,36 +752,33 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     try { sessionStorage.setItem(LAST_INSTANCE_KEY, computer.instanceId); } catch {}
     els.connectingOverlay.hidden = true;
 
-    // Mount fresh workbench iframe inheriting window.parent.RagentTransport
-    state.workbenchReady = false;
-    state.workbenchMountedInstanceId = computer.instanceId;
-    els.workbenchFrame.src = `${workbenchUrl}?instance=${encodeURIComponent(computer.instanceId)}&t=${Date.now()}`;
+    // Mount native Android-parity ChatSurface (zero iframe!)
+    const ctrl = ensureChatController();
+    state.activeSessionId = '';
+    state.activeSessionTitle = '';
 
     updateConnectionIndicators();
     updateHorizonAura();
     syncAppShellAttributes();
 
     void refreshRemoteCatalog({ silent: false }).then(() => {
-      // Once catalog loads, auto-open the most recent session inside workbench so it never sits on an empty/home view.
       if (!state.activeSessionId && state.sessions.length > 0) {
         const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
         if (latest) {
           state.activeSessionId = latest.id;
           state.activeSessionTitle = latest.title;
-          sendToWorkbench({ type: 'ragent:open-session', sessionId: latest.id, queueIfPending: true });
+          void ctrl.openSession(latest.id);
           updateConnectionIndicators();
         }
+      } else if (!state.sessions.length) {
+        ctrl.startNewSession();
       }
     });
     void loadAccountPolicy();
 
     if (!silent) showToast(`已连接 ${computer.alias || computer.instanceId}`);
     if (openChatAfter) {
-      if (state.activeSessionId) {
-        openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle });
-      } else {
-        selectTab('sessions');
-      }
+      openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle });
     }
   } catch (error) {
     els.connectingOverlay.hidden = true;
@@ -1096,7 +1089,7 @@ function renderHomeSurface() {
         grid.appendChild(tile);
       }
       sec.append(head, grid);
-    } else {
+    } else if (!state.catalogLoading) {
       const emptyCard = document.createElement('div');
       emptyCard.className = 'grouped-card quiet-card-body';
       const p = document.createElement('p');
@@ -1121,12 +1114,21 @@ function renderHomeSurface() {
   const compTitle = document.createElement('h2');
   compTitle.className = 'section-heading';
   compTitle.textContent = `我的电脑 (${state.computers.length})`;
+  const compActions = document.createElement('div');
+  compActions.style.display = 'flex';
+  compActions.style.gap = '4px';
+  const bindBtn = document.createElement('button');
+  bindBtn.type = 'button';
+  bindBtn.className = 'text-action-btn';
+  bindBtn.textContent = '+ 绑定电脑';
+  bindBtn.addEventListener('click', () => openBindNewComputerSheet());
   const manageBtn = document.createElement('button');
   manageBtn.type = 'button';
   manageBtn.className = 'text-action-btn';
-  manageBtn.textContent = '管理设备';
+  manageBtn.textContent = '管理';
   manageBtn.addEventListener('click', () => openSettingsSubpage('computers'));
-  compHead.append(compTitle, manageBtn);
+  compActions.append(bindBtn, manageBtn);
+  compHead.append(compTitle, compActions);
 
   if (!state.computers.length) {
     const empty = document.createElement('div');
@@ -1776,37 +1778,23 @@ function renderSettingsOverview() {
       title: '连接与加密通道诊断',
       value: state.connPathInfo?.mode === 'direct' ? '直连' : state.connPathInfo?.mode === 'turn' ? 'TURN' : '',
     },
-    {
-      id: 'agents',
-      icon: 'share',
-      title: '分享与 Agents',
-      subtitle: '打开电脑端 Agents 配置',
-      onClick: () => openWorkbenchToolPanel('agents'),
-    },
   ]);
 
-  // Group 3: 模型、工具与语音
-  const g3 = createSettingsGroup('模型、工具与语音', [
-    {
-      id: 'voice',
-      icon: 'microphone',
-      title: '语音与播报',
-      subtitle: '在当前电脑工作台中配置',
-      onClick: () => openWorkbenchToolPanel('settings'),
-    },
+  // Group 3: 模型与运行环境
+  const g3 = createSettingsGroup('模型与运行环境', [
     {
       id: 'providers',
       icon: 'sparkle',
-      title: '模型与 Provider',
-      subtitle: '管理模型接口与默认选项',
-      onClick: () => openWorkbenchToolPanel('settings'),
+      title: '模型与思考强度',
+      subtitle: '为当前会话选择工具、模型与思考强度',
+      onClick: () => openNativeTaskSettingsFromMenu(),
     },
     {
       id: 'harnesses',
       icon: 'terminal',
-      title: 'Harnesses 与运行环境',
-      subtitle: '配置桌面端 Agent 运行时',
-      onClick: () => openWorkbenchToolPanel('settings'),
+      title: 'Harnesses 与电脑端工具',
+      subtitle: '查看已连接电脑可用的 Agent 工具',
+      onClick: () => openSettingsSubpage('workspace'),
     },
   ]);
 
@@ -1918,14 +1906,305 @@ function createSettingsGroup(title, rows) {
   return sec;
 }
 
-function openWorkbenchToolPanel(panel) {
+function openNativeTaskSettingsFromMenu() {
   if (state.connStatus !== 'ready') {
     showToast('请先连接一台在线电脑');
     openComputerSwitcherSheet();
     return;
   }
   openChatOverlay();
-  sendToWorkbench({ type: 'ragent:open-workbench-panel', panel, queueIfPending: true });
+  const chip = els.nativeChatMount.querySelector('.composer-settings-chip');
+  if (chip) chip.click();
+}
+
+function openRenameDeviceSheet(deviceId, currentAlias, kindLabel = '设备') {
+  openSheet({
+    title: `重命名${kindLabel}`,
+    subtitle: currentAlias || deviceId,
+    renderBody(container) {
+      const form = document.createElement('form');
+      form.className = 'login-form';
+      const input = document.createElement('input');
+      input.className = 'text-input';
+      input.value = currentAlias || '';
+      input.placeholder = `输入新的${kindLabel}名称`;
+      input.maxLength = 80;
+      input.required = true;
+      const btn = document.createElement('button');
+      btn.type = 'submit';
+      btn.className = 'pill-btn pill-btn-primary full-width';
+      btn.textContent = '保存名称';
+      form.append(input, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const alias = input.value.trim();
+        if (!alias) return;
+        btn.disabled = true;
+        try {
+          await cloudAuth.renameDevice(deviceId, alias);
+          closeSheet();
+          showToast(`已重命名为「${alias}」`);
+          await refreshDirectory({ silent: true });
+        } catch (err) {
+          showToast(err?.message || '重命名失败');
+          btn.disabled = false;
+        }
+      });
+      container.appendChild(form);
+      requestAnimationFrame(() => input.focus());
+    },
+  });
+}
+
+function confirmUnbindComputerSheet(comp) {
+  const name = comp.alias || comp.instanceId;
+  openSheet({
+    title: '解绑电脑',
+    subtitle: name,
+    renderBody(container) {
+      const card = document.createElement('div');
+      card.className = 'grouped-card quiet-card-body';
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = `解绑「${name}」后，这台电脑将立即从你的账号移除并断开所有远程连接与中继会话。之后如需再次使用，可在该电脑端重新扫码或登录绑定。`;
+      card.appendChild(p);
+
+      const actions = document.createElement('div');
+      actions.className = 'sheet-actions-row';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'pill-btn pill-btn-ghost full-width';
+      cancelBtn.textContent = '取消';
+      cancelBtn.addEventListener('click', () => closeSheet());
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'pill-btn pill-btn-danger full-width';
+      confirmBtn.textContent = '确认解绑';
+      confirmBtn.addEventListener('click', async () => {
+        confirmBtn.disabled = true;
+        try {
+          await cloudAuth.revokeDevice(comp.instanceId);
+          if (state.activeComputer?.instanceId === comp.instanceId) {
+            state.transport?.disconnect?.({ releaseTurn: true });
+            chatController?.destroy?.();
+            state.activeComputer = null;
+            state.connStatus = 'disconnected';
+            state.projects = [];
+            state.sessions = [];
+            state.activeSessionId = '';
+            state.activeSessionTitle = '';
+            try { sessionStorage.removeItem(LAST_INSTANCE_KEY); } catch {}
+          }
+          closeSheet();
+          showToast(`已解绑「${name}」`);
+          await refreshDirectory({ silent: true });
+          updateConnectionIndicators();
+          updateHorizonAura();
+        } catch (err) {
+          showToast(err?.message || '解绑失败');
+          confirmBtn.disabled = false;
+        }
+      });
+      actions.append(cancelBtn, confirmBtn);
+      container.append(card, actions);
+    },
+  });
+}
+
+function parseTrustedBindUrl(rawValue) {
+  const text = String(rawValue || '').trim();
+  if (!text) return null;
+  try {
+    const parsed = new URL(text);
+    const allowedHosts = new Set([
+      'ragent.agentoncloud.com',
+      'app.agentoncloud.com',
+      'www.agentoncloud.com',
+      window.location.hostname,
+    ]);
+    if (parsed.protocol === 'https:' && allowedHosts.has(parsed.hostname)) {
+      return parsed.toString();
+    }
+  } catch {}
+  return null;
+}
+
+function openBindNewComputerSheet() {
+  openSheet({
+    title: '绑定新电脑',
+    subtitle: '扫描电脑端 Ragent 二维码，或粘贴配对授权链接',
+    renderBody(container) {
+      let scanning = false;
+
+      const handleDetectedPayload = (raw) => {
+        const safeUrl = parseTrustedBindUrl(raw);
+        if (!safeUrl) {
+          showToast('未识别为有效的 Ragent 官方绑定链接（需为 agentoncloud.com HTTPS 链接）');
+          return false;
+        }
+        stopActiveQrStream();
+        scanning = false;
+        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        showToast('已打开授权确认页，完成后点击下方刷新列表');
+        return true;
+      };
+
+      // 1. Camera QR Scanner Section
+      const camCard = document.createElement('div');
+      camCard.className = 'grouped-card quiet-card-body';
+
+      const camPreviewWrap = document.createElement('div');
+      camPreviewWrap.className = 'qr-video-wrap';
+      camPreviewWrap.hidden = true;
+      const videoEl = document.createElement('video');
+      videoEl.playsInline = true;
+      videoEl.muted = true;
+      const reticle = document.createElement('div');
+      reticle.className = 'qr-reticle';
+      camPreviewWrap.append(videoEl, reticle);
+
+      const camStatus = document.createElement('p');
+      camStatus.className = 'muted-copy';
+      camStatus.textContent = '在目标电脑打开 Ragent 桌面端 → 登录 / 绑定账号，使用摄像头扫描屏幕上的二维码，或上传二维码截图。';
+
+      const camBtnRow = document.createElement('div');
+      camBtnRow.className = 'quiet-card-actions';
+      camBtnRow.style.justifyContent = 'flex-start';
+
+      const startCamBtn = document.createElement('button');
+      startCamBtn.type = 'button';
+      startCamBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      startCamBtn.append(createIconSvg('qr', 16), document.createTextNode('开启摄像头扫码'));
+
+      const uploadBtn = document.createElement('button');
+      uploadBtn.type = 'button';
+      uploadBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      uploadBtn.textContent = '上传二维码图片';
+
+      const fileInput = document.createElement('input');
+      fileInput.type = 'file';
+      fileInput.accept = 'image/*';
+      fileInput.hidden = true;
+
+      const hasDetector = typeof window.BarcodeDetector === 'function';
+
+      startCamBtn.addEventListener('click', async () => {
+        if (scanning) {
+          stopActiveQrStream();
+          scanning = false;
+          camPreviewWrap.hidden = true;
+          startCamBtn.textContent = '开启摄像头扫码';
+          return;
+        }
+        if (!navigator.mediaDevices?.getUserMedia) {
+          camStatus.textContent = '当前浏览器不支持摄像头访问，请直接粘贴下方配对链接。';
+          return;
+        }
+        if (!hasDetector) {
+          camStatus.textContent = '当前浏览器内核未内置 BarcodeDetector 二维码识别，请直接使用下方「粘贴授权链接」完成绑定。';
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false,
+          });
+          activeQrStream = stream;
+          scanning = true;
+          videoEl.srcObject = stream;
+          await videoEl.play();
+          camPreviewWrap.hidden = false;
+          startCamBtn.textContent = '停止扫码';
+          camStatus.textContent = '请将电脑端二维码对准取景框…';
+
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          const tick = async () => {
+            if (!scanning || !activeQrStream) return;
+            try {
+              const codes = await detector.detect(videoEl);
+              if (codes && codes.length > 0 && codes[0]?.rawValue) {
+                if (handleDetectedPayload(codes[0].rawValue)) {
+                  camPreviewWrap.hidden = true;
+                  startCamBtn.textContent = '开启摄像头扫码';
+                  return;
+                }
+              }
+            } catch {}
+            if (scanning) setTimeout(() => { void tick(); }, 260);
+          };
+          void tick();
+        } catch (err) {
+          stopActiveQrStream();
+          scanning = false;
+          camStatus.textContent = `无法开启摄像头：${err?.message || '权限被拒绝或无可用摄像头'}。你也可以直接粘贴下方授权链接。`;
+        }
+      });
+
+      uploadBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files?.[0];
+        fileInput.value = '';
+        if (!file) return;
+        if (!hasDetector) {
+          showToast('当前浏览器不支持图片二维码解析，请直接粘贴授权链接');
+          return;
+        }
+        try {
+          const bmp = await createImageBitmap(file);
+          const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+          const codes = await detector.detect(bmp);
+          bmp.close?.();
+          if (codes?.[0]?.rawValue) {
+            handleDetectedPayload(codes[0].rawValue);
+          } else {
+            showToast('未在图片中检测到二维码');
+          }
+        } catch {
+          showToast('二维码图片解析失败，请直接粘贴链接');
+        }
+      });
+
+      camBtnRow.append(startCamBtn, uploadBtn, fileInput);
+      camCard.append(camPreviewWrap, camStatus, camBtnRow);
+
+      // 2. Paste Pairing / Login URL Form
+      const form = document.createElement('form');
+      form.className = 'login-form';
+      const field = document.createElement('label');
+      field.className = 'field-group';
+      field.innerHTML = '<span>或粘贴电脑端绑定 / 登录链接</span>';
+      const urlInput = document.createElement('input');
+      urlInput.type = 'url';
+      urlInput.placeholder = 'https://ragent.agentoncloud.com/accounts/owner/google?...';
+      urlInput.required = true;
+      field.appendChild(urlInput);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'pill-btn pill-btn-tinted full-width';
+      submitBtn.textContent = '前往确认并绑定这台电脑';
+      form.append(field, submitBtn);
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleDetectedPayload(urlInput.value);
+      });
+
+      // 3. Refresh Computers Button
+      const refreshDoneBtn = document.createElement('button');
+      refreshDoneBtn.type = 'button';
+      refreshDoneBtn.className = 'pill-btn pill-btn-ghost full-width';
+      refreshDoneBtn.textContent = '已完成绑定，刷新我的电脑列表';
+      refreshDoneBtn.addEventListener('click', async () => {
+        refreshDoneBtn.disabled = true;
+        await refreshDirectory({ silent: false });
+        closeSheet();
+        showToast('已刷新电脑列表');
+      });
+
+      container.append(camCard, form, refreshDoneBtn);
+    },
+  });
 }
 
 function renderSettingsDetail(pageId) {
@@ -2114,13 +2393,18 @@ function renderSettingsDetail(pageId) {
 
   if (pageId === 'computers') {
     els.settingsSubpageTitle.textContent = '设备与电脑管理';
+    const bindBtn = document.createElement('button');
+    bindBtn.type = 'button';
+    bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+    bindBtn.append(createIconSvg('qr', 15), document.createTextNode('绑定新电脑'));
+    bindBtn.addEventListener('click', () => openBindNewComputerSheet());
     const refBtn = document.createElement('button');
     refBtn.type = 'button';
     refBtn.className = 'icon-circle-btn';
     refBtn.title = '刷新';
     refBtn.appendChild(createIconSvg('refresh', 18));
     refBtn.addEventListener('click', () => { void refreshDirectory(); });
-    els.settingsSubpageActions.appendChild(refBtn);
+    els.settingsSubpageActions.append(bindBtn, refBtn);
 
     const compHead = document.createElement('h3');
     compHead.className = 'section-overline';
@@ -2130,13 +2414,15 @@ function renderSettingsDetail(pageId) {
     if (!state.computers.length) {
       const empty = document.createElement('div');
       empty.className = 'quiet-card-body muted-copy';
-      empty.textContent = '当前账号下还没有绑定电脑。';
+      empty.textContent = '当前账号下还没有绑定电脑，点击右上角「绑定新电脑」扫码或粘贴链接。';
       compCard.appendChild(empty);
     } else {
       state.computers.forEach((comp, idx) => {
         const isCurrent = state.activeComputer?.instanceId === comp.instanceId && state.connStatus === 'ready';
         const row = document.createElement('div');
         row.className = 'list-row-static';
+        row.style.flexWrap = 'wrap';
+        row.style.gap = '10px';
         const dot = document.createElement('span');
         dot.className = `status-dot ${isCurrent ? 'ready' : comp.online ? 'online' : 'idle'}`;
         const copy = document.createElement('div');
@@ -2148,15 +2434,36 @@ function renderSettingsDetail(pageId) {
         s.className = 'row-subtitle';
         s.textContent = `${comp.online ? '在线' : '离线'} · ${formatRelativeTime(comp.lastSeenAt)}`;
         copy.append(t, s);
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `pill-btn pill-btn-sm ${isCurrent ? 'pill-btn-tinted' : comp.online ? 'pill-btn-primary' : 'pill-btn-ghost'}`;
-        btn.textContent = isCurrent ? '进入' : comp.online ? '连接' : '重试';
-        btn.addEventListener('click', () => {
+
+        const btnWrap = document.createElement('div');
+        btnWrap.style.display = 'flex';
+        btnWrap.style.alignItems = 'center';
+        btnWrap.style.gap = '6px';
+        btnWrap.style.flexWrap = 'wrap';
+
+        const connBtn = document.createElement('button');
+        connBtn.type = 'button';
+        connBtn.className = `pill-btn pill-btn-sm ${isCurrent ? 'pill-btn-tinted' : comp.online ? 'pill-btn-primary' : 'pill-btn-ghost'}`;
+        connBtn.textContent = isCurrent ? '进入' : comp.online ? '连接' : '重试';
+        connBtn.addEventListener('click', () => {
           if (isCurrent) openChatOverlay();
           else void connectToComputer(comp, { openChatAfter: true });
         });
-        row.append(dot, copy, btn);
+
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+        renameBtn.textContent = '重命名';
+        renameBtn.addEventListener('click', () => openRenameDeviceSheet(comp.instanceId, comp.alias || comp.instanceId, '电脑'));
+
+        const unbindBtn = document.createElement('button');
+        unbindBtn.type = 'button';
+        unbindBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+        unbindBtn.textContent = '解绑';
+        unbindBtn.addEventListener('click', () => confirmUnbindComputerSheet(comp));
+
+        btnWrap.append(connBtn, renameBtn, unbindBtn);
+        row.append(dot, copy, btnWrap);
         compCard.appendChild(row);
         if (idx < state.computers.length - 1) {
           const d = document.createElement('div');
@@ -2181,6 +2488,8 @@ function renderSettingsDetail(pageId) {
         const isSelf = dev.deviceId === state.deviceIdentity?.deviceId;
         const row = document.createElement('div');
         row.className = 'list-row-static';
+        row.style.flexWrap = 'wrap';
+        row.style.gap = '10px';
         const badge = document.createElement('span');
         badge.className = `row-icon-badge${isSelf ? ' brand' : ''}`;
         badge.appendChild(createIconSvg(dev.clientSurface === 'browser' || dev.platform === 'web' ? 'globe' : 'phone', 18));
@@ -2193,7 +2502,17 @@ function renderSettingsDetail(pageId) {
         s.className = 'row-subtitle';
         s.textContent = `${dev.platform || dev.clientSurface || 'client'} · ${formatRelativeTime(dev.lastSeenAt || dev.createdAt)}`;
         copy.append(t, s);
-        row.append(badge, copy);
+        const btnWrap = document.createElement('div');
+        btnWrap.style.display = 'flex';
+        btnWrap.style.gap = '6px';
+        if (dev.deviceId) {
+          const renameBtn = document.createElement('button');
+          renameBtn.type = 'button';
+          renameBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+          renameBtn.textContent = '重命名';
+          renameBtn.addEventListener('click', () => openRenameDeviceSheet(dev.deviceId, dev.alias || dev.deviceId, '终端'));
+          btnWrap.appendChild(renameBtn);
+        }
         if (!isSelf && dev.deviceId) {
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
@@ -2210,8 +2529,9 @@ function renderSettingsDetail(pageId) {
               revBtn.disabled = false;
             }
           });
-          row.appendChild(revBtn);
+          btnWrap.appendChild(revBtn);
         }
+        row.append(badge, copy, btnWrap);
         cliCard.appendChild(row);
         if (idx < state.clientDevices.length - 1) {
           const d = document.createElement('div');
@@ -2233,7 +2553,7 @@ function renderSettingsDetail(pageId) {
     if (state.connStatus !== 'ready') {
       const p = document.createElement('p');
       p.className = 'muted-copy';
-      p.textContent = '请先连接一台电脑，即可查看工作区并打开电脑端完整工具与连接器配置。';
+      p.textContent = '请先连接一台电脑，即可查看工作区项目与可用 Agent 工具。';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
@@ -2244,20 +2564,20 @@ function renderSettingsDetail(pageId) {
       const cap = state.capabilities || {};
       const info = document.createElement('p');
       info.className = 'muted-copy';
-      info.textContent = `当前电脑「${state.activeComputer?.alias || state.activeComputer?.instanceId}」已就绪，支持 ${state.projects.length} 个工作区项目、端到端加密附件传输与完整桌面工作台设置。`;
+      info.textContent = `当前电脑「${state.activeComputer?.alias || state.activeComputer?.instanceId}」已就绪，共有 ${state.projects.length} 个工作区项目与 ${state.sessions.length} 个会话，支持端到端加密附件传输与实时审批。`;
       const actions = document.createElement('div');
       actions.className = 'quiet-card-actions';
-      const openBtn = document.createElement('button');
-      openBtn.type = 'button';
-      openBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      openBtn.textContent = '打开电脑端完整设置面板';
-      openBtn.addEventListener('click', () => openWorkbenchToolPanel('settings'));
+      const taskBtn = document.createElement('button');
+      taskBtn.type = 'button';
+      taskBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      taskBtn.textContent = '调整模型与思考强度';
+      taskBtn.addEventListener('click', () => openNativeTaskSettingsFromMenu());
       const newProjBtn = document.createElement('button');
       newProjBtn.type = 'button';
       newProjBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
       newProjBtn.textContent = '新建工作区项目';
       newProjBtn.addEventListener('click', () => openCreateProjectSheet());
-      actions.append(newProjBtn, openBtn);
+      actions.append(newProjBtn, taskBtn);
       card.append(info, actions);
       if (cap.version) {
         const ver = document.createElement('p');
@@ -2272,7 +2592,7 @@ function renderSettingsDetail(pageId) {
 
   if (pageId === 'theme') {
     els.settingsSubpageTitle.textContent = '主题与外观';
-    els.settingsSubpageSubtitle.textContent = '实时同步外层界面与聊天工作台';
+    els.settingsSubpageSubtitle.textContent = '实时生效于全局界面与对话工作区';
     const grid = document.createElement('div');
     grid.className = 'theme-swatch-grid';
     for (const preset of THEME_PRESETS) {
@@ -2307,7 +2627,7 @@ function renderSettingsDetail(pageId) {
       }
       card.append(preview, meta);
       card.addEventListener('click', () => {
-        state.theme = applyShellTheme(preset.id, { persist: true, notifyFrame: els.workbenchFrame });
+        state.theme = applyShellTheme(preset.id, { persist: true });
         renderSettingsSurface();
       });
       grid.appendChild(card);
@@ -2318,7 +2638,7 @@ function renderSettingsDetail(pageId) {
 
   if (pageId === 'language') {
     els.settingsSubpageTitle.textContent = '语言';
-    els.settingsSubpageSubtitle.textContent = '同步设置聊天工作台界面语言';
+    els.settingsSubpageSubtitle.textContent = '选择界面首选语言';
     const card = document.createElement('div');
     card.className = 'grouped-card';
     LANGUAGE_OPTIONS.forEach((opt, idx) => {
@@ -2342,7 +2662,7 @@ function renderSettingsDetail(pageId) {
       }
       row.append(copy, trail);
       row.addEventListener('click', () => {
-        state.language = applyShellLanguage(opt.id, { persist: true, notifyFrame: els.workbenchFrame });
+        state.language = applyShellLanguage(opt.id, { persist: true });
         showToast(`语言已设为 ${opt.label}`);
         renderSettingsSurface();
       });
@@ -2431,13 +2751,12 @@ function renderSettingsDetail(pageId) {
     const reloadBtn = document.createElement('button');
     reloadBtn.type = 'button';
     reloadBtn.className = 'pill-btn pill-btn-ghost full-width';
-    reloadBtn.textContent = '重载工作台';
-    reloadBtn.disabled = !state.workbenchMountedInstanceId;
+    reloadBtn.textContent = '刷新当前会话';
+    reloadBtn.disabled = state.connStatus !== 'ready';
     reloadBtn.addEventListener('click', () => {
-      if (!state.activeComputer) return;
-      state.workbenchReady = false;
-      els.workbenchFrame.src = `${workbenchUrl}?instance=${encodeURIComponent(state.activeComputer.instanceId)}&t=${Date.now()}`;
-      showToast('正在重载工作台…');
+      void chatController?.refresh?.();
+      void refreshRemoteCatalog({ silent: true });
+      showToast('已同步最新会话状态');
     });
     actions.append(reconnectBtn, reloadBtn);
     mount.append(card, actions);
@@ -2462,28 +2781,82 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
       ? 'TURN 中继'
       : '未连接';
   const rtt = state.connPathInfo?.rttMs != null ? ` · ${state.connPathInfo.rttMs}ms` : '';
+  const runDetails = fromIsland ? chatController?.getRunDetails?.() : null;
 
   openSheet({
-    title: fromIsland && comp ? (comp.alias || comp.instanceId) : '电脑与连接状态',
-    subtitle: state.connStatus === 'ready' ? `${mode}${rtt} · DTLS 端到端加密` : '选择要连接的电脑实例',
+    title: fromIsland && runDetails?.title ? runDetails.title : (fromIsland && comp ? (comp.alias || comp.instanceId) : '电脑与连接状态'),
+    subtitle: state.connStatus === 'ready'
+      ? `${comp?.alias || ''} · ${mode}${rtt} · DTLS 端到端加密`
+      : '选择要连接的电脑实例',
     renderBody(container) {
+      // Live Run Details Section (Android RunDetailsIsland parity)
+      if (fromIsland && runDetails && state.connStatus === 'ready') {
+        const statusLabel = runDetails.runStatus === 'waiting'
+          ? `等待审批 (${runDetails.pendingApprovals.length})`
+          : runDetails.runStatus === 'running'
+            ? '任务正在运行'
+            : runDetails.runStatus === 'failed'
+              ? '上次运行异常'
+              : '就绪';
+        const runCard = document.createElement('div');
+        runCard.className = 'grouped-card quiet-card-body';
+        const head = document.createElement('div');
+        head.className = 'section-header-row';
+        const st = document.createElement('span');
+        st.className = 'row-title';
+        st.textContent = `运行状态：${statusLabel}`;
+        head.appendChild(st);
+        if (runDetails.runStatus === 'running' || runDetails.runStatus === 'waiting') {
+          const stopBtn = document.createElement('button');
+          stopBtn.type = 'button';
+          stopBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+          stopBtn.textContent = '停止运行';
+          stopBtn.addEventListener('click', () => {
+            closeSheet();
+            void chatController?.cancelRun?.();
+          });
+          head.appendChild(stopBtn);
+        }
+        runCard.appendChild(head);
+
+        if (runDetails.stepTraces.length > 0) {
+          const sh = document.createElement('div');
+          sh.className = 'section-overline';
+          sh.textContent = `执行步骤 (${runDetails.stepTraces.length})`;
+          runCard.appendChild(sh);
+          const ul = document.createElement('div');
+          ul.style.display = 'flex';
+          ul.style.flexDirection = 'column';
+          ul.style.gap = '4px';
+          for (const step of runDetails.stepTraces.slice(-6)) {
+            const item = document.createElement('div');
+            item.className = 'row-subtitle';
+            item.textContent = `• ${step.title}`;
+            ul.appendChild(item);
+          }
+          runCard.appendChild(ul);
+        }
+
+        if (runDetails.changedFiles.length > 0) {
+          const fh = document.createElement('div');
+          fh.className = 'section-overline';
+          fh.textContent = `涉及文件 (${runDetails.changedFiles.length})`;
+          runCard.appendChild(fh);
+          for (const f of runDetails.changedFiles.slice(-8)) {
+            const item = document.createElement('div');
+            item.className = 'row-subtitle';
+            item.style.fontFamily = 'var(--font-mono)';
+            item.textContent = f;
+            runCard.appendChild(item);
+          }
+        }
+        container.appendChild(runCard);
+      }
+
       if (comp) {
         const quickRow = document.createElement('div');
         quickRow.className = 'quiet-card-actions';
         quickRow.style.justifyContent = 'flex-start';
-
-        if (state.connStatus === 'ready') {
-          const runSheetBtn = document.createElement('button');
-          runSheetBtn.type = 'button';
-          runSheetBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-          runSheetBtn.textContent = '运行详情 / 文件';
-          runSheetBtn.addEventListener('click', () => {
-            closeSheet();
-            openChatOverlay();
-            sendToWorkbench({ type: 'ragent:open-run-sheet', queueIfPending: true });
-          });
-          quickRow.appendChild(runSheetBtn);
-        }
 
         const reconnectBtn = document.createElement('button');
         reconnectBtn.type = 'button';
@@ -2502,7 +2875,15 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
           exitChatOverlay();
           selectTab('home');
         });
-        quickRow.append(reconnectBtn, homeBtn);
+        const bindBtn = document.createElement('button');
+        bindBtn.type = 'button';
+        bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+        bindBtn.textContent = '+ 绑定电脑';
+        bindBtn.addEventListener('click', () => {
+          closeSheet();
+          openBindNewComputerSheet();
+        });
+        quickRow.append(reconnectBtn, homeBtn, bindBtn);
         container.appendChild(quickRow);
       }
 
@@ -2576,6 +2957,8 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
 }
 
 function openChatQuickActionsSheet() {
+  const activeSess = state.sessions.find((s) => s.id === state.activeSessionId)
+    || (state.activeSessionId ? { id: state.activeSessionId, title: state.activeSessionTitle || '当前对话' } : null);
   openSheet({
     title: '快捷操作',
     subtitle: state.activeComputer?.alias || '',
@@ -2584,6 +2967,10 @@ function openChatQuickActionsSheet() {
       card.className = 'grouped-card';
       const actions = [
         { icon: 'new-chat', label: '新建对话', run: () => { closeSheet(); openChatOverlay({ startNew: true }); } },
+        ...(activeSess ? [
+          { icon: 'edit', label: '重命名当前对话', run: () => { closeSheet(); openRenameSessionSheet(activeSess); } },
+          { icon: 'sliders', label: '压缩当前对话上下文', run: () => { closeSheet(); void chatController?.compactSession?.(); } },
+        ] : []),
         { icon: 'home', label: '返回主页', run: () => { closeSheet(); exitChatOverlay(); selectTab('home'); } },
         { icon: 'monitor', label: '切换电脑 / 连接状态', run: () => { closeSheet(); openComputerSwitcherSheet({ fromIsland: true }); } },
         { icon: 'usage', label: '查看用量统计', run: () => { closeSheet(); exitChatOverlay(); openSettingsSubpage('usage'); } },
@@ -2867,13 +3254,15 @@ async function enterSignedInApp({ autoConnectLast = true } = {}) {
 async function handleLogout() {
   state.connectAbort?.abort();
   state.transport?.disconnect?.({ releaseTurn: true });
-  els.workbenchFrame.src = 'about:blank';
-  state.workbenchMountedInstanceId = '';
-  state.workbenchReady = false;
+  chatController?.destroy?.();
+  chatController = null;
+  els.nativeChatMount.replaceChildren();
   state.activeComputer = null;
   state.connStatus = 'disconnected';
   state.projects = [];
   state.sessions = [];
+  state.activeSessionId = '';
+  state.activeSessionTitle = '';
   state.chatOpen = false;
   state.settingsPage = null;
   try { sessionStorage.removeItem(LAST_INSTANCE_KEY); } catch {}
@@ -3056,7 +3445,6 @@ function wireEvents() {
     const nowDesktop = isDesktop();
     if (nowDesktop !== wasDesktop) {
       wasDesktop = nowDesktop;
-      sendToWorkbench({ type: 'ragent:set-viewport-mode', desktop: nowDesktop });
       if (nowDesktop && state.tab === 'settings' && !state.settingsPage) {
         state.settingsPage = 'account';
       }

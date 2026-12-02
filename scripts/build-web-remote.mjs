@@ -49,7 +49,7 @@ function buildStaticWorkbenchHtml(template, assetVersion) {
     PAGE_TITLE: 'Ragent Workbench',
     BODY_CLASS: 'ragent-web-remote',
     INPUT_PLACEHOLDER_TEXT: 'Send a message…',
-    INPUT_PLACEHOLDER_I18N_KEY: 'compose.placeholder',
+    INPUT_PLACEHOLDER_I18N_KEY: 'input.placeholder.message',
     BOOTSTRAP_SCRIPT_TAGS: bridgeTag,
     EXTRA_BOOTSTRAP_SCRIPTS: '',
     BOOTSTRAP_JSON: '{}',
@@ -266,7 +266,7 @@ app.agentoncloud.com {
         header Referrer-Policy "strict-origin-when-cross-origin"
         header Cross-Origin-Opener-Policy "same-origin-allow-popups"
         header Strict-Transport-Security "max-age=31536000; includeSubDomains"
-        header Permissions-Policy "geolocation=(), camera=(), microphone=(self)"
+        header Permissions-Policy "geolocation=(), camera=(self), microphone=(self)"
         header Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' blob: data: https://*.googleusercontent.com; font-src 'self'; connect-src 'self' wss://app.agentoncloud.com wss://ragent.agentoncloud.com https://accounts.google.com https://accounts.google.com/gsi/; frame-src 'self' https://accounts.google.com https://accounts.google.com/gsi/; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         file_server
     }
