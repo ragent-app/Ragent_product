@@ -1136,6 +1136,19 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
   state.connectAbort?.abort();
   state.connectAbort = new AbortController();
 
+  const prevInstanceId = state.activeComputer?.instanceId || '';
+  const switchingInstance = Boolean(prevInstanceId && prevInstanceId !== computer.instanceId);
+  if (switchingInstance) {
+    state.hasConnectedChatInstanceId = '';
+    state.projects = [];
+    state.sessions = [];
+    state.selectedProjectId = null;
+    state.activeProjectName = '';
+    state.activeSessionId = '';
+    state.activeSessionTitle = '';
+    chatController?.startNewSession?.();
+  }
+
   state.activeComputer = computer;
   state.connStatus = 'connecting';
   state.connDetail = '';
@@ -1167,8 +1180,10 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
 
     // Mount native Android-parity ChatSurface (zero iframe!)
     const ctrl = ensureChatController();
-    state.activeSessionId = '';
-    state.activeSessionTitle = '';
+    if (switchingInstance) {
+      state.activeSessionId = '';
+      state.activeSessionTitle = '';
+    }
 
     updateConnectionIndicators();
     updateHorizonAura();
