@@ -278,7 +278,7 @@ export class RagentCloudAuthClient {
     if (!connectionId || typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false;
     const payload = JSON.stringify({
       connectionIds: [connectionId],
-      reason: 'browser-pagehide',
+      reason: 'client-release',
       csrfToken: this._getCsrf(),
     });
     try {

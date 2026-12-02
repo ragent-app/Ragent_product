@@ -350,6 +350,7 @@ export class RagentWebRemoteClient {
     signalJoin = null,
     instanceId = '',
     deviceIdentity = null,
+    initialBearer = null,
     connectTimeoutMs = 20_000,
     requestTimeoutMs = 60_000,
     onPushEvent = null,
@@ -397,6 +398,9 @@ export class RagentWebRemoteClient {
       bearerExpiresAtMs = Date.parse(expiresAt || '') || (Date.now() + 14 * 60 * 1000);
     };
     this._clearBearer = () => { bearerToken = ''; bearerExpiresAtMs = 0; };
+    if (initialBearer?.token) {
+      this._setBearer(initialBearer.token, initialBearer.expiresAt);
+    }
     this._withBearerRefreshLock = async (fn) => {
       if (!bearerRefreshPromise) {
         bearerRefreshPromise = Promise.resolve().then(fn).finally(() => { bearerRefreshPromise = null; });
@@ -450,12 +454,24 @@ export class RagentWebRemoteClient {
     await this.peer.setLocalDescription(offer);
     await this._sendSignal({ type: 'offer', sdp: offer.sdp });
 
-    await withTimeout(primaryOpened, this.connectTimeoutMs, 'WebRTC DataChannel connection timed out');
+    // If host joined signaling slightly after our first offer, re-send once until answer arrives.
+    const offerRetryTimer = setInterval(() => {
+      if (this.closed || !this.peer || this.peer.remoteDescription) {
+        clearInterval(offerRetryTimer);
+        return;
+      }
+      void this._sendSignal({ type: 'offer', sdp: offer.sdp }).catch(() => {});
+    }, 3_000);
+    try {
+      await withTimeout(primaryOpened, this.connectTimeoutMs, 'WebRTC DataChannel connection timed out');
+    } finally {
+      clearInterval(offerRetryTimer);
+    }
     this.lastInboundAt = Date.now();
     this._startHeartbeat();
 
-    // Negotiate Trusted Device bearer immediately on connect if deviceIdentity is provided.
-    if (this.deviceIdentity && this.instanceId) {
+    // Negotiate Trusted Device bearer if rendezvous did not already provide a fresh credential.
+    if (this.deviceIdentity && this.instanceId && this._needsBearerRefresh()) {
       await this.ensureDeviceBearer({ force: true });
     }
     this._sendClientReady();
@@ -709,8 +725,9 @@ export class RagentWebRemoteClient {
           code: challengeResp.status === 403 || challengeResp.status === 401 ? 'device_revoked' : 'device_auth_failed',
         });
       }
-      const challenge = JSON.parse(challengeResp.text);
-      const message = buildDeviceAuthMessageV3({
+      const parsedChallenge = JSON.parse(challengeResp.text);
+      const challenge = parsedChallenge?.challenge || parsedChallenge;
+      const message = challenge?.message || buildDeviceAuthMessageV3({
         instanceId: challenge.instanceId || this.instanceId,
         deviceId: this.deviceIdentity.deviceId,
         challengeId: challenge.challengeId,
@@ -740,9 +757,10 @@ export class RagentWebRemoteClient {
         });
       }
       const verified = JSON.parse(verifyResp.text);
-      const token = verified?.token || verified?.accessToken || '';
+      const token = verified?.credential?.token || verified?.token || verified?.accessToken || '';
+      const expiresAt = verified?.credential?.expiresAt || verified?.expiresAt || '';
       if (!token) throw new Error('Device auth verify returned no token');
-      this._setBearer(token, verified?.expiresAt);
+      this._setBearer(token, expiresAt);
       return token;
     });
   }

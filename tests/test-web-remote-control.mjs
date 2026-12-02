@@ -37,6 +37,7 @@ import {
 } from '../static/web-remote/relay-crypto.js';
 import {
   AGR2ResponseAssembler,
+  RagentWebRemoteClient,
   buildAGB3ChunkFrame,
   toSignalingWsUrl,
 } from '../static/web-remote/p2p-transport-v2.js';
@@ -249,6 +250,57 @@ async function testAgr2AndAgb3Frames() {
   assert.ok(completed, 'AGR2 transfer must complete');
   assert.equal(completed.status, 200);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(completed.bodyBytes)), payloadObj);
+
+  // Verify ensureDeviceBearer unwraps real desktop { challenge } and { credential: { token, expiresAt } } shapes
+  const authIdentity = await createEphemeralBrowserDeviceIdentity({ alias: 'Chrome Test' });
+  const mockClient = new RagentWebRemoteClient({
+    signalingUrl: 'wss://ragent.agentoncloud.com/signal',
+    roomId: 'a'.repeat(40),
+    secret: 'test-secret',
+    instanceId: 'inst_mock_01',
+    deviceIdentity: authIdentity,
+  });
+  let verifySeen = null;
+  mockClient._rawRequest = async ({ path, body }) => {
+    if (path === '/api/device-auth/challenges') {
+      return {
+        ok: true,
+        status: 201,
+        text: JSON.stringify({
+          challenge: {
+            challengeId: 'chl_nested_1',
+            deviceId: authIdentity.deviceId,
+            nonce: 'nonce_nested_1',
+            issuedAt: '2026-12-02T12:00:00.000Z',
+            instanceId: 'inst_mock_01',
+            audience: 'ragent-device-access',
+          },
+        }),
+      };
+    }
+    if (path === '/api/device-auth/verify') {
+      verifySeen = JSON.parse(body);
+      return {
+        ok: true,
+        status: 200,
+        text: JSON.stringify({
+          verified: true,
+          deviceId: authIdentity.deviceId,
+          credential: {
+            type: 'Bearer',
+            token: 'rda_nested_token_test_001',
+            expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          },
+        }),
+      };
+    }
+    throw new Error(`Unexpected path ${path}`);
+  };
+  const mintedBearer = await mockClient.ensureDeviceBearer({ force: true });
+  assert.equal(mintedBearer, 'rda_nested_token_test_001');
+  assert.equal(verifySeen?.challengeId, 'chl_nested_1');
+  assert.equal(verifySeen?.nonce, 'nonce_nested_1');
+  assert.ok(verifySeen?.signature);
 
   // Signaling URL normalization must preserve wss:// without downgrading to ws://
   assert.equal(toSignalingWsUrl('wss://ragent.agentoncloud.com/signal'), 'wss://ragent.agentoncloud.com/signal');

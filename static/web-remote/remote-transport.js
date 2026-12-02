@@ -103,10 +103,15 @@ export class RemoteWebTransportController {
       signal,
       onStage,
     });
+    if (rendezvous.result?.error?.code === 'turn_connection_quota_exceeded') {
+      throw Object.assign(new Error('当前账号同时在线的远程中继连接数已达上限，请先关闭其他页面或设备后重试。'), {
+        code: 'turn_connection_quota_exceeded',
+      });
+    }
     const bootstrap = rendezvous.result?.bootstrap || null;
     const p2p = rendezvous.result?.p2p || {};
     const webrtcCandidate = bootstrap?.candidates?.find((c) => c?.kind === 'webrtc');
-    const signalingUrl = p2p.signalingUrl || webrtcCandidate?.endpoint || '/signal';
+    const signalingUrl = p2p.signalingEndpoint || p2p.signalingUrl || webrtcCandidate?.endpoint || '/signal';
     const roomId = p2p.roomId || webrtcCandidate?.metadata?.roomId || '';
     const secret = p2p.secret || '';
     const iceServers = bootstrap?.turn?.iceServers || rendezvous.result?.iceServers || [];
@@ -128,6 +133,7 @@ export class RemoteWebTransportController {
       signalJoin: rendezvous.browserSignalJoin,
       instanceId: targetInstance.instanceId,
       deviceIdentity: this.deviceIdentity,
+      initialBearer: rendezvous.result?.credential || null,
       onPushEvent: (payload) => {
         for (const listener of [...this.realtimeListeners]) {
           try { listener(payload); } catch {}
