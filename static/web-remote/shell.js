@@ -1748,20 +1748,20 @@ function buildSessionsGroup(titleText, sessions) {
     }
     const copy = document.createElement('span');
     copy.className = 'row-copy';
-    const t = document.createElement('span');
-    t.className = 'row-title';
-    t.textContent = sess.title;
+    const titleEl = document.createElement('span');
+    titleEl.className = 'row-title';
+    titleEl.textContent = sess.title;
     const sub = document.createElement('span');
     sub.className = 'row-subtitle';
     const statusText = sess.status === 'waiting'
-      ? '待审批 · '
+      ? t('sessions.status.waiting')
       : sess.status === 'running'
-        ? '运行中 · '
+        ? t('sessions.status.running')
         : sess.status === 'failed'
-          ? '异常 · '
+          ? t('sessions.status.failed')
           : '';
     sub.textContent = `${statusText}${formatRelativeTime(sess.updatedMs)}`;
-    copy.append(t, sub);
+    copy.append(titleEl, sub);
     row.append(badge, copy);
     row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
 
@@ -1891,11 +1891,11 @@ function openSessionActionsSheet(sess) {
         badge.appendChild(createIconSvg(item.icon, 18));
         const copy = document.createElement('span');
         copy.className = 'row-copy';
-        const t = document.createElement('span');
-        t.className = 'row-title';
-        if (item.danger) t.style.color = 'var(--destructive)';
-        t.textContent = item.label;
-        copy.appendChild(t);
+        const titleEl = document.createElement('span');
+        titleEl.className = 'row-title';
+        if (item.danger) titleEl.style.color = 'var(--destructive)';
+        titleEl.textContent = item.label;
+        copy.appendChild(titleEl);
         row.append(badge, copy);
         row.addEventListener('click', () => { void item.action(); });
         card.appendChild(row);
@@ -2216,13 +2216,13 @@ function createSettingsGroup(title, rows) {
       avatar.textContent = acct.initial;
       const copy = document.createElement('span');
       copy.className = 'row-copy';
-      const t = document.createElement('span');
-      t.className = 'row-title';
-      t.textContent = item.title;
+      const titleEl = document.createElement('span');
+      titleEl.className = 'row-title';
+      titleEl.textContent = item.title;
       const s = document.createElement('span');
       s.className = 'row-subtitle';
       s.textContent = item.subtitle;
-      copy.append(t, s);
+      copy.append(titleEl, s);
       const trail = document.createElement('span');
       trail.className = 'row-trailing';
       trail.appendChild(createIconSvg('chevron-right', 17));
@@ -2233,10 +2233,10 @@ function createSettingsGroup(title, rows) {
       badge.appendChild(createIconSvg(item.icon, 18));
       const copy = document.createElement('span');
       copy.className = 'row-copy';
-      const t = document.createElement('span');
-      t.className = 'row-title';
-      t.textContent = item.title;
-      copy.appendChild(t);
+      const titleEl = document.createElement('span');
+      titleEl.className = 'row-title';
+      titleEl.textContent = item.title;
+      copy.appendChild(titleEl);
       if (item.subtitle) {
         const s = document.createElement('span');
         s.className = 'row-subtitle';
@@ -3473,13 +3473,13 @@ function renderCommandPalette(rawQuery) {
     badge.appendChild(createIconSvg(item.icon, 17));
     const copy = document.createElement('span');
     copy.className = 'row-copy';
-    const t = document.createElement('span');
-    t.className = 'row-title';
-    t.textContent = item.title;
+    const titleEl = document.createElement('span');
+    titleEl.className = 'row-title';
+    titleEl.textContent = item.title;
     const s = document.createElement('span');
     s.className = 'row-subtitle';
     s.textContent = item.sub;
-    copy.append(t, s);
+    copy.append(titleEl, s);
     row.append(badge, copy);
     row.addEventListener('click', () => {
       closeCommandPalette();

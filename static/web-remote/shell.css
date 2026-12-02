@@ -3614,6 +3614,10 @@ button {
   pointer-events: none;
 }
 
+.agent-composer-host.has-popover {
+  z-index: 46;
+}
+
 .agent-composer-frame {
   position: relative;
   width: 100%;

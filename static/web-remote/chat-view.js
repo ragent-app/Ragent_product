@@ -1230,6 +1230,7 @@ export function createNativeChatController({
     ctx.popoverMode = mode;
     popoverBackdrop.hidden = false;
     popoverEl.hidden = false;
+    composerHost.classList.add('has-popover');
     if (!ctx.toolsCatalog.length) void loadToolsCatalog();
     renderComposerControls();
     renderPopover();
@@ -1240,6 +1241,7 @@ export function createNativeChatController({
     ctx.popoverMode = null;
     popoverBackdrop.hidden = true;
     popoverEl.hidden = true;
+    composerHost.classList.remove('has-popover');
   }
 
   // Exact Android 20dp rounded capsule track + 4dp stop dots + 32dp pure white circular thumb
