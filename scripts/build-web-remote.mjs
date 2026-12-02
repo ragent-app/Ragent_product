@@ -110,10 +110,11 @@ app.agentoncloud.com {
         header Cache-Control "no-store, max-age=0"
         header X-Content-Type-Options "nosniff"
         header X-Frame-Options "DENY"
-        header Referrer-Policy "no-referrer"
+        header Referrer-Policy "strict-origin-when-cross-origin"
+        header Cross-Origin-Opener-Policy "same-origin-allow-popups"
         header Strict-Transport-Security "max-age=31536000; includeSubDomains"
         header Permissions-Policy "geolocation=(), camera=(), microphone=(self)"
-        header Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self' wss://app.agentoncloud.com wss://ragent.agentoncloud.com https://accounts.google.com; frame-src 'self' https://accounts.google.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        header Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client https://accounts.google.com/gsi/; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' blob: data: https://*.googleusercontent.com; font-src 'self'; connect-src 'self' wss://app.agentoncloud.com wss://ragent.agentoncloud.com https://accounts.google.com https://accounts.google.com/gsi/; frame-src 'self' https://accounts.google.com https://accounts.google.com/gsi/; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         file_server
     }
 }

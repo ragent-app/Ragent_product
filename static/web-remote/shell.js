@@ -128,22 +128,66 @@ async function ensureTransport() {
   return transport;
 }
 
-function loadGoogleScriptOnce() {
+function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
   if (window.google?.accounts?.id) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const existing = document.getElementById('ragent-gsi-script');
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Google script load failed')), { once: true });
-      return;
-    }
-    const script = document.createElement('script');
-    script.id = 'ragent-gsi-script';
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Google script load failed'));
-    document.head.appendChild(script);
+    let settled = false;
+    let pollTimer = null;
+    let timeoutTimer = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      fn(value);
+    };
+
+    const checkReady = () => {
+      if (window.google?.accounts?.id) {
+        finish(resolve);
+        return true;
+      }
+      return false;
+    };
+
+    const attachScript = (forceFresh = false) => {
+      let script = document.getElementById('ragent-gsi-script');
+      if (forceFresh && script) {
+        script.remove();
+        script = null;
+      }
+      if (!script) {
+        script = document.createElement('script');
+        script.id = 'ragent-gsi-script';
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      }
+      script.addEventListener('load', () => {
+        if (!checkReady()) {
+          // Give GSI a brief tick after onload to expose window.google.accounts.id.
+          setTimeout(() => {
+            if (!checkReady()) finish(reject, new Error('google.accounts.id unavailable after load'));
+          }, 500);
+        }
+      }, { once: true });
+      script.addEventListener('error', () => {
+        if (!forceFresh) {
+          attachScript(true);
+          return;
+        }
+        finish(reject, new Error('gsi/client network or CSP blocked'));
+      }, { once: true });
+    };
+
+    pollTimer = setInterval(checkReady, 80);
+    timeoutTimer = setTimeout(() => {
+      if (!checkReady()) finish(reject, new Error('gsi/client load timed out'));
+    }, timeoutMs);
+
+    attachScript(false);
+    checkReady();
   });
 }
 
@@ -162,6 +206,7 @@ async function showLoginView(errorMessage = '') {
         window.google.accounts.id.initialize({
           client_id: currentChallenge.googleClientId,
           nonce: currentChallenge.nonce,
+          auto_select: false,
           callback: async (response) => {
             if (!response?.credential) return;
             els.loginError.textContent = '';
@@ -183,10 +228,13 @@ async function showLoginView(errorMessage = '') {
         window.google.accounts.id.renderButton(els.googleButtonWrap, {
           theme: 'outline',
           size: 'large',
+          text: 'continue_with',
           width: 320,
         });
-      } catch {
-        els.loginError.textContent = '无法加载 Google 登录组件，请检查网络或使用 Ragent 账号登录。';
+      } catch (gsiError) {
+        console.error('[ragent-web-remote] Google Sign-In init failed:', gsiError);
+        const detail = gsiError?.message ? `（${gsiError.message}）` : '';
+        els.loginError.textContent = `无法加载 Google 登录组件${detail}，请检查浏览器扩展/网络后刷新，或使用 Ragent 账号登录。`;
       }
     }
     if (currentChallenge.passwordEnabled) {
