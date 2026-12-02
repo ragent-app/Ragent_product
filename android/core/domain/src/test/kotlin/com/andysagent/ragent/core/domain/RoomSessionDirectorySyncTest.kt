@@ -422,4 +422,59 @@ class RoomSessionDirectorySyncTest {
             database.close()
         }
     }
+
+    @Test fun loadSessionRuntimeSelectionAndUpdateSessionRiskModePreserveHostEffectiveMode() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(context, RagentDatabase::class.java).allowMainThreadQueries().build()
+        val recordedRequests = mutableListOf<ApiRequest>()
+        val carrier = object : RagentTransport {
+            override val connectionState = MutableStateFlow(RuntimeConnectionState.Connected)
+            override val invalidations: Flow<InvalidationHint> = emptyFlow()
+            override suspend fun execute(request: ApiRequest): ApiResponse {
+                recordedRequests += request
+                return when {
+                    request.method == "GET" && request.path == "/api/sessions/s-risk" -> ApiResponse(
+                        200,
+                        """{"session":{"id":"s-risk","tool":"codex","model":"gpt-5.4","riskMode":"full-auto","effectiveRiskMode":"safe","workbenchExecutionPolicyLocked":true}}""",
+                    )
+                    request.method == "PATCH" && request.path == "/api/sessions/s-risk" -> ApiResponse(
+                        200,
+                        """{"session":{"id":"s-risk","tool":"codex","riskMode":"conservative-auto","effectiveRiskMode":"conservative-auto","workbenchExecutionPolicyLocked":false}}""",
+                    )
+                    request.method == "GET" && request.path == "/api/sessions/s-legacy-priv" -> ApiResponse(
+                        200,
+                        """{"session":{"id":"s-legacy-priv","privilegedMode":true,"model":"gpt-5.4"}}""",
+                    )
+                    request.method == "GET" && request.path == "/api/sessions/s-legacy-auto" -> ApiResponse(
+                        200,
+                        """{"session":{"id":"s-legacy-auto","tool":"","riskMode":"full-auto"}}""",
+                    )
+                    else -> error("Unexpected request: ${request.method} ${request.path}")
+                }
+            }
+            override fun connectInvalidationSocket() = Unit
+            override suspend fun close() = Unit
+        }
+        val repository = RoomSessionRepository(database, carrier)
+        try {
+            val loaded = repository.loadSessionRuntimeSelection("s-risk")!!
+            assertEquals("safe", loaded.riskMode)
+            assertTrue(loaded.workbenchExecutionPolicyLocked)
+
+            val legacyPriv = repository.loadSessionRuntimeSelection("s-legacy-priv")!!
+            assertEquals("safe", legacyPriv.riskMode)
+            assertEquals("", legacyPriv.tool)
+
+            val legacyAuto = repository.loadSessionRuntimeSelection("s-legacy-auto")!!
+            assertEquals("recommended", legacyAuto.riskMode)
+
+            val updated = repository.updateSessionRiskMode("s-risk", "conservative-auto")
+            assertEquals("conservative-auto", updated)
+            assertEquals("PATCH", recordedRequests.last().method)
+            assertEquals("""{"riskMode":"conservative-auto"}""", recordedRequests.last().body)
+        } finally {
+            repository.close()
+            database.close()
+        }
+    }
 }
