@@ -405,4 +405,14 @@
     <string name="run_turn_progress">%1$s · Progreso del turno: %2$s</string>
     <string name="run_turn_progress_only">Progreso del turno: %1$s</string>
     <string name="run_action_answer">Esperando una respuesta</string>
+    <string name="attention_approve_for_session">Permitir en esta sesión</string>
+    <string name="attention_approve_always">Permitir siempre</string>
+    <string name="settings_mcp_rules_title">Herramientas externas permitidas siempre</string>
+    <string name="settings_mcp_rules_note">Las herramientas MCP y plugins marcados como Permitir siempre se guardan aquí. Al revocarlos, el cambio se aplica de inmediato en todas las sesiones y Harness.</string>
+    <string name="settings_mcp_rules_empty">Aún no hay reglas de herramientas externas permitidas siempre.</string>
+    <string name="settings_mcp_rules_revoke">Revocar</string>
+    <string name="settings_mcp_rules_revoking">Revocando…</string>
+    <string name="settings_policy_apply_current_session">Aplicar al chat actual (siguiente mensaje)</string>
+    <string name="settings_policy_current_session_synced">El chat actual ya usa este modo</string>
+    <string name="settings_policy_current_session_locked">Bloqueado en modo estricto por la política del host</string>
 </resources>

@@ -88,4 +88,11 @@
     <string name="agentui_slash_source_ragent">Ragent</string>
     <string name="agentui_slash_source_plugin">Plugin</string>
     <string name="agentui_slash_remove_selected">Retirer %1$s</string>
+    <string name="agentui_approval_mode">Mode d’autorisation</string>
+    <string name="agentui_approval_mode_next_message_hint">Prochain message</string>
+    <string name="agentui_approval_mode_locked_hint">Verrouillé</string>
+    <string name="agentui_risk_mode_recommended">Intelligent</string>
+    <string name="agentui_risk_mode_safe">Strict</string>
+    <string name="agentui_risk_mode_conservative_auto">Prudent</string>
+    <string name="agentui_risk_mode_full_auto">Auto</string>
 </resources>

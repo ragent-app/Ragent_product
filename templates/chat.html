@@ -373,7 +373,17 @@
           </div>
           <div class="settings-group-card" id="accountPolicyOptions" role="radiogroup" aria-labelledby="accountPolicyPageTitle"></div>
           <p class="settings-page-note" id="accountPolicyScopeNote"></p>
+          <div class="account-policy-session-apply" id="accountPolicyApplySessionWrap" hidden>
+            <button class="settings-row-button" id="accountPolicyApplySessionBtn" type="button"></button>
+          </div>
           <p class="settings-row-status settings-page-status" id="accountPolicyStatus" role="status" aria-live="polite" hidden></p>
+        </section>
+        <section class="settings-group account-policy-mcp-rules-group" id="accountPolicyMcpRulesSection" aria-labelledby="accountPolicyMcpRulesTitle">
+          <div class="settings-group-heading">
+            <h2 class="settings-group-title" id="accountPolicyMcpRulesTitle">Always-allowed external tools</h2>
+          </div>
+          <div class="settings-group-card account-policy-mcp-rules-list" id="accountPolicyMcpRulesList"></div>
+          <p class="settings-page-note" id="accountPolicyMcpRulesNote"></p>
         </section>
       </div>
       <div class="sidebar-bottom-frost" aria-hidden="true"></div>
@@ -580,6 +590,19 @@
                 <div class="composer-permission-menu" id="composerPermissionMenu" role="menu" hidden>
                   <div class="composer-runtime-menu-title" data-i18n="compose.permission.title">Permissions</div>
                   <div class="composer-runtime-options" id="composerPermissionOptions"></div>
+                </div>
+                <button class="composer-runtime-btn composer-risk-mode-btn" id="composerRiskModeBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="composerRiskModeMenu" title="Execution mode" aria-label="Execution & review mode" data-i18n-title="compose.riskMode.title" data-i18n-aria-label="compose.riskMode.ariaLabel" hidden>
+                  <span id="composerRiskModeLabel">Recommended</span>
+                  <span class="composer-runtime-caret" aria-hidden="true"></span>
+                </button>
+                <div class="composer-runtime-menu composer-risk-mode-menu" id="composerRiskModeMenu" role="menu" hidden>
+                  <div class="composer-runtime-view active">
+                    <div class="composer-runtime-view-header">
+                      <div class="composer-runtime-menu-title" data-i18n="compose.riskMode.title">Execution mode</div>
+                    </div>
+                    <div class="composer-runtime-options" id="composerRiskModeOptions"></div>
+                    <div class="composer-risk-mode-hint" id="composerRiskModeHint" data-i18n="compose.riskMode.nextMessageHint">Takes effect on your next message</div>
+                  </div>
                 </div>
                 <select class="tool-select" id="inlineToolSelect" disabled></select>
                 <select class="model-select" id="inlineModelSelect" disabled></select>

@@ -411,4 +411,14 @@
     <string name="run_turn_progress">%1$s · 이번 턴 진행: %2$s</string>
     <string name="run_turn_progress_only">이번 턴 진행: %1$s</string>
     <string name="run_action_answer">답변 대기 중</string>
+    <string name="attention_approve_for_session">이 세션에서 항상 허용</string>
+    <string name="attention_approve_always">항상 허용</string>
+    <string name="settings_mcp_rules_title">항상 허용된 외부 도구</string>
+    <string name="settings_mcp_rules_note">승인 창에서 "항상 허용"으로 지정한 외부 MCP / 플러그인 도구가 여기에 저장됩니다. 취소하면 모든 세션과 Harness에 즉시 적용됩니다.</string>
+    <string name="settings_mcp_rules_empty">항상 허용된 외부 도구 규칙이 아직 없습니다.</string>
+    <string name="settings_mcp_rules_revoke">취소</string>
+    <string name="settings_mcp_rules_revoking">취소 중…</string>
+    <string name="settings_policy_apply_current_session">현재 대화에도 적용(다음 메시지부터)</string>
+    <string name="settings_policy_current_session_synced">현재 대화에서 이미 사용 중입니다</string>
+    <string name="settings_policy_current_session_locked">호스트 정책으로 엄격 모드에 고정되어 있습니다</string>
 </resources>

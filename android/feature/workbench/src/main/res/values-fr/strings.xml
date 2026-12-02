@@ -405,4 +405,14 @@
     <string name="run_turn_progress">%1$s · Progression du tour : %2$s</string>
     <string name="run_turn_progress_only">Progression du tour : %1$s</string>
     <string name="run_action_answer">En attente d’une réponse</string>
+    <string name="attention_approve_for_session">Autoriser pour cette session</string>
+    <string name="attention_approve_always">Toujours autoriser</string>
+    <string name="settings_mcp_rules_title">Outils externes toujours autorisés</string>
+    <string name="settings_mcp_rules_note">Les outils MCP et plugins marqués « Toujours autoriser » sont enregistrés ici. La révocation prend effet immédiatement pour toutes les sessions et Harness.</string>
+    <string name="settings_mcp_rules_empty">Aucune règle d’outil externe toujours autorisé pour le moment.</string>
+    <string name="settings_mcp_rules_revoke">Révoquer</string>
+    <string name="settings_mcp_rules_revoking">Révocation…</string>
+    <string name="settings_policy_apply_current_session">Appliquer à la discussion actuelle (prochain message)</string>
+    <string name="settings_policy_current_session_synced">La discussion actuelle utilise déjà ce mode</string>
+    <string name="settings_policy_current_session_locked">Verrouillé en mode strict par la stratégie de l’hôte</string>
 </resources>

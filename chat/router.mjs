@@ -19,6 +19,8 @@ import { saveUiRuntimeSelection } from '../lib/runtime-selection.mjs';
 import { findSessionMeta } from './session-meta-store.mjs';
 import { rejectUnadaptedTemporaryRequest } from './temporary-http-isolation.mjs';
 import { authorizeTemporaryControl } from '../lib/temporary-control-policy.mjs';
+import { WORKBENCH_EXECUTION_POLICY } from '../lib/workbench-execution-policy.mjs';
+import { loadAccountPermissionPolicy } from '../lib/account-policy.mjs';
 import { getAvailableToolsAsync, saveSimpleToolAsync } from '../lib/tools.mjs';
 import {
   appendAssistantMessage,
@@ -915,10 +917,18 @@ function buildAuthInfo(authSession) {
 }
 
 async function buildChatPageBootstrap(authSession) {
+  const isOwner = Boolean(authSession && authSession.role !== 'visitor');
+  const accountPermissionPolicy = isOwner
+    ? (WORKBENCH_EXECUTION_POLICY ? 'safe' : await loadAccountPermissionPolicy().catch(() => 'recommended'))
+    : '';
   return {
     auth: buildAuthInfo(authSession),
     assetUploads: getFileAssetBootstrapConfig(),
     defaultSessionFolder: MANAGED_WORK_ROOT_DIR,
+    ...(isOwner ? {
+      workbenchExecutionPolicyLocked: Boolean(WORKBENCH_EXECUTION_POLICY),
+      accountPermissionPolicy,
+    } : {}),
     // The combined snapshot endpoint is a progressive enhancement.  Keeping
     // the capability in bootstrap lets older/static clients retain their
     // existing detail + events flow while current clients collapse the two

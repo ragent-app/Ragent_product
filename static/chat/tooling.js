@@ -5,6 +5,10 @@ function t(key, vars) {
 
 let runtimeSelectionSyncPromise = Promise.resolve();
 let sessionToolPreferencesPersistPromise = Promise.resolve();
+let sessionRiskModePersistPromise = Promise.resolve();
+let selectedRiskMode = "";
+let composerRiskModeMenuOpen = false;
+let composerRiskModeMenuBackEntryId = null;
 let lastSyncedRuntimeSelectionPayload = '';
 let selectedModelIsInherited = false;
 let currentToolCatalogState = {
@@ -1343,6 +1347,9 @@ function syncComposerRuntimeUi() {
   if (typeof syncComposerRuntimeSpeedUi === "function") {
     syncComposerRuntimeSpeedUi(canUseRuntimeMenu);
   }
+  if (typeof syncComposerRiskModeUi === "function") {
+    syncComposerRiskModeUi();
+  }
 
   const canUsePermissionControls = canUseComposerPermissionControls();
   if (composerRuntimeMenuView === "permissions" && !canUsePermissionControls) {
@@ -1468,6 +1475,12 @@ function setComposerRuntimeMenuOpen(open, { view = null } = {}) {
     // The menus are mutually exclusive: opening one unwinds the other's
     // back entry so a back press never hits a closed menu.
     syncComposerPermissionMenuBackEntry(false);
+    if (typeof composerRiskModeMenuOpen !== "undefined") {
+      composerRiskModeMenuOpen = false;
+    }
+    if (typeof syncComposerRiskModeMenuBackEntry === "function") {
+      syncComposerRiskModeMenuBackEntry(false);
+    }
   }
   const wasOpen = composerRuntimeMenuOpen;
   composerRuntimeMenuOpen = !!open;
@@ -1475,6 +1488,9 @@ function setComposerRuntimeMenuOpen(open, { view = null } = {}) {
   if (!composerRuntimeMenuOpen) setComposerRuntimeView("tools");
   syncComposerRuntimeUi();
   syncComposerPermissionUi();
+  if (typeof syncComposerRiskModeUi === "function") {
+    syncComposerRiskModeUi();
+  }
   syncComposerRuntimeMenuBackEntry(composerRuntimeMenuOpen);
 }
 // Exposed so the fullscreen composer can collapse a leftover runtime menu when
@@ -1488,11 +1504,271 @@ function setComposerPermissionMenuOpen(open) {
     composerRuntimeSpeedPanelOpen = false;
     composerRuntimeMenuOpen = false;
     syncComposerRuntimeMenuBackEntry(false);
+    if (typeof composerRiskModeMenuOpen !== "undefined") {
+      composerRiskModeMenuOpen = false;
+    }
+    if (typeof syncComposerRiskModeMenuBackEntry === "function") {
+      syncComposerRiskModeMenuBackEntry(false);
+    }
   }
   composerPermissionMenuOpen = !!open;
   syncComposerRuntimeUi();
   syncComposerPermissionUi();
+  if (typeof syncComposerRiskModeUi === "function") {
+    syncComposerRiskModeUi();
+  }
   syncComposerPermissionMenuBackEntry(composerPermissionMenuOpen);
+}
+
+const COMPOSER_RISK_MODES = Object.freeze([
+  "recommended",
+  "safe",
+  "conservative-auto",
+  "full-auto",
+]);
+
+function normalizeComposerRiskMode(mode) {
+  const value = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  return COMPOSER_RISK_MODES.includes(value) ? value : "";
+}
+
+function getAccountDefaultSessionRiskMode() {
+  const policy = typeof window !== "undefined"
+    ? String(window.__RAGENT_BOOTSTRAP__?.accountPermissionPolicy || "").trim().toLowerCase()
+    : "";
+  if (policy === "approval") return "recommended";
+  if (policy === "conservative-auto") return "conservative-auto";
+  if (policy === "full-auto") return "full-auto";
+  return "recommended";
+}
+
+function resolveEffectiveComposerRiskMode(session = typeof getCurrentSession === "function" ? getCurrentSession() : null) {
+  if (typeof window !== "undefined" && window.__RAGENT_BOOTSTRAP__?.workbenchExecutionPolicyLocked) {
+    return "safe";
+  }
+  if (session && typeof session === "object") {
+    const effective = normalizeComposerRiskMode(session.effectiveRiskMode);
+    if (effective) return effective;
+    const explicit = normalizeComposerRiskMode(session.riskMode);
+    if (explicit === "full-auto" && session.riskModeExplicit !== true) return "recommended";
+    if (explicit) return explicit;
+    return session.privilegedMode === true ? "safe" : "recommended";
+  }
+  return normalizeComposerRiskMode(selectedRiskMode) || getAccountDefaultSessionRiskMode();
+}
+
+function getRiskModeDisplayLabel(mode) {
+  switch (normalizeComposerRiskMode(mode)) {
+    case "safe":
+      return t("compose.riskMode.safe");
+    case "conservative-auto":
+      return t("compose.riskMode.conservativeAuto");
+    case "full-auto":
+      return t("compose.riskMode.fullAuto");
+    default:
+      return t("compose.riskMode.recommended");
+  }
+}
+
+function getRiskModeNote(mode) {
+  switch (normalizeComposerRiskMode(mode)) {
+    case "safe":
+      return t("compose.riskMode.safeNote");
+    case "conservative-auto":
+      return t("compose.riskMode.conservativeAutoNote");
+    case "full-auto":
+      return t("compose.riskMode.fullAutoNote");
+    default:
+      return t("compose.riskMode.recommendedNote");
+  }
+}
+
+function canUseComposerRiskModeControls() {
+  const isVisitor = typeof visitorMode !== "undefined" && visitorMode;
+  const isSnapshot = typeof shareSnapshotMode !== "undefined" && shareSnapshotMode;
+  const isLocked = typeof window !== "undefined" && window.__RAGENT_BOOTSTRAP__?.workbenchExecutionPolicyLocked === true;
+  const sessionId = typeof currentSessionId === "string" ? currentSessionId.trim() : "";
+  return !isVisitor
+    && !isSnapshot
+    && !isLocked
+    && Boolean(sessionId)
+    && canChangeRuntimeSelectionFromUi();
+}
+
+function syncComposerRiskModeMenuBackEntry(open) {
+  if (open) {
+    composerRiskModeMenuBackEntryId = window.RagentBackHandler?.push?.({
+      id: "composer-risk-mode-menu",
+      onBack: () => {
+        setComposerRiskModeMenuOpen(false);
+        return true;
+      },
+    }) || null;
+  } else if (composerRiskModeMenuBackEntryId) {
+    window.RagentBackHandler?.pop?.(composerRiskModeMenuBackEntryId);
+    composerRiskModeMenuBackEntryId = null;
+  }
+}
+
+function setComposerRiskModeMenuOpen(open) {
+  if (open) {
+    composerRuntimeSpeedPanelOpen = false;
+    composerRuntimeMenuOpen = false;
+    composerPermissionMenuOpen = false;
+    syncComposerRuntimeMenuBackEntry(false);
+    syncComposerPermissionMenuBackEntry(false);
+  }
+  composerRiskModeMenuOpen = !!open;
+  syncComposerRuntimeUi();
+  syncComposerPermissionUi();
+  syncComposerRiskModeUi();
+  syncComposerRiskModeMenuBackEntry(composerRiskModeMenuOpen);
+}
+
+function renderComposerRiskModeOptions(activeMode) {
+  if (typeof composerRiskModeOptions === "undefined" || !composerRiskModeOptions) return;
+  composerRiskModeOptions.innerHTML = "";
+  let activeElement = null;
+  for (const mode of COMPOSER_RISK_MODES) {
+    const isActive = mode === activeMode;
+    const el = createComposerRuntimeOption({
+      label: getRiskModeDisplayLabel(mode),
+      note: getRiskModeNote(mode),
+      active: isActive,
+      onClick: () => {
+        void setComposerRiskMode(mode);
+      },
+    });
+    el.setAttribute("role", "menuitemradio");
+    el.setAttribute("aria-checked", isActive ? "true" : "false");
+    el.dataset.riskMode = mode;
+    if (isActive) activeElement = el;
+    composerRiskModeOptions.appendChild(el);
+  }
+  if (typeof scrollActiveComposerRuntimeOptionIntoView === "function") {
+    scrollActiveComposerRuntimeOptionIntoView(activeElement);
+  }
+}
+
+function syncComposerRiskModeUi() {
+  const hasButton = typeof composerRiskModeBtn !== "undefined" && composerRiskModeBtn;
+  const hasMenu = typeof composerRiskModeMenu !== "undefined" && composerRiskModeMenu;
+  if (!hasButton && !hasMenu) return;
+
+  const enabled = canUseComposerRiskModeControls();
+  if (!enabled && composerRiskModeMenuOpen) {
+    composerRiskModeMenuOpen = false;
+    syncComposerRiskModeMenuBackEntry(false);
+  }
+
+  const session = typeof getCurrentSession === "function" ? getCurrentSession() : null;
+  const activeMode = resolveEffectiveComposerRiskMode(session);
+  selectedRiskMode = activeMode;
+  const activeLabel = getRiskModeDisplayLabel(activeMode);
+
+  if (hasButton) {
+    composerRiskModeBtn.hidden = !enabled;
+    composerRiskModeBtn.disabled = !enabled;
+    composerRiskModeBtn.dataset.riskMode = activeMode;
+    composerRiskModeBtn.title = `${t("compose.riskMode.title")}: ${activeLabel}`;
+    composerRiskModeBtn.setAttribute("aria-expanded", composerRiskModeMenuOpen ? "true" : "false");
+  }
+  if (typeof composerRiskModeLabel !== "undefined" && composerRiskModeLabel) {
+    composerRiskModeLabel.textContent = activeLabel;
+  }
+  if (typeof composerRiskModeHint !== "undefined" && composerRiskModeHint) {
+    const busy = typeof isSessionBusy === "function" && isSessionBusy(session);
+    composerRiskModeHint.textContent = busy
+      ? t("compose.riskMode.nextMessageBusyHint")
+      : t("compose.riskMode.nextMessageHint");
+  }
+  if (hasMenu) {
+    renderComposerRiskModeOptions(activeMode);
+    if (hasButton) {
+      window.RagentComposerMenuPortal?.sync(
+        composerRiskModeMenu,
+        composerRiskModeBtn,
+        composerRiskModeMenuOpen,
+        { align: "right" },
+      );
+    }
+    if (window.RagentMotion?.setPresence) {
+      window.RagentMotion.setPresence(composerRiskModeMenu, composerRiskModeMenuOpen, {
+        duration: 160,
+      });
+    } else {
+      composerRiskModeMenu.hidden = !composerRiskModeMenuOpen;
+      composerRiskModeMenu.classList.toggle("is-open", composerRiskModeMenuOpen);
+    }
+  }
+  if (typeof window !== "undefined" && typeof Event === "function") {
+    window.dispatchEvent(new Event("ragent:session-risk-mode-change"));
+  }
+}
+
+async function setComposerRiskMode(mode) {
+  const nextMode = normalizeComposerRiskMode(mode);
+  if (!nextMode || !canUseComposerRiskModeControls()) return false;
+  const sessionId = typeof currentSessionId === "string" ? currentSessionId : "";
+  if (!sessionId) return false;
+  const session = typeof getCurrentSession === "function" ? getCurrentSession() : null;
+  const previousExplicit = typeof session?.riskMode === "string" ? session.riskMode : "";
+  const previousExplicitFlag = session?.riskModeExplicit === true;
+  const previousEffective = resolveEffectiveComposerRiskMode(session);
+
+  selectedRiskMode = nextMode;
+  setComposerRiskModeMenuOpen(false);
+  if (session && typeof session === "object") {
+    session.riskMode = nextMode;
+    session.effectiveRiskMode = nextMode;
+    if (nextMode === "full-auto") session.riskModeExplicit = true;
+    else delete session.riskModeExplicit;
+  }
+  syncComposerRiskModeUi();
+
+  const persistWork = Promise.resolve(sessionRiskModePersistPromise)
+    .catch(() => {})
+    .then(async () => {
+      const ok = await dispatchAction({
+        action: "session_preferences",
+        sessionId,
+        riskMode: nextMode,
+      });
+      if (ok !== true) {
+        throw new Error("Failed to update session execution mode");
+      }
+      return true;
+    });
+  sessionRiskModePersistPromise = persistWork;
+  try {
+    await persistWork;
+    return true;
+  } catch (error) {
+    if (session && typeof session === "object") {
+      if (previousExplicit) session.riskMode = previousExplicit;
+      else delete session.riskMode;
+      if (previousExplicitFlag) session.riskModeExplicit = true;
+      else delete session.riskModeExplicit;
+      session.effectiveRiskMode = previousEffective;
+    }
+    if (currentSessionId === sessionId) {
+      selectedRiskMode = previousEffective;
+      syncComposerRiskModeUi();
+    }
+    if (typeof showSystemToast === "function") {
+      showSystemToast(t("compose.riskMode.saveFailed"), "error");
+    }
+    console.warn("[session-preferences] Failed to persist riskMode:", error?.message || error);
+    return false;
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.ragentSyncComposerRiskModeUi = syncComposerRiskModeUi;
+  window.ragentApplySessionRiskMode = setComposerRiskMode;
+  window.ragentGetCurrentRiskMode = () => resolveEffectiveComposerRiskMode();
+  window.ragentHasAttachedSession = () => Boolean(typeof currentSessionId === "string" && currentSessionId.trim());
+  window.ragentAwaitPendingRiskModePersist = () => sessionRiskModePersistPromise;
 }
 
 async function selectComposerRuntimeTool(toolId) {
@@ -1669,6 +1945,9 @@ function syncComposerModeUi() {
   }
   if (typeof syncComposerPermissionUi === "function") {
     syncComposerPermissionUi();
+  }
+  if (typeof syncComposerRiskModeUi === "function") {
+    syncComposerRiskModeUi();
   }
 }
 
@@ -1913,6 +2192,7 @@ composerRuntimeSpeedBtn?.addEventListener("click", (event) => {
   if (!composerRuntimeSpeedPanelOpen) {
     if (composerRuntimeMenuOpen) setComposerRuntimeMenuOpen(false);
     if (composerPermissionMenuOpen) setComposerPermissionMenuOpen(false);
+    if (composerRiskModeMenuOpen) setComposerRiskModeMenuOpen(false);
   }
   composerRuntimeSpeedPanelOpen = !composerRuntimeSpeedPanelOpen;
   syncComposerRuntimeSpeedUi();
@@ -2903,6 +3183,14 @@ if (typeof composerPermissionBtn !== "undefined" && composerPermissionBtn) {
   });
 }
 
+if (typeof composerRiskModeBtn !== "undefined" && composerRiskModeBtn) {
+  composerRiskModeBtn.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setComposerRiskModeMenuOpen(!composerRiskModeMenuOpen);
+  });
+}
+
 if (typeof composerRuntimeProviderBackBtn !== "undefined" && composerRuntimeProviderBackBtn) {
   composerRuntimeProviderBackBtn.addEventListener("click", (event) => {
     event.preventDefault();
@@ -2945,11 +3233,12 @@ if (typeof composerRuntimePermissionBackBtn !== "undefined" && composerRuntimePe
 
 if (typeof document !== "undefined") {
   document.addEventListener("pointerdown", (event) => {
-    if (!composerRuntimeMenuOpen && !composerPermissionMenuOpen && !composerRuntimeSpeedPanelOpen) return;
+    if (!composerRuntimeMenuOpen && !composerPermissionMenuOpen && !composerRiskModeMenuOpen && !composerRuntimeSpeedPanelOpen) return;
     if (
       composerRuntimeControls?.contains?.(event.target)
       || composerRuntimeMenu?.contains?.(event.target)
       || composerPermissionMenu?.contains?.(event.target)
+      || composerRiskModeMenu?.contains?.(event.target)
       || composerRuntimeSpeedPanel?.contains?.(event.target)
     ) {
       return;
@@ -2960,9 +3249,10 @@ if (typeof document !== "undefined") {
     }
     setComposerRuntimeMenuOpen(false);
     setComposerPermissionMenuOpen(false);
+    setComposerRiskModeMenuOpen(false);
   }, true);
   document.addEventListener("keydown", (event) => {
-    if ((!composerRuntimeMenuOpen && !composerPermissionMenuOpen && !composerRuntimeSpeedPanelOpen) || event.key !== "Escape") return;
+    if ((!composerRuntimeMenuOpen && !composerPermissionMenuOpen && !composerRiskModeMenuOpen && !composerRuntimeSpeedPanelOpen) || event.key !== "Escape") return;
     if (composerRuntimeSpeedPanelOpen) {
       composerRuntimeSpeedPanelOpen = false;
       syncComposerRuntimeUi();
@@ -2970,9 +3260,13 @@ if (typeof document !== "undefined") {
       return;
     }
     const shouldFocusPermission = composerPermissionMenuOpen;
+    const shouldFocusRiskMode = composerRiskModeMenuOpen;
     setComposerRuntimeMenuOpen(false);
     setComposerPermissionMenuOpen(false);
-    if (shouldFocusPermission) {
+    setComposerRiskModeMenuOpen(false);
+    if (shouldFocusRiskMode) {
+      composerRiskModeBtn?.focus?.();
+    } else if (shouldFocusPermission) {
       composerPermissionBtn?.focus?.();
     } else {
       composerRuntimeBtn?.focus?.();

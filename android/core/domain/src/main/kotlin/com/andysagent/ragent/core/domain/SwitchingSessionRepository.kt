@@ -182,6 +182,8 @@ class SwitchingSessionRepository(scope: CoroutineScope) : SessionRepository {
         effort: String?,
         serviceTier: String,
     ) = current().updateRuntimeSelection(sessionId, tool, providerProfile, model, effort, serviceTier)
+    override suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? =
+        current().updateSessionRiskMode(sessionId, riskMode)
     override suspend fun loadRuntimeCatalog(): RuntimeCatalog = current().loadRuntimeCatalog()
     override suspend fun loadHarnessCapabilities(
         sessionId: String,

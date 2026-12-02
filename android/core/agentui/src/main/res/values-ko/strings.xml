@@ -88,4 +88,11 @@
     <string name="agentui_slash_source_ragent">Ragent</string>
     <string name="agentui_slash_source_plugin">플러그인</string>
     <string name="agentui_slash_remove_selected">%1$s 제거</string>
+    <string name="agentui_approval_mode">승인 모드</string>
+    <string name="agentui_approval_mode_next_message_hint">다음 메시지부터</string>
+    <string name="agentui_approval_mode_locked_hint">정책 잠금</string>
+    <string name="agentui_risk_mode_recommended">스마트</string>
+    <string name="agentui_risk_mode_safe">엄격</string>
+    <string name="agentui_risk_mode_conservative_auto">신중</string>
+    <string name="agentui_risk_mode_full_auto">자동</string>
 </resources>

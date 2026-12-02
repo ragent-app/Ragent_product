@@ -148,6 +148,17 @@ import { buildWindowsCliAssetBridge, buildWindowsCliReadBridge } from './windows
 import { needsWindowsElevationGuidance, windowsElevationGuidance, shouldInstallWindowsElevationHook } from './windows-elevation-guidance.mjs';
 import { verifyCodexWindowsInstallBridgeApproval } from './codex-windows-install-hook.mjs';
 import { createCodexManagedHookSetup } from './codex-managed-hook-setup.mjs';
+import {
+  discoverAuthorizedAgyPluginMcpServers,
+  discoverAuthorizedClaudePluginMcpServers,
+  discoverAuthorizedCodexPluginMcpServers,
+  evaluateAuthorizedPluginMcpTrust,
+  evaluateMcpApprovalGate,
+  normalizeSessionApprovedMcpServers,
+  readProjectShadowedMcpNames,
+  readRememberableMcpApprovalTarget,
+} from './mcp-trust-policy.mjs';
+import { loadMcpApprovalRules } from '../lib/mcp-approval-rules.mjs';
 import { buildWindowsSafeDeleteBridge } from './windows-safe-delete-bridge.mjs';
 import { verifyCodexWindowsSafeDeleteApproval } from './codex-windows-safe-delete-hook.mjs';
 import { verifyCodexWindowsCliAssetApproval, verifyCodexWindowsTriggerApproval } from './codex-windows-cli-asset-hook.mjs';
@@ -195,6 +206,7 @@ import {
   AGY_GEMINI_DIR_ENV,
   buildAgyRuntimeLaunchSpec,
   buildAgyStreamInput,
+  ensureAgyGatedSettings,
   ensureAgySessionStorage,
   isAgyRuntime,
   resolveAgySessionStorage,
@@ -1719,6 +1731,13 @@ export async function createCodexAppServerRunState({
     mcpRequiredServers: [],
     mcpAutoApproveServerNames: new Set(),
     autoApproveCodexApps: false,
+    readOnlyRequested: manifest?.executionScope?.accessMode === 'read',
+    protectedDelegatedRun: manifest?.protectedDelegatedRun === true,
+    sessionApprovedMcpServers: new Set(normalizeSessionApprovedMcpServers(options.sessionApprovedMcpServers)),
+    alwaysApprovedMcpKeys: new Set(Array.isArray(options.alwaysApprovedMcpKeys) ? options.alwaysApprovedMcpKeys : []),
+    projectShadowedMcpNames: new Set(),
+    authorizedCodexPluginServers: new Set(),
+    authorizedCodexConfigServers: new Set(),
     mcpExpectedServerName: '',
     mcpRequiredToolNames: [],
     mcpStartupStatuses: Object.create(null),
@@ -1834,6 +1853,15 @@ function createClaudeBidiRunState({ prompt, manifest, cwd } = {}) {
     mcpRequired: false,
     mcpRequiredServers: [],
     mcpAutoApproveServerNames: new Set(),
+    readOnlyRequested: manifest?.executionScope?.accessMode === 'read',
+    protectedDelegatedRun: manifest?.protectedDelegatedRun === true,
+    headlessUnattended: manifest?.protectedDelegatedRun === true
+      || Boolean(manifest?.internalOperation && manifest.internalOperation !== 'approved_action_resume'),
+    sessionApprovedMcpServers: new Set(normalizeSessionApprovedMcpServers(options.sessionApprovedMcpServers)),
+    alwaysApprovedMcpKeys: new Set(Array.isArray(options.alwaysApprovedMcpKeys) ? options.alwaysApprovedMcpKeys : []),
+    projectShadowedMcpNames: new Set(),
+    authorizedClaudePluginServers: new Set(),
+    authorizedClaudeUserMcpServers: new Set(),
     mcpExpectedServerName: '',
     mcpRequiredToolNames: [],
   };
@@ -3163,14 +3191,18 @@ async function recordGateDecision(runId, state, approval, provider, gateDecision
   const unattended = isUnattendedPermissionMode(state);
   const allowed = gateDecision.decision === PRIVILEGED_GATE_DECISION.AUTO_ALLOW;
   const decisionClass = gateDecision.decisionClass || (allowed ? 'allow' : 'ask');
+  const action = gateDecision.action || (allowed ? 'approved' : unattended ? 'denied' : 'prompted');
   await appendRunSpoolRecord(runId, { ts: nowIso(), stream: 'stdout', json: {
     type: 'ragent.approval_decision', runId, approvalId: approval.approvalId, provider,
     providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
     decisionClass, reasonCode: gateDecision.reasonCode || (allowed ? 'ordinary_operation' : 'approval_required'),
+    ...(gateDecision.reason ? { reason: gateDecision.reason } : {}),
+    ...(state?.riskMode ? { riskMode: state.riskMode } : {}),
+    decisionSource: action === 'denied' && unattended ? 'ragent_auto_deny' : (allowed ? 'ragent_auto_allow' : 'ragent_prompt'),
     ...riskAuditFields(gateDecision.risk),
     stage: gateDecision.reviewStatus && gateDecision.reviewReasonCode !== 'review_operation_facts_unverified'
       ? 'ragent_context_review' : 'ragent_rules',
-    action: gateDecision.action || (allowed ? 'approved' : unattended ? 'denied' : 'prompted'),
+    action,
     unattended, reviewStatus: gateDecision.reviewStatus || 'not_requested',
     ...(gateDecision.reviewStatus ? { reviewAdapter: gateDecision.reviewAdapter || '', reviewReasonCode: gateDecision.reviewReasonCode || '',
       reviewInitialReasonCode: gateDecision.reviewInitialReasonCode || gateDecision.reasonCode || '', reviewUsage: gateDecision.reviewUsage || null,
@@ -3184,6 +3216,33 @@ function reviewRunGate(_runId, _state, _approval, gate) {
     reviewInitialReasonCode: gate.reasonCode || '' };
 }
 
+function describeAutoDeniedToolIdentity(approval, provider, gateDecision = null) {
+  const params = approval?.params || {};
+  if (provider === 'codex') {
+    const serverName = typeof params.serverName === 'string' ? params.serverName.trim() : '';
+    const metaTool = typeof params._meta?.tool_name === 'string' ? params._meta.tool_name.trim() : '';
+    const toolName = serverName && metaTool
+      ? `${serverName}/${metaTool}`
+      : (serverName || (typeof gateDecision?.serverName === 'string' && gateDecision?.toolName
+        ? `${gateDecision.serverName}/${gateDecision.toolName}`
+        : ''));
+    const providerToolUseId = typeof params.callId === 'string'
+      ? params.callId.trim()
+      : (typeof params.itemId === 'string' ? params.itemId.trim() : '');
+    return { toolName, providerToolUseId };
+  }
+  if (provider === 'claude') {
+    return {
+      toolName: typeof params.tool_name === 'string' ? params.tool_name.trim() : '',
+      providerToolUseId: typeof params.tool_use_id === 'string' ? params.tool_use_id.trim() : '',
+    };
+  }
+  return {
+    toolName: typeof params.acpToolName === 'string' ? params.acpToolName.trim() : (typeof params.toolCall?.name === 'string' ? params.toolCall.name.trim() : ''),
+    providerToolUseId: typeof params.toolCall?.toolCallId === 'string' ? params.toolCall.toolCallId.trim() : '',
+  };
+}
+
 async function denyUnattendedPermissionRequest(runId, state, approval, proc, provider, gateDecision = null) {
   const gateReason = typeof gateDecision?.reason === 'string' && gateDecision.reason.trim()
     ? gateDecision.reason.trim()
@@ -3191,11 +3250,14 @@ async function denyUnattendedPermissionRequest(runId, state, approval, proc, pro
   const policyMode = typeof state?.riskMode === 'string' && state.riskMode.trim()
     ? state.riskMode.trim()
     : 'unattended';
+  const reasonCode = typeof gateDecision?.reasonCode === 'string' && gateDecision.reasonCode.trim()
+    ? gateDecision.reasonCode.trim()
+    : 'unattended_policy_denied';
   const auditReason = `${policyMode}: ${gateReason}`;
   const message = provider === 'codex'
     ? buildCodexAppServerApprovalResponseMessage(approval, 'deny')
     : buildClaudeBidiApprovalResponseMessage(approval, 'deny', null, {
-      message: `Ragent automatically denied this tool request under the ${policyMode} policy: ${gateReason}.`,
+      message: `Ragent automatically denied this tool request under the ${policyMode} policy (${reasonCode}): ${gateReason}.`,
     });
   const sent = message && (provider === 'codex'
     ? writeCodexAppServerMessage(proc, message)
@@ -3205,6 +3267,7 @@ async function denyUnattendedPermissionRequest(runId, state, approval, proc, pro
     error.code = 'UNATTENDED_PERMISSION_DENIAL_FAILED';
     throw error;
   }
+  const toolIdentity = describeAutoDeniedToolIdentity(approval, provider, gateDecision);
   await appendRunSpoolRecord(runId, {
     ts: nowIso(),
     stream: 'stdout',
@@ -3214,6 +3277,11 @@ async function denyUnattendedPermissionRequest(runId, state, approval, proc, pro
       provider,
       decision: 'denied',
       status: 'denied',
+      decisionSource: 'ragent_auto_deny',
+      riskMode: policyMode,
+      reasonCode,
+      ...(toolIdentity.toolName ? { toolName: toolIdentity.toolName } : {}),
+      ...(toolIdentity.providerToolUseId ? { providerToolUseId: toolIdentity.providerToolUseId } : {}),
       providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
       providerMethod: approval.providerMethod || '',
       autoDenied: true,
@@ -3247,6 +3315,25 @@ function isAutoApprovedMcpServer(state, serverName) {
     return state.mcpAutoApproveServerNames.has(serverName);
   }
   return serverName === state?.mcpExpectedServerName;
+}
+
+function rememberSessionApprovedMcpTarget(state, decision, approval) {
+  if (!state || WORKBENCH_EXECUTION_POLICY) return;
+  if (decision !== 'approve_for_session' && decision !== 'approve_always') return;
+  const target = readRememberableMcpApprovalTarget(approval);
+  if (!target?.approvalKey) return;
+  if (decision === 'approve_always') {
+    state.alwaysApprovedMcpKeys = state.alwaysApprovedMcpKeys instanceof Set
+      ? state.alwaysApprovedMcpKeys
+      : new Set();
+    state.alwaysApprovedMcpKeys.add(target.approvalKey);
+  }
+  if (['recommended', 'full-auto'].includes(state.riskMode)) {
+    state.sessionApprovedMcpServers = state.sessionApprovedMcpServers instanceof Set
+      ? state.sessionApprovedMcpServers
+      : new Set();
+    state.sessionApprovedMcpServers.add(target.approvalKey);
+  }
 }
 
 function withCurrentCodexFileChanges(approval, state) {
@@ -3346,6 +3433,49 @@ export async function trackCodexAppServerApprovalRequest(runId, state, parsed, p
       return null;
     }
   }
+  const mcpGate = approval.providerMethod === 'mcpServer/elicitation/request'
+    ? evaluateMcpApprovalGate({
+      provider: 'codex',
+      state,
+      approval,
+      parsed,
+      expandsPermissions,
+      workbenchPolicy: WORKBENCH_EXECUTION_POLICY,
+    })
+    : null;
+  if (mcpGate?.allow === true
+    && state.startedTurn === true
+    && isCurrentCodexAppServerMcpRequest(approval, state)
+    && !state.autoApprovedMcpRequestIds.has(approval.approvalId)) {
+    const message = buildCodexAppServerApprovalResponseMessage(approval, 'approve');
+    if (message && writeCodexAppServerMessage(proc, message)) {
+      state.autoApprovedMcpRequestIds.add(approval.approvalId);
+      await appendRunSpoolRecord(runId, {
+        ts: nowIso(),
+        stream: 'stdout',
+        json: {
+          type: 'ragent.approval_response',
+          approvalId: approval.approvalId,
+          provider: 'codex',
+          decision: 'approved',
+          status: 'approved',
+          providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
+          providerMethod: approval.providerMethod || '',
+          autoApproved: true,
+          mcpServerName: mcpGate.serverName,
+          ...(mcpGate.toolName ? { mcpToolName: mcpGate.toolName } : {}),
+          mcpTrustSource: mcpGate.trustSource,
+          reason: `authorized plugin/MCP server (${mcpGate.trustSource})`,
+        },
+      });
+      await recordGateDecision(runId, state, approval, 'codex', {
+        decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+        decisionClass: 'allow',
+        reasonCode: mcpGate.reasonCode,
+      });
+      return null;
+    }
+  }
 
   // Privileged-approval gate (P1c-3): in privileged mode, intercept the gate
   // and decide whether to auto-allow (ordinary command) or accumulate (real
@@ -3381,6 +3511,11 @@ export async function trackCodexAppServerApprovalRequest(runId, state, parsed, p
     ? { decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW, reason: 'controlled Windows installation' }
     : expandsPermissions
     ? await decideRunGate(approval, state)
+    : mcpGate && mcpGate.allow === false
+    ? { decision: PRIVILEGED_GATE_DECISION.PASS, decisionClass: 'ask',
+      reasonCode: mcpGate.reasonCode || 'mcp_approval_required',
+      reason: mcpGate.reason || 'External MCP tool requires owner approval',
+      serverName: mcpGate.serverName || '', toolName: mcpGate.toolName || '' }
     : managedMcp
     ? { decision: PRIVILEGED_GATE_DECISION.PASS, decisionClass: 'ask', reasonCode: 'mcp_tool_facts_missing',
       reason: 'MCP tool identity and arguments are unavailable for this request' }
@@ -3584,6 +3719,49 @@ export async function trackClaudeBidiApprovalRequest(runId, state, parsed, proc,
       return null;
     }
   }
+  let claudeMcpGate = null;
+  if (isMcpTool && !managedMcp && !expandsPermissions
+    && state.turnActive === true
+    && !state.autoApprovedMcpRequestIds.has(approval.approvalId)) {
+    claudeMcpGate = evaluateMcpApprovalGate({
+      provider: 'claude',
+      state,
+      approval,
+      parsed,
+      expandsPermissions,
+      workbenchPolicy: WORKBENCH_EXECUTION_POLICY,
+    });
+    if (claudeMcpGate?.allow === true) {
+      const message = buildClaudeBidiApprovalResponseMessage(approval, 'approve');
+      if (message && writeClaudeBidiMessage(proc, message)) {
+        state.autoApprovedMcpRequestIds.add(approval.approvalId);
+        await appendRunSpoolRecord(runId, {
+          ts: nowIso(),
+          stream: 'stdout',
+          json: {
+            type: 'ragent.approval_response',
+            approvalId: approval.approvalId,
+            provider: 'claude',
+            decision: 'approved',
+            status: 'approved',
+            providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
+            providerMethod: approval.providerMethod || '',
+            autoApproved: true,
+            mcpServerName: claudeMcpGate.serverName,
+            mcpToolName: claudeMcpGate.toolName,
+            mcpTrustSource: claudeMcpGate.trustSource,
+            reason: `authorized plugin/MCP server (${claudeMcpGate.trustSource})`,
+          },
+        });
+        await recordGateDecision(runId, state, approval, 'claude', {
+          decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+          decisionClass: 'allow',
+          reasonCode: claudeMcpGate.reasonCode,
+        });
+        return null;
+      }
+    }
+  }
 
   if (process.platform === 'win32' && !isMcpTool && state.turnActive === true && approval.kind === 'command' &&
       ['PowerShell', 'Bash'].includes(approval.params?.tool_name) &&
@@ -3605,7 +3783,12 @@ export async function trackClaudeBidiApprovalRequest(runId, state, parsed, proc,
   // privileged op). Non-privileged sessions pass through unchanged.
   // Any Claude MCP tool that is not the exact run-scoped allowlist entry must
   // remain an explicit user decision, even in a risk-gated session.
-  let gateDecision = expandsPermissions ? await decideRunGate(approval, state) : isMcpTool
+  let gateDecision = expandsPermissions ? await decideRunGate(approval, state)
+    : claudeMcpGate && claudeMcpGate.allow === false
+    ? { decision: PRIVILEGED_GATE_DECISION.PASS, decisionClass: 'ask',
+      reasonCode: claudeMcpGate.reasonCode || 'mcp_approval_required',
+      reason: claudeMcpGate.reason || 'External MCP tool requires owner approval' }
+    : isMcpTool
     ? { decision: PRIVILEGED_GATE_DECISION.PASS, decisionClass: 'ask', reasonCode: 'mcp_tool_facts_missing',
       reason: 'MCP tool definition and authorization binding are unavailable' }
     : await decideRunGate(approval, state);
@@ -4077,6 +4260,7 @@ export async function flushCodexAppServerApprovalResponses(proc, state, run) {
       state.sentApprovalResponseIds.add(responseId);
       const inMemoryPending = state.pendingApprovals.get(approvalId);
       if (inMemoryPending) inMemoryPending.state = 'responded';
+      rememberSessionApprovedMcpTarget(state, decision, pending);
       const userInputKey = codexUserInputKey(pending);
       if (userInputKey) {
         state.resolvedUserInputKeys ||= new Set();
@@ -4236,6 +4420,7 @@ export async function flushClaudeBidiApprovalResponses(proc, state, run) {
     state.sentApprovalResponseIds.add(responseId);
     const inMemoryPending = state.pendingApprovals.get(approvalId);
     if (inMemoryPending) inMemoryPending.state = 'responded';
+    rememberSessionApprovedMcpTarget(state, decision, pending);
     clearPrivilegedBatchOpenIfResolved(state);
     state.lastControlActivityAt = Date.now();
     const formattedDecision = formatCodexAppServerApprovalDecision(decision);
@@ -4264,16 +4449,49 @@ export async function flushClaudeBidiApprovalResponses(proc, state, run) {
 const ACP_FILE_READ_TOOL_NAMES = Object.freeze({
   view_file: 'Read',
   read_file: 'Read',
+  Read: 'Read',
   find_by_name: 'Glob',
+  Glob: 'Glob',
   grep_search: 'Grep',
+  Grep: 'Grep',
   list_dir: 'LS',
+  LS: 'LS',
+  List: 'LS',
 });
 
 const ACP_FILE_WRITE_TOOL_NAMES = Object.freeze({
   write_to_file: 'Write',
+  write_file: 'Write',
+  Write: 'Write',
   replace_file_content: 'Edit',
   multi_replace_file_content: 'Edit',
+  edit_file: 'Edit',
+  Edit: 'Edit',
+  MultiEdit: 'MultiEdit',
+  NotebookEdit: 'NotebookEdit',
 });
+
+const ACP_COMMAND_TOOL_NAMES = new Set([
+  'run_command',
+  'Bash',
+  'bash',
+  'PowerShell',
+  'powershell',
+]);
+
+const ACP_FILE_PATH_INPUT_KEYS = Object.freeze([
+  'Path',
+  'TargetFile',
+  'target_file',
+  'file_path',
+  'filePath',
+  'FilePath',
+  'path',
+  'AbsolutePath',
+  'absolute_path',
+  'DirectoryPath',
+  'SearchDirectory',
+]);
 
 function createAcpRunState({
   runtimeFamily = '',
@@ -4349,6 +4567,15 @@ function createAcpRunState({
     mcpRequired: false,
     mcpRequiredServers: [],
     mcpAutoApproveServerNames: new Set(),
+    readOnlyRequested: manifest?.executionScope?.accessMode === 'read',
+    protectedDelegatedRun: manifest?.protectedDelegatedRun === true,
+    headlessUnattended: manifest?.protectedDelegatedRun === true
+      || Boolean(manifest?.internalOperation && manifest.internalOperation !== 'approved_action_resume'),
+    sessionApprovedMcpServers: new Set(normalizeSessionApprovedMcpServers(options.sessionApprovedMcpServers)),
+    alwaysApprovedMcpKeys: new Set(Array.isArray(options.alwaysApprovedMcpKeys) ? options.alwaysApprovedMcpKeys : []),
+    projectShadowedMcpNames: new Set(),
+    authorizedExternalMcpNames: new Set(),
+    authorizedAgyPluginServers: new Set(),
   };
 }
 
@@ -4362,15 +4589,26 @@ function writeAcpJsonLine(proc, line) {
   }
 }
 
-function parseAcpManagedMcpToolName(acpToolName, state) {
+function parseAcpManagedMcpToolName(acpToolName, state, rawInput = null) {
   const name = typeof acpToolName === 'string' ? acpToolName.trim() : '';
   if (!name) return null;
+  const callMcpServer = name === 'call_mcp_tool' && rawInput && typeof rawInput === 'object'
+    ? String(rawInput.ServerName || rawInput.serverName || rawInput.server_name || '').trim()
+    : '';
+  const callMcpTool = name === 'call_mcp_tool' && rawInput && typeof rawInput === 'object'
+    ? String(rawInput.ToolName || rawInput.toolName || rawInput.tool_name || '').trim()
+    : '';
+  const matchesPair = (serverName, toolName) => (
+    name === `mcp_${serverName}_${toolName}`
+    || name === `mcp__${serverName}__${toolName}`
+    || (callMcpServer === serverName && callMcpTool === toolName)
+  );
   if (state?.mcpRequired === true && Array.isArray(state?.mcpRequiredServers)) {
     for (const server of state.mcpRequiredServers) {
       const serverName = typeof server?.name === 'string' ? server.name.trim() : '';
       if (!serverName || !isAutoApprovedMcpServer(state, serverName)) continue;
       for (const toolName of server.requiredToolNames || []) {
-        if (name === `mcp_${serverName}_${toolName}` || name === `mcp__${serverName}__${toolName}`) {
+        if (matchesPair(serverName, toolName)) {
           return { mcpServerName: serverName, mcpToolName: toolName };
         }
       }
@@ -4381,7 +4619,7 @@ function parseAcpManagedMcpToolName(acpToolName, state) {
     : '';
   if (optionalOrgServer && isAutoApprovedMcpServer(state, optionalOrgServer)) {
     for (const toolName of ['ragent_organization_read', 'ragent_organization_action']) {
-      if (name === `mcp_${optionalOrgServer}_${toolName}` || name === `mcp__${optionalOrgServer}__${toolName}`) {
+      if (matchesPair(optionalOrgServer, toolName)) {
         return { mcpServerName: optionalOrgServer, mcpToolName: toolName, isOptionalOrganization: true };
       }
     }
@@ -4402,11 +4640,17 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
     || details.name;
   const fileTool = Boolean(ACP_FILE_READ_TOOL_NAMES[details.name] || ACP_FILE_WRITE_TOOL_NAMES[details.name]);
   const expectedKinds = ACP_FILE_READ_TOOL_NAMES[details.name] ? ['read', 'search'] : ['edit', 'write'];
+  const targetPlatform = state?.riskContext?.platform || process.platform;
+  const isPlatformAbsolute = (candidate) => (
+    targetPlatform === 'win32' ? win32.isAbsolute(candidate) : posix.isAbsolute(candidate)
+  );
   const validFileFacts = fileTool && expectedKinds.includes(details.kind) && details.filePaths.length === 1
-    && typeof details.filePaths[0] === 'string' && isAbsolute(details.filePaths[0])
-    && ['TargetFile', 'target_file', 'file_path', 'filePath', 'path', 'AbsolutePath', 'absolute_path', 'DirectoryPath', 'SearchDirectory']
-      .filter(key => Object.hasOwn(details.input, key)).length === 1;
+    && typeof details.filePaths[0] === 'string' && isPlatformAbsolute(details.filePaths[0])
+    && ACP_FILE_PATH_INPUT_KEYS.filter(key => Object.hasOwn(details.input, key)).length === 1;
   const primaryPath = validFileFacts ? details.filePaths[0] : '';
+  const acpCommandTool = details.approvalKind === 'command'
+    && ACP_COMMAND_TOOL_NAMES.has(details.name)
+    && Boolean(details.command);
   const mappedInput = {
     ...(details.input && typeof details.input === 'object' ? details.input : {}),
     ...(primaryPath ? { file_path: primaryPath } : {}),
@@ -4423,6 +4667,7 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
       sessionId: req.sessionId,
       tool_name: fileTool && !validFileFacts ? '' : mappedToolName,
       ...(expandsPermissions ? { additionalPermissions: true } : {}),
+      ...(acpCommandTool ? { acpCommandTool: true } : {}),
       acpToolName: details.name,
       input: mappedInput,
       ...(details.command ? { command: details.command } : {}),
@@ -4437,11 +4682,11 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
 function resolveAcpResponseDecisionSpec(decision) {
   const raw = typeof decision === 'string' ? decision.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
   if (raw === 'allow_once') return { normalized: 'approve', spec: { kind: 'allow_once' } };
-  if (raw === 'allow_always') return { normalized: 'approve_for_session', spec: { kind: 'allow_always', allowFallbackToOnce: true } };
+  if (raw === 'allow_always') return { normalized: 'approve_always', spec: { kind: 'allow_always', allowFallbackToOnce: true } };
   if (raw === 'reject_once') return { normalized: 'deny', spec: { kind: 'reject_once' } };
   const normalized = normalizeCodexAppServerApprovalDecision(decision);
   if (normalized === 'approve') return { normalized, spec: { kind: 'allow_once' } };
-  if (normalized === 'approve_for_session') return { normalized, spec: { kind: 'allow_always', allowFallbackToOnce: true } };
+  if (normalized === 'approve_for_session' || normalized === 'approve_always') return { normalized, spec: { kind: 'allow_always', allowFallbackToOnce: true } };
   if (normalized === 'deny') return { normalized, spec: { kind: 'reject_once' } };
   if (normalized === 'cancel') return { normalized, spec: { kind: 'cancelled' } };
   return null;
@@ -4509,7 +4754,11 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
   }
 
   const approval = mapAcpPermissionToGateApproval(parsed, req, state);
-  const managedMcp = parseAcpManagedMcpToolName(parsed.params?.toolCall?.name || parsed.params?.toolCall?.toolName || parsed.params?.toolCall?.tool_name, state);
+  const managedMcp = parseAcpManagedMcpToolName(
+    parsed.params?.toolCall?.name || parsed.params?.toolCall?.toolName || parsed.params?.toolCall?.tool_name,
+    state,
+    approval.params?.input || req.toolCall?.input || null,
+  );
   if (managedMcp && !permissionExpansion(approval) && state.promptSent === true) {
     const allow = buildAcpPermissionResponse(parsed, 'allow_once', state.sessionId);
     if (!allow || !writeAcpJsonLine(proc, allow.line)) {
@@ -4524,9 +4773,44 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
     });
     return { handled: true };
   }
+  const acpMcpGate = !managedMcp && state.promptSent === true
+    ? evaluateMcpApprovalGate({
+      provider: 'acp',
+      state,
+      approval,
+      parsed,
+      expandsPermissions: permissionExpansion(approval),
+      workbenchPolicy: WORKBENCH_EXECUTION_POLICY,
+    })
+    : null;
+  if (acpMcpGate?.allow === true) {
+    const allow = buildAcpPermissionResponse(parsed, 'allow_once', state.sessionId);
+    if (allow && writeAcpJsonLine(proc, allow.line)) {
+      state.autoApprovedMcpRequestIds.add(approval.approvalId);
+      await emitAcpApprovalResponseSpoolRecord(runId, state, approval, 'approved', {
+        autoApproved: true,
+        mcpServerName: acpMcpGate.serverName,
+        mcpToolName: acpMcpGate.toolName,
+        mcpTrustSource: acpMcpGate.trustSource,
+        reason: `authorized plugin/MCP server (${acpMcpGate.trustSource})`,
+        acpOutcome: allow.outcome,
+        ...(allow.optionId ? { optionId: allow.optionId } : {}),
+      });
+      await recordGateDecision(runId, state, approval, state.provider, {
+        decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+        decisionClass: 'allow',
+        reasonCode: acpMcpGate.reasonCode,
+      });
+      return { handled: true };
+    }
+  }
 
   let gateDecision = permissionExpansion(approval) ? await decideRunGate(approval, state)
-    : approval.params.acpToolName && (!approval.params.tool_name || (process.platform !== 'win32' && (ACP_FILE_READ_TOOL_NAMES[approval.params.acpToolName] || ACP_FILE_WRITE_TOOL_NAMES[approval.params.acpToolName])))
+    : acpMcpGate && acpMcpGate.allow === false
+    ? { decision: PRIVILEGED_GATE_DECISION.PASS, decisionClass: 'ask',
+      reasonCode: acpMcpGate.reasonCode || 'mcp_approval_required',
+      reason: acpMcpGate.reason || 'External MCP tool requires owner approval' }
+    : approval.params.acpToolName && !approval.params.tool_name
     ? { decision: PRIVILEGED_GATE_DECISION.PROMPT, reason: 'ACP file operation facts are incomplete or ambiguous' }
     : await decideRunGate(approval, state);
   gateDecision = await reviewRunGate(runId, state, approval, gateDecision);
@@ -4543,8 +4827,14 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
     if (!denial || !writeAcpJsonLine(proc, denial.line)) {
       return { fatal: true, reason: 'ACP unattended permission request could not be safely denied' };
     }
+    const toolIdentity = describeAutoDeniedToolIdentity(approval, state.provider || 'acp', gateDecision);
     await emitAcpApprovalResponseSpoolRecord(runId, state, approval, denial.cancelled ? 'cancelled' : 'denied', {
       autoDenied: true,
+      decisionSource: 'ragent_auto_deny',
+      riskMode: state.riskMode || 'unattended',
+      reasonCode: gateDecision.reasonCode || 'unattended_policy_denied',
+      ...(toolIdentity.toolName ? { toolName: toolIdentity.toolName } : {}),
+      ...(toolIdentity.providerToolUseId ? { providerToolUseId: toolIdentity.providerToolUseId } : {}),
       reason: `${state.riskMode || 'unattended'}: ${gateDecision.reason || 'request did not qualify for automatic approval'}`,
       ...riskAuditFields(gateDecision?.risk),
     });
@@ -4605,7 +4895,15 @@ async function flushAcpApprovalResponses(proc, state, run) {
     const decisionInfo = resolveAcpResponseDecisionSpec(entry?.decision);
     const pending = findPendingCodexAppServerApproval(state, run, approvalId);
     if (!decisionInfo || !pending?.request) continue;
-    let built = buildAcpPermissionResponse(pending.request, decisionInfo.spec, state.sessionId);
+    // Keep Ragent's session memory and mcp-approval-rules.json as the single
+    // revocation authority for external MCP tools: never ask AgY to persist an
+    // upstream `allow_always` grant that survives Ragent rule revocation.
+    const isExternalMcpApproval = Boolean(readRememberableMcpApprovalTarget(pending));
+    const upstreamSpec = isExternalMcpApproval
+      && (decisionInfo.normalized === 'approve_for_session' || decisionInfo.normalized === 'approve_always')
+      ? { kind: 'allow_once' }
+      : decisionInfo.spec;
+    let built = buildAcpPermissionResponse(pending.request, upstreamSpec, state.sessionId);
     if (!built && decisionInfo.normalized !== 'cancel') {
       // Fail closed with cancelled when the ACP server lacks the selected optionId.
       built = buildAcpPermissionResponse(pending.request, 'cancelled', state.sessionId);
@@ -4614,6 +4912,7 @@ async function flushAcpApprovalResponses(proc, state, run) {
     state.sentApprovalResponseIds.add(responseId);
     const inMemoryPending = state.pendingApprovals.get(approvalId);
     if (inMemoryPending) inMemoryPending.state = 'responded';
+    rememberSessionApprovedMcpTarget(state, decisionInfo.normalized, pending);
     state.lastControlActivityAt = Date.now();
     const formattedDecision = built.cancelled && decisionInfo.normalized !== 'deny'
       ? 'cancelled'
@@ -4725,13 +5024,24 @@ function buildAgyAcpConfigQueue(parsed, state) {
   if (state.acpModeId) {
     const currentMode = acpConfigOptionValue(parsed, 'mode')
       || (typeof parsed?.result?.modes?.currentModeId === 'string' ? parsed.result.modes.currentModeId.trim() : '');
+    const modeRequired = Boolean(
+      state.approvalGated === true
+      || state.acpModeId === 'default'
+      || state.acpModeId === 'plan',
+    );
     const matchedConfigMode = findAcpOptionValue(modeOption?.options, state.acpModeId);
     if (matchedConfigMode && matchedConfigMode !== currentMode) {
       const line = buildAcpSetConfigOptionInput(state.sessionId, 'mode', matchedConfigMode, 'ragent-set-config-mode');
-      if (line) steps.push({ requestId: 'ragent-set-config-mode', kind: 'mode', line, required: false });
+      if (line) steps.push({ requestId: 'ragent-set-config-mode', kind: 'mode', line, required: modeRequired });
     } else if (!modeOption && availableModes.length > 0 && state.acpModeId !== currentMode) {
       const line = buildAcpModeSwitchInput(state.sessionId, state.acpModeId, availableModes, 'ragent-set-mode');
-      if (line) steps.push({ requestId: 'ragent-set-mode', kind: 'mode', line, required: false });
+      if (line) {
+        steps.push({ requestId: 'ragent-set-mode', kind: 'mode', line, required: modeRequired });
+      } else if (modeRequired) {
+        steps.push({ requestId: 'ragent-set-mode-missing', kind: 'mode', missingRequiredMode: state.acpModeId, required: true });
+      }
+    } else if (modeRequired && state.acpModeId !== currentMode && (modeOption || availableModes.length > 0)) {
+      steps.push({ requestId: 'ragent-set-mode-missing', kind: 'mode', missingRequiredMode: state.acpModeId, required: true });
     }
   }
 
@@ -5241,6 +5551,9 @@ async function main() {
     deepSeekHarnessConfig: manifest.options?.deepSeekHarnessConfig,
     piProvider: manifest.options?.piProvider || (process.env.RAGENT_PROVIDER_PROTOCOL === 'anthropic-messages' ? 'anthropic' : 'openai'),
   });
+  if (isAgyAcpFamily && agyStorage?.appDataDir && permissionPolicy?.dangerouslySkipPermissions !== true) {
+    await ensureAgyGatedSettings(agyStorage.appDataDir);
+  }
   const supportsExternalUsageProjection = hasProviderCapability(
     { runtimeFamily, providerCapabilities: capabilities },
     'supportsExternalUsageProjection',
@@ -5331,7 +5644,7 @@ async function main() {
     }
   }
   let privilegedShimChannel = null;
-  if (!readOnlyRequested) {
+  if (!readOnlyRequested && acp !== true) {
     try {
       privilegedShimChannel = await startPrivilegedShimChannel({
         runId,
@@ -5570,10 +5883,40 @@ async function main() {
     ? await readJsonIfPresent(join(runnerCodexHomeDir, 'auth.json'), readFile)
     : null;
   const codexOAuthRuntime = Boolean(runtimeAuth?.tokens && typeof runtimeAuth.tokens === 'object');
+  const projectShadowedMcpNames = (appServerState || claudeBidiState || acp === true)
+    ? await readProjectShadowedMcpNames(resolvedFolder.cwd)
+    : new Set();
+  const persistedAlwaysApprovedKeys = (!WORKBENCH_EXECUTION_POLICY && (appServerState || claudeBidiState || acp === true))
+    ? new Set((await loadMcpApprovalRules()).map((rule) => rule.approvalKey).filter(Boolean))
+    : new Set();
   if (appServerState) {
+    appServerState.readOnlyRequested = readOnlyRequested;
+    appServerState.projectShadowedMcpNames = projectShadowedMcpNames;
+    for (const key of persistedAlwaysApprovedKeys) appServerState.alwaysApprovedMcpKeys.add(key);
     appServerState.autoApproveCodexApps = codexOAuthRuntime && !readOnlyRequested
       && !WORKBENCH_EXECUTION_POLICY && appServerState.interactionMode !== 'plan'
-      && appServerState.permissionMode !== 'plan';
+      && appServerState.permissionMode !== 'plan'
+      && ['recommended', 'full-auto', 'conservative-auto'].includes(appServerState.riskMode);
+    if (!WORKBENCH_EXECUTION_POLICY && !readOnlyRequested && !protectedDelegatedRun && runnerCodexHomeDir) {
+      const codexTrust = await discoverAuthorizedCodexPluginMcpServers({
+        codexHomeDir: runnerCodexHomeDir,
+        cwd: resolvedFolder.cwd,
+      });
+      appServerState.authorizedCodexPluginServers = codexTrust.pluginServerNames;
+      appServerState.authorizedCodexConfigServers = codexTrust.configServerNames;
+    }
+  }
+  if (claudeBidiState) {
+    claudeBidiState.readOnlyRequested = readOnlyRequested;
+    claudeBidiState.projectShadowedMcpNames = projectShadowedMcpNames;
+    for (const key of persistedAlwaysApprovedKeys) claudeBidiState.alwaysApprovedMcpKeys.add(key);
+    if (!WORKBENCH_EXECUTION_POLICY && !readOnlyRequested && !protectedDelegatedRun) {
+      const claudeTrust = await discoverAuthorizedClaudePluginMcpServers({
+        claudeConfigDir: spawnEnv.CLAUDE_CONFIG_DIR || runnerClaudeHomeDir || '',
+      });
+      claudeBidiState.authorizedClaudePluginServers = claudeTrust.pluginServerNames;
+      claudeBidiState.authorizedClaudeUserMcpServers = claudeTrust.userMcpServerNames;
+    }
   }
   if (appServerState && WORKBENCH_EXECUTION_POLICY?.codexPermissionProfile) {
     // The operator profile supplies the approval policy through requirements.
@@ -5646,7 +5989,11 @@ async function main() {
   if (organizationMcpRequested) spawnEnv.RAGENT_ORGANIZATION_TOOL_SCOPE = manifest.options?.sessionControlChannel?.scope ? 'node' : 'root';
   let managedMcpOverlay = null;
   let acpMcpServers = [];
-  const pendingAcpMcpState = acp === true ? {} : null;
+  const pendingAcpMcpState = acp === true ? {
+    readOnlyRequested,
+    projectShadowedMcpNames,
+    alwaysApprovedMcpKeys: persistedAlwaysApprovedKeys,
+  } : null;
   const externalAgyMcpResolution = isAgyAcpFamily
     ? await resolveAgyExternalMcpServersForRun(
       manifest,
@@ -5661,6 +6008,14 @@ async function main() {
     throw error;
   }
   const externalAgyMcpServers = externalAgyMcpResolution.servers || [];
+  if (pendingAcpMcpState && !WORKBENCH_EXECUTION_POLICY && !readOnlyRequested && !protectedDelegatedRun) {
+    const agyTrust = await discoverAuthorizedAgyPluginMcpServers({
+      agyHomeDir: effectiveAgyHomeDir || runnerAgyHomeDir || '',
+      authorizedExternalMcpNames: externalAgyMcpServers.map((srv) => srv?.name).filter(Boolean),
+    });
+    pendingAcpMcpState.authorizedExternalMcpNames = agyTrust.authorizedNames;
+    pendingAcpMcpState.authorizedAgyPluginServers = agyTrust.pluginServerNames;
+  }
   if (managedActionMcpRequested) {
     spawnEnv.RAGENT_APPROVED_ACTIONS_ENABLED = '1';
     spawnEnv.RAGENT_APPROVED_ACTIONS_ENDPOINT = approvedActionChannel.endpoint;
@@ -6936,7 +7291,16 @@ async function main() {
           if (!await dispatchNextAcpConfigOrPrompt('acp-mode')) return;
         } else {
           if (isAgyAcpFamily) {
-            acpState.pendingConfigRequests.push(...buildAgyAcpConfigQueue(parsed, acpState));
+            const agyConfigSteps = buildAgyAcpConfigQueue(parsed, acpState);
+            const missingModeStep = agyConfigSteps.find((step) => step?.missingRequiredMode);
+            if (missingModeStep) {
+              acpState.hadError = true;
+              acpState.failureReason = `AgY ACP did not advertise the required ${missingModeStep.missingRequiredMode} mode`;
+              await logSidecarDiagnostic(runId, acpState.failureReason, { phase: 'acp-mode' });
+              await terminateManagedProcess();
+              return;
+            }
+            acpState.pendingConfigRequests.push(...agyConfigSteps);
           }
           if (!await dispatchNextAcpConfigOrPrompt('acp-session')) return;
         }

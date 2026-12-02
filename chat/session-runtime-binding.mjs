@@ -36,8 +36,11 @@ async function resolveAgentTool(agentId) {
 }
 
 function shouldUseRiskGatedRuntime({ riskMode = '', privilegedMode = false, platform = process.platform } = {}) {
-  return RISK_GATED_MODES.has(trimString(riskMode)) || privilegedMode === true
-    || (platform === 'win32' && trimString(riskMode) === 'full-auto');
+  const normalizedRiskMode = trimString(riskMode);
+  return RISK_GATED_MODES.has(normalizedRiskMode)
+    || normalizedRiskMode === 'conservative-auto'
+    || privilegedMode === true
+    || (platform === 'win32' && normalizedRiskMode === 'full-auto');
 }
 
 function isClaudeCompatibilityFallback(definition) {

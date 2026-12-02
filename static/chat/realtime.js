@@ -693,6 +693,7 @@ async function dispatchAction(msg) {
         if (Object.prototype.hasOwnProperty.call(msg, "permissionMode")) payload.permissionMode = msg.permissionMode || "";
         if (Object.prototype.hasOwnProperty.call(msg, "thinking")) payload.thinking = msg.thinking === true;
         if (Object.prototype.hasOwnProperty.call(msg, "interactionMode")) payload.interactionMode = msg.interactionMode || "agent";
+        if (Object.prototype.hasOwnProperty.call(msg, "riskMode")) payload.riskMode = msg.riskMode;
         const data = await fetchJsonOrRedirect(`/api/sessions/${encodeURIComponent(msg.sessionId)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },

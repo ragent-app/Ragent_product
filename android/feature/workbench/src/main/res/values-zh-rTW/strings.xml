@@ -539,4 +539,14 @@
     <string name="run_turn_progress">%1$s · 本輪進度：%2$s</string>
     <string name="run_turn_progress_only">本輪進度：%1$s</string>
     <string name="run_action_answer">等待回答</string>
+    <string name="attention_approve_for_session">本工作階段始終允許</string>
+    <string name="attention_approve_always">始終允許</string>
+    <string name="settings_mcp_rules_title">已始終允許的外部工具</string>
+    <string name="settings_mcp_rules_note">在審批彈窗中選擇「始終允許」的外部 MCP / 外掛工具會儲存在這裡，撤銷後對所有工作階段與 Harness 立即生效。</string>
+    <string name="settings_mcp_rules_empty">尚無始終允許的外部工具規則。</string>
+    <string name="settings_mcp_rules_revoke">撤銷</string>
+    <string name="settings_mcp_rules_revoking">撤銷中…</string>
+    <string name="settings_policy_apply_current_session">同時套用至目前工作階段（下一則生效）</string>
+    <string name="settings_policy_current_session_synced">目前工作階段已使用此模式</string>
+    <string name="settings_policy_current_session_locked">目前主機策略已鎖定為嚴格模式</string>
 </resources>

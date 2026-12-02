@@ -621,4 +621,14 @@
     <string name="run_turn_progress">%1$s · Turn progress: %2$s</string>
     <string name="run_turn_progress_only">Turn progress: %1$s</string>
     <string name="run_action_answer">Waiting for an answer</string>
+    <string name="attention_approve_for_session">Allow for this session</string>
+    <string name="attention_approve_always">Always allow</string>
+    <string name="settings_mcp_rules_title">Always-allowed external tools</string>
+    <string name="settings_mcp_rules_note">External MCP and plugin tools you marked Always allow are saved here. Revoking takes effect immediately across all sessions and harnesses.</string>
+    <string name="settings_mcp_rules_empty">No always-allowed external tool rules yet.</string>
+    <string name="settings_mcp_rules_revoke">Revoke</string>
+    <string name="settings_mcp_rules_revoking">Revoking…</string>
+    <string name="settings_policy_apply_current_session">Apply to current chat (next message)</string>
+    <string name="settings_policy_current_session_synced">Current chat is already using this mode</string>
+    <string name="settings_policy_current_session_locked">Locked to Strict mode by host execution policy</string>
 </resources>

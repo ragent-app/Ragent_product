@@ -2242,6 +2242,100 @@ class WorkbenchViewModelTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `sessionRiskMode loads from session runtime, awaits PATCH before next message, and reverts on failure`() = runTest {
+        Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+        try {
+            val catalog = RuntimeCatalog(
+                listOf(
+                    RuntimeToolOption(
+                        id = "codex",
+                        label = "Codex",
+                        models = listOf(RuntimeModelOption("m-1", "Model 1", isDefault = true)),
+                    ),
+                ),
+            )
+            val session = Session("s-1", "Task", status = SessionStatus.Idle, latestSeq = 2)
+            val riskGate = CompletableDeferred<Unit>()
+            val repository = FakeSessionRepository(
+                sessions = listOf(session),
+                connection = RuntimeConnectionState.Connected,
+                runtimeCatalog = catalog,
+                sessionRuntime = mapOf(
+                    "s-1" to RuntimeSelection(
+                        tool = "codex",
+                        model = "m-1",
+                        riskMode = "recommended",
+                        workbenchExecutionPolicyLocked = false,
+                    ),
+                ),
+            ).apply {
+                riskModeUpdateGate = riskGate
+            }
+            val viewModel = ChatViewModel(repository)
+            advanceUntilIdle()
+            assertEquals("recommended", viewModel.state.value.sessionRiskMode)
+            assertFalse(viewModel.state.value.workbenchExecutionPolicyLocked)
+
+            // Switch mode mid-session and send immediately: PATCH must finish before message send runs.
+            viewModel.onEvent(ChatEvent.SetSessionRiskMode("conservative-auto"))
+            assertEquals("conservative-auto", viewModel.state.value.sessionRiskMode)
+            viewModel.onEvent(ChatEvent.ComposerChanged("Follow up"))
+            viewModel.onEvent(ChatEvent.SendMessage)
+            advanceUntilIdle()
+            assertEquals(0, repository.structuredSends.size)
+
+            riskGate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf("s-1" to "conservative-auto"), repository.riskModeUpdates)
+            assertEquals(1, repository.structuredSends.size)
+            assertEquals("codex", viewModel.state.value.runtimeTool)
+            assertEquals("m-1", viewModel.state.value.runtimeModel)
+
+            // A failing update reverts UI state and reports an error.
+            repository.riskModeUpdateGate = null
+            repository.failRiskModeUpdate = IllegalStateException("Server busy")
+            viewModel.onEvent(ChatEvent.SetSessionRiskMode("full-auto"))
+            advanceUntilIdle()
+            assertEquals("conservative-auto", viewModel.state.value.sessionRiskMode)
+            assertTrue(viewModel.state.value.error?.contains("Server busy") == true)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `approveForSession sends approve_for_session decision for ordinary runtime approval`() = runTest {
+        Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+        try {
+            val session = Session("s-1", "Task", status = SessionStatus.WaitingApproval, latestSeq = 2)
+            val approval = Approval(
+                id = "apr-mcp-1",
+                sessionId = "s-1",
+                title = "Allow MCP tool",
+                runId = "run-1",
+                kind = "approval_request",
+                requestKind = "tool",
+            )
+            val repository = FakeSessionRepository(
+                sessions = listOf(session),
+                approvals = listOf(approval),
+                connection = RuntimeConnectionState.Connected,
+            )
+            val viewModel = ChatViewModel(repository)
+            advanceUntilIdle()
+
+            assertTrue(viewModel.state.value.approval?.canApproveForSession == true)
+            viewModel.onEvent(ChatEvent.ApproveForSession("apr-mcp-1"))
+            advanceUntilIdle()
+
+            assertEquals("approve_for_session", repository.runtimeApprovalDecision)
+            assertEquals(null, viewModel.state.value.approval)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }
 
 private class FakeSessionRepository(
@@ -2281,6 +2375,10 @@ private class FakeSessionRepository(
     val cancelledSessions = mutableListOf<String>()
     val structuredSends = mutableListOf<StructuredSend>()
     val runtimeEffortUpdates = mutableListOf<String?>()
+    val riskModeUpdates = mutableListOf<Pair<String, String>>()
+    var riskModeUpdateGate: CompletableDeferred<Unit>? = null
+    var failRiskModeUpdate: Throwable? = null
+    var riskModeResponseOverride: ((String) -> String)? = null
     var runtimeUpdatedBeforeSend = false
     val attemptedSessionIds = mutableListOf<String>()
     val attemptedRequestIds = mutableListOf<String>()
@@ -2408,6 +2506,12 @@ private class FakeSessionRepository(
     override suspend fun saveGlobalRuntimeSelection(selection: RuntimeSelection) { globalRuntime = selection }
     override suspend fun updateRuntimeSelection(sessionId: String, tool: String, providerProfile: String?, model: String?, effort: String?, serviceTier: String) {
         runtimeEffortUpdates += effort
+    }
+    override suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? {
+        riskModeUpdateGate?.await()
+        failRiskModeUpdate?.let { throw it }
+        riskModeUpdates += sessionId to riskMode
+        return riskModeResponseOverride?.invoke(riskMode) ?: riskMode
     }
     override suspend fun loadRuntimeModels(tool: String, providerProfile: String): List<RuntimeModelOption> =
         runtimeCatalog.tools.firstOrNull { it.id == tool }?.models.orEmpty()

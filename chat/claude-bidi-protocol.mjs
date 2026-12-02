@@ -86,18 +86,15 @@ export function readClaudeBidiApprovalRequest(message) {
 }
 
 const CLAUDE_BIDI_MCP_TOOL_PREFIX = 'mcp__';
-const CLAUDE_BIDI_MANAGED_MCP_TOOLS = new Set([
+export const CLAUDE_BIDI_MANAGED_MCP_TOOLS = new Set([
   'ragent_request_actions',
   'ragent_create_agent',
   'ragent_organization_read',
   'ragent_organization_action',
   'ragent_read_current_session',
-  // Accept approvals for runs started before the name migration.
-  'ragent_request_actions',
-  'ragent_create_agent',
 ]);
 
-function readClaudeBidiMcpToolParts(toolName) {
+export function readClaudeBidiMcpToolParts(toolName) {
   const normalized = typeof toolName === 'string' ? toolName.trim() : '';
   if (!normalized.startsWith(CLAUDE_BIDI_MCP_TOOL_PREFIX)) return null;
   const encoded = normalized.slice(CLAUDE_BIDI_MCP_TOOL_PREFIX.length);
@@ -150,7 +147,7 @@ export function buildClaudeBidiApprovalResponseMessage(approval, decision, choic
   const requestId = approval?.providerRequestIdString || approval?.providerRequestId;
   if (!requestId) return null;
   const normalized = String(decision || '').trim().toLowerCase();
-  const allow = normalized === 'approve' || normalized === 'approve_for_session';
+  const allow = normalized === 'approve' || normalized === 'approve_for_session' || normalized === 'approve_always';
   const request = approval?.params || approval?.request?.request || {};
   const askUserInput = allow
     ? buildAskUserQuestionUpdatedInput(approval, request, choices, options?.customAnswer, options?.customAnswers, options?.multiChoices)
@@ -167,7 +164,7 @@ export function buildClaudeBidiApprovalResponseMessage(approval, decision, choic
       : {
           behavior: 'allow',
           updatedInput,
-          updatedPermissions: normalized === 'approve_for_session' && Array.isArray(request.permission_suggestions)
+          updatedPermissions: (normalized === 'approve_for_session' || normalized === 'approve_always') && Array.isArray(request.permission_suggestions)
             ? request.permission_suggestions
             : [],
         }

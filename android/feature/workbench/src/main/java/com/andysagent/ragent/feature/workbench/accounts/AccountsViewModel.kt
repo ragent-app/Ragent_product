@@ -64,6 +64,9 @@ data class GoogleAccountUiState(
     val errorMessage: String? = null,
     val accountPermissionPolicy: AccountPermissionPolicy? = null,
     val accountPermissionPolicySaving: Boolean = false,
+    val mcpApprovalRules: List<com.andysagent.ragent.core.domain.McpApprovalRule> = emptyList(),
+    val mcpApprovalRulesLoaded: Boolean = false,
+    val revokingMcpRuleId: String? = null,
 ) {
     /** Cached Google profile data is display-only; it cannot make this true. */
     val hasVerifiedAccountSession: Boolean
@@ -86,6 +89,7 @@ sealed interface AccountsEvent {
     ) : AccountsEvent
     data object SignIn : AccountsEvent
     data class SetAccountPermissionPolicy(val permissionPolicy: String) : AccountsEvent
+    data class RevokeMcpApprovalRule(val ruleId: String) : AccountsEvent
     data object Bind : AccountsEvent
     data class TargetInstanceChanged(val instanceId: String) : AccountsEvent
     data object JoinWithGoogle : AccountsEvent
@@ -163,6 +167,7 @@ class AccountsViewModel(
             is AccountsEvent.ConnectionChanged -> onConnectionChanged(event)
             AccountsEvent.SignIn, AccountsEvent.Bind -> beginVerification()
             is AccountsEvent.SetAccountPermissionPolicy -> setAccountPermissionPolicy(event.permissionPolicy)
+            is AccountsEvent.RevokeMcpApprovalRule -> revokeMcpApprovalRule(event.ruleId)
             is AccountsEvent.TargetInstanceChanged -> {
                 mutableState.value = mutableState.value.copy(
                     targetInstanceId = event.instanceId,
@@ -256,6 +261,39 @@ class AccountsViewModel(
                         mutableState.value = mutableState.value.copy(accountPermissionPolicy = policy)
                     }
                 }
+            runCatching { repository.getMcpApprovalRules() }
+                .onSuccess { rules ->
+                    if (revision == permissionPolicyRevision) {
+                        stableState = stableState.copy(mcpApprovalRules = rules, mcpApprovalRulesLoaded = true)
+                        mutableState.value = mutableState.value.copy(mcpApprovalRules = rules, mcpApprovalRulesLoaded = true)
+                    }
+                }
+        }
+    }
+
+    private fun revokeMcpApprovalRule(ruleId: String) {
+        val id = ruleId.trim()
+        if (id.isEmpty() || mutableState.value.revokingMcpRuleId != null) return
+        stableState = stableState.copy(revokingMcpRuleId = id)
+        mutableState.value = mutableState.value.copy(revokingMcpRuleId = id, errorMessage = null)
+        viewModelScope.launch {
+            try {
+                val rules = repository.revokeMcpApprovalRule(id)
+                stableState = stableState.copy(mcpApprovalRules = rules, mcpApprovalRulesLoaded = true, revokingMcpRuleId = null)
+                mutableState.value = mutableState.value.copy(mcpApprovalRules = rules, mcpApprovalRulesLoaded = true, revokingMcpRuleId = null)
+            } catch (error: AccountsRepositoryException) {
+                stableState = stableState.copy(revokingMcpRuleId = null)
+                mutableState.value = mutableState.value.copy(
+                    revokingMcpRuleId = null,
+                    errorMessage = if (error.statusCode == 403) "Only the owner can manage tool approval rules." else "Could not revoke the tool approval rule. Try again.",
+                )
+            } catch (_: Throwable) {
+                stableState = stableState.copy(revokingMcpRuleId = null)
+                mutableState.value = mutableState.value.copy(
+                    revokingMcpRuleId = null,
+                    errorMessage = "Could not revoke the tool approval rule. Try again.",
+                )
+            }
         }
     }
 

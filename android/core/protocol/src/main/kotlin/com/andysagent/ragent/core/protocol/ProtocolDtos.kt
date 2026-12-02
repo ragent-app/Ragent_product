@@ -903,6 +903,7 @@ data class SessionEventDto(
     /** Codex question & MCP elicitation extensions. */
     val isBlocking: Boolean? = null,
     val elicitation: ElicitationPayloadDto? = null,
+    val canApproveAlways: Boolean? = null,
     /** Codex non-blocking async question extensions (delivery="async"). */
     val messageDelivery: String? = null,
     val delivery: String? = null,

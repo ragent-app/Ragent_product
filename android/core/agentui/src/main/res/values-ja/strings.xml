@@ -88,4 +88,11 @@
     <string name="agentui_slash_source_ragent">Ragent</string>
     <string name="agentui_slash_source_plugin">プラグイン</string>
     <string name="agentui_slash_remove_selected">%1$s を削除</string>
+    <string name="agentui_approval_mode">承認モード</string>
+    <string name="agentui_approval_mode_next_message_hint">次のメッセージから</string>
+    <string name="agentui_approval_mode_locked_hint">ポリシー固定</string>
+    <string name="agentui_risk_mode_recommended">スマート</string>
+    <string name="agentui_risk_mode_safe">厳格</string>
+    <string name="agentui_risk_mode_conservative_auto">慎重</string>
+    <string name="agentui_risk_mode_full_auto">自動</string>
 </resources>

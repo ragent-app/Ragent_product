@@ -564,6 +564,11 @@ function toDisplayOperation(operation) {
     ...(Number.isFinite(operation.durationMs) ? { durationMs: operation.durationMs } : {}),
     ...(Number.isFinite(operation.exitCode) ? { exitCode: operation.exitCode } : {}),
     ...(operation.outputPreview ? { outputPreview: operation.outputPreview } : {}),
+    ...(operation.decisionSource ? { decisionSource: operation.decisionSource } : {}),
+    ...(operation.autoDenied === true ? { autoDenied: true } : {}),
+    ...(operation.autoDenyRiskMode ? { autoDenyRiskMode: operation.autoDenyRiskMode } : {}),
+    ...(operation.autoDenyReasonCode ? { autoDenyReasonCode: operation.autoDenyReasonCode } : {}),
+    ...(operation.autoDenyReason ? { autoDenyReason: operation.autoDenyReason } : {}),
     ...(operation.fileChanges.length > 0 ? { fileChanges: operation.fileChanges } : {}),
     ...(operation.approvalId ? { approvalId: operation.approvalId } : {}),
     ...(operation._diagnostics.length > 0 ? { diagnostics: operation._diagnostics } : {}),
@@ -704,6 +709,21 @@ export function buildOperationProjection(events = [], options = {}) {
       updateOperationIdentity(operation, event);
       updateOperationBoundary(operation, event);
       updateOperationClassification(operation, event);
+      if (event.autoDenied === true || event.decisionSource === 'ragent_auto_deny') {
+        operation.autoDenied = true;
+        operation.decisionSource = typeof event.decisionSource === 'string' && event.decisionSource.trim()
+          ? event.decisionSource.trim()
+          : 'ragent_auto_deny';
+        if (typeof event.autoDenyRiskMode === 'string' && event.autoDenyRiskMode.trim()) {
+          operation.autoDenyRiskMode = event.autoDenyRiskMode.trim();
+        }
+        if (typeof event.autoDenyReasonCode === 'string' && event.autoDenyReasonCode.trim()) {
+          operation.autoDenyReasonCode = event.autoDenyReasonCode.trim();
+        }
+        if (typeof event.autoDenyReason === 'string' && event.autoDenyReason.trim()) {
+          operation.autoDenyReason = event.autoDenyReason.trim();
+        }
+      }
       const output = event.output !== undefined && event.output !== null
         ? serializeProviderToolValue(event.output)
         : (typeof event.bodyPreview === 'string' ? event.bodyPreview : '');

@@ -44,6 +44,7 @@ import {
 import { getPublicKey, addSubscription } from './push.mjs';
 import { getAccountPushStatus } from './account-push-outbox.mjs';
 import { loadAccountPolicy, saveAccountPolicy } from '../lib/account-policy.mjs';
+import { loadMcpApprovalRules, removeMcpApprovalRule } from '../lib/mcp-approval-rules.mjs';
 import { backfillOwnerBootstrapSessions } from './bootstrap-sessions.mjs';
 import {
   cancelNativeOAuthLogin,
@@ -637,7 +638,7 @@ export async function handleControlRoutes({
   writeJsonCached,
 }) {
   if (WORKBENCH_EXECUTION_POLICY && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
-      && (pathname === '/api/account-policy' || pathname === '/api/tools' || pathname.startsWith('/api/tools/') || pathname.startsWith('/api/harnesses/'))) {
+      && (pathname === '/api/account-policy' || pathname === '/api/account-policy/mcp-rules' || pathname.startsWith('/api/account-policy/mcp-rules/') || pathname === '/api/tools' || pathname.startsWith('/api/tools/') || pathname.startsWith('/api/harnesses/'))) {
     writeJson(res, 403, { error: 'Harness management is locked by the workbench operator', code: 'WORKBENCH_EXECUTION_POLICY_DENIED' });
     return true;
   }
@@ -2645,6 +2646,43 @@ export async function handleControlRoutes({
     } catch (error) {
       writeJson(res, Number.isInteger(error?.statusCode) ? error.statusCode : 400, {
         error: error?.message || 'Failed to save account policy',
+      });
+    }
+    return true;
+  }
+
+  if (pathname === '/api/account-policy/mcp-rules' && req.method === 'GET') {
+    if (authSession?.role !== 'owner') {
+      writeJson(res, 403, { error: 'Owner access required' });
+      return true;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const rules = await loadMcpApprovalRules();
+      writeJson(res, 200, { rules });
+    } catch (error) {
+      writeJson(res, 500, { error: error?.message || 'Failed to load MCP approval rules' });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith('/api/account-policy/mcp-rules/') && req.method === 'DELETE') {
+    if (authSession?.role !== 'owner') {
+      writeJson(res, 403, { error: 'Owner access required' });
+      return true;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const ruleId = decodeURIComponent(pathname.slice('/api/account-policy/mcp-rules/'.length)).trim();
+      if (!ruleId) {
+        writeJson(res, 400, { error: 'ruleId is required' });
+        return true;
+      }
+      const result = await removeMcpApprovalRule(ruleId);
+      writeJson(res, 200, result);
+    } catch (error) {
+      writeJson(res, Number.isInteger(error?.statusCode) ? error.statusCode : 400, {
+        error: error?.message || 'Failed to revoke MCP approval rule',
       });
     }
     return true;

@@ -157,14 +157,16 @@ assert.equal(agyAcpCapabilities.supportsInterrupt, true);
 assert.equal(agyAcpCapabilities.supportsSteer, true);
 assert.deepEqual(
   getProviderPermissionModes('agy-acp').map((mode) => mode.id),
-  ['default', 'accept-edits', 'auto', 'plan', 'bypass-permissions'],
+  ['default', 'accept-edits', 'plan', 'bypass-permissions'],
 );
 assert.equal(getGatedPermissionModeId('agy-acp'), 'default');
+assert.equal(resolveProviderPermissionPolicy('agy-acp', { riskMode: 'safe' }).id, 'default');
 assert.equal(resolveProviderPermissionPolicy('agy-acp', { riskMode: 'recommended' }).id, 'default');
 assert.equal(resolveProviderPermissionPolicy('agy-acp', { riskMode: 'full-auto' }).id, 'default');
-assert.equal(resolveProviderPermissionPolicy('agy-acp', { riskMode: 'conservative-auto' }).id, 'accept-edits');
+assert.equal(resolveProviderPermissionPolicy('agy-acp', { riskMode: 'conservative-auto' }).id, 'default');
 assert.equal(resolveProviderPermissionPolicy('agy-acp', { interactionMode: 'plan' }).id, 'plan');
 assert.equal(resolveProviderPermissionPolicy('agy-acp', { dangerouslySkipPermissions: true }).id, 'bypass-permissions');
+assert.equal(resolveProviderPermissionPolicy('agy-acp', { dangerouslySkipPermissions: true }).acpModeId, '');
 
 for (const family of ['codex-app-server-json', 'claude-stream-json-bidi', 'agy-acp', 'agy-stream-json']) {
   assert.equal(supportsOrganizationControlMcp(family), true, `${family} org control MCP`);

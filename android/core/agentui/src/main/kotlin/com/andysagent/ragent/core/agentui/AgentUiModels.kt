@@ -57,6 +57,8 @@ data class PermissionRequestUiState(
     val executorUnavailableReasonCode: String? = null,
     val isBlocking: Boolean = true,
     val elicitation: ElicitationPayload? = null,
+    val canApproveForSession: Boolean = false,
+    val canApproveAlways: Boolean = false,
 )
 
 @Immutable

@@ -1889,7 +1889,11 @@ body.composer-fullscreen-open .messages::-webkit-scrollbar {
 .composer-permission-btn {
   max-width: 150px;
 }
-.composer-permission-btn[hidden] {
+.composer-risk-mode-btn {
+  max-width: 138px;
+}
+.composer-permission-btn[hidden],
+.composer-risk-mode-btn[hidden] {
   display: none !important;
 }
 .composer-runtime-btn span:first-child,
@@ -2242,6 +2246,26 @@ body.composer-fullscreen-open .messages::-webkit-scrollbar {
 .composer-runtime-model-options[hidden],
 .composer-runtime-permission-options[hidden] {
   display: none !important;
+}
+.composer-risk-mode-menu .composer-runtime-option {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 3px;
+}
+.composer-risk-mode-menu .composer-runtime-option-note {
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  line-height: 1.35;
+}
+.composer-risk-mode-hint {
+  flex: 0 0 auto;
+  padding: 8px 14px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--divider-subtle, var(--border)) 35%, transparent);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.38;
 }
 .composer-controls-btn {
   display: none !important;

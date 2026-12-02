@@ -20,6 +20,7 @@ import {
   readCodexAppServerMcpStatusList,
 } from '../codex-app-server-protocol.mjs';
 import { explanationForApproval } from '../risk-explanation.mjs';
+import { readRememberableMcpApprovalTarget } from '../mcp-trust-policy.mjs';
 import { safeActivityDescription } from '../provider-activity-description.mjs';
 import { annotateProviderError, getProviderCapabilities } from '../provider-contract.mjs';
 import { getHarnessAdapterCompatibility } from '../harness-compatibility.mjs';
@@ -73,6 +74,7 @@ export function createCodexAppServerAdapter() {
   // automatically allowed and denied tools out of the
   // approval cards, push notifications, and the replay gate entirely.
   const autoApprovedIds = new Set();
+  const recentAutoDenials = [];
   const approvalIdByRequestId = new Map();
   const resolvedApprovalIds = new Set();
 
@@ -101,6 +103,7 @@ export function createCodexAppServerAdapter() {
         summaryTitleBySection,
         summaryTitleTails,
         autoApprovedIds,
+        recentAutoDenials,
         approvalIdByRequestId,
         resolvedApprovalIds,
         textDeltaOrdinalByItemId,
@@ -140,6 +143,20 @@ function parseAppServerMessage(message, state = {}) {
       // Sidecar automatic decision: suppress the answered request frame so
       // unattended denials do not become owner approval cards or pushes.
       state.autoApprovedIds?.add(message.approvalId);
+      if (message.autoDenied === true && Array.isArray(state.recentAutoDenials)) {
+        state.recentAutoDenials.push({
+          approvalId: message.approvalId,
+          decisionSource: typeof message.decisionSource === 'string' && message.decisionSource.trim()
+            ? message.decisionSource.trim()
+            : 'ragent_auto_deny',
+          riskMode: typeof message.riskMode === 'string' ? message.riskMode.trim() : '',
+          reasonCode: typeof message.reasonCode === 'string' ? message.reasonCode.trim() : '',
+          reason: typeof message.reason === 'string' ? message.reason.trim() : '',
+          toolName: typeof message.toolName === 'string' ? message.toolName.trim() : '',
+          providerToolUseId: typeof message.providerToolUseId === 'string' ? message.providerToolUseId.trim() : '',
+        });
+        if (state.recentAutoDenials.length > 32) state.recentAutoDenials.shift();
+      }
       return [];
     }
     return [approvalResponseEvent({
@@ -577,6 +594,7 @@ function parseApprovalRequest(approval) {
         || (structured?.serverName ? `MCP ${structured.serverName} requires input` : 'MCP elicitation requested');
     }
   }
+  const rememberTarget = isElicitation ? readRememberableMcpApprovalTarget(approval) : null;
   const skipExplanation = commandIsArgv || isUserInput || classifiedElicitation?.isStructured === true;
   return approvalRequestEvent({
     approvalId: approval.approvalId,
@@ -598,6 +616,7 @@ function parseApprovalRequest(approval) {
     ...(classifiedElicitation?.isStructured && classifiedElicitation.elicitation
       ? { elicitation: classifiedElicitation.elicitation }
       : {}),
+    ...(rememberTarget ? { canApproveAlways: true, mcpApprovalTarget: rememberTarget } : {}),
     status: 'pending',
     source: 'codex-app-server',
     explanation: skipExplanation ? null : explanationForApproval({ command, cwd: params.cwd || '', providerDescription: reason }),
@@ -1167,11 +1186,25 @@ function parseThreadItem(item, lifecycle = 'completed', params = {}, state = {})
         },
       )));
       if (['completed', 'failed'].includes(item.status)) {
-        const output = item.error
+        const rawOutput = item.error
           ? `Error: ${readErrorMessage(item.error)}`
           : item.result
             ? JSON.stringify(item.result)
             : '';
+        let autoDenial = null;
+        if (item.error && Array.isArray(state.recentAutoDenials) && state.recentAutoDenials.length > 0) {
+          const itemId = typeof item.id === 'string' ? item.id.trim() : '';
+          const idx = state.recentAutoDenials.findIndex((entry) => (
+            (itemId && entry.providerToolUseId && entry.providerToolUseId === itemId)
+            || (entry.toolName && (entry.toolName === toolName || entry.toolName === item.server))
+          ));
+          if (idx >= 0) {
+            autoDenial = state.recentAutoDenials.splice(idx, 1)[0];
+          }
+        }
+        const output = autoDenial
+          ? `[Ragent auto-denied (${[autoDenial.riskMode, autoDenial.reasonCode].filter(Boolean).join(' / ') || 'unattended'})] ${autoDenial.reason || 'Denied by execution policy'}${rawOutput ? `\n${rawOutput}` : ''}`
+          : rawOutput;
         events.push(toolResultEvent(toolName, output, item.error ? 1 : 0, buildOperationFields(
           params,
           item,
@@ -1180,6 +1213,13 @@ function parseThreadItem(item, lifecycle = 'completed', params = {}, state = {})
             ...sharedOperationFields,
             operationKind: 'mcp',
             ...(webAction ? { webAction } : {}),
+            ...(autoDenial ? {
+              autoDenied: true,
+              decisionSource: autoDenial.decisionSource || 'ragent_auto_deny',
+              ...(autoDenial.riskMode ? { autoDenyRiskMode: autoDenial.riskMode } : {}),
+              ...(autoDenial.reasonCode ? { autoDenyReasonCode: autoDenial.reasonCode } : {}),
+              ...(autoDenial.reason ? { autoDenyReason: autoDenial.reason } : {}),
+            } : {}),
           },
         )));
       }

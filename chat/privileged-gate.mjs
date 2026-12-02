@@ -209,12 +209,28 @@ function hasAmbiguousCommandArgv(approval) {
     || command.some((part) => typeof part !== 'string' || !/^[A-Za-z0-9_./:@=+%,-]+$/.test(part)));
 }
 
-// Pull the shell command out of a gate request. The two runtimes shape this
+function isAcpShellCommandApproval(approval) {
+  return approval?.providerMethod === 'session/request_permission'
+    && trimString(approval?.kind) === 'command'
+    && approval?.params?.acpCommandTool === true;
+}
+
+// Pull the shell command out of a gate request. The runtimes shape this
 // differently:
 //   Claude bidi        — { tool_name: 'Bash', input: { command } }
 //   Codex app-server   — { command } (string, or argv array on some versions)
+//   ACP (AgY)          — { acpCommandTool: true, command, input: { command } }
 export function readGateCommand(approval) {
   const params = approval?.params && typeof approval.params === 'object' ? approval.params : {};
+
+  if (isAcpShellCommandApproval(approval)) {
+    if (typeof params.command === 'string' && params.command.trim()) return trimString(params.command);
+    if (Array.isArray(params.command)) {
+      return params.command.map((part) => trimString(part)).filter(Boolean).join(' ');
+    }
+    const input = params.input && typeof params.input === 'object' ? params.input : {};
+    return trimString(input.command);
+  }
 
   const bidiToolName = trimString(params.tool_name);
   if (bidiToolName) {
@@ -322,6 +338,9 @@ export function decidePrivilegedGate(approval, options = {}) {
 function readGateToolContext(approval) {
   const params = approval?.params && typeof approval.params === 'object' ? approval.params : {};
   const toolName = trimString(params.tool_name);
+  if (isAcpShellCommandApproval(approval)) {
+    return { toolName, toolInput: {}, command: readGateCommand(approval) };
+  }
   if (toolName) {
     const input = params.input && typeof params.input === 'object' ? params.input : {};
     if (toolName === 'Bash') return { toolName, toolInput: {}, command: trimString(input.command) };
@@ -620,9 +639,51 @@ export async function verifyPosixPathEffects({ context, cwd, effects } = {}) {
 // with existing callers. The original hard decision is never weakened.
 export async function decideRiskGateWithSyntax(approval, options = {}) {
   const initial = decideRiskGate(approval, options);
-  const { command, toolName } = readGateToolContext(approval);
+  const { command, toolName, toolInput } = readGateToolContext(approval);
   const params = approval?.params || {};
-  const rawCommand = toolName === 'Bash' ? params.input?.command : params.command;
+  const acpCommand = isAcpShellCommandApproval(approval);
+
+  // On POSIX (Linux / macOS / Android PRoot), verify mapped ACP file tools
+  // against the live filesystem (symlink chain, realpath, sensitive names,
+  // protected roots, and macOS NFD/case-folded protections) before allowing
+  // automatic execution.
+  if (!command && approval?.providerMethod === 'session/request_permission'
+      && isKnownFileGate(approval, toolName)
+      && initial.decision === PRIVILEGED_GATE_DECISION.AUTO_ALLOW) {
+    const context = options.riskContext;
+    const filePath = trimString(toolInput?.file_path || toolInput?.path || toolInput?.notebook_path);
+    const effectKind = toolName === 'Read'
+      ? 'read'
+      : ['Glob', 'Grep', 'LS', 'List'].includes(toolName)
+        ? 'list'
+        : 'write';
+    const cwd = typeof options.cwd === 'string' && path.posix.isAbsolute(options.cwd)
+      ? options.cwd
+      : (typeof context?.trustedWorkspaceRoot === 'string' ? context.trustedWorkspaceRoot : '');
+    const eligible = options.localExecution === true
+      && context?.schemaVersion === 1
+      && ['linux', 'darwin'].includes(context.platform)
+      && typeof filePath === 'string' && path.posix.isAbsolute(filePath)
+      && typeof cwd === 'string' && path.posix.isAbsolute(cwd);
+    const proof = eligible
+      ? await verifyPosixPathEffects({ context, cwd, effects: [{ kind: effectKind, path: filePath }] })
+      : { verified: false };
+    if (!proof.verified) {
+      return annotateGateDecision({
+        ...initial,
+        decision: PRIVILEGED_GATE_DECISION.PROMPT,
+        decisionClass: 'review_needed',
+        reasonCode: 'acp_file_scope_unverified',
+        reason: 'ACP file target requires scope review',
+        op: undefined,
+      }, 'posix_file');
+    }
+    return initial;
+  }
+
+  const rawCommand = toolName === 'Bash'
+    ? params.input?.command
+    : (acpCommand ? (typeof params.command === 'string' ? params.command : params.input?.command) : params.command);
   const rawStringValid = typeof rawCommand !== 'string' || (!rawCommand.includes('\0')
     && !/[^ \t\r\n]/.test(rawCommand.slice(0, rawCommand.length - rawCommand.trimStart().length))
     && !/[^ \t\r\n]/.test(rawCommand.slice(rawCommand.trimEnd().length)));
@@ -630,7 +691,7 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   // not need the privileged executor merely because the path is protected.
   // Any independent danger, capability grant, or unsupported syntax keeps its
   // original decision. This never establishes executable or object identity.
-  if (command && rawStringValid && (!toolName || toolName === 'Bash') && initial.decision === PRIVILEGED_GATE_DECISION.ACCUMULATE
+  if (command && rawStringValid && (!toolName || toolName === 'Bash' || acpCommand) && initial.decision === PRIVILEGED_GATE_DECISION.ACCUMULATE
       && initial.risk?.signals?.reasons?.length === 1
       && initial.risk.signals.reasons[0] === 'targets Ragent control-plane path'
       && !parsePrivilegedSentinel(command)?.isSentinel
@@ -658,7 +719,7 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   const unresolvedComposite = initial.decisionClass === 'ask' && initial.risk?.tier === RISK_TIER.CAUTION
     && initial.risk?.signals?.needsPrivilegedExecution !== true
     && initial.risk?.reasons?.length === 1 && initial.risk.reasons[0].code === 'composite_unanalyzed';
-  if (!command || (toolName && toolName !== 'Bash') || initial.reasonCode === 'command_arguments_ambiguous'
+  if (!command || (toolName && toolName !== 'Bash' && !acpCommand) || initial.reasonCode === 'command_arguments_ambiguous'
       || (initial.decisionClass === 'ask' && !unresolvedComposite)
       || initial.decisionClass === 'deny') return initial;
   if ([params.approvalKind, params.approval_kind].some(kind => kind != null && kind !== 'command')) {
@@ -682,7 +743,9 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
     const params = approval.params || {};
     const rewritten = toolName === 'Bash'
       ? { ...approval, params: { ...params, input: { ...params.input, command: part } } }
-      : { ...approval, params: { ...params, command: part } };
+      : acpCommand
+        ? { ...approval, params: { ...params, command: part, input: { ...(params.input || {}), command: part } } }
+        : { ...approval, params: { ...params, command: part } };
     return decideRiskGate(rewritten, { ...options, literalArgv: syntax.commandFacts?.[index]?.argv });
   });
   const denied = decisions.find(item => item.decisionClass === 'deny');
@@ -760,27 +823,32 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       && (input.run_in_background === undefined || input.run_in_background === false)
       && (input.dangerouslyDisableSandbox === undefined || input.dangerouslyDisableSandbox === false)
       ? options.cwd : '';
+    const acpCwd = acpCommand
+      && typeof rawCommand === 'string'
+      && (typeof params.cwd === 'string' && path.posix.isAbsolute(params.cwd)
+        ? params.cwd
+        : (!Object.hasOwn(params, 'cwd') && typeof options.cwd === 'string' && path.posix.isAbsolute(options.cwd) ? options.cwd : ''));
     const cwdOverride = ['cwd', 'working_directory', 'workingDirectory', 'workdir', 'work_dir']
-      .some(key => Object.hasOwn(input, key))
+      .some(key => Object.hasOwn(input, key) && !(acpCommand && (key === 'cwd' || key === 'workingDirectory') && input[key] === acpCwd))
       || ['working_directory', 'workingDirectory', 'workdir', 'work_dir']
         .some(key => Object.hasOwn(params, key))
-      || (Object.hasOwn(params, 'cwd') && !codexCwd);
+      || (Object.hasOwn(params, 'cwd') && !codexCwd && !acpCwd);
     const claudeInputUnbound = approval?.providerMethod === 'can_use_tool' && (!claudeCwd
       || Object.keys(input).some(key => !['command', 'description', 'timeout', 'run_in_background', 'dangerouslyDisableSandbox'].includes(key))
       || (input.run_in_background !== undefined && input.run_in_background !== false)
       || (input.dangerouslyDisableSandbox !== undefined && input.dangerouslyDisableSandbox !== false));
-    const cwd = codexCwd || claudeCwd || root;
+    const cwd = codexCwd || claudeCwd || acpCwd || root;
     const eligible = context?.schemaVersion === 1 && ['linux', 'darwin'].includes(context.platform)
       && typeof root === 'string' && path.posix.isAbsolute(root)
       && typeof cwd === 'string' && path.posix.isAbsolute(cwd)
       && !foreignEnvironment && !unsupportedApprovalKind && !cwdOverride && !claudeInputUnbound
-      && (codexCwd || claudeCwd || effects.every(effect => typeof effect.path === 'string' && path.posix.isAbsolute(effect.path)))
+      && (codexCwd || claudeCwd || acpCwd || effects.every(effect => typeof effect.path === 'string' && path.posix.isAbsolute(effect.path)))
       && Array.isArray(context.protectedRoots) && effects.length <= 128;
     const proof = eligible ? await verifyPosixPathEffects({ context, cwd, effects }) : { verified: false };
     const verified = proof.verified;
     const verifiedCwd = proof.cwd;
     if (!verified) {
-      const cwdMissing = !codexCwd && !claudeCwd && effects.some(effect => typeof effect.path === 'string' && !path.posix.isAbsolute(effect.path));
+      const cwdMissing = !codexCwd && !claudeCwd && !acpCwd && effects.some(effect => typeof effect.path === 'string' && !path.posix.isAbsolute(effect.path));
       return annotateGateDecision({ ...initial, command, syntaxFacts,
         decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'review_needed',
         reasonCode: cwdMissing ? 'shell_cwd_unverified' : 'shell_effect_scope_unverified',

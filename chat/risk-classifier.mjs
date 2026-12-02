@@ -185,9 +185,9 @@ function newSignals(tool) {
 // pathInside mirrors chat/router-control-routes.mjs isPathInsideRoot without
 // importing the heavy route module. Reimplemented locally on purpose.
 function pathApiFor(riskContext) {
-  return riskContext?.platform === 'win32' || process.platform === 'win32'
-    ? WIN32_PATH
-    : POSIX_PATH;
+  if (riskContext?.platform === 'win32') return WIN32_PATH;
+  if (riskContext?.platform === 'linux' || riskContext?.platform === 'darwin') return POSIX_PATH;
+  return process.platform === 'win32' ? WIN32_PATH : POSIX_PATH;
 }
 
 function pathInside(target, root, riskContext) {
@@ -419,7 +419,7 @@ function analyzeDelete({ program, rest, tokens, cwd, projectRoot, home, riskCont
       signals.fileCountEstimate = recursive || glob ? 'many' : 'few';
       return;
     }
-    if (/(^|\/)\.git(\/|$)/.test(resolved)) {
+    if (/(^|[\\/])\.git([\\/]|$)/.test(resolved)) {
       markDanger('delete of git metadata (.git)');
       return;
     }

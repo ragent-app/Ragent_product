@@ -123,12 +123,6 @@ const AGY_ACP_PERMISSION_MODES = [
     dangerouslySkipPermissions: false,
   },
   {
-    id: 'auto',
-    label: 'auto',
-    acpModeId: 'auto',
-    dangerouslySkipPermissions: false,
-  },
-  {
     id: 'plan',
     label: 'plan',
     acpModeId: 'plan',
@@ -137,7 +131,7 @@ const AGY_ACP_PERMISSION_MODES = [
   {
     id: 'bypass-permissions',
     label: 'bypass permissions',
-    acpModeId: 'auto',
+    acpModeId: '',
     dangerouslySkipPermissions: true,
     aliases: ['skip-permissions'],
   },
@@ -723,7 +717,7 @@ export function resolveProviderPermissionPolicy(input, options = {}) {
           ? 'untrusted-workspace-write'
           : 'never-workspace-write')
         : capabilities.runtimeFamily === 'agy-acp'
-          ? 'accept-edits'
+          ? 'default'
         : capabilities.runtimeFamily === 'qwen-code-acp'
           ? 'auto'
         : capabilities.runtimeFamily === 'kimi-code-acp'

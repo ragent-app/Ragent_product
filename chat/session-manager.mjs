@@ -58,6 +58,15 @@ import {
   forkCodexAppServerThread,
 } from './codex-app-server-client.mjs';
 import {
+  AUTO_APPROVABLE_PLUGIN_MCP_RISK_MODES,
+  normalizeSessionApprovedMcpServers,
+  readProjectShadowedMcpNames,
+  readRememberableMcpApprovalTarget,
+} from './mcp-trust-policy.mjs';
+import {
+  addMcpApprovalRule,
+} from '../lib/mcp-approval-rules.mjs';
+import {
   appendEvent,
   appendEvents,
   getStoredMessagePosition,
@@ -7538,6 +7547,7 @@ async function enrichSessionMeta(meta, options = {}) {
   const rootSessionId = hierarchy.rootSessionId || '';
   const session = {
     ...rest,
+    effectiveRiskMode: resolveSessionRiskModeForRun(meta),
     entryMode: resolveSessionEntryMode(meta.entryMode),
     sourceId,
     sourceName,
@@ -13241,6 +13251,10 @@ export async function updateSessionRuntimePreferences(id, patch = {}) {
           changed = true;
         }
         if (RISK_MODES.includes(nextRiskMode)) {
+          if (nextRiskMode !== 'safe' && !hasPrivilegedModePatch && session.privilegedMode === true) {
+            delete session.privilegedMode;
+            changed = true;
+          }
           if (nextRiskMode === 'full-auto') {
             if (session.riskModeExplicit !== true) {
               session.riskModeExplicit = true;
@@ -13423,8 +13437,7 @@ function resolveSessionProviderPermissionContract({
   interactionMode,
 } = {}) {
   const sessionRiskMode = resolveSessionRiskMode(session);
-  const sessionPrivilegedMode = session?.privilegedMode === true
-    && sessionRiskMode !== 'full-auto' && sessionRiskMode !== 'conservative-auto';
+  const sessionPrivilegedMode = session?.privilegedMode === true && sessionRiskMode === 'safe';
   const riskGated = sessionRiskMode === 'safe' || sessionRiskMode === 'recommended';
   const gatedPermissionModeId = getGatedPermissionModeId(runtimeFamily);
   if (riskGated && !gatedPermissionModeId) {
@@ -13574,6 +13587,12 @@ function buildPreparingRunRecord({
     permissionMode: effectivePermissionMode || undefined,
     ...(sessionPrivilegedMode ? { privilegedMode: true } : {}),
     riskMode: sessionRiskMode,
+    ...(!WORKBENCH_EXECUTION_POLICY && AUTO_APPROVABLE_PLUGIN_MCP_RISK_MODES.includes(sessionRiskMode)
+      ? (() => {
+          const approvedMcp = normalizeSessionApprovedMcpServers(session?.sessionApprovedMcpServers);
+          return approvedMcp.length ? { sessionApprovedMcpServers: approvedMcp } : {};
+        })()
+      : {}),
     ...(session?.folder ? { projectRoot: session.folder } : {}),
     ...(options.freshThread === true ? { freshThread: true } : {}),
     ...(options.skipSessionContinuation === true ? { skipSessionContinuation: true } : {}),
@@ -15204,6 +15223,12 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
       permissionMode: effectivePermissionMode || undefined,
       ...(sessionPrivilegedMode ? { privilegedMode: true } : {}),
       riskMode: sessionRiskMode,
+      ...(!WORKBENCH_EXECUTION_POLICY && AUTO_APPROVABLE_PLUGIN_MCP_RISK_MODES.includes(sessionRiskMode)
+        ? (() => {
+            const approvedMcp = normalizeSessionApprovedMcpServers(session?.sessionApprovedMcpServers);
+            return approvedMcp.length ? { sessionApprovedMcpServers: approvedMcp } : {};
+          })()
+        : {}),
       ...(session?.folder ? { projectRoot: session.folder } : {}),
       ...(options.freshThread === true ? { freshThread: true } : {}),
       ...(options.skipSessionContinuation === true ? { skipSessionContinuation: true } : {}),
@@ -15641,7 +15666,7 @@ async function regenerateSessionReplyUnlocked(sessionId, parentRequestId, option
   }
   if (permissionContract.sessionPrivilegedMode) manifestOptions.privilegedMode = true;
   else delete manifestOptions.privilegedMode;
-  if (permissionContract.riskGated) manifestOptions.riskMode = sessionRiskMode;
+  if (sessionRiskMode) manifestOptions.riskMode = sessionRiskMode;
   else delete manifestOptions.riskMode;
   const providerOverride = trimString(options.providerProfile);
   const modelOverride = trimString(options.model);
@@ -15964,7 +15989,7 @@ async function resendEditedMessageUnlocked(sessionId, parentRequestId, options =
   }
   if (permissionContract.sessionPrivilegedMode) runtimeOptions.privilegedMode = true;
   else delete runtimeOptions.privilegedMode;
-  if (permissionContract.riskGated) runtimeOptions.riskMode = sessionRiskMode;
+  if (sessionRiskMode) runtimeOptions.riskMode = sessionRiskMode;
   else delete runtimeOptions.riskMode;
   if (runtimeFamily) runtimeOptions.runtimeFamily = runtimeFamily;
   if (trimString(effectiveToolDefinition?.command)) {
@@ -16543,7 +16568,7 @@ function validateQuestionApprovalAnswers({ run, pending, options, normalizedDeci
       ? pending.isBlocking
       : (typeof pending?.params?.isBlocking === 'boolean' ? pending.params.isBlocking : true))
     : true;
-  const isApproving = normalizedDecision === 'approve' || normalizedDecision === 'approve_for_session';
+  const isApproving = normalizedDecision === 'approve' || normalizedDecision === 'approve_for_session' || normalizedDecision === 'approve_always';
   const emptySkipRequested = options?.emptySkip === true;
 
   if (emptySkipRequested) {
@@ -16730,7 +16755,7 @@ function validateAndFilterElicitationSubmission(pending, normalizedDecision, opt
   const effectiveDecision = rawAction === 'accept'
     ? 'approve'
     : (rawAction === 'cancel' ? 'cancel' : (rawAction === 'decline' ? 'deny' : normalizedDecision));
-  const isAccept = effectiveDecision === 'approve' || effectiveDecision === 'approve_for_session';
+  const isAccept = effectiveDecision === 'approve' || effectiveDecision === 'approve_for_session' || effectiveDecision === 'approve_always';
   if (!isAccept) {
     return { effectiveDecision };
   }
@@ -16953,7 +16978,7 @@ export async function submitRuntimeApproval(runId, approvalId, options = {}) {
   );
   const normalizedDecision = normalizeCodexAppServerApprovalDecision(rawDecisionInput);
   if (!normalizedDecision) {
-    const error = new Error('approval decision must be approve, approve_for_session, deny, or cancel');
+    const error = new Error('approval decision must be approve, approve_for_session, approve_always, deny, or cancel');
     error.code = 'INVALID_APPROVAL_DECISION';
     throw error;
   }
@@ -16969,7 +16994,7 @@ export async function submitRuntimeApproval(runId, approvalId, options = {}) {
     error.code = 'RUN_NOT_FOUND';
     throw error;
   }
-  if (!['codex-app-server-json', 'claude-stream-json-bidi', 'openhands-agent-server'].includes(run.runtimeFamily)) {
+  if (!['codex-app-server-json', 'claude-stream-json-bidi', 'openhands-agent-server', 'agy-acp'].includes(run.runtimeFamily)) {
     const error = new Error('Runtime approval responses are not supported for this provider runtime');
     error.code = 'APPROVAL_UNSUPPORTED_RUNTIME';
     throw error;
@@ -17070,6 +17095,33 @@ export async function submitRuntimeApproval(runId, approvalId, options = {}) {
     }
     return { requestId: responseEntry.requestId || null, duplicate: true,
       approval: existing || currentPending, run: updatedRun, session: await getSession(updatedRun.sessionId) };
+  }
+  if ((effectiveDecision === 'approve_for_session' || effectiveDecision === 'approve_always') && !temporaryApproval && !WORKBENCH_EXECUTION_POLICY) {
+    const rememberTarget = readRememberableMcpApprovalTarget(pending);
+    if (rememberTarget?.approvalKey) {
+      const manifest = await getRunManifest(normalizedRunId).catch(() => null);
+      const currentSession = await getSession(updatedRun.sessionId).catch(() => null);
+      const effectiveRisk = trimString(manifest?.options?.riskMode) || resolveSessionRiskModeForRun(currentSession);
+      if (effectiveDecision === 'approve_always') {
+        const shadowed = await readProjectShadowedMcpNames(currentSession?.folder || manifest?.folder || '');
+        if (!shadowed.has(rememberTarget.serverName)) {
+          await addMcpApprovalRule(rememberTarget);
+        }
+      }
+      if (AUTO_APPROVABLE_PLUGIN_MCP_RISK_MODES.includes(effectiveRisk)) {
+        await mutateSessionMeta(updatedRun.sessionId, (sessionMeta) => {
+          const existingApproved = normalizeSessionApprovedMcpServers(sessionMeta.sessionApprovedMcpServers);
+          if (existingApproved.includes(rememberTarget.approvalKey)) return false;
+          const nextApproved = normalizeSessionApprovedMcpServers([
+            ...existingApproved,
+            rememberTarget.approvalKey,
+          ]);
+          if (nextApproved.length === existingApproved.length) return false;
+          sessionMeta.sessionApprovedMcpServers = nextApproved;
+          return true;
+        });
+      }
+    }
   }
   await resumeHarnessRunBudget(updatedRun);
   observeDetachedRun(updatedRun.sessionId, updatedRun.id);

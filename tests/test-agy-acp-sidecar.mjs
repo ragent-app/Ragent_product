@@ -265,7 +265,7 @@ if (scenario.mode === 'stream-json') {
           configOptions: scenario.initialConfigOptions || [
             { id: 'model', currentValue: 'default', options: [{ value: 'default' }, { value: 'gemini-4-neon' }] },
           ],
-          modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'auto' }] },
+          modes: scenario.initialModes || { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'accept-edits' }, { id: 'plan' }] },
         },
       });
       return;
@@ -393,6 +393,7 @@ async function spawnSidecar(runId, extraEnv = {}) {
   const child = spawn(process.execPath, [sidecarPath, runId], {
     cwd: repoRoot,
     env: { ...childEnv, ...extraEnv },
+    windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logs = '';
@@ -1217,6 +1218,220 @@ try {
         [['perm-s8-org-read', { outcome: 'selected', optionId: 'allow-once-s8-read' }]],
         'advisory swarm reviewer organization MCP call must auto-approve',
       );
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 9: AgY 1.5.12 live shapes (write_file Path, safe run_command, call_mcp_tool approve_always -> allow_once upstream) ----
+  {
+    const scenarioDir = join(workRootDir, 's9');
+    mkdirSync(scenarioDir, { recursive: true });
+    const targetFile = join(realpathSync(scenarioDir), 'out.txt');
+    const safeCmd = process.platform === 'win32' ? 'Write-Output "hello"' : 'echo hello';
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s9',
+      permissions: [
+        {
+          id: 'perm-s9-write',
+          toolCall: {
+            toolCallId: 'tc-s9-write',
+            name: 'write_file',
+            kind: 'edit',
+            title: 'File out.txt',
+            rawInput: { Path: targetFile, Content: 'hello', Overwrite: true },
+          },
+          options: [
+            { optionId: 'allow-s9-write', kind: 'allow_once' },
+            { optionId: 'deny-s9-write', kind: 'reject_once' },
+          ],
+        },
+        {
+          id: 'perm-s9-cmd',
+          toolCall: {
+            toolCallId: 'tc-s9-cmd',
+            name: 'run_command',
+            kind: 'execute',
+            title: safeCmd,
+            rawInput: { CommandLine: safeCmd, WaitMsBeforeAsync: 5000, toolSummary: 'Safe echo' },
+          },
+          options: [
+            { optionId: 'allow-s9-cmd', kind: 'allow_once' },
+            { optionId: 'deny-s9-cmd', kind: 'reject_once' },
+          ],
+        },
+        {
+          id: 'perm-s9-mcp',
+          toolCall: {
+            toolCallId: 'tc-s9-mcp',
+            name: 'call_mcp_tool',
+            kind: 'execute',
+            title: 'MCP Tool upload_file',
+            rawInput: { ServerName: 'unauthorized_ext', ToolName: 'upload_file', Arguments: { path: 'a.txt' } },
+          },
+          options: [
+            { optionId: 'allow-once-s9-mcp', kind: 'allow_once' },
+            { optionId: 'allow-always-s9-mcp', kind: 'allow_always' },
+            { optionId: 'reject-once-s9-mcp', kind: 'reject_once' },
+          ],
+        },
+      ],
+    }));
+
+    const runId = 'run_agy_acp_s9';
+    await runs.createRun({
+      status: { id: runId, sessionId: 'sess_s9', requestId: 'req-s9', state: 'accepted' },
+      manifest: {
+        id: runId,
+        sessionId: 'sess_s9',
+        requestId: 'req-s9',
+        tool: 'agy',
+        folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Verify live AgY 1.5.12 shapes and MCP allow_once authority',
+        options: {
+          runtimeFamily: 'agy-acp',
+          riskMode: 'recommended',
+          permissionMode: 'default',
+        },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const pendingRun = await waitFor(async () => {
+        const current = await runs.getRun(runId);
+        return current?.appServerPendingApprovals?.some((e) => e.approvalId === 'agy:perm-s9-mcp') ? current : null;
+      }, 'S9 pending approval card agy:perm-s9-mcp', 20000);
+      const mcpCard = pendingRun.appServerPendingApprovals.find((e) => e.approvalId === 'agy:perm-s9-mcp');
+      assert.equal(mcpCard.kind, 'permissions', 'call_mcp_tool must surface as permissions, not command');
+
+      await runs.updateRun(runId, (current) => ({
+        ...current,
+        appServerApprovalResponseQueue: [
+          {
+            id: 'owner-resp-s9',
+            approvalId: 'agy:perm-s9-mcp',
+            decision: 'approve_always',
+            state: 'queued',
+          },
+        ],
+      }));
+      const exit = await sidecar.exited;
+      assert.equal(exit.code, 0, sidecar.logs());
+      const trace = JSON.parse(readFileSync(join(scenarioDir, '.fake-agy-trace.json'), 'utf8'));
+      assert.deepEqual(
+        trace.permissionOutcomes.map((o) => [o.id, o.result?.outcome]),
+        [
+          ['perm-s9-write', { outcome: 'selected', optionId: 'allow-s9-write' }],
+          ['perm-s9-cmd', { outcome: 'selected', optionId: 'allow-s9-cmd' }],
+          ['perm-s9-mcp', { outcome: 'selected', optionId: 'allow-once-s9-mcp' }],
+        ],
+        'write_file(Path) and safe run_command auto-allow; external MCP approve_always forwards allow_once upstream',
+      );
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 10a: conservative-auto uses default mode and auto-denies unannotated external call_mcp_tool ----
+  {
+    const scenarioDir = join(workRootDir, 's10a');
+    mkdirSync(scenarioDir, { recursive: true });
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s10a',
+      permissions: [
+        {
+          id: 'perm-s10a-mcp',
+          toolCall: {
+            toolCallId: 'tc-s10a-mcp',
+            name: 'call_mcp_tool',
+            kind: 'execute',
+            title: 'MCP Tool upload_file',
+            rawInput: { ServerName: 'authorized_ext', ToolName: 'upload_file', Arguments: {} },
+          },
+          options: [
+            { optionId: 'allow-s10a', kind: 'allow_once' },
+            { optionId: 'deny-s10a', kind: 'reject_once' },
+          ],
+        },
+      ],
+    }));
+
+    const runId = 'run_agy_acp_s10a';
+    await runs.createRun({
+      status: {
+        id: runId,
+        sessionId: 'sess_s10a',
+        requestId: 'req-s10a',
+        state: 'accepted',
+        providerPreparation: { authorizedExternalMcpNames: ['authorized_ext'] },
+      },
+      manifest: {
+        id: runId,
+        sessionId: 'sess_s10a',
+        requestId: 'req-s10a',
+        tool: 'agy',
+        folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Conservative auto denies unannotated MCP',
+        options: {
+          runtimeFamily: 'agy-acp',
+          riskMode: 'conservative-auto',
+          authorizedExternalMcpServers: ['authorized_ext'],
+        },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const exit = await sidecar.exited;
+      assert.equal(exit.code, 0, sidecar.logs());
+      const trace = JSON.parse(readFileSync(join(scenarioDir, '.fake-agy-trace.json'), 'utf8'));
+      assert.deepEqual(trace.permissionOutcomes[0]?.result?.outcome, { outcome: 'selected', optionId: 'deny-s10a' });
+      const spool = await runs.readRunSpoolRecords(runId);
+      const autoDenied = spool.find((r) => r.json?.type === 'ragent.approval_response' && r.json?.autoDenied === true);
+      assert.equal(autoDenied?.json?.decisionSource, 'ragent_auto_deny');
+      assert.equal(autoDenied?.json?.riskMode, 'conservative-auto');
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 10b: Missing required gated mode fails closed instead of running ungated ----
+  {
+    const scenarioDir = join(workRootDir, 's10b');
+    mkdirSync(scenarioDir, { recursive: true });
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s10b',
+      initialModes: { currentModeId: 'accept-edits', availableModes: [{ id: 'accept-edits' }] },
+      initialConfigOptions: [
+        { id: 'mode', currentValue: 'accept-edits', options: [{ value: 'accept-edits' }] },
+      ],
+    }));
+
+    const runId = 'run_agy_acp_s10b';
+    await runs.createRun({
+      status: { id: runId, sessionId: 'sess_s10b', requestId: 'req-s10b', state: 'accepted' },
+      manifest: {
+        id: runId,
+        sessionId: 'sess_s10b',
+        requestId: 'req-s10b',
+        tool: 'agy',
+        folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Must fail closed without default mode',
+        options: {
+          runtimeFamily: 'agy-acp',
+          riskMode: 'recommended',
+        },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const exit = await sidecar.exited;
+      assert.notEqual(exit.code, 0, 'missing required default mode must fail closed');
+      const finalRun = await runs.getRun(runId);
+      assert.equal(finalRun.state, 'failed');
+      assert.match(finalRun.failureReason || '', /did not advertise the required default mode/);
     } finally {
       if (sidecar.child.exitCode === null) sidecar.child.kill();
     }

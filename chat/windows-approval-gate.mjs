@@ -182,9 +182,14 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
     result = await analyzeFiles(entries, context);
   } else {
     if (approval?.kind !== 'command') return promptWindowsApproval('non-command request requires owner decision', 'windows_unrecognized_request');
-    if (approval?.providerMethod === 'can_use_tool' && toolName === 'Bash') {
-      command = typeof params.input?.command === 'string' ? params.input.command : '';
-      // Claude on Windows exposes a Bash tool. When it explicitly invokes
+    const isAcpCommand = approval?.providerMethod === 'session/request_permission' && params.acpCommandTool === true;
+    const acpToolName = isAcpCommand ? text(params.acpToolName || params.toolCall?.name) : '';
+    if ((approval?.providerMethod === 'can_use_tool' && toolName === 'Bash')
+        || (isAcpCommand && ['Bash', 'bash'].includes(acpToolName))) {
+      command = typeof params.input?.command === 'string'
+        ? params.input.command
+        : (typeof params.command === 'string' ? params.command : '');
+      // Claude/ACP on Windows may expose a Bash tool. When it explicitly invokes
       // the trusted system PowerShell, parse the quoted inner script using
       // the native PowerShell AST. Bare shell names and MSYS drive mappings
       // do not attest which executable Bash will actually run.
@@ -197,11 +202,27 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
         platform = 'bash';
         result = await analyzeWindowsBash(command, context);
       }
+    } else if (isAcpCommand && (['PowerShell', 'powershell'].includes(acpToolName)
+        || (acpToolName === 'run_command' && (state?.provider === 'agy' || state?.runtimeFamily === 'agy-acp')))) {
+      // AgY 1.5.12 on Windows executes `run_command` in a fresh PowerShell
+      // session rooted at the session cwd (or explicit request cwd).
+      const wrapped = await invocationReader(approval);
+      if (wrapped) {
+        command = wrapped.command;
+        result = await analyze(command, context, { executable: wrapped.executable });
+      } else {
+        command = typeof params.command === 'string'
+          ? params.command
+          : (typeof params.input?.command === 'string' ? params.input.command : '');
+        if (!command.trim()) return promptWindowsApproval('Windows shell or command identity cannot be verified');
+        platform = 'powershell';
+        result = await analyze(command, context);
+      }
     } else {
-    const invocation = await invocationReader(approval);
-    if (!invocation) return promptWindowsApproval('Windows shell or command identity cannot be verified');
-    command = invocation.command;
-    result = await analyze(command, context, { executable: invocation.executable });
+      const invocation = await invocationReader(approval);
+      if (!invocation) return promptWindowsApproval('Windows shell or command identity cannot be verified');
+      command = invocation.command;
+      result = await analyze(command, context, { executable: invocation.executable });
     }
   }
   const decision = decideWindowsPowerShellActions(result, { safeOnly });

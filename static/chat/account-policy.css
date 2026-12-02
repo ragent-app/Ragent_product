@@ -52,3 +52,43 @@
 }
 .settings-page-status { margin: 10px 6px 0; }
 .settings-page-status[data-tone="error"] { color: var(--error); }
+.account-policy-session-apply {
+  margin: 10px 6px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.account-policy-session-apply[hidden] { display: none !important; }
+.account-policy-mcp-rules-group {
+  margin-top: 18px;
+}
+.account-policy-mcp-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.account-policy-mcp-rule-empty {
+  padding: 12px 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.account-policy-mcp-rule-revoke {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--error) 35%, var(--border-subtle));
+  background: transparent;
+  color: var(--error);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.account-policy-mcp-rule-revoke:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+}
+.account-policy-mcp-rule-revoke:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}

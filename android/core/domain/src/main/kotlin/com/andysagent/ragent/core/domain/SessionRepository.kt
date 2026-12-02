@@ -60,6 +60,8 @@ data class RuntimeSelection(
     val permissionMode: String? = null,
     val planAction: String? = null,
     val planId: String? = null,
+    val riskMode: String? = null,
+    val workbenchExecutionPolicyLocked: Boolean = false,
 )
 
 data class TimelinePagingState(
@@ -375,6 +377,7 @@ interface SessionRepository {
         effort: String?,
         serviceTier: String,
     ) {}
+    suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? = riskMode
     suspend fun cancelSession(sessionId: String)
     suspend fun cancelRun(sessionId: String, runId: String) { error("Run cancellation is not supported") }
     suspend fun decideConfirmation(sessionId: String, confirmationId: String, decision: String, requestId: String = newRequestId())

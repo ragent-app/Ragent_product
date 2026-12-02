@@ -403,4 +403,14 @@
     <string name="run_turn_progress">%1$s · このターンの進捗: %2$s</string>
     <string name="run_turn_progress_only">このターンの進捗: %1$s</string>
     <string name="run_action_answer">回答を待っています</string>
+    <string name="attention_approve_for_session">このセッションでは常に許可</string>
+    <string name="attention_approve_always">常に許可</string>
+    <string name="settings_mcp_rules_title">常に許可された外部ツール</string>
+    <string name="settings_mcp_rules_note">承認画面で「常に許可」を選んだ外部 MCP / プラグインツールがここに保存されます。取り消すとすべてのセッションと Harness に即時反映されます。</string>
+    <string name="settings_mcp_rules_empty">常に許可された外部ツールルールはまだありません。</string>
+    <string name="settings_mcp_rules_revoke">取り消す</string>
+    <string name="settings_mcp_rules_revoking">取り消し中…</string>
+    <string name="settings_policy_apply_current_session">現在の会話にも適用（次のメッセージから）</string>
+    <string name="settings_policy_current_session_synced">現在の会話はこのモードです</string>
+    <string name="settings_policy_current_session_locked">ホストポリシーにより厳格モードに固定されています</string>
 </resources>

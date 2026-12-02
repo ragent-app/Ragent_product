@@ -88,4 +88,11 @@
     <string name="agentui_slash_source_ragent">Ragent</string>
     <string name="agentui_slash_source_plugin">外掛</string>
     <string name="agentui_slash_remove_selected">移除 %1$s</string>
+    <string name="agentui_approval_mode">核准模式</string>
+    <string name="agentui_approval_mode_next_message_hint">下一則生效</string>
+    <string name="agentui_approval_mode_locked_hint">策略鎖定</string>
+    <string name="agentui_risk_mode_recommended">智慧</string>
+    <string name="agentui_risk_mode_safe">嚴格</string>
+    <string name="agentui_risk_mode_conservative_auto">審慎</string>
+    <string name="agentui_risk_mode_full_auto">自動</string>
 </resources>

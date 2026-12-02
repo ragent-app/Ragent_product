@@ -3,6 +3,7 @@ import { approvalRequestEvent, approvalResponseEvent } from '../normalizer.mjs';
 import { explanationForApproval } from '../risk-explanation.mjs';
 import { getProviderCapabilities } from '../provider-contract.mjs';
 import { CLAUDE_BIDI_RUNTIME_FAMILY, readClaudeBidiApprovalRequest } from '../claude-bidi-protocol.mjs';
+import { readRememberableMcpApprovalTarget } from '../mcp-trust-policy.mjs';
 
 export { CLAUDE_BIDI_RUNTIME_FAMILY };
 
@@ -35,6 +36,7 @@ export function createClaudeBidiAdapter() {
   // automatically allowed and denied tools out of the
   // approval cards, push notifications, and the replay gate entirely.
   const autoApprovedIds = new Set();
+  const recentAutoDenials = [];
 
   function parseLine(line) {
     let intermediateResult = false;
@@ -44,6 +46,20 @@ export function createClaudeBidiAdapter() {
         if ((parsed.autoApproved === true || parsed.autoDenied === true)
           && typeof parsed.approvalId === 'string' && parsed.approvalId) {
           autoApprovedIds.add(parsed.approvalId);
+          if (parsed.autoDenied === true) {
+            recentAutoDenials.push({
+              approvalId: parsed.approvalId,
+              decisionSource: typeof parsed.decisionSource === 'string' && parsed.decisionSource.trim()
+                ? parsed.decisionSource.trim()
+                : 'ragent_auto_deny',
+              riskMode: typeof parsed.riskMode === 'string' ? parsed.riskMode.trim() : '',
+              reasonCode: typeof parsed.reasonCode === 'string' ? parsed.reasonCode.trim() : '',
+              reason: typeof parsed.reason === 'string' ? parsed.reason.trim() : '',
+              toolName: typeof parsed.toolName === 'string' ? parsed.toolName.trim() : '',
+              providerToolUseId: typeof parsed.providerToolUseId === 'string' ? parsed.providerToolUseId.trim() : '',
+            });
+            if (recentAutoDenials.length > 32) recentAutoDenials.shift();
+          }
           return [];
         }
         return [approvalResponseEvent({
@@ -76,6 +92,7 @@ export function createClaudeBidiAdapter() {
         const planTitle = planObject && typeof planObject.title === 'string' && planObject.title.trim()
           ? planObject.title.trim()
           : extractPlanTitleFromMarkdown(planText);
+        const rememberTarget = readRememberableMcpApprovalTarget(approval);
         return [approvalRequestEvent({
           approvalId: approval.approvalId,
           providerRequestId: approval.providerRequestIdString,
@@ -90,6 +107,7 @@ export function createClaudeBidiAdapter() {
           command: ['Bash', 'PowerShell'].includes(params.tool_name) ? params.input?.command : '',
           grantRoot: params.blocked_path || '',
           permissions: { suggestions: params.permission_suggestions || [] },
+          ...(rememberTarget ? { canApproveAlways: true, mcpApprovalTarget: rememberTarget } : {}),
           status: 'pending',
           source: 'claude-bidi',
           ...(params.tool_name === 'Bash' ? { explanation: explanationForApproval({ command: params.input?.command, providerDescription: params.description }) } : {}),
@@ -102,11 +120,33 @@ export function createClaudeBidiAdapter() {
     if (!Array.isArray(events) || events.length === 0) return events;
     return events
       .filter((event) => !(intermediateResult && event?.type === 'status'))
-      .map((event) => ({
-        ...event,
-        provider: 'claude',
-        runtimeFamily: CLAUDE_BIDI_RUNTIME_FAMILY,
-      }));
+      .map((event) => {
+        let extra = null;
+        if (event?.type === 'tool_result' && recentAutoDenials.length > 0) {
+          const toolUseId = typeof event.providerToolUseId === 'string' ? event.providerToolUseId.trim() : '';
+          const toolName = typeof event.toolName === 'string' ? event.toolName.trim() : '';
+          const idx = recentAutoDenials.findIndex((entry) => (
+            (toolUseId && entry.providerToolUseId && entry.providerToolUseId === toolUseId)
+            || (toolName && entry.toolName && entry.toolName === toolName)
+          ));
+          if (idx >= 0) {
+            const denial = recentAutoDenials.splice(idx, 1)[0];
+            extra = {
+              autoDenied: true,
+              decisionSource: denial.decisionSource || 'ragent_auto_deny',
+              ...(denial.riskMode ? { autoDenyRiskMode: denial.riskMode } : {}),
+              ...(denial.reasonCode ? { autoDenyReasonCode: denial.reasonCode } : {}),
+              ...(denial.reason ? { autoDenyReason: denial.reason } : {}),
+            };
+          }
+        }
+        return {
+          ...event,
+          ...(extra || {}),
+          provider: 'claude',
+          runtimeFamily: CLAUDE_BIDI_RUNTIME_FAMILY,
+        };
+      });
   }
 
   return {

@@ -611,4 +611,14 @@
     <string name="run_turn_progress">%1$s · 本轮进度：%2$s</string>
     <string name="run_turn_progress_only">本轮进度：%1$s</string>
     <string name="run_action_answer">等待回答</string>
+    <string name="attention_approve_for_session">本会话始终允许</string>
+    <string name="attention_approve_always">始终允许</string>
+    <string name="settings_mcp_rules_title">已始终允许的外部工具</string>
+    <string name="settings_mcp_rules_note">在审批弹窗中选择“始终允许”的外部 MCP / 插件工具会保存在这里，撤销后对所有会话与 Harness 立即生效。</string>
+    <string name="settings_mcp_rules_empty">暂无始终允许的外部工具规则。</string>
+    <string name="settings_mcp_rules_revoke">撤销</string>
+    <string name="settings_mcp_rules_revoking">撤销中…</string>
+    <string name="settings_policy_apply_current_session">同时应用到当前会话（下一条生效）</string>
+    <string name="settings_policy_current_session_synced">当前会话已使用此模式</string>
+    <string name="settings_policy_current_session_locked">当前主机策略已锁定为严格模式</string>
 </resources>

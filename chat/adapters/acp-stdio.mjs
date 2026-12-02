@@ -10,6 +10,7 @@ import {
   usageEvent,
 } from '../normalizer.mjs';
 import { explanationForApproval } from '../risk-explanation.mjs';
+import { readRememberableMcpApprovalTarget } from '../mcp-trust-policy.mjs';
 import { acpTitleDescription } from '../provider-activity-description.mjs';
 import {
   normalizeProviderToolLifecycle,
@@ -243,16 +244,19 @@ export function describeAcpPermissionToolCall(toolCall = {}) {
   const input = tc.input && typeof tc.input === 'object' && !Array.isArray(tc.input) ? tc.input : {};
   const name = text(tc.name);
   const kind = text(tc.kind).toLowerCase();
+  const isMcpToolCall = name === 'call_mcp_tool' || name.startsWith('mcp__');
   const approvalKind = name === 'AskUserQuestion'
     ? 'question'
     : name === 'ExitPlanMode'
       ? 'plan'
-      : (kind === 'execute' || ['run_command', 'bash', 'Bash', 'PowerShell', 'powershell', 'command_status', 'send_command_input'].includes(name))
-        ? 'command'
-        : (['edit', 'write', 'delete', 'move'].includes(kind)
-            || ['write_to_file', 'replace_file_content', 'multi_replace_file_content', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name))
-          ? 'file_change'
-          : 'permissions';
+      : isMcpToolCall
+        ? 'permissions'
+        : (kind === 'execute' || ['run_command', 'bash', 'Bash', 'PowerShell', 'powershell', 'command_status', 'send_command_input'].includes(name))
+          ? 'command'
+          : (['edit', 'write', 'delete', 'move'].includes(kind)
+              || ['write_to_file', 'write_file', 'replace_file_content', 'multi_replace_file_content', 'edit_file', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name))
+            ? 'file_change'
+            : 'permissions';
 
   let command = '';
   if (approvalKind === 'command') {
@@ -265,11 +269,11 @@ export function describeAcpPermissionToolCall(toolCall = {}) {
   }
 
   const filePaths = [];
-  for (const key of ['TargetFile', 'target_file', 'file_path', 'filePath', 'path', 'AbsolutePath', 'absolute_path', 'DirectoryPath', 'SearchDirectory']) {
+  for (const key of ['Path', 'TargetFile', 'target_file', 'file_path', 'filePath', 'FilePath', 'path', 'AbsolutePath', 'absolute_path', 'DirectoryPath', 'SearchDirectory']) {
     const candidate = text(input[key]);
     if (candidate && !filePaths.includes(candidate)) filePaths.push(candidate);
   }
-  const cwd = text(input.cwd || input.Cwd || input.workingDirectory);
+  const cwd = text(input.cwd || input.Cwd || input.workingDirectory || input.WorkingDirectory);
   const title = text(tc.title) || name || 'Tool permission';
   const reason = text(input.toolSummary || input.summary || input.description)
     || (command ? '' : (text(tc.title) && text(tc.title) !== name ? text(tc.title) : name));
@@ -350,6 +354,7 @@ export function parseAcpEvent(line, {
   runtimeFamily = 'acp',
   toolCalls = null,
   autoApprovedIds = null,
+  recentAutoDenials = null,
 } = {}) {
   let payload;
   try { payload = JSON.parse(String(line || '').trim()); } catch { return []; }
@@ -358,6 +363,18 @@ export function parseAcpEvent(line, {
     const approvalId = text(payload.approvalId);
     if ((payload.autoApproved === true || payload.autoDenied === true) && approvalId) {
       autoApprovedIds?.add?.(approvalId);
+      if (payload.autoDenied === true && Array.isArray(recentAutoDenials)) {
+        recentAutoDenials.push({
+          approvalId,
+          decisionSource: text(payload.decisionSource) || 'ragent_auto_deny',
+          riskMode: text(payload.riskMode),
+          reasonCode: text(payload.reasonCode),
+          reason: text(payload.reason),
+          toolName: text(payload.toolName),
+          providerToolUseId: text(payload.providerToolUseId),
+        });
+        if (recentAutoDenials.length > 32) recentAutoDenials.shift();
+      }
       return [];
     }
     const responseEvent = approvalResponseEvent({
@@ -376,6 +393,14 @@ export function parseAcpEvent(line, {
     const approvalId = buildAcpApprovalId(provider, permissionReq.id);
     if (approvalId && autoApprovedIds?.has?.(approvalId)) return [];
     const details = describeAcpPermissionToolCall(permissionReq.toolCall);
+    const rememberTarget = readRememberableMcpApprovalTarget({
+      providerMethod: 'session/request_permission',
+      params: {
+        acpToolName: permissionReq.toolCall.name || details.name,
+        input: details.input,
+        toolCall: permissionReq.toolCall,
+      },
+    });
     const requestEvent = approvalRequestEvent({
       approvalId,
       providerRequestId: String(permissionReq.id),
@@ -390,6 +415,7 @@ export function parseAcpEvent(line, {
       cwd: details.cwd,
       filePaths: details.filePaths,
       permissions: { options: permissionReq.options },
+      ...(rememberTarget ? { canApproveAlways: true, mcpApprovalTarget: rememberTarget } : {}),
       status: 'pending',
       source: runtimeFamily,
       ...(details.command
@@ -467,12 +493,31 @@ export function parseAcpEvent(line, {
         else toolCalls.set(toolCallId, { toolName, explicitName: explicitName || known?.explicitName || '', title, kind, input });
       }
       const changedInput = update.rawInput ?? update.input ?? update.args;
-      return [toolResultEvent(toolName, serializeProviderToolValue(output), failed ? 1 : (lifecycle === 'completed' ? 0 : undefined), {
+      let autoDenial = null;
+      if (failed && Array.isArray(recentAutoDenials) && recentAutoDenials.length > 0) {
+        const idx = recentAutoDenials.findIndex((entry) => (
+          (toolCallId && entry.providerToolUseId && entry.providerToolUseId === toolCallId)
+          || (toolName && entry.toolName && entry.toolName === toolName)
+        ));
+        if (idx >= 0) autoDenial = recentAutoDenials.splice(idx, 1)[0];
+      }
+      const rawOutputText = serializeProviderToolValue(output);
+      const outputText = autoDenial
+        ? `[Ragent auto-denied (${[autoDenial.riskMode, autoDenial.reasonCode].filter(Boolean).join(' / ') || 'unattended'})] ${autoDenial.reason || 'Denied by execution policy'}${rawOutputText ? `\n${rawOutputText}` : ''}`
+        : rawOutputText;
+      return [toolResultEvent(toolName, outputText, failed ? 1 : (lifecycle === 'completed' ? 0 : undefined), {
         ...identity,
         ...(title ? { providerTitle: title, operationTitle: title } : {}),
         ...acpTitleDescription(lifecycle === 'delta' ? explicitTitle : title, explicitName || known?.explicitName || ''),
         ...(changedInput != null ? { toolInput: serializeProviderToolValue(changedInput), providerInputUpdate: true } : {}),
         ...(kind ? { providerToolKind: kind } : {}),
+        ...(autoDenial ? {
+          autoDenied: true,
+          decisionSource: autoDenial.decisionSource || 'ragent_auto_deny',
+          ...(autoDenial.riskMode ? { autoDenyRiskMode: autoDenial.riskMode } : {}),
+          ...(autoDenial.reasonCode ? { autoDenyReasonCode: autoDenial.reasonCode } : {}),
+          ...(autoDenial.reason ? { autoDenyReason: autoDenial.reason } : {}),
+        } : {}),
         operationLifecycle: lifecycle,
       })];
     }
@@ -514,9 +559,10 @@ export function parseAcpEvent(line, {
 export function createAcpEventParser({ provider = 'external-harness', runtimeFamily = 'acp' } = {}) {
   const toolCalls = new Map();
   const autoApprovedIds = new Set();
+  const recentAutoDenials = [];
   return {
     parseLine(line) {
-      return parseAcpEvent(line, { provider, runtimeFamily, toolCalls, autoApprovedIds });
+      return parseAcpEvent(line, { provider, runtimeFamily, toolCalls, autoApprovedIds, recentAutoDenials });
     },
     seedAutoApprovedIds(ids = []) {
       for (const id of Array.isArray(ids) ? ids : []) {

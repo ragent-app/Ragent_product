@@ -974,6 +974,8 @@ private data class EffortPickerContent(
     val supportsFast: Boolean,
     val modelLabel: String = "",
     val levels: List<String> = emptyList(),
+    val riskMode: String? = null,
+    val riskModeLocked: Boolean = false,
 )
 
 @Composable
@@ -988,6 +990,9 @@ fun EffortSliderPopover(
     modelLabel: String = "",
     effortLevels: List<String> = emptyList(),
     onOpenModelPicker: (() -> Unit)? = null,
+    riskMode: String? = null,
+    riskModeLocked: Boolean = false,
+    onRiskModeChange: ((String) -> Unit)? = null,
     backdropLayer: GraphicsLayer? = null,
     backdropOrigin: IntOffset = IntOffset.Zero,
     anchorTop: Int? = null,
@@ -998,8 +1003,13 @@ fun EffortSliderPopover(
     val isDark = colors.canvas.red < 0.5f
     // Retain values, not just a composable lambda whose block may be updated
     // by the compiler while the closed business state changes underneath it.
-    val retained = remember { RetainedPickerContent(EffortPickerContent(effort, serviceTier, supportsFast, modelLabel, effortLevels)) }
-    val presentation = retained.frame(expanded, EffortPickerContent(effort, serviceTier, supportsFast, modelLabel, effortLevels))
+    val retained = remember {
+        RetainedPickerContent(EffortPickerContent(effort, serviceTier, supportsFast, modelLabel, effortLevels, riskMode, riskModeLocked))
+    }
+    val presentation = retained.frame(
+        expanded,
+        EffortPickerContent(effort, serviceTier, supportsFast, modelLabel, effortLevels, riskMode, riskModeLocked),
+    )
     val stopLabels = presentation.levels
     val lastStop = (stopLabels.size - 1).coerceAtLeast(0)
     val selectedStop = (presentation.effort.coerceIn(0f, 1f) * lastStop).roundToInt()
@@ -1184,6 +1194,96 @@ fun EffortSliderPopover(
                         checked = isFast,
                         onCheckedChange = { onServiceTierChange(if (it) "fast" else "standard") },
                     )
+                }
+            }
+            if (onRiskModeChange != null) {
+                androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(top = 4.dp),
+                    color = colors.primaryContent.copy(alpha = 0.08f),
+                )
+                val effectiveMode = presentation.riskMode ?: "recommended"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .pickerItemReveal(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.agentui_approval_mode),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Normal,
+                            ),
+                            color = colors.primaryContent,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (presentation.riskModeLocked) R.string.agentui_approval_mode_locked_hint
+                                else R.string.agentui_approval_mode_next_message_hint,
+                            ),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = colors.secondaryContent,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "recommended" to R.string.agentui_risk_mode_recommended,
+                            "safe" to R.string.agentui_risk_mode_safe,
+                            "conservative-auto" to R.string.agentui_risk_mode_conservative_auto,
+                            "full-auto" to R.string.agentui_risk_mode_full_auto,
+                        ).forEach { (modeId, labelRes) ->
+                            val selected = effectiveMode == modeId
+                            val enabledChoice = !presentation.riskModeLocked
+                            Surface(
+                                onClick = { if (enabledChoice) onRiskModeChange(modeId) },
+                                enabled = enabledChoice,
+                                shape = RoundedCornerShape(10.dp),
+                                color = when {
+                                    selected -> colors.accentPrimary.copy(alpha = if (isDark) 0.24f else 0.14f)
+                                    isDark -> Color.White.copy(alpha = 0.06f)
+                                    else -> Color.Black.copy(alpha = 0.05f)
+                                },
+                                border = if (selected) {
+                                    BorderStroke(1.dp, colors.accentPrimary.copy(alpha = 0.65f))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 36.dp)
+                                    .testTag("composer-risk-mode-$modeId"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = when {
+                                            !enabledChoice -> colors.disabledContent
+                                            selected -> colors.accentPrimary
+                                            else -> colors.primaryContent
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1843,6 +1943,9 @@ fun AgentComposer(
     runtimeModelsLoading: Boolean = false,
     runtimeModelsError: String? = null,
     serviceTier: String = "standard",
+    riskMode: String? = null,
+    riskModeLocked: Boolean = false,
+    onSelectRiskMode: ((String) -> Unit)? = null,
     runtimePickerOpen: Boolean = false,
     onOpenRuntimePicker: () -> Unit = {},
     onCloseRuntimePicker: () -> Unit = {},
@@ -2447,6 +2550,9 @@ fun AgentComposer(
                                         serviceTier = serviceTier,
                                         supportsFast = supportsFast,
                                         onServiceTierChange = onSelectServiceTier,
+                                        riskMode = riskMode,
+                                        riskModeLocked = riskModeLocked,
+                                        onRiskModeChange = onSelectRiskMode,
                                         modelLabel = committedRuntime.label,
                                         effortLevels = effortLevels,
                                         onOpenModelPicker = {

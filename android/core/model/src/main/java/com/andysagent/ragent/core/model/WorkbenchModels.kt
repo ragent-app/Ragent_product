@@ -462,6 +462,7 @@ data class Approval(
     val explanation: ApprovalExplanation? = null,
     val isBlocking: Boolean = true,
     val elicitation: ElicitationPayload? = null,
+    val canApproveAlways: Boolean = false,
 )
 
 data class RunActivity(

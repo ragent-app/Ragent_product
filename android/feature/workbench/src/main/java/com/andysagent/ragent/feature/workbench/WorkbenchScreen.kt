@@ -3084,6 +3084,8 @@ private fun ChatSurface(
                 onOpenRunDetails = ::openRunIsland,
                 onApprove = { reqId -> onEvent(WorkbenchEvent.Approve(reqId)) },
                 onDeny = { reqId -> onEvent(WorkbenchEvent.Deny(reqId)) },
+                onApproveForSession = { reqId -> onEvent(WorkbenchEvent.ApproveForSession(reqId)) },
+                onApproveAlways = { reqId -> onEvent(WorkbenchEvent.ApproveAlways(reqId)) },
                 onSubmitElicitation = { approvalId, action, contentJson ->
                     onEvent(WorkbenchEvent.SubmitElicitation(approvalId, action, contentJson))
                 },
@@ -3302,6 +3304,11 @@ private fun ChatSurface(
                 runtimeModelsLoading = state.runtimeModelsLoading,
                 runtimeModelsError = state.runtimeModelsError,
                 serviceTier = state.serviceTier,
+                riskMode = state.sessionRiskMode,
+                riskModeLocked = state.workbenchExecutionPolicyLocked,
+                onSelectRiskMode = if (state.connection == AgentConnectionStatus.Connected) {
+                    { mode -> onEvent(WorkbenchEvent.SetSessionRiskMode(mode)) }
+                } else null,
                 runtimePickerOpen = state.runtimePickerOpen,
                 onOpenRuntimePicker = { onEvent(WorkbenchEvent.OpenRuntimePicker) },
                 onCloseRuntimePicker = { onEvent(WorkbenchEvent.CloseRuntimePicker) },
@@ -6431,6 +6438,11 @@ private fun AccountPermissionPolicySettings(
     accountState: com.andysagent.ragent.feature.workbench.accounts.GoogleAccountUiState?,
     connected: Boolean,
     onSelect: (String) -> Unit,
+    currentSessionId: String? = null,
+    currentSessionRiskMode: String? = null,
+    workbenchExecutionPolicyLocked: Boolean = false,
+    onApplyToCurrentSession: ((String) -> Unit)? = null,
+    onRevokeMcpRule: ((String) -> Unit)? = null,
 ) {
     if (LocalRestrictedDemoEnvironment.current) {
         Text(stringResource(R.string.demo_environment_limits), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(16.dp))
@@ -6498,6 +6510,92 @@ private fun AccountPermissionPolicySettings(
             color = colors.secondaryContent,
             modifier = Modifier.padding(top = RagentSpacing.Compact),
         )
+        if (connected && !currentSessionId.isNullOrBlank() && loaded && onApplyToCurrentSession != null) {
+            val targetSessionRiskMode = when (policy) {
+                "approval" -> "recommended"
+                "conservative-auto" -> "conservative-auto"
+                else -> "full-auto"
+            }
+            val alreadySynced = currentSessionRiskMode == targetSessionRiskMode
+            val canApply = !saving && !workbenchExecutionPolicyLocked && !alreadySynced
+            Spacer(Modifier.height(12.dp))
+            SettingsGroup {
+                AgentoSettingRow(
+                    icon = AgentoWebGlyph.Check,
+                    title = stringResource(
+                        when {
+                            workbenchExecutionPolicyLocked -> R.string.settings_policy_current_session_locked
+                            alreadySynced -> R.string.settings_policy_current_session_synced
+                            else -> R.string.settings_policy_apply_current_session
+                        },
+                    ),
+                    modifier = Modifier.testTag("account-permission-policy-apply-session").semantics {
+                        if (!canApply) disabled()
+                    },
+                    enabled = canApply,
+                    showDivider = false,
+                    onClick = { if (canApply) onApplyToCurrentSession(targetSessionRiskMode) },
+                )
+            }
+        }
+        if (connected && accountState?.mcpApprovalRulesLoaded == true) {
+            val mcpRules = accountState.mcpApprovalRules
+            val revokingId = accountState.revokingMcpRuleId
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = stringResource(R.string.settings_mcp_rules_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.primaryContent,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            Text(
+                text = stringResource(R.string.settings_mcp_rules_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.secondaryContent,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+            SettingsGroup {
+                if (mcpRules.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.settings_mcp_rules_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.secondaryContent,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                } else {
+                    mcpRules.forEachIndexed { index, rule ->
+                        val isRevoking = revokingId == rule.id
+                        val meta = listOfNotNull(
+                            rule.provider.takeIf { it.isNotBlank() }?.uppercase(),
+                            rule.serverName.takeIf { it.isNotBlank() },
+                            rule.toolName?.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                        AgentoSettingRow(
+                            title = rule.displayLabel.ifBlank { rule.toolName ?: rule.serverName.ifBlank { rule.approvalKey } },
+                            subtitle = meta.ifBlank { null },
+                            trailing = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { onRevokeMcpRule?.invoke(rule.id) },
+                                    enabled = !workbenchExecutionPolicyLocked && revokingId == null && onRevokeMcpRule != null,
+                                ) {
+                                    Text(
+                                        text = stringResource(if (isRevoking) R.string.settings_mcp_rules_revoking else R.string.settings_mcp_rules_revoke),
+                                        color = colors.stateError,
+                                    )
+                                }
+                            },
+                            enabled = !workbenchExecutionPolicyLocked && revokingId == null,
+                            showDivider = index < mcpRules.lastIndex,
+                            onClick = {
+                                if (!workbenchExecutionPolicyLocked && revokingId == null) {
+                                    onRevokeMcpRule?.invoke(rule.id)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -6610,6 +6708,15 @@ private fun SettingsDetailSurface(
                                 accountState = accountsViewModel?.state?.collectAsState()?.value,
                                 connected = state.connection == AgentConnectionStatus.Connected,
                                 onSelect = { accountsViewModel?.onEvent(AccountsEvent.SetAccountPermissionPolicy(it)) },
+                                currentSessionId = state.sessionId,
+                                currentSessionRiskMode = state.sessionRiskMode,
+                                workbenchExecutionPolicyLocked = state.workbenchExecutionPolicyLocked,
+                                onApplyToCurrentSession = { targetRiskMode ->
+                                    onEvent(WorkbenchEvent.SetSessionRiskMode(targetRiskMode))
+                                },
+                                onRevokeMcpRule = { ruleId ->
+                                    accountsViewModel?.onEvent(AccountsEvent.RevokeMcpApprovalRule(ruleId))
+                                },
                             )
                         }
                     }

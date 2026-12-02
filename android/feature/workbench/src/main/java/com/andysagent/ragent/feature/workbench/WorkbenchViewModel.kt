@@ -199,6 +199,8 @@ data class WorkbenchUiState(
     val runtimeUnavailable: Boolean = false,
     val runtimeResolving: Boolean = false,
     val serviceTier: String = "standard",
+    val sessionRiskMode: String? = null,
+    val workbenchExecutionPolicyLocked: Boolean = false,
     val runtimePickerOpen: Boolean = false,
     val sessionMenuOpen: Boolean = false,
     val sessionActionInProgress: Boolean = false,
@@ -298,6 +300,7 @@ sealed interface WorkbenchEvent {
     data class SelectProvider(val provider: String?) : WorkbenchEvent
     data class SelectModel(val model: String) : WorkbenchEvent
     data class SelectServiceTier(val tier: String) : WorkbenchEvent
+    data class SetSessionRiskMode(val riskMode: String) : WorkbenchEvent
     data object OpenEffortPicker : WorkbenchEvent
     data object CloseEffortPicker : WorkbenchEvent
     data class EffortChanged(val effort: Float) : WorkbenchEvent
@@ -349,6 +352,8 @@ sealed interface WorkbenchEvent {
     data class SubmitElicitation(val approvalId: String, val action: String, val contentJson: String? = null) : WorkbenchEvent
     data class SelectApprovalAction(val approvalId: String, val actionId: String, val selected: Boolean) : WorkbenchEvent
     data class Approve(val approvalId: String) : WorkbenchEvent
+    data class ApproveForSession(val approvalId: String) : WorkbenchEvent
+    data class ApproveAlways(val approvalId: String) : WorkbenchEvent
     data class Deny(val approvalId: String) : WorkbenchEvent
     data class PlanAction(val planId: String, val action: String) : WorkbenchEvent
     data object OpenPairing : WorkbenchEvent
@@ -603,6 +608,8 @@ data class ChatUiState(
     val runtimeUnavailable: Boolean = false,
     val runtimeResolving: Boolean = false,
     val serviceTier: String = "standard",
+    val sessionRiskMode: String? = null,
+    val workbenchExecutionPolicyLocked: Boolean = false,
     val runtimePickerOpen: Boolean = false,
     val sessionMenuOpen: Boolean = false,
     val sessionActionInProgress: Boolean = false,
@@ -641,6 +648,7 @@ data class PendingTurnUiState(
     val agentId: String?,
     val goalToPersist: String? = null,
     val harnessCapabilityIds: List<String> = emptyList(),
+    val riskMode: String? = null,
     val state: PendingTurnState = PendingTurnState.Sending,
     val error: String? = null,
     val errorRecoverable: Boolean = false,
@@ -664,6 +672,8 @@ sealed interface ChatEvent {
     data class SelectAgent(val agentId: String?) : ChatEvent
     data object CancelRun : ChatEvent
     data class Approve(val approvalId: String) : ChatEvent
+    data class ApproveForSession(val approvalId: String) : ChatEvent
+    data class ApproveAlways(val approvalId: String) : ChatEvent
     data class Deny(val approvalId: String) : ChatEvent
     data class PlanAction(val planId: String, val action: String) : ChatEvent
     data class SelectApprovalAction(val approvalId: String, val actionId: String, val selected: Boolean) : ChatEvent
@@ -682,6 +692,7 @@ sealed interface ChatEvent {
     data class SelectProvider(val provider: String?) : ChatEvent
     data class SelectModel(val model: String) : ChatEvent
     data class SelectServiceTier(val tier: String) : ChatEvent
+    data class SetSessionRiskMode(val riskMode: String) : ChatEvent
     data object OpenEffortPicker : ChatEvent
     data object CloseEffortPicker : ChatEvent
     data class EffortChanged(val effort: Float) : ChatEvent
@@ -884,6 +895,8 @@ class ChatViewModel(
     private val runtimeSaveMutex = Mutex()
     private var runtimeModelLoadJob: Job? = null
     private var runtimeModelSelectionGeneration = 0L
+    private var riskModeEditGeneration = 0L
+    private var sessionRiskModeUpdateJob: Job? = null
     private var runtimePickerSnapshot: RuntimeSelection? = null
     private var runtimeCatalogRepository: SessionRepository? = null
     private data class CapabilityCatalogKey(
@@ -1070,6 +1083,9 @@ class ChatViewModel(
                     saveSelectedDraft()
                     selectedSessionJob?.cancel()
                     selectedSessionJob = null
+                    sessionRiskModeUpdateJob?.cancel()
+                    sessionRiskModeUpdateJob = null
+                    riskModeEditGeneration++
                     sessionGeneration++
                     if (fixed !== selectedRepository) {
                         newSessionRequested = false
@@ -1081,6 +1097,8 @@ class ChatViewModel(
                         copy(
                             sessionId = null,
                             sessionTitle = "New session",
+                            sessionRiskMode = null,
+                            workbenchExecutionPolicyLocked = false,
                             timelineItems = emptyList(),
                             historyLoading = false,
                             visibleHistoryLoaded = false,
@@ -1247,6 +1265,8 @@ class ChatViewModel(
             }
             ChatEvent.CancelRun -> cancelRun()
             is ChatEvent.Approve -> resolveApproval(event.approvalId, approve = true)
+            is ChatEvent.ApproveForSession -> resolveApproval(event.approvalId, approve = true, decisionOverride = "approve_for_session")
+            is ChatEvent.ApproveAlways -> resolveApproval(event.approvalId, approve = true, decisionOverride = "approve_always")
             is ChatEvent.Deny -> resolveApproval(event.approvalId, approve = false)
             is ChatEvent.PlanAction -> submitPlanAction(event.planId, event.action)
             is ChatEvent.SelectApprovalAction -> selectApprovalAction(event)
@@ -1334,6 +1354,7 @@ class ChatViewModel(
                 rememberCurrentRuntime()
             }
             is ChatEvent.SelectServiceTier -> updateState { copy(serviceTier = event.tier) }.also { rememberCurrentRuntime() }
+            is ChatEvent.SetSessionRiskMode -> setSessionRiskMode(event.riskMode)
             ChatEvent.OpenEffortPicker -> updateState { copy(effortPickerOpen = true) }
             ChatEvent.CloseEffortPicker -> updateState { copy(effortPickerOpen = false) }
             is ChatEvent.EffortChanged -> updateState {
@@ -1781,6 +1802,7 @@ class ChatViewModel(
                     }
                     return@launch
                 }
+                sessionRiskModeUpdateJob?.join()
                 fixed.regenerateMessage(sessionId, parentRequestId)
                 submitted = true
                 if (selectedRepository === fixed && isCurrentSession(sessionId, generation)) refreshSession(sessionId, generation)
@@ -1873,6 +1895,7 @@ class ChatViewModel(
                         assetId = attachment.assetId,
                     )
                 }
+                sessionRiskModeUpdateJob?.join()
                 if (selection.effort == null && selection.model != null) repositoryAtStart.updateRuntimeSelection(
                     sessionId, selection.tool, selection.providerProfile, selection.model, null, selection.serviceTier,
                 )
@@ -1962,6 +1985,7 @@ class ChatViewModel(
             selection = selection,
             agentId = current.selectedAgentId,
             goalToPersist = effectiveGoalText.takeIf { isPendingGoal && it.isNotBlank() },
+            riskMode = normalizeSelectableRiskMode(current.sessionRiskMode),
         )
         if (current.sessionId != null) sessionPendingTurns[fixed to current.sessionId] = pendingTurn
         else {
@@ -2024,15 +2048,27 @@ class ChatViewModel(
             var sessionId = initialSessionId
             var generation = initialGeneration
             try {
+                if (sessionId != null) {
+                    sessionRiskModeUpdateJob?.join()
+                }
                 val resolvedSessionId = sessionId
                     ?: fixed.createSessionInProject(initialProjectId, name = "", tool = pendingTurn.selection.tool).id.also {
                         uncommittedNewSessions[fixed to it] = pendingTurn.requestId
                         sessionPendingTurns[fixed to it] = pendingTurn
+                        val initialRiskMode = normalizeSelectableRiskMode(pendingTurn.riskMode)
+                        val persistedRiskMode = if (initialRiskMode != null) {
+                            runCatching { fixed.updateSessionRiskMode(it, initialRiskMode) }.getOrNull() ?: initialRiskMode
+                        } else {
+                            null
+                        }
                         if (activeRepository() === fixed && sessionGeneration == initialGeneration) {
                             val followUpRequested = sendAfterPendingTurn
                             selectSession(it)
                             sendAfterPendingTurn = followUpRequested
                             generation = sessionGeneration
+                            if (persistedRiskMode != null) {
+                                updateState { copy(sessionRiskMode = persistedRiskMode) }
+                            }
                         }
                     }
                 sessionId = resolvedSessionId
@@ -2758,6 +2794,9 @@ class ChatViewModel(
         }
         saveSelectedDraft()
         selectedSessionJob?.cancel()
+        sessionRiskModeUpdateJob?.cancel()
+        sessionRiskModeUpdateJob = null
+        riskModeEditGeneration++
         val generation = ++sessionGeneration
         durationFetchJob?.cancel()
         durationFetchJob = null
@@ -2803,6 +2842,8 @@ class ChatViewModel(
                 sessionId = sessionId,
                 runtimeSelectionDisplay = null,
                 runtimeResolving = true,
+                sessionRiskMode = null,
+                workbenchExecutionPolicyLocked = false,
                 sessionTitle = selectedSession?.title?.ifBlank { "New session" } ?: "Session",
                 selectedAgentId = selectedSession?.templateId,
                 runStatus = initialRunStatus,
@@ -3575,7 +3616,32 @@ class ChatViewModel(
                 if (!mutableState.value.runtimePickerOpen) {
                     resolveDefaultRuntime(fixed, mergedCatalog).join()
                 } else {
+                    if (expectedSessionId != null && mutableState.value.sessionRiskMode == null) {
+                        val riskGen = riskModeEditGeneration
+                        runCatching { fixed.loadSessionRuntimeSelection(expectedSessionId) }.getOrNull()?.let { sel ->
+                            if (activeRepository() === fixed && isCurrentSession(expectedSessionId, expectedGeneration ?: sessionGeneration) && riskModeEditGeneration == riskGen) {
+                                updateState {
+                                    copy(
+                                        sessionRiskMode = normalizeSelectableRiskMode(sel.riskMode) ?: sessionRiskMode,
+                                        workbenchExecutionPolicyLocked = sel.workbenchExecutionPolicyLocked,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     return
+                }
+            } else if (expectedSessionId != null && mutableState.value.sessionRiskMode == null) {
+                val riskGen = riskModeEditGeneration
+                runCatching { fixed.loadSessionRuntimeSelection(expectedSessionId) }.getOrNull()?.let { sel ->
+                    if (activeRepository() === fixed && isCurrentSession(expectedSessionId, expectedGeneration ?: sessionGeneration) && riskModeEditGeneration == riskGen) {
+                        updateState {
+                            copy(
+                                sessionRiskMode = normalizeSelectableRiskMode(sel.riskMode) ?: sessionRiskMode,
+                                workbenchExecutionPolicyLocked = sel.workbenchExecutionPolicyLocked,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -3605,6 +3671,7 @@ class ChatViewModel(
 
     private fun resolveDefaultRuntime(fixed: SessionRepository, catalog: RuntimeCatalog, sessionChoice: RuntimeSelection? = null): Job {
         val editGeneration = runtimeEditGeneration
+        val riskEditGeneration = riskModeEditGeneration
         val generation = sessionGeneration
         val sessionId = mutableState.value.sessionId
         val requestGeneration = ++runtimeDefaultGeneration
@@ -3635,6 +3702,15 @@ class ChatViewModel(
                 return@launch
             }
             val currentSession = currentSessionResult.getOrNull()
+            if (currentSession != null && activeRepository() === fixed && generation == sessionGeneration &&
+                riskModeEditGeneration == riskEditGeneration && mutableState.value.sessionId == sessionId) {
+                updateState {
+                    copy(
+                        sessionRiskMode = normalizeSelectableRiskMode(currentSession.riskMode) ?: sessionRiskMode,
+                        workbenchExecutionPolicyLocked = currentSession.workbenchExecutionPolicyLocked,
+                    )
+                }
+            }
             val lastResult = runCatching { fixed.loadGlobalRuntimeSelection() }
             if (lastResult.isFailure) {
                 if (activeRepository() === fixed && generation == sessionGeneration && runtimeDefaultGeneration == requestGeneration &&
@@ -3652,7 +3728,7 @@ class ChatViewModel(
                     }
                 }
             }
-            val choices = listOfNotNull(currentSession, last).filter { !it.model.isNullOrBlank() }
+            val choices = listOfNotNull(currentSession, last).filter { it.tool.isNotBlank() && !it.model.isNullOrBlank() }
             val priority = listOf("codex", "codex-cli", "claude", "claude-bidi", "agy", "qwen", "opencode", "kimi", "goose", "pi", "deepseek", "openhands")
             val ordered = catalog.tools.sortedWith(compareBy({ priority.indexOf(it.id).let { n -> if (n < 0) priority.size else n } }, { it.id }))
             var lookupFailed = ordered.any { it.catalog.status == com.andysagent.ragent.core.model.RuntimeCatalogStatus.Error }
@@ -3917,7 +3993,47 @@ class ChatViewModel(
         }
     }
 
-    private fun resolveApproval(approvalId: String, approve: Boolean) {
+    private fun normalizeSelectableRiskMode(raw: String?): String? =
+        raw?.trim()?.takeIf { it in setOf("recommended", "safe", "conservative-auto", "full-auto") }
+
+    private fun setSessionRiskMode(riskMode: String) {
+        val normalized = normalizeSelectableRiskMode(riskMode) ?: return
+        val current = mutableState.value
+        if (current.workbenchExecutionPolicyLocked) return
+        val previous = current.sessionRiskMode
+        if (previous == normalized) return
+        val sessionId = current.sessionId
+        val fixed = selectedRepository ?: activeRepository()
+        val generation = sessionGeneration
+        val reqEditGeneration = ++riskModeEditGeneration
+        updateState { copy(sessionRiskMode = normalized) }
+        if (sessionId == null || fixed == null || fixed !== activeRepository()) return
+        sessionRiskModeUpdateJob?.cancel()
+        sessionRiskModeUpdateJob = viewModelScope.launch {
+            try {
+                val effective = normalizeSelectableRiskMode(fixed.updateSessionRiskMode(sessionId, normalized))
+                    ?: normalized
+                if (activeRepository() === fixed && sessionGeneration == generation && riskModeEditGeneration == reqEditGeneration) {
+                    val policyLocked = effective == "safe" && normalized != "safe"
+                    updateState {
+                        copy(
+                            sessionRiskMode = effective,
+                            workbenchExecutionPolicyLocked = workbenchExecutionPolicyLocked || policyLocked,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (activeRepository() === fixed && sessionGeneration == generation && riskModeEditGeneration == reqEditGeneration) {
+                    updateState { copy(sessionRiskMode = previous) }
+                    showError(error, "Approval mode could not be updated")
+                }
+            }
+        }
+    }
+
+    private fun resolveApproval(approvalId: String, approve: Boolean, decisionOverride: String? = null) {
         val sessionId = mutableState.value.sessionId ?: return
         val fixed = selectedRepository ?: return
         if (fixed !== activeRepository()) return
@@ -3939,7 +4055,8 @@ class ChatViewModel(
         viewModelScope.launch {
             var decisionSent = false
             try {
-                val decision = if (approve) "approve" else "deny"
+                val decision = decisionOverride?.takeIf { it.isNotBlank() } ?: if (approve) "approve" else "deny"
+                val confirmationDecision = if (approve) "approve" else "deny"
                 val pending = fixed.findPendingApproval(sessionId, approvalId)
                     ?.takeIf { it.status == "pending" } ?: error("This request is no longer pending.")
                 val runId = pending.runId
@@ -4042,7 +4159,7 @@ class ChatViewModel(
                     fixed.resolveRuntimeApproval(runId, approvalId, decision)
                 } else {
                     decisionSent = true
-                    fixed.decideConfirmation(sessionId, approvalId, decision)
+                    fixed.decideConfirmation(sessionId, approvalId, confirmationDecision)
                 }
                 try {
                     fixed.retireStaleApproval(sessionId, approvalId)
@@ -4859,6 +4976,19 @@ private fun Approval.toUiState(): PermissionRequestUiState = PermissionRequestUi
     executorUnavailableReasonCode = executorUnavailableReasonCode,
     isBlocking = isBlocking,
     elicitation = elicitation,
+    canApproveForSession = runId != null &&
+        batchId == null &&
+        kind == "approval_request" &&
+        requestKind !in setOf("question", "plan") &&
+        executorUnavailableReasonCode != "macos_administrator_unavailable" &&
+        (elicitation?.resolvedKind == null || elicitation?.resolvedKind == com.andysagent.ragent.core.model.ElicitationKind.CompactToolApproval),
+    canApproveAlways = canApproveAlways &&
+        runId != null &&
+        batchId == null &&
+        kind == "approval_request" &&
+        requestKind !in setOf("question", "plan") &&
+        executorUnavailableReasonCode != "macos_administrator_unavailable" &&
+        (elicitation?.resolvedKind == null || elicitation?.resolvedKind == com.andysagent.ragent.core.model.ElicitationKind.CompactToolApproval),
     actions = actions.map { action ->
         ApprovalActionUiState(
             id = action.id,

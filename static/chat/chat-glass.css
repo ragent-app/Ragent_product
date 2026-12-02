@@ -488,14 +488,18 @@
   .input-actions-row { padding: 3px 8px 7px; background: transparent; box-shadow: none; }
   .composer-action-btn:not(.message-image-viewer__action),
   .composer-runtime-btn,
-  .composer-permission-btn { background: transparent; box-shadow: none; }
+  .composer-permission-btn,
+  .composer-risk-mode-btn { background: transparent; box-shadow: none; }
   .composer-action-btn:not(.message-image-viewer__action):hover,
   .composer-runtime-btn:hover,
   .composer-runtime-btn[aria-expanded="true"],
   .composer-permission-btn:hover,
-  .composer-permission-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); box-shadow: none; }
+  .composer-permission-btn[aria-expanded="true"],
+  .composer-risk-mode-btn:hover,
+  .composer-risk-mode-btn[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 7%, transparent); box-shadow: none; }
   .composer-runtime-btn,
-  .composer-permission-btn { min-height: 38px; padding: 0 8px; color: var(--text-secondary); font-size: 13px; }
+  .composer-permission-btn,
+  .composer-risk-mode-btn { min-height: 38px; padding: 0 8px; color: var(--text-secondary); font-size: 13px; }
   .msg-user-bubble {
     background: color-mix(in srgb, var(--user-bubble) 90%, var(--bg-secondary));
     border-color: color-mix(in srgb, var(--border) 72%, transparent);

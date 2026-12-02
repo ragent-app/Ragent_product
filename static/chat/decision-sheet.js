@@ -1382,6 +1382,7 @@
     if (decision === "approve") return tr("approval.action.approve");
     if (decision === "deny") return tr("approval.action.deny");
     if (decision === "approve_for_session") return tr("approval.action.approveForSession");
+    if (decision === "approve_always") return tr("approval.action.approveAlways");
     return decision;
   }
 
@@ -2085,6 +2086,9 @@
       if (!isConfirm) {
         const sessionActions = el("div", "oneui-notification__actions decision-sheet__session-actions");
         sessionActions.appendChild(makeAction("approve_for_session", evt));
+        if (evt?.canApproveAlways === true) {
+          sessionActions.appendChild(makeAction("approve_always", evt));
+        }
         details.appendChild(sessionActions);
       }
     }

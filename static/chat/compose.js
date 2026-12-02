@@ -541,6 +541,7 @@ const composerPanelInteractionSelector = [
   "#composerRuntimeBtn",
   "#composerRuntimeSpeedBtn",
   "#composerPermissionBtn",
+  "#composerRiskModeBtn",
   "#composerControlsBtn",
   ".composer-add-menu",
   ".composer-add-panel",
@@ -1436,6 +1437,9 @@ function sendMessage(existingRequestId) {
       // request may be queued behind slow storage or a transient network
       // round-trip, while the message is already self-contained and durable
       // on its own POST path.
+      if (typeof window.ragentAwaitPendingRiskModePersist === "function") {
+        await Promise.resolve(window.ragentAwaitPendingRiskModePersist()).catch(() => {});
+      }
       const sendTool = selectedTool;
       const sendModel = selectedModel;
       const sendReasoningKind = currentToolReasoningKind;

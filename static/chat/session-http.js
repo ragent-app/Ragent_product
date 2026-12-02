@@ -1373,6 +1373,9 @@ function applyAttachedSessionState(id, session, { hasAttachedSession: explicitHa
   if (typeof restoreComposerInteractionMode === "function") {
     restoreComposerInteractionMode(session);
   }
+  if (typeof chatGlobal.ragentSyncComposerRiskModeUi === "function") {
+    chatGlobal.ragentSyncComposerRiskModeUi();
+  }
   // Observe run terminal transitions before the early-return below so haptic
   // feedback stays correct even when the UI signature already matched.
   chatGlobal.RagentHaptics?.observeRunState?.(session);
@@ -1509,6 +1512,8 @@ function getComparableAttachedSessionStateSignature(session) {
     thinking: session.thinking === true ? true : null,
     permissionMode: typeof session.permissionMode === "string" ? session.permissionMode : null,
     interactionMode: typeof session.interactionMode === "string" ? session.interactionMode : null,
+    riskMode: typeof session.riskMode === "string" ? session.riskMode : null,
+    effectiveRiskMode: typeof session.effectiveRiskMode === "string" ? session.effectiveRiskMode : null,
   });
 }
 

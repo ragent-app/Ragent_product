@@ -769,6 +769,9 @@ export function normalizeCodexAppServerApprovalDecision(value) {
   if (['approve_for_session', 'approved_for_session', 'accept_for_session', 'acceptforsession', 'allow_for_session'].includes(normalized)) {
     return 'approve_for_session';
   }
+  if (['approve_always', 'approved_always', 'allow_always', 'accept_always', 'always'].includes(normalized)) {
+    return 'approve_always';
+  }
   if (['deny', 'denied', 'decline', 'declined', 'reject', 'rejected'].includes(normalized)) return 'deny';
   if (['cancel', 'cancelled', 'canceled', 'abort'].includes(normalized)) return 'cancel';
   return '';
@@ -778,6 +781,7 @@ export function formatCodexAppServerApprovalDecision(decision) {
   const normalized = normalizeCodexAppServerApprovalDecision(decision);
   if (normalized === 'approve') return 'approved';
   if (normalized === 'approve_for_session') return 'approved_for_session';
+  if (normalized === 'approve_always') return 'approved_always';
   if (normalized === 'cancel') return 'cancelled';
   return normalized === 'deny' ? 'denied' : '';
 }
@@ -785,7 +789,7 @@ export function formatCodexAppServerApprovalDecision(decision) {
 function buildLegacyReviewDecision(decision) {
   const normalized = normalizeCodexAppServerApprovalDecision(decision);
   if (normalized === 'approve') return 'approved';
-  if (normalized === 'approve_for_session') return 'approved_for_session';
+  if (normalized === 'approve_for_session' || normalized === 'approve_always') return 'approved_for_session';
   if (normalized === 'cancel') return 'abort';
   return 'denied';
 }
@@ -793,7 +797,7 @@ function buildLegacyReviewDecision(decision) {
 function buildCommandExecutionDecision(decision) {
   const normalized = normalizeCodexAppServerApprovalDecision(decision);
   if (normalized === 'approve') return 'accept';
-  if (normalized === 'approve_for_session') return 'acceptForSession';
+  if (normalized === 'approve_for_session' || normalized === 'approve_always') return 'acceptForSession';
   if (normalized === 'cancel') return 'cancel';
   return 'decline';
 }
@@ -801,14 +805,14 @@ function buildCommandExecutionDecision(decision) {
 function buildFileChangeDecision(decision) {
   const normalized = normalizeCodexAppServerApprovalDecision(decision);
   if (normalized === 'approve') return 'accept';
-  if (normalized === 'approve_for_session') return 'acceptForSession';
+  if (normalized === 'approve_for_session' || normalized === 'approve_always') return 'acceptForSession';
   if (normalized === 'cancel') return 'cancel';
   return 'decline';
 }
 
 function buildPermissionsResponse(decision, params = {}) {
   const normalized = normalizeCodexAppServerApprovalDecision(decision);
-  if (normalized === 'approve' || normalized === 'approve_for_session') {
+  if (normalized === 'approve' || normalized === 'approve_for_session' || normalized === 'approve_always') {
     const requestedPermissions = params?.permissions && typeof params.permissions === 'object'
       ? params.permissions
       : {};
@@ -817,7 +821,7 @@ function buildPermissionsResponse(decision, params = {}) {
         ...(requestedPermissions.network ? { network: requestedPermissions.network } : {}),
         ...(requestedPermissions.fileSystem ? { fileSystem: requestedPermissions.fileSystem } : {}),
       },
-      scope: normalized === 'approve_for_session' ? 'session' : 'turn',
+      scope: (normalized === 'approve_for_session' || normalized === 'approve_always') ? 'session' : 'turn',
     };
   }
   return {
@@ -915,11 +919,26 @@ export function buildCodexAppServerApprovalResponseMessage(request, decision, op
       break;
     case 'mcpServer/elicitation/request': {
       const normalized = normalizeCodexAppServerApprovalDecision(decision);
-      if (normalized === 'approve' || normalized === 'approve_for_session') {
+      if (normalized === 'approve' || normalized === 'approve_for_session' || normalized === 'approve_always') {
         const content = isRecord(options?.elicitationContent)
           ? options.elicitationContent
           : (isRecord(options?.content) ? options.content : {});
-        result = { action: 'accept', content };
+        const classified = classifyCodexMcpElicitation(params);
+        const persistChoices = Array.isArray(params?._meta?.persist) ? params._meta.persist : null;
+        const canPersistSession = classified.isCompactMcpToolCall
+          && params?._meta?.codex_requires_user_input !== true
+          && (!persistChoices || persistChoices.includes('session'));
+        // Even for Ragent's cross-session `approve_always`, only forward
+        // `persist: "session"` upstream to Codex. Ragent's instance rule store
+        // is the single source of truth so revoking a rule immediately takes
+        // effect without leaving stale `approval_mode` entries in Codex config.toml.
+        const persistSession = (normalized === 'approve_for_session' || normalized === 'approve_always')
+          && canPersistSession;
+        result = {
+          action: 'accept',
+          content,
+          ...(persistSession ? { _meta: { persist: 'session' } } : {}),
+        };
       } else if (normalized === 'cancel') {
         result = { action: 'cancel' };
       } else {

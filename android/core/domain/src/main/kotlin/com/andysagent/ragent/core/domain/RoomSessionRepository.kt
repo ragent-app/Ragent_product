@@ -3884,13 +3884,28 @@ class RoomSessionRepository(
         val root = codec.decode(serializer<JsonObject>(), response.body)
         val session = (root["session"] as? JsonObject) ?: root
         if (session.string("id") != sessionId) return null
-        val tool = session.string("tool")?.takeIf { it.isNotBlank() } ?: return null
+        val tool = session.string("tool")?.takeIf { it.isNotBlank() }.orEmpty()
+        val rawRiskMode = session.string("riskMode")?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val explicitFullAuto = (session["riskModeExplicit"] as? JsonPrimitive)?.booleanOrNull == true
+        val privilegedLegacy = (session["privilegedMode"] as? JsonPrimitive)?.booleanOrNull == true
+        val effectiveRiskMode = session.string("effectiveRiskMode")?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: when {
+                rawRiskMode == "full-auto" && !explicitFullAuto -> "recommended"
+                rawRiskMode in setOf("safe", "recommended", "full-auto", "conservative-auto") -> rawRiskMode
+                privilegedLegacy -> "safe"
+                else -> "recommended"
+            }
+        val explicitRiskMode = rawRiskMode
+        val policyLocked = (session["workbenchExecutionPolicyLocked"] as? JsonPrimitive)?.booleanOrNull == true
+            || (effectiveRiskMode == "safe" && explicitRiskMode != null && explicitRiskMode != "safe")
         return RuntimeSelection(
             tool = tool,
             providerProfile = session.string("providerProfile"),
             model = session.string("model"),
             effort = session.string("effort"),
             serviceTier = session.string("serviceTier") ?: "standard",
+            riskMode = effectiveRiskMode,
+            workbenchExecutionPolicyLocked = policyLocked,
         )
     }
 
@@ -3977,6 +3992,19 @@ class RoomSessionRepository(
             put("serviceTier", JsonPrimitive(serviceTier))
         }.toString()
         execute(ApiRequest("PATCH", "/api/sessions/${encode(sessionId)}", payload))
+    }
+
+    override suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? {
+        require(sessionId.isNotBlank()) { "Session identity is required" }
+        val payload = buildJsonObject {
+            put("riskMode", JsonPrimitive(riskMode))
+        }.toString()
+        val response = execute(ApiRequest("PATCH", "/api/sessions/${encode(sessionId)}", payload))
+        val root = runCatching { codec.decode(serializer<JsonObject>(), response.body) }.getOrNull()
+        val session = (root?.get("session") as? JsonObject) ?: root
+        return session?.string("effectiveRiskMode")?.takeIf { it.isNotBlank() }
+            ?: session?.string("riskMode")?.takeIf { it.isNotBlank() }
+            ?: riskMode
     }
 
     override suspend fun cancelSession(sessionId: String) {
@@ -5479,6 +5507,7 @@ private fun ApprovalEntity.toDomainApproval(): Approval {
                 RagentProtocol.json.decodeFromJsonElement(serializer<ElicitationPayloadDto>(), elem).toDomain()
             }.getOrNull()
         },
+        canApproveAlways = details?.get("canApproveAlways")?.jsonPrimitive?.booleanOrNull == true,
     )
 }
 
@@ -5525,6 +5554,7 @@ private fun buildApprovalDetails(event: SessionEventDto): String? {
         event.expiresAt?.let { put("expiresAt", JsonPrimitive(it)) }
         event.isBlocking?.let { put("isBlocking", JsonPrimitive(it)) }
         event.elicitation?.let { put("elicitation", RagentProtocol.json.encodeToJsonElement(serializer<ElicitationPayloadDto>(), it)) }
+        event.canApproveAlways?.let { put("canApproveAlways", JsonPrimitive(it)) }
         if (event.questions.isNotEmpty()) {
             put("questions", buildJsonArray {
                 event.questions.forEach { question ->

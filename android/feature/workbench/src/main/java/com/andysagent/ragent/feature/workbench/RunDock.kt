@@ -151,6 +151,8 @@ fun RunDock(
     onSaveGoal: (String) -> Unit = {},
     onClearGoal: () -> Unit = {},
     onToggleAutoContinue: () -> Unit = {},
+    onApproveForSession: ((String) -> Unit)? = null,
+    onApproveAlways: ((String) -> Unit)? = null,
     onSubmitElicitation: (String, String, String?) -> Unit = { _, _, _ -> },
     pendingAsyncQuestions: List<AsyncQuestion> = emptyList(),
     submittingAsyncQuestionIds: Set<String> = emptySet(),
@@ -189,6 +191,8 @@ fun RunDock(
                         onExpand = onExpandApproval,
                         onApprove = { onApprove(approval.id) },
                         onDeny = { onDeny(approval.id) },
+                        onApproveForSession = onApproveForSession?.let { handler -> { handler(approval.id) } },
+                        onApproveAlways = onApproveAlways?.let { handler -> { handler(approval.id) } },
                         onSubmitElicitation = { action, contentJson ->
                             onSubmitElicitation(approval.id, action, contentJson)
                         },
@@ -1143,6 +1147,8 @@ private fun ApprovalIsland(
     backdropLayer: GraphicsLayer?,
     backdropOrigin: IntOffset,
     modifier: Modifier = Modifier,
+    onApproveForSession: (() -> Unit)? = null,
+    onApproveAlways: (() -> Unit)? = null,
     onSubmitElicitation: (String, String?) -> Unit = { _, _ -> },
 ) {
     val colors = LocalRagentColors.current
@@ -1200,6 +1206,8 @@ private fun ApprovalIsland(
                     approval = approval,
                     onApprove = onApprove,
                     onDeny = onDeny,
+                    onApproveForSession = onApproveForSession,
+                    onApproveAlways = onApproveAlways,
                     onReviewChanges = onReviewChanges,
                     onSubmitElicitation = onSubmitElicitation,
                 )
@@ -1277,6 +1285,8 @@ internal fun ApprovalCardContent(
     onApprove: () -> Unit,
     onDeny: () -> Unit,
     onReviewChanges: () -> Unit,
+    onApproveForSession: (() -> Unit)? = null,
+    onApproveAlways: (() -> Unit)? = null,
     onSubmitElicitation: (String, String?) -> Unit = { action, _ ->
         if (action == "accept") onApprove() else onDeny()
     },
@@ -1477,6 +1487,56 @@ internal fun ApprovalCardContent(
                             fontSize = 12.5.sp,
                         ),
                         color = if (approval.resolving) colors.disabledContent else colors.actionPrimaryContent,
+                    )
+                }
+            }
+        }
+        if (approval.canApproveForSession && onApproveForSession != null) {
+            Surface(
+                onClick = onApproveForSession,
+                enabled = !approval.resolving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp),
+                shape = RoundedCornerShape(50),
+                color = if (isDark) Color(0x14FFFFFF) else Color(0x0A000000),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.attention_approve_for_session),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp,
+                        ),
+                        color = if (approval.resolving) colors.disabledContent else colors.accentPrimary,
+                    )
+                }
+            }
+        }
+        if (approval.canApproveAlways && onApproveAlways != null) {
+            Surface(
+                onClick = onApproveAlways,
+                enabled = !approval.resolving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp),
+                shape = RoundedCornerShape(50),
+                color = if (isDark) Color(0x14FFFFFF) else Color(0x0A000000),
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.attention_approve_always),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp,
+                        ),
+                        color = if (approval.resolving) colors.disabledContent else colors.accentPrimary,
                     )
                 }
             }

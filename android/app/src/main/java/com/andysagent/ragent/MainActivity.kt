@@ -1576,6 +1576,8 @@ class MainActivity : ComponentActivity() {
                     runtimeUnavailable = chatState.runtimeUnavailable,
                     runtimeResolving = chatState.runtimeResolving,
                     serviceTier = chatState.serviceTier,
+                    sessionRiskMode = chatState.sessionRiskMode,
+                    workbenchExecutionPolicyLocked = chatState.workbenchExecutionPolicyLocked,
                     runtimePickerOpen = chatState.runtimePickerOpen,
                     sessionMenuOpen = chatState.sessionMenuOpen,
                     sessionActionInProgress = chatState.sessionActionInProgress,
@@ -2108,6 +2110,7 @@ class MainActivity : ComponentActivity() {
                             is WorkbenchEvent.SelectProvider -> chat.onEvent(ChatEvent.SelectProvider(event.provider))
                             is WorkbenchEvent.SelectModel -> chat.onEvent(ChatEvent.SelectModel(event.model))
                             is WorkbenchEvent.SelectServiceTier -> chat.onEvent(ChatEvent.SelectServiceTier(event.tier))
+                            is WorkbenchEvent.SetSessionRiskMode -> chat.onEvent(ChatEvent.SetSessionRiskMode(event.riskMode))
                             WorkbenchEvent.OpenEffortPicker -> chat.onEvent(ChatEvent.OpenEffortPicker)
                             WorkbenchEvent.CloseEffortPicker -> chat.onEvent(ChatEvent.CloseEffortPicker)
                             is WorkbenchEvent.EffortChanged -> chat.onEvent(ChatEvent.EffortChanged(event.effort))
@@ -2206,6 +2209,8 @@ class MainActivity : ComponentActivity() {
                             is WorkbenchEvent.SubmitElicitation -> chat.onEvent(ChatEvent.SubmitElicitation(event.approvalId, event.action, event.contentJson))
                             is WorkbenchEvent.SelectApprovalAction -> chat.onEvent(ChatEvent.SelectApprovalAction(event.approvalId, event.actionId, event.selected))
                             is WorkbenchEvent.Approve -> chat.onEvent(ChatEvent.Approve(event.approvalId))
+                            is WorkbenchEvent.ApproveForSession -> chat.onEvent(ChatEvent.ApproveForSession(event.approvalId))
+                            is WorkbenchEvent.ApproveAlways -> chat.onEvent(ChatEvent.ApproveAlways(event.approvalId))
                             is WorkbenchEvent.Deny -> chat.onEvent(ChatEvent.Deny(event.approvalId))
                             is WorkbenchEvent.PlanAction -> chat.onEvent(ChatEvent.PlanAction(event.planId, event.action))
                     is WorkbenchEvent.SelectSession -> {

@@ -113,6 +113,21 @@ data class AccountPermissionPolicy(
     val updatedAt: String = "",
 )
 
+/** Instance-level persistent "Always allow" rule for a specific external MCP/plugin tool. */
+data class McpApprovalRule(
+    val id: String,
+    val approvalKey: String,
+    val provider: String = "",
+    val serverName: String = "",
+    val connectorId: String? = null,
+    val connectorName: String? = null,
+    val toolName: String? = null,
+    val toolTitle: String? = null,
+    val displayLabel: String = "",
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
 /** A same-account Ragent instance returned by the Accounts directory. */
 data class DiscoveredComputer(
     val instanceId: String,
@@ -212,6 +227,13 @@ interface AccountsRepository {
         idempotencyKey: String,
     ): AccountPermissionPolicy =
         throw AccountsRepositoryException(501, "account_policy_unsupported", "Account permission policy is unavailable.", retryable = false)
+
+    /** Owner-only list of instance-level "Always allow" MCP/plugin tool rules. */
+    suspend fun getMcpApprovalRules(): List<McpApprovalRule> = emptyList()
+
+    /** Owner-only revocation of an instance-level "Always allow" MCP/plugin tool rule. */
+    suspend fun revokeMcpApprovalRule(ruleId: String): List<McpApprovalRule> =
+        throw AccountsRepositoryException(501, "mcp_rules_unsupported", "MCP approval rules are unavailable.", retryable = false)
 }
 
 class DefaultAccountsRepository(
@@ -400,6 +422,18 @@ class DefaultAccountsRepository(
             ?: throw AccountsRepositoryException(200, "account_policy_response_invalid", "Account policy response was invalid.", retryable = false)
     }
 
+    override suspend fun getMcpApprovalRules(): List<McpApprovalRule> {
+        val body = execute(ApiRequest("GET", "/api/account-policy/mcp-rules"))
+        return body["rules"]?.jsonArray.orEmpty().mapNotNull { (it as? kotlinx.serialization.json.JsonObject)?.toMcpApprovalRule() }
+    }
+
+    override suspend fun revokeMcpApprovalRule(ruleId: String): List<McpApprovalRule> {
+        require(ruleId.isNotBlank()) { "Rule ID must not be blank" }
+        val encoded = java.net.URLEncoder.encode(ruleId, "UTF-8").replace("+", "%20")
+        val body = execute(ApiRequest("DELETE", "/api/account-policy/mcp-rules/$encoded"))
+        return body["rules"]?.jsonArray.orEmpty().mapNotNull { (it as? kotlinx.serialization.json.JsonObject)?.toMcpApprovalRule() }
+    }
+
     private suspend fun execute(request: ApiRequest): kotlinx.serialization.json.JsonObject = executeWith(transport, request)
 
     private suspend fun executeWith(
@@ -442,6 +476,25 @@ class DefaultAccountsRepository(
             ?.trim()?.lowercase()?.takeIf { it == "full-auto" || it == "approval" || it == "conservative-auto" } ?: "",
         updatedAt = this["updatedAt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
     )
+
+    private fun kotlinx.serialization.json.JsonObject.toMcpApprovalRule(): McpApprovalRule? {
+        val id = this["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val approvalKey = this["approvalKey"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (id.isBlank() && approvalKey.isBlank()) return null
+        return McpApprovalRule(
+            id = id.ifBlank { approvalKey },
+            approvalKey = approvalKey.ifBlank { id },
+            provider = this["provider"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            serverName = this["serverName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            connectorId = this["connectorId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty),
+            connectorName = this["connectorName"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty),
+            toolName = this["toolName"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty),
+            toolTitle = this["toolTitle"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty),
+            displayLabel = this["displayLabel"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            createdAt = this["createdAt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty),
+            updatedAt = this["updatedAt"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf(String::isNotEmpty),
+        )
+    }
 
     private fun encodePath(value: String): String = java.net.URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
 }

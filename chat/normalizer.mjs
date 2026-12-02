@@ -429,6 +429,8 @@ export function approvalRequestEvent({
   denyMessage,
   isBlocking,
   elicitation,
+  canApproveAlways,
+  mcpApprovalTarget,
   risk,
   explanation,
 } = {}) {
@@ -497,6 +499,8 @@ export function approvalRequestEvent({
     ...(normalizedQuestions.length > 0 ? { questions: normalizedQuestions } : {}),
     ...(typeof isBlocking === 'boolean' ? { isBlocking } : {}),
     ...(elicitation && typeof elicitation === 'object' ? { elicitation } : {}),
+    ...(canApproveAlways === true ? { canApproveAlways: true } : {}),
+    ...(mcpApprovalTarget && typeof mcpApprovalTarget === 'object' ? { mcpApprovalTarget } : {}),
     ...(trimOptionalString(confirmLabel) ? { confirmLabel: trimOptionalString(confirmLabel) } : {}),
     ...(trimOptionalString(denyLabel) ? { denyLabel: trimOptionalString(denyLabel) } : {}),
     ...(trimOptionalString(approveMessage) ? { approveMessage: trimOptionalString(approveMessage) } : {}),
