@@ -620,6 +620,10 @@ button {
   box-shadow: 0 0 0 3px rgba(255, 159, 10, 0.22);
 }
 
+.status-dot.reconnecting {
+  animation: dotPulse 1.4s ease-in-out infinite;
+}
+
 .status-dot.error {
   background: var(--status-error);
 }
@@ -1623,8 +1627,13 @@ button {
   animation: pulseDot 1.6s ease-in-out infinite;
 }
 
-.island-status-dot.waiting {
+.island-status-dot.waiting,
+.island-status-dot.reconnecting {
   background: var(--status-attention);
+}
+
+.island-status-dot.reconnecting {
+  animation: pulseDot 1.4s ease-in-out infinite;
 }
 
 .island-status-dot.error {

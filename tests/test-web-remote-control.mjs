@@ -41,6 +41,7 @@ import {
   buildAGB3ChunkFrame,
   toSignalingWsUrl,
 } from '../static/web-remote/p2p-transport-v2.js';
+import { RemoteWebTransportController } from '../static/web-remote/remote-transport.js';
 
 const TEMP_ROOT = resolve('G:/AgentoC/_task-temp', `web-remote-test-${process.pid}-${Date.now()}`);
 
@@ -620,6 +621,170 @@ async function testBuildWebRemoteBundle() {
   assert.ok(info.files['android-workbench-parity.css']?.bytes > 0);
 }
 
+// ---- Test 6: Connection stability, 2-strike heartbeat, carrier handoff, backoff auto-reconnect & GET retry ----
+async function testTransportStabilityAndAutoReconnect() {
+  // 6.1 2-strike heartbeat tolerance: 1st miss schedules quick confirmation, does not immediately emit 'degraded'
+  const statuses = [];
+  const hbClient = new RagentWebRemoteClient({
+    signalingUrl: 'wss://ragent.agentoncloud.com/signal',
+    roomId: 'b'.repeat(40),
+    secret: 'hb-secret',
+    heartbeatIntervalMs: 50,
+    heartbeatTimeoutMs: 20,
+    heartbeatConfirmDelayMs: 25,
+    heartbeatMaxMissed: 2,
+    onStatusChange: (ev) => statuses.push(ev),
+  });
+  hbClient.channels.set('ragent-http', { readyState: 'open', send() {}, close() {} });
+  hbClient.lastInboundAt = Date.now() - 1_000;
+  let pingCalls = 0;
+  hbClient.ping = async () => {
+    pingCalls += 1;
+    throw new Error('dc_ping timed out');
+  };
+  await hbClient._probeHeartbeat({ isConfirm: false });
+  assert.equal(pingCalls, 1);
+  assert.equal(statuses.some((s) => s.status === 'degraded'), false, 'Single missed heartbeat must not trigger degraded');
+  await new Promise((r) => setTimeout(r, 45));
+  assert.equal(pingCalls, 2);
+  assert.equal(statuses.some((s) => s.status === 'degraded' && s.detail === 'heartbeat_timeout'), true, '2nd consecutive missed heartbeat must trigger degraded');
+  hbClient.close({ silent: true });
+  assert.equal(statuses.some((s) => s.status === 'closed'), false, 'close({ silent: true }) must suppress closed event');
+
+  // 6.2 RemoteWebTransportController: backoff auto-reconnect, transparent GET retry, and make-before-break handoff
+  const ctrlEvents = [];
+  const createdClients = [];
+  let rendezvousCalls = 0;
+  let releasedConnections = [];
+  const mockCloudAuth = {
+    async connectToComputerRendezvous({ targetInstance }) {
+      rendezvousCalls += 1;
+      if (rendezvousCalls === 2) {
+        throw new Error('Transient rendezvous timeout');
+      }
+      return {
+        result: {
+          p2p: {
+            signalingEndpoint: 'wss://ragent.agentoncloud.com/signal',
+            roomId: 'c'.repeat(40),
+            secret: `sec_${rendezvousCalls}`,
+          },
+          bootstrap: {
+            allowDirectIce: true,
+            expiresAt: new Date(Date.now() + 9 * 60 * 1000).toISOString(),
+            turn: {
+              connectionId: `tconn_${rendezvousCalls}`,
+              iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+            },
+          },
+        },
+        browserSignalJoin: null,
+        targetInstance,
+      };
+    },
+    releaseTurnConnectionBeacon(connId) {
+      releasedConnections.push(connId);
+    },
+  };
+
+  function makeFakeClient(opts) {
+    const fake = {
+      opts,
+      ready: false,
+      closed: false,
+      lastInboundAt: Date.now(),
+      peer: { connectionState: 'connected' },
+      onPushEvent: null,
+      onStatusChange: null,
+      onHandoffRequested: null,
+      silentClosed: false,
+      requests: [],
+      async connect() {
+        this.ready = true;
+        return this;
+      },
+      async ping() { return 1; },
+      async iceRestart() {
+        throw new Error('ICE restart failed');
+      },
+      async getConnectionPathInfo() {
+        return { mode: 'direct', rttMs: 2 };
+      },
+      async request(req) {
+        this.requests.push(req);
+        if (this.failNextWithDisconnect) {
+          this.failNextWithDisconnect = false;
+          this.ready = false;
+          this.onStatusChange?.({ status: 'disconnected', detail: 'Primary DataChannel closed' });
+          throw new Error('Primary DataChannel closed');
+        }
+        return {
+          status: 200,
+          ok: true,
+          headers: { 'content-type': 'application/json' },
+          bodyBytes: new TextEncoder().encode(JSON.stringify({ ok: true, path: req.path, handoffId: opts.handoffId || '' })),
+        };
+      },
+      close({ silent = false } = {}) {
+        this.closed = true;
+        this.ready = false;
+        this.silentClosed = silent;
+        if (!silent) this.onStatusChange?.({ status: 'closed' });
+      },
+    };
+    createdClients.push(fake);
+    return fake;
+  }
+
+  const controller = new RemoteWebTransportController({
+    cloudAuth: mockCloudAuth,
+    deviceIdentity: { deviceId: 'dev_test_web_01' },
+    clientFactory: makeFakeClient,
+    reconnectDelaysMs: [20, 40, 80],
+    maxReconnectAttempts: 4,
+    jitterRatio: 0,
+    onConnectionStateChange: (ev) => ctrlEvents.push(ev),
+  });
+
+  await controller.connectInstance({ instanceId: 'inst_win_01', alias: 'Windows' });
+  assert.equal(createdClients.length, 1);
+  assert.equal(controller.isRealtimeConnected(), true);
+
+  // Trigger a mid-request disconnect on GET: rendezvous #2 fails transiently -> backoff retries rendezvous #3 -> GET transparently succeeds!
+  const firstClient = createdClients[0];
+  firstClient.failNextWithDisconnect = true;
+  const retriedRes = await controller.fetch('/api/sessions', { method: 'GET' });
+  assert.equal(retriedRes.ok, true);
+  const retriedBody = await retriedRes.json();
+  assert.equal(retriedBody.path, '/api/sessions');
+  assert.equal(rendezvousCalls, 3, 'Expected transient failure on #2 followed by automatic backoff recovery on #3');
+  assert.equal(ctrlEvents.some((e) => e.status === 'closed'), false, 'Auto-recovery must never emit closed');
+  assert.equal(ctrlEvents.some((e) => e.status === 'ready' && e.recovered === true), true, 'Auto-recovery must emit recovered ready event');
+  assert.equal(firstClient.silentClosed, true, 'Replaced client must be closed silently');
+
+  // Verify host-initiated carrier_handoff_requested performs make-before-break swap + /api/auth/me probe
+  const secondClient = controller.client;
+  const handoffId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  secondClient.onHandoffRequested({ handoffId, timeoutMs: 12_000, version: 1 });
+  await new Promise((r) => setTimeout(r, 30));
+  const thirdClient = controller.client;
+  assert.notEqual(thirdClient, secondClient, 'Carrier handoff must atomically promote standby client');
+  assert.equal(thirdClient.opts.handoffId, handoffId);
+  assert.equal(thirdClient.requests.some((r) => r.path === '/api/auth/me'), true, 'Standby handoff client must probe /api/auth/me');
+  assert.equal(secondClient.silentClosed, true, 'Previous carrier must close silently after standby promotion');
+  assert.equal(ctrlEvents.some((e) => e.status === 'ready' && e.handoff === true), true);
+
+  // Non-idempotent POST without Idempotency-Key must NOT silently retry on disconnect
+  thirdClient.failNextWithDisconnect = true;
+  await assert.rejects(
+    controller.fetch('/api/sessions/s1/messages', { method: 'POST', body: '{}' }),
+    /Primary DataChannel closed/,
+  );
+
+  controller.destroy();
+  assert.ok(releasedConnections.includes('tconn_1'));
+}
+
 try {
   await testWebCryptoToNodeSignatureCrossVerification();
   console.log('  [pass] WebCrypto P-256 P1363->DER <-> Node device-auth-protocol');
@@ -631,6 +796,8 @@ try {
   console.log('  [pass] Accounts web session, CSRF/Origin, live presence, rendezvous + signalJoinToken, logout');
   await testBuildWebRemoteBundle();
   console.log('  [pass] Static web-remote bundle build integrity');
+  await testTransportStabilityAndAutoReconnect();
+  console.log('  [pass] Transport stability, 2-strike heartbeat, carrier handoff, backoff reconnect & GET retry');
   console.log('test-web-remote-control: ok');
 } finally {
   await rm(TEMP_ROOT, { recursive: true, force: true }).catch(() => {});

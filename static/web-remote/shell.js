@@ -170,9 +170,12 @@ const state = {
 
   // Active remote computer state
   activeComputer: null,
+  hasConnectedChatInstanceId: '',
   connStatus: 'disconnected', // disconnected | connecting | ready | reconnecting | error
   connPathInfo: null,
   connDetail: '',
+  connOffline: false,
+  connReconnectAttempt: 0,
   capabilities: null,
 
   // Remote workspace catalog
@@ -480,8 +483,18 @@ function renderRunIslandBody() {
   const carrierPill = document.createElement('button');
   carrierPill.type = 'button';
   carrierPill.className = 'island-carrier-pill';
+  const normalizedConn = state.connStatus === 'failed' ? 'error' : state.connStatus;
+  const isConnReconnecting = normalizedConn === 'reconnecting' || normalizedConn === 'degraded' || normalizedConn === 'connecting';
   const cDot = document.createElement('span');
-  cDot.className = `status-dot ${state.connStatus === 'ready' ? 'ready' : state.connStatus === 'error' ? 'error' : 'idle'}`;
+  cDot.className = `status-dot ${
+    normalizedConn === 'ready'
+      ? 'ready'
+      : isConnReconnecting
+        ? 'reconnecting'
+        : normalizedConn === 'error'
+          ? 'error'
+          : 'idle'
+  }`;
   cDot.style.width = '5px';
   cDot.style.height = '5px';
   const carrierMode = state.connPathInfo?.mode === 'direct'
@@ -489,9 +502,11 @@ function renderRunIslandBody() {
     : state.connPathInfo?.mode === 'turn'
       ? t('connect.mode.turn')
       : t('connect.mode.e2e');
-  const carrierText = state.connStatus === 'ready'
+  const carrierText = normalizedConn === 'ready'
     ? `${t('connect.connected')} · ${carrierMode}`
-    : t('connect.status.disconnected');
+    : isConnReconnecting
+      ? (state.connOffline ? t('connect.status.offline_waiting') : t('connect.status.reconnecting'))
+      : t('connect.status.disconnected');
   carrierPill.append(cDot, document.createTextNode(carrierText));
   carrierPill.addEventListener('click', () => {
     closeRunIsland();
@@ -615,7 +630,15 @@ function renderRunIslandBody() {
       reBtn.type = 'button';
       reBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
       reBtn.textContent = t('home.reconnect');
-      reBtn.addEventListener('click', () => { closeRunIsland(); if (comp) void connectToComputer(comp); });
+      reBtn.addEventListener('click', () => {
+        closeRunIsland();
+        if (!comp) return;
+        if (state.hasConnectedChatInstanceId === comp.instanceId && state.transport?.reconnectNow) {
+          void state.transport.reconnectNow();
+        } else {
+          void connectToComputer(comp);
+        }
+      });
       const bindBtn = document.createElement('button');
       bindBtn.type = 'button';
       bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
@@ -690,7 +713,9 @@ function renderRunIslandBody() {
 // ---- Connection Indicators & ConversationCapsuleLabel (Android Parity) ----
 function updateConnectionIndicators() {
   const comp = state.activeComputer;
-  const status = state.connStatus;
+  const rawStatus = state.connStatus;
+  const status = rawStatus === 'failed' ? 'error' : rawStatus;
+  const isReconnecting = status === 'reconnecting' || status === 'degraded';
   let dotClass = 'idle';
   let shortLabel = t('connect.status.disconnected');
 
@@ -701,7 +726,14 @@ function updateConnectionIndicators() {
         ? 'running'
         : 'ready';
     shortLabel = comp.alias || comp.instanceId;
-  } else if (status === 'connecting' || status === 'reconnecting') {
+  } else if (isReconnecting) {
+    dotClass = 'reconnecting';
+    shortLabel = state.connOffline
+      ? t('connect.status.offline_waiting')
+      : comp
+        ? t('connect.status.reconnecting_name', { name: comp.alias || comp.instanceId })
+        : t('connect.status.reconnecting');
+  } else if (status === 'connecting') {
     dotClass = 'reconnecting';
     shortLabel = comp ? t('connect.status.connecting_name', { name: comp.alias || comp.instanceId }) : t('connect.status.connecting');
   } else if (status === 'error') {
@@ -720,14 +752,15 @@ function updateConnectionIndicators() {
   }
 
   // Exact Android ConversationCapsuleLabel:
-  // Row 1: Title + optional right-side dot ONLY when Working / Waiting / Error (NEVER when Idle, NEVER when island expanded!)
-  // Row 2: "<projectName> · <computerAlias>"
+  // Row 1: Title + optional right-side dot ONLY when Working / Waiting / Reconnecting / Error (NEVER when Idle, NEVER when island expanded!)
+  // Row 2: "<projectName> · <computerAlias>" (or subtle reconnecting status while recovering)
   const rawTitle = (state.activeSessionTitle || '').trim();
   const isNewTitle = !rawTitle || rawTitle === 'New session' || rawTitle === 'Session';
   els.islandTitle.textContent = isNewTitle ? t('chat.new_conversation') : rawTitle;
 
   const showActiveDot = !state.islandExpanded && (
-    state.activeRunStatus === 'running'
+    isReconnecting
+    || state.activeRunStatus === 'running'
     || state.activeRunStatus === 'waiting'
     || state.activeRunStatus === 'failed'
     || status === 'error'
@@ -735,11 +768,13 @@ function updateConnectionIndicators() {
   els.islandDot.hidden = !showActiveDot;
   if (showActiveDot) {
     els.islandDot.className = `island-status-dot ${
-      state.activeRunStatus === 'running'
-        ? 'working'
-        : state.activeRunStatus === 'waiting'
-          ? 'waiting'
-          : 'error'
+      isReconnecting
+        ? 'reconnecting'
+        : state.activeRunStatus === 'running'
+          ? 'working'
+          : state.activeRunStatus === 'waiting'
+            ? 'waiting'
+            : 'error'
     }`;
   }
 
@@ -747,16 +782,22 @@ function updateConnectionIndicators() {
   const projId = activeSess?.projectId || state.selectedProjectId || '';
   const projName = state.activeProjectName || state.projects.find((p) => p.id === projId)?.name || '';
   const hostName = comp ? (comp.alias || comp.instanceId) : '';
-  const subtitleParts = [projName, hostName].filter(Boolean);
+  const statusSubtitle = isReconnecting
+    ? (state.connOffline ? t('connect.status.offline_waiting') : t('connect.status.reconnecting'))
+    : hostName;
+  const subtitleParts = [projName, statusSubtitle].filter(Boolean);
   const subtitleText = subtitleParts.join(' · ');
   els.islandSubtitle.textContent = subtitleText;
   els.islandSubtitle.hidden = !subtitleText;
 
-  // Toggle native chat vs empty state
-  const connected = status === 'ready' && Boolean(comp);
-  els.nativeChatMount.hidden = !connected;
-  els.chatEmptyState.hidden = connected;
-  if (!connected) {
+  // Keep native chat mounted & visible across transient reconnects so the empty connect card never flashes!
+  const hasConnectedChat = Boolean(comp)
+    && state.hasConnectedChatInstanceId === comp.instanceId
+    && (status === 'ready' || isReconnecting || status === 'connecting' || status === 'error');
+  const showChat = (status === 'ready' && Boolean(comp)) || hasConnectedChat;
+  els.nativeChatMount.hidden = !showChat;
+  els.chatEmptyState.hidden = showChat;
+  if (!showChat) {
     const onlineCount = state.computers.filter((c) => c.online).length;
     els.chatEmptyTitle.textContent = onlineCount > 0 ? t('chat.empty_connect_title') : t('chat.empty_none_title');
     els.chatEmptyDesc.textContent = onlineCount > 0
@@ -1051,11 +1092,24 @@ async function ensureTransport() {
         void showLoginView(t('login.auth_invalid'));
       },
       onConnectionStateChange: (event) => {
-        state.connStatus = event.status || 'disconnected';
+        const nextStatus = event.status === 'failed' ? 'error' : (event.status || 'disconnected');
+        state.connStatus = nextStatus;
         if (event.pathInfo) state.connPathInfo = event.pathInfo;
         state.connDetail = event.detail || '';
+        state.connOffline = Boolean(event.offline);
+        state.connReconnectAttempt = Number(event.attempt || 0);
+        if (nextStatus === 'ready' && state.activeComputer?.instanceId) {
+          state.hasConnectedChatInstanceId = state.activeComputer.instanceId;
+          state.connOffline = false;
+          state.connReconnectAttempt = 0;
+          if (event.recovered) {
+            void chatController?.refresh?.();
+            scheduleRemoteCatalogRefresh();
+          }
+        }
         updateConnectionIndicators();
         updateHorizonAura();
+        if (state.islandExpanded) renderRunIslandBody();
         if (state.tab === 'home' || state.tab === 'settings') renderCurrentTab();
       },
     });
@@ -1105,6 +1159,9 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     state.capabilities = capabilities || null;
     state.connPathInfo = pathInfo || null;
     state.connStatus = 'ready';
+    state.connOffline = false;
+    state.connReconnectAttempt = 0;
+    state.hasConnectedChatInstanceId = computer.instanceId;
     try { sessionStorage.setItem(LAST_INSTANCE_KEY, computer.instanceId); } catch {}
     els.connectingOverlay.hidden = true;
 
@@ -1197,7 +1254,13 @@ function renderHomeSurface() {
     btn.type = 'button';
     btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
     btn.textContent = t('home.reconnect');
-    btn.addEventListener('click', () => { void connectToComputer(state.activeComputer); });
+    btn.addEventListener('click', () => {
+      if (state.hasConnectedChatInstanceId === state.activeComputer?.instanceId && state.transport?.reconnectNow) {
+        void state.transport.reconnectNow();
+      } else {
+        void connectToComputer(state.activeComputer);
+      }
+    });
     act.appendChild(btn);
     banner.append(msg, act);
     leftCol.appendChild(banner);
@@ -2352,6 +2415,7 @@ function confirmUnbindComputerSheet(comp) {
             state.transport?.disconnect?.({ releaseTurn: true });
             chatController?.destroy?.();
             state.activeComputer = null;
+            state.hasConnectedChatInstanceId = '';
             state.connStatus = 'disconnected';
             state.projects = [];
             state.sessions = [];
@@ -3651,6 +3715,7 @@ async function handleLogout() {
   chatController = null;
   els.nativeChatMount.replaceChildren();
   state.activeComputer = null;
+  state.hasConnectedChatInstanceId = '';
   state.connStatus = 'disconnected';
   state.projects = [];
   state.sessions = [];

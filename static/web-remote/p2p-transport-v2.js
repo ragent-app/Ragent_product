@@ -22,7 +22,12 @@ const MAX_CONCURRENT_RESPONSE_BYTES = 32 * 1024 * 1024;
 const BUFFER_HIGH_WATER_BYTES = 256 * 1024;
 const BUFFER_LOW_WATER_BYTES = 128 * 1024;
 const HEARTBEAT_INTERVAL_MS = 20_000;
-const HEARTBEAT_TIMEOUT_MS = 5_000;
+const HEARTBEAT_TIMEOUT_MS = 7_000;
+const HEARTBEAT_CONFIRM_DELAY_MS = 1_500;
+const HEARTBEAT_MAX_MISSED = 2;
+const ICE_DISCONNECTED_GRACE_MS = 2_500;
+const SIGNALING_KEEPALIVE_MS = 45_000;
+const SIGNALING_RECONNECT_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 30_000];
 
 function canonicalEnvelope(envelope, slashEscape = false) {
   const base = JSON.stringify({
@@ -348,13 +353,21 @@ export class RagentWebRemoteClient {
     iceServers = [],
     turnOnly = false,
     signalJoin = null,
+    handoffId = '',
     instanceId = '',
     deviceIdentity = null,
     initialBearer = null,
     connectTimeoutMs = 20_000,
     requestTimeoutMs = 60_000,
+    heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS,
+    heartbeatTimeoutMs = HEARTBEAT_TIMEOUT_MS,
+    heartbeatConfirmDelayMs = HEARTBEAT_CONFIRM_DELAY_MS,
+    heartbeatMaxMissed = HEARTBEAT_MAX_MISSED,
+    iceDisconnectedGraceMs = ICE_DISCONNECTED_GRACE_MS,
+    signalingKeepaliveMs = SIGNALING_KEEPALIVE_MS,
     onPushEvent = null,
     onStatusChange = null,
+    onHandoffRequested = null,
   }) {
     this.signalingUrl = signalingUrl;
     this.roomId = roomId;
@@ -362,12 +375,20 @@ export class RagentWebRemoteClient {
     this.iceServers = toBrowserIceServers(iceServers);
     this.turnOnly = Boolean(turnOnly);
     this.signalJoin = signalJoin;
+    this.handoffId = String(handoffId || '');
     this.instanceId = String(instanceId || '');
     this.deviceIdentity = deviceIdentity;
     this.connectTimeoutMs = connectTimeoutMs;
     this.requestTimeoutMs = requestTimeoutMs;
+    this.heartbeatIntervalMs = heartbeatIntervalMs;
+    this.heartbeatTimeoutMs = heartbeatTimeoutMs;
+    this.heartbeatConfirmDelayMs = heartbeatConfirmDelayMs;
+    this.heartbeatMaxMissed = Math.max(1, Number(heartbeatMaxMissed) || HEARTBEAT_MAX_MISSED);
+    this.iceDisconnectedGraceMs = iceDisconnectedGraceMs;
+    this.signalingKeepaliveMs = signalingKeepaliveMs;
     this.onPushEvent = onPushEvent;
     this.onStatusChange = onStatusChange;
+    this.onHandoffRequested = onHandoffRequested;
 
     this.peer = null;
     this.socket = null;
@@ -379,7 +400,13 @@ export class RagentWebRemoteClient {
     this.seq = 0;
     this.incomingSeq = 0;
     this.lastInboundAt = 0;
+    this.missedHeartbeats = 0;
     this.heartbeatTimer = null;
+    this.heartbeatConfirmTimer = null;
+    this.iceGraceTimer = null;
+    this.signalingKeepaliveTimer = null;
+    this.signalingReconnectTimer = null;
+    this.signalingReconnectAttempts = 0;
     this.pendingPing = null;
     this.awaitingIceRestartAnswer = false;
     this.iceRestartResolve = null;
@@ -430,6 +457,8 @@ export class RagentWebRemoteClient {
       primaryChannel.addEventListener('error', () => reject(new Error('Primary DataChannel failed')), { once: true });
       primaryChannel.addEventListener('close', () => reject(new Error('Primary DataChannel closed before open')), { once: true });
     });
+    // Prevent unhandled rejection if _openSignalingSocket() or close() aborts before primaryOpened is awaited.
+    primaryOpened.catch(() => {});
 
     await this._openSignalingSocket();
 
@@ -443,24 +472,55 @@ export class RagentWebRemoteClient {
         }).catch(() => {});
       }
     };
+    this.peer.oniceconnectionstatechange = () => {
+      if (this.closed || !this.peer) return;
+      const iceState = this.peer.iceConnectionState || 'closed';
+      if (iceState === 'connected' || iceState === 'completed') {
+        this._clearIceGraceTimer();
+        return;
+      }
+      if (iceState === 'disconnected') {
+        this._clearIceGraceTimer();
+        this.iceGraceTimer = setTimeout(() => {
+          this.iceGraceTimer = null;
+          if (this.closed || !this.peer || this.peer.iceConnectionState !== 'disconnected') return;
+          void this.ping(2_000).catch(() => {
+            if (!this.closed) this._emitStatus('degraded', 'ice_disconnected');
+          });
+        }, this.iceDisconnectedGraceMs);
+        return;
+      }
+      if (iceState === 'failed') {
+        this._clearIceGraceTimer();
+        this._emitStatus('disconnected', 'ICE connection failed');
+      }
+    };
     this.peer.onconnectionstatechange = () => {
       const state = this.peer?.connectionState || 'closed';
+      if (state === 'connected') {
+        this._clearIceGraceTimer();
+        return;
+      }
       if (state === 'failed' || state === 'closed') {
-        this._emitStatus('disconnected', `PeerConnection ${state}`);
+        this._clearIceGraceTimer();
+        if (!this.closed) this._emitStatus('disconnected', `PeerConnection ${state}`);
       }
     };
 
     const offer = await this.peer.createOffer();
     await this.peer.setLocalDescription(offer);
-    await this._sendSignal({ type: 'offer', sdp: offer.sdp });
+    const offerSignal = this.handoffId
+      ? { type: 'offer', sdp: offer.sdp, handoffId: this.handoffId }
+      : { type: 'offer', sdp: offer.sdp };
+    await this._sendSignal(offerSignal);
 
-    // If host joined signaling slightly after our first offer, re-send once until answer arrives.
+    // If host joined signaling slightly after our first offer, re-send until answer arrives.
     const offerRetryTimer = setInterval(() => {
       if (this.closed || !this.peer || this.peer.remoteDescription) {
         clearInterval(offerRetryTimer);
         return;
       }
-      void this._sendSignal({ type: 'offer', sdp: offer.sdp }).catch(() => {});
+      void this._sendSignal(offerSignal).catch(() => {});
     }, 3_000);
     try {
       await withTimeout(primaryOpened, this.connectTimeoutMs, 'WebRTC DataChannel connection timed out');
@@ -468,6 +528,7 @@ export class RagentWebRemoteClient {
       clearInterval(offerRetryTimer);
     }
     this.lastInboundAt = Date.now();
+    this.missedHeartbeats = 0;
     this._startHeartbeat();
 
     // Negotiate Trusted Device bearer if rendezvous did not already provide a fresh credential.
@@ -483,8 +544,57 @@ export class RagentWebRemoteClient {
     try { this.onStatusChange?.({ status, detail }); } catch {}
   }
 
+  _canRejoinSignaling() {
+    // Trusted-device sessions join with role: 'mobile' and HMAC room auth, so they can safely rejoin signaling.
+    // Ephemeral browser-grant sessions use a single-use joinToken; do not auto-rejoin after close.
+    return Boolean(this.deviceIdentity || !this.signalJoin?.joinToken);
+  }
+
+  _startSignalingKeepalive() {
+    this._stopSignalingKeepalive();
+    if (!this.signalingKeepaliveMs || this.signalingKeepaliveMs <= 0) return;
+    this.signalingKeepaliveTimer = setInterval(() => {
+      if (this.closed || !this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+      try {
+        // Lightweight frame traversing Cloudflare/Caddy proxy to prevent ~100s idle WS termination.
+        // Signaling server ignores non-'signal' messages after join cleanly.
+        this.socket.send(JSON.stringify({ type: 'keepalive', t: Date.now() }));
+      } catch {}
+    }, this.signalingKeepaliveMs);
+  }
+
+  _stopSignalingKeepalive() {
+    if (this.signalingKeepaliveTimer) {
+      clearInterval(this.signalingKeepaliveTimer);
+      this.signalingKeepaliveTimer = null;
+    }
+  }
+
+  _clearSignalingReconnectTimer() {
+    if (this.signalingReconnectTimer) {
+      clearTimeout(this.signalingReconnectTimer);
+      this.signalingReconnectTimer = null;
+    }
+  }
+
+  _scheduleSignalingReconnect() {
+    if (this.closed || !this.ready || !this._canRejoinSignaling()) return;
+    if (this.signalingReconnectTimer) return;
+    const idx = Math.min(this.signalingReconnectAttempts, SIGNALING_RECONNECT_DELAYS_MS.length - 1);
+    const delay = SIGNALING_RECONNECT_DELAYS_MS[idx];
+    this.signalingReconnectAttempts += 1;
+    this.signalingReconnectTimer = setTimeout(() => {
+      this.signalingReconnectTimer = null;
+      if (this.closed || !this.ready) return;
+      void this._openSignalingSocket().catch(() => {
+        this._scheduleSignalingReconnect();
+      });
+    }, delay);
+  }
+
   async _openSignalingSocket() {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) return;
+    this._clearSignalingReconnectTimer();
     const ws = new WebSocket(toSignalingWsUrl(this.signalingUrl));
     this.socket = ws;
     await withTimeout(
@@ -495,15 +605,34 @@ export class RagentWebRemoteClient {
       this.connectTimeoutMs,
       'Signaling WebSocket open timed out',
     );
+    let joinSettled = false;
     const joined = new Promise((resolve, reject) => {
       ws.addEventListener('close', (event) => {
-        reject(new Error(`Signaling closed (${event.code})${event.reason ? `: ${event.reason}` : ''}`));
+        if (this.socket === ws) {
+          this.socket = null;
+          this._stopSignalingKeepalive();
+        }
+        if (!joinSettled) {
+          joinSettled = true;
+          reject(new Error(`Signaling closed (${event.code})${event.reason ? `: ${event.reason}` : ''}`));
+          return;
+        }
+        // Keep signaling alive in the background while DataChannel is open so carrier_handoff_requested
+        // and fast ICE restarts arrive without delay.
+        if (!this.closed && this.ready && event.code !== 1012) {
+          this._scheduleSignalingReconnect();
+        }
       }, { once: true });
       ws.onmessage = async (event) => {
         let message;
         try { message = JSON.parse(String(event.data || '')); } catch { return; }
         if (message.type === 'joined') {
-          resolve(message);
+          if (!joinSettled) {
+            joinSettled = true;
+            this.signalingReconnectAttempts = 0;
+            this._startSignalingKeepalive();
+            resolve(message);
+          }
           return;
         }
         if (message.type !== 'signal' || !(await verifyEnvelope(this.secret, message.envelope))) return;
@@ -521,9 +650,18 @@ export class RagentWebRemoteClient {
           }
         } else if (payload.type === 'candidate') {
           await this.peer.addIceCandidate(payload).catch(() => {});
+        } else if (payload.type === 'carrier_handoff_requested' && payload.handoffId) {
+          try {
+            this.onHandoffRequested?.({
+              handoffId: String(payload.handoffId),
+              timeoutMs: Number(payload.timeoutMs || 15_000),
+              version: Number(payload.version || 1),
+            });
+          } catch {}
         }
       };
     });
+    joined.catch(() => {});
 
     // Trusted-device sessions authenticate end-to-end with HMAC-SHA256 room
     // secret + DTLS + P-256 device challenge/verify, matching Android's room role.
@@ -561,6 +699,8 @@ export class RagentWebRemoteClient {
     this.messageQueues.set(label, Promise.resolve());
     channel.onmessage = (event) => {
       this.lastInboundAt = Date.now();
+      this.missedHeartbeats = 0;
+      this._clearHeartbeatConfirmTimer();
       const next = this.messageQueues.get(label).then(() => this._handleChannelMessage(label, event.data)).catch(() => {});
       this.messageQueues.set(label, next);
     };
@@ -861,7 +1001,7 @@ export class RagentWebRemoteClient {
     return promise;
   }
 
-  async ping(timeoutMs = HEARTBEAT_TIMEOUT_MS) {
+  async ping(timeoutMs = this.heartbeatTimeoutMs) {
     const primary = this.channels.get('ragent-http');
     if (primary?.readyState !== 'open') throw new Error('Primary DataChannel is not open');
     const id = `ping_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -869,9 +1009,13 @@ export class RagentWebRemoteClient {
     const wait = new Promise((resolve, reject) => {
       this.pendingPing = { id, startedAt, resolve, reject };
     });
+    wait.catch(() => {});
     primary.send(JSON.stringify({ type: 'dc_ping', id }));
     try {
-      return await withTimeout(wait, timeoutMs, 'dc_ping timed out');
+      const rtt = await withTimeout(wait, timeoutMs, 'dc_ping timed out');
+      this.missedHeartbeats = 0;
+      this._clearHeartbeatConfirmTimer();
+      return rtt;
     } finally {
       if (this.pendingPing?.id === id) this.pendingPing = null;
     }
@@ -888,13 +1032,22 @@ export class RagentWebRemoteClient {
       this.iceRestartResolve = resolve;
       this.iceRestartReject = reject;
     });
-    const offer = await this.peer.createOffer({ iceRestart: true });
-    await this.peer.setLocalDescription(offer);
-    await this._sendSignal({ type: 'ice_restart_offer', sdp: offer.sdp });
-    await withTimeout(answerReady, timeoutMs, 'ICE restart answer timed out');
-    await this.ping(3_000);
-    this._emitStatus('ready');
-    return true;
+    answerReady.catch(() => {});
+    try {
+      const offer = await this.peer.createOffer({ iceRestart: true });
+      await this.peer.setLocalDescription(offer);
+      await this._sendSignal({ type: 'ice_restart_offer', sdp: offer.sdp });
+      await withTimeout(answerReady, timeoutMs, 'ICE restart answer timed out');
+      await this.ping(3_000);
+      this.missedHeartbeats = 0;
+      this._clearIceGraceTimer();
+      this._emitStatus('ready');
+      return true;
+    } finally {
+      this.awaitingIceRestartAnswer = false;
+      this.iceRestartResolve = null;
+      this.iceRestartReject = null;
+    }
   }
 
   async getConnectionPathInfo() {
@@ -917,15 +1070,54 @@ export class RagentWebRemoteClient {
     return { mode: 'unknown' };
   }
 
+  _clearHeartbeatConfirmTimer() {
+    if (this.heartbeatConfirmTimer) {
+      clearTimeout(this.heartbeatConfirmTimer);
+      this.heartbeatConfirmTimer = null;
+    }
+  }
+
+  _clearIceGraceTimer() {
+    if (this.iceGraceTimer) {
+      clearTimeout(this.iceGraceTimer);
+      this.iceGraceTimer = null;
+    }
+  }
+
+  async _probeHeartbeat({ isConfirm = false } = {}) {
+    if (this.closed || !this.ready || this.pendingPing) return;
+    if (!isConfirm && Date.now() - this.lastInboundAt < this.heartbeatIntervalMs - 1_500) return;
+    const probeStartedAt = Date.now();
+    try {
+      await this.ping(this.heartbeatTimeoutMs);
+      this.missedHeartbeats = 0;
+    } catch {
+      if (this.closed || !this.ready) return;
+      // Any inbound frame received during the ping window proves the channel is still alive.
+      if (this.lastInboundAt >= probeStartedAt) {
+        this.missedHeartbeats = 0;
+        return;
+      }
+      this.missedHeartbeats += 1;
+      if (this.missedHeartbeats < this.heartbeatMaxMissed) {
+        this._clearHeartbeatConfirmTimer();
+        this.heartbeatConfirmTimer = setTimeout(() => {
+          this.heartbeatConfirmTimer = null;
+          void this._probeHeartbeat({ isConfirm: true });
+        }, this.heartbeatConfirmDelayMs);
+      } else {
+        this.missedHeartbeats = 0;
+        this._clearHeartbeatConfirmTimer();
+        this._emitStatus('degraded', 'heartbeat_timeout');
+      }
+    }
+  }
+
   _startHeartbeat() {
     this._stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
-      if (this.closed || !this.ready) return;
-      if (Date.now() - this.lastInboundAt < HEARTBEAT_INTERVAL_MS - 1_000) return;
-      void this.ping().catch(() => {
-        if (!this.closed) this._emitStatus('degraded', 'heartbeat_timeout');
-      });
-    }, HEARTBEAT_INTERVAL_MS);
+      void this._probeHeartbeat({ isConfirm: false });
+    }, this.heartbeatIntervalMs);
   }
 
   _stopHeartbeat() {
@@ -933,11 +1125,25 @@ export class RagentWebRemoteClient {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    this._clearHeartbeatConfirmTimer();
   }
 
-  close() {
+  close({ silent = false } = {}) {
     this.closed = true;
     this._stopHeartbeat();
+    this._clearIceGraceTimer();
+    this._stopSignalingKeepalive();
+    this._clearSignalingReconnectTimer();
+    if (this.pendingPing) {
+      try { this.pendingPing.reject(new Error('P2P client closed')); } catch {}
+      this.pendingPing = null;
+    }
+    if (this.iceRestartReject) {
+      try { this.iceRestartReject(new Error('P2P client closed')); } catch {}
+      this.awaitingIceRestartAnswer = false;
+      this.iceRestartResolve = null;
+      this.iceRestartReject = null;
+    }
     this._clearBearer();
     this._rejectAllPending(new Error('P2P client closed'));
     for (const ch of this.channels.values()) {
@@ -948,6 +1154,6 @@ export class RagentWebRemoteClient {
     try { this.socket?.close?.(); } catch {}
     this.peer = null;
     this.socket = null;
-    this._emitStatus('closed');
+    if (!silent) this._emitStatus('closed');
   }
 }
