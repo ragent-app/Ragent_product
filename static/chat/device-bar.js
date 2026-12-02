@@ -29,6 +29,12 @@
   }
 
   async function getDeviceInfo() {
+    if (root.RagentTransport?.mode === "remote" && typeof root.RagentTransport.getActiveInstance === "function") {
+      const active = root.RagentTransport.getActiveInstance();
+      if (active?.instanceId) {
+        return { id: active.instanceId, name: active.alias || active.instanceId };
+      }
+    }
     const activeTarget = root.RagentTargetRuntime?.getActiveTarget?.();
     if (activeTarget?.targetId) {
       return { id: activeTarget.targetId, name: activeTarget.label || t("sidebar.device.localName") };

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Ragent Cloud — 远程控制你的电脑</title>
+  <link rel="stylesheet" href="./shell.css">
+</head>
+<body>
+  <main id="loadingView" class="shell-center">
+    <section class="shell-card">
+      <h1 class="brand-title">Ragent</h1>
+      <p class="subtitle">正在检查登录状态…</p>
+    </section>
+  </main>
+
+  <main id="loginView" class="shell-center" hidden>
+    <section class="shell-card">
+      <div class="brand-row">
+        <div>
+          <h1 class="brand-title">登录 Ragent</h1>
+          <p class="subtitle">端到端加密连接并控制你名下的电脑实例</p>
+        </div>
+      </div>
+      <div id="googleButtonWrap"></div>
+      <div id="passwordDivider" class="divider" hidden>或使用 Ragent 账号密码</div>
+      <form id="passwordLoginForm" class="login-form" hidden>
+        <label>
+          账号
+          <input id="loginUsername" name="username" autocomplete="username" required maxlength="80">
+        </label>
+        <label>
+          密码
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        </label>
+        <button type="submit" id="passwordLoginBtn" class="btn btn-primary">登录</button>
+      </form>
+      <p id="loginError" class="status-banner" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <main id="pickerView" class="shell-center" hidden>
+    <section class="shell-card wide">
+      <div class="brand-row">
+        <div>
+          <h1 class="brand-title">选择要控制的电脑</h1>
+          <p id="accountSummary" class="subtitle"></p>
+        </div>
+        <div class="cloud-topbar-right">
+          <button type="button" id="refreshComputersBtn" class="btn btn-sm">刷新</button>
+          <button type="button" id="pickerLogoutBtn" class="btn btn-sm">退出登录</button>
+        </div>
+      </div>
+      <div id="computerList" class="computer-list"></div>
+      <p id="pickerError" class="status-banner" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <main id="connectingView" class="shell-center" hidden>
+    <section class="shell-card">
+      <h1 id="connectingTitle" class="brand-title">正在连接电脑…</h1>
+      <p class="subtitle">正在建立端到端加密 WebRTC 通道，云端不接触业务明文</p>
+      <ul id="connectSteps" class="progress-steps">
+        <li data-stage="creating_rendezvous">1. 向云端发起连接协商</li>
+        <li data-stage="authorizing_join">2. 使用浏览器不可导出私钥完成授权签名</li>
+        <li data-stage="waiting_computer">3. 等待目标电脑响应并签发通道凭证</li>
+        <li data-stage="connecting_webrtc">4. 建立 DTLS 端到端加密 DataChannel 与设备认证</li>
+        <li data-stage="negotiating_capabilities">5. 加载 Ragent 工作台</li>
+      </ul>
+      <div class="cloud-topbar-right">
+        <button type="button" id="cancelConnectBtn" class="btn">取消并返回</button>
+      </div>
+      <p id="connectError" class="status-banner" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <section id="workbenchView" class="workbench-shell" hidden>
+    <header class="cloud-topbar">
+      <div class="cloud-topbar-left">
+        <span class="dot online" id="topbarDot"></span>
+        <strong id="activeComputerName">Ragent</strong>
+        <span id="connectionPill" class="pill ready">端到端加密</span>
+      </div>
+      <div class="cloud-topbar-right">
+        <button type="button" id="switchComputerBtn" class="btn btn-sm">切换电脑</button>
+        <button type="button" id="topbarLogoutBtn" class="btn btn-sm">退出</button>
+      </div>
+    </header>
+    <iframe id="workbenchFrame" class="workbench-frame" title="Ragent Workbench"></iframe>
+  </section>
+
+  <script type="module" src="./shell.js"></script>
+</body>
+</html>

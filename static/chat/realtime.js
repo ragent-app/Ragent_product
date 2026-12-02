@@ -223,7 +223,41 @@ async function reconcileAmbiguousMessageSubmit(sessionId, requestId) {
   return hasMessageSubmitAcceptance(sessionId, requestId);
 }
 
+let remoteTransportUnsubscribe = null;
+
+function isRealtimeConnected() {
+  if (typeof window !== "undefined" && window.RagentTransport?.mode === "remote") {
+    return window.RagentTransport.isRealtimeConnected?.() === true;
+  }
+  return Boolean(ws && ws.readyState === WebSocket.OPEN);
+}
+if (typeof window !== "undefined") {
+  window.ragentIsRealtimeConnected = isRealtimeConnected;
+}
+
 function connect() {
+  if (typeof window !== "undefined" && window.RagentTransport?.mode === "remote") {
+    if (typeof remoteTransportUnsubscribe === "function") {
+      try { remoteTransportUnsubscribe(); } catch {}
+      remoteTransportUnsubscribe = null;
+    }
+    if (typeof window.RagentTransport.subscribeRealtime === "function") {
+      remoteTransportUnsubscribe = window.RagentTransport.subscribeRealtime((msg) => {
+        if (msg && typeof msg === "object") handleWsMessage(msg);
+      });
+    }
+    reconnectAttempt = 0;
+    updateStatus(window.RagentTransport.isRealtimeConnected?.() ? "connected" : "disconnected", getCurrentSession());
+    if (typeof window.requestHomeWorkspaceRefresh === "function") {
+      window.requestHomeWorkspaceRefresh();
+    }
+    if (hasSeenWsOpen) {
+      refreshRealtimeViews({ viewportIntent: "preserve" }).catch(() => {});
+    } else {
+      hasSeenWsOpen = true;
+    }
+    return;
+  }
   if (typeof isRemoteTargetActive === "function" && isRemoteTargetActive()) {
     if (typeof startTargetRuntimePolling === "function") startTargetRuntimePolling();
     return;

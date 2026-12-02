@@ -1,0 +1,283 @@
+// Same-origin Accounts API client for https://app.agentoncloud.com/accounts/*
+// Never stores `rac_` in JS memory or Web Storage; relies on HttpOnly cookie + CSRF header.
+
+import {
+  buildAccountCredentialRefreshMessage,
+  buildAccountJoinIntentMessage,
+  buildWebSessionBindMessage,
+} from './device-key-store.js';
+
+function randomId(prefix, bytes = 12) {
+  const buf = new Uint8Array(bytes);
+  globalThis.crypto.getRandomValues(buf);
+  const hex = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
+}
+
+function readCookie(name) {
+  if (typeof document === 'undefined' || !document.cookie) return '';
+  for (const part of document.cookie.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0 && part.slice(0, idx).trim() === name) {
+      try { return decodeURIComponent(part.slice(idx + 1).trim()); } catch { return ''; }
+    }
+  }
+  return '';
+}
+
+export class RagentCloudAuthClient {
+  constructor({ accountsBasePath = '/accounts', fetchImpl = globalThis.fetch.bind(globalThis) } = {}) {
+    this.accountsBasePath = String(accountsBasePath || '/accounts').replace(/\/+$/, '');
+    this.fetch = fetchImpl;
+    this.csrfToken = '';
+    this.session = null;
+  }
+
+  _url(subPath) {
+    return `${this.accountsBasePath}${subPath.startsWith('/') ? subPath : `/${subPath}`}`;
+  }
+
+  _getCsrf() {
+    return this.csrfToken || readCookie('ragent_web_csrf') || '';
+  }
+
+  async _json(subPath, { method = 'GET', body = undefined, csrf = '', signal = null } = {}) {
+    const headers = { Accept: 'application/json' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const isMutation = !['GET', 'HEAD'].includes(method.toUpperCase());
+    if (isMutation) {
+      const token = csrf || this._getCsrf();
+      if (token) headers['X-Ragent-CSRF'] = token;
+    }
+    const res = await this.fetch(this._url(subPath), {
+      method,
+      credentials: 'same-origin',
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (typeof data?.csrfToken === 'string' && data.csrfToken) {
+      this.csrfToken = data.csrfToken;
+    }
+    if (!res.ok) {
+      const err = new Error(data?.error || `Accounts request failed (${res.status})`);
+      err.status = res.status;
+      err.code = data?.code || '';
+      throw err;
+    }
+    return data;
+  }
+
+  async getSession() {
+    try {
+      const data = await this._json('/v1/owner-auth/web/session/me');
+      this.session = data;
+      return data;
+    } catch (error) {
+      if (error?.status === 401) {
+        this.session = null;
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async beginLoginChallenge() {
+    return this._json('/v1/owner-auth/web/session/challenge', { method: 'POST', body: {} });
+  }
+
+  async loginWithGoogle({ challengeId, nonce, csrfToken, idToken, deviceIdentity }) {
+    const message = buildWebSessionBindMessage({
+      challengeId,
+      deviceId: deviceIdentity.deviceId,
+      publicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
+      nonce,
+    });
+    const signature = await deviceIdentity.signDerBase64(message);
+    const data = await this._json('/v1/owner-auth/web/session/google', {
+      method: 'POST',
+      csrf: csrfToken,
+      body: {
+        challengeId,
+        idToken,
+        signature,
+        device: {
+          deviceId: deviceIdentity.deviceId,
+          publicKey: deviceIdentity.publicKeyPem,
+          alias: deviceIdentity.alias,
+          platform: 'web',
+        },
+      },
+    });
+    this.session = data;
+    return data;
+  }
+
+  async loginWithPassword({ challengeId, nonce, csrfToken, username, password, deviceIdentity }) {
+    const message = buildWebSessionBindMessage({
+      challengeId,
+      deviceId: deviceIdentity.deviceId,
+      publicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
+      nonce,
+    });
+    const signature = await deviceIdentity.signDerBase64(message);
+    const data = await this._json('/v1/owner-auth/web/session/password', {
+      method: 'POST',
+      csrf: csrfToken,
+      body: {
+        challengeId,
+        username,
+        password,
+        signature,
+        device: {
+          deviceId: deviceIdentity.deviceId,
+          publicKey: deviceIdentity.publicKeyPem,
+          alias: deviceIdentity.alias,
+          platform: 'web',
+        },
+      },
+    });
+    this.session = data;
+    return data;
+  }
+
+  async refreshSession({ deviceIdentity }) {
+    const credentialId = this.session?.credential?.credentialId;
+    if (!credentialId) throw new Error('No active session to refresh');
+    const requestId = randomId('wref', 12);
+    const nonce = randomId('nonce', 16);
+    const issuedAt = new Date().toISOString();
+    const message = buildAccountCredentialRefreshMessage({
+      credentialId,
+      deviceId: deviceIdentity.deviceId,
+      requestId,
+      issuedAt,
+      nonce,
+    });
+    const signature = await deviceIdentity.signDerBase64(message);
+    const data = await this._json('/v1/owner-auth/web/session/refresh', {
+      method: 'POST',
+      body: { requestId, issuedAt, nonce, signature },
+    });
+    if (this.session) {
+      this.session.credential = data.credential;
+    }
+    return data;
+  }
+
+  async logout() {
+    try {
+      await this._json('/v1/owner-auth/web/session/logout', { method: 'POST', body: {} });
+    } finally {
+      this.session = null;
+      this.csrfToken = '';
+    }
+  }
+
+  async listDevices() {
+    return this._json('/v1/owner-auth/account/devices');
+  }
+
+  async revokeDevice(deviceId) {
+    return this._json(`/v1/owner-auth/account/devices/${encodeURIComponent(deviceId)}/revoke`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  async connectToComputerRendezvous({ targetInstance, deviceIdentity, signal = null, onStage = null }) {
+    const requestId = randomId('wrdv', 16);
+    onStage?.('creating_rendezvous');
+    const created = await this._json('/v1/owner-auth/rendezvous', {
+      method: 'POST',
+      signal,
+      body: {
+        requestId,
+        targetInstanceId: targetInstance.instanceId,
+        computerAlias: targetInstance.alias || '',
+        targetInstance: {
+          instanceId: targetInstance.instanceId,
+          publicKey: targetInstance.instancePublicKey || '',
+          keyFingerprint: targetInstance.instanceKeyFingerprint || '',
+        },
+        device: {
+          deviceId: deviceIdentity.deviceId,
+          publicKey: deviceIdentity.publicKeyPem,
+          devicePublicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
+          alias: deviceIdentity.alias,
+          platform: 'web',
+        },
+      },
+    });
+    const intent = created.intent;
+    if (!intent?.intentId || !intent?.nonce || !intent?.issuedAt) {
+      throw new Error('Accounts rendezvous did not return a valid intent');
+    }
+
+    onStage?.('authorizing_join');
+    const joinMessage = buildAccountJoinIntentMessage({
+      instanceId: intent.instanceId || targetInstance.instanceId,
+      intentId: intent.intentId,
+      deviceId: deviceIdentity.deviceId,
+      devicePublicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
+      nonce: intent.nonce,
+      issuedAt: intent.issuedAt,
+      audience: 'ragent-account-join',
+    });
+    const deviceSignature = await deviceIdentity.signDerBase64(joinMessage);
+    await this._json(`/v1/owner-auth/account-intents/${encodeURIComponent(intent.intentId)}/authorize`, {
+      method: 'POST',
+      signal,
+      body: {
+        requestId: randomId('waj', 16),
+        deviceId: deviceIdentity.deviceId,
+        devicePublicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
+        nonce: intent.nonce,
+        issuedAt: intent.issuedAt,
+        deviceSignature,
+      },
+    });
+
+    onStage?.('waiting_computer');
+    const deadline = Date.now() + 35_000;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const remainingMs = Math.max(1_000, Math.min(25_000, deadline - Date.now()));
+      const resultResp = await this._json(`/v1/owner-auth/rendezvous/${encodeURIComponent(requestId)}/result`, {
+        method: 'POST',
+        signal,
+        body: { waitMs: remainingMs },
+      });
+      if (resultResp?.result) {
+        return {
+          requestId,
+          intent,
+          result: resultResp.result,
+          browserSignalJoin: resultResp.browserSignalJoin || null,
+        };
+      }
+      if (resultResp?.grantExpired) {
+        throw Object.assign(new Error('Computer did not respond before authorization expired.'), { code: 'computer_timeout' });
+      }
+    }
+    throw Object.assign(new Error('Timed out waiting for computer to accept connection.'), { code: 'computer_timeout' });
+  }
+
+  releaseTurnConnectionBeacon(connectionId) {
+    if (!connectionId || typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false;
+    const payload = JSON.stringify({
+      connectionIds: [connectionId],
+      reason: 'browser-pagehide',
+      csrfToken: this._getCsrf(),
+    });
+    try {
+      return navigator.sendBeacon(
+        this._url('/v1/owner-auth/account/turn/connections/release'),
+        new Blob([payload], { type: 'application/json' }),
+      );
+    } catch {
+      return false;
+    }
+  }
+}

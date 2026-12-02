@@ -3079,6 +3079,7 @@ async function setupPushNotifications() {
     ? shouldEnableOwnerPushFeatures()
     : !visitorMode;
   if (!ownerPushFeaturesEnabled) return;
+  if (typeof window !== "undefined" && window.RagentTransport?.mode === "remote") return;
   if (!("PushManager" in window)) return;
   try {
     const persistSubscription = async (subscription) => {

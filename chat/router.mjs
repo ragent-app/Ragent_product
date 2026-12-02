@@ -2382,6 +2382,36 @@ export async function handleRequest(req, res) {
     return;
   }
 
+  // ---- Remote Web / Client capabilities negotiation endpoint ----
+  if (pathname === '/api/capabilities' && req.method === 'GET') {
+    if (!authSession) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not authenticated' }));
+      return;
+    }
+    const pageBuildInfo = await getPageBuildInfo();
+    const isRemotePrincipal = authSession?.principalKind === 'trusted_device';
+    writeJsonCached(req, res, {
+      protocolVersion: 2,
+      buildVersion: pageBuildInfo?.buildVersion || '',
+      publicVersion: pageBuildInfo?.version || '',
+      platform: process.platform,
+      principalKind: authSession?.principalKind || 'owner',
+      features: [
+        'agr2',
+        'agb3',
+        'dc_push_invalidation_v1',
+        'ice_restart_v1',
+        'attachment_relay_v2',
+        'turn_handoff_v3',
+      ],
+      localOnlyFeaturesDisabledRemotely: isRemotePrincipal
+        ? ['desktop_manager', 'local_install', 'local_password_change', 'local_web_push']
+        : [],
+    });
+    return;
+  }
+
   // Main page (chat UI) — read from disk each time for hot-reload
   if (pathname === '/') {
     try {

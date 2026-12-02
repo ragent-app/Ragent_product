@@ -4,6 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { deriveDesktopReplayValues, OWNER_AUTH_TRANSACTION_TTL_MS } from './owner-auth-broker.mjs';
+import { resolveWebSessionCredential } from './web-session-cookie.mjs';
 
 const OWNER_AUTH_COOKIE_MAX_AGE_SECONDS = Math.ceil(OWNER_AUTH_TRANSACTION_TTL_MS / 1000);
 
@@ -492,10 +493,20 @@ export async function handleOwnerAuthRoutes({
   pathname,
   broker,
   publicBaseUrl,
+  allowedWebOrigins = [],
   googleWebClientId,
+  webCsrfSecret = null,
+  webRemoteEnabled = true,
   allowInsecurePublicBaseUrl = false,
   audit = () => {},
 }) {
+  const resolveAccountCredential = (options = {}) => resolveWebSessionCredential(req, {
+    publicBaseUrl,
+    allowedWebOrigins,
+    csrfSecret: webCsrfSecret,
+    webRemoteEnabled,
+    ...options,
+  }).credential;
   const base = trimString(publicBaseUrl).replace(/\/$/, '');
   let baseUrl;
   try {
@@ -804,35 +815,41 @@ export async function handleOwnerAuthRoutes({
     }
 
     if (path === '/v1/owner-auth/discovery' && req.method === 'POST') {
-      const result = await broker.discoverInstances(await readJsonBody(req), { credential: bearerCredential(req) });
+      const body = await readJsonBody(req);
+      const result = await broker.discoverInstances(body, { credential: resolveAccountCredential({ requireCsrf: true }) });
       jsonResponse(res, 200, result);
       return true;
     }
 
     // Android and other Account-session clients read the central directory
-    // directly with their `rac_` bearer. Unlike the instance-proof endpoint
-    // below, this route never accepts an accountId from the caller.
+    // directly with their `rac_` bearer (or same-origin HttpOnly web cookie).
+    // Unlike the instance-proof endpoint below, this route never accepts an accountId from the caller.
     if (path === '/v1/owner-auth/account/devices' && req.method === 'GET') {
-      const result = await broker.listAccountDirectoryDevices({ credential: bearerCredential(req) });
+      const result = await broker.listAccountDirectoryDevices({ credential: resolveAccountCredential() });
       jsonResponse(res, 200, result);
       return true;
     }
 
     if (path === '/v1/owner-auth/account/usage' && req.method === 'GET') {
-      const result = await broker.getAccountUsage({ credential: bearerCredential(req) });
+      const result = await broker.getAccountUsage({ credential: resolveAccountCredential() });
       jsonResponse(res, 200, result);
       return true;
     }
 
     if (path === '/v1/owner-auth/account/turn/connections' && req.method === 'GET') {
-      const result = await broker.listOwnTurnConnections({ credential: bearerCredential(req),
+      const result = await broker.listOwnTurnConnections({ credential: resolveAccountCredential(),
         afterConnectionId: query.get('after') || '', limit: query.get('limit') ?? 100 });
       jsonResponse(res, 200, result);
       return true;
     }
     if (path === '/v1/owner-auth/account/turn/connections/release' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const result = await broker.releaseOwnTurnConnections({ credential: bearerCredential(req),
+      const result = await broker.releaseOwnTurnConnections({
+        credential: resolveAccountCredential({
+          requireCsrf: true,
+          allowBodyCsrf: true,
+          bodyCsrfToken: body?.csrfToken,
+        }),
         connectionIds: body.connectionIds, reason: body.reason ?? 'client-release' });
       jsonResponse(res, 200, result);
       return true;
@@ -843,7 +860,7 @@ export async function handleOwnerAuthRoutes({
       const body = await readJsonBody(req);
       const result = await broker.renameAccountDirectoryDevice({
         deviceId: decodeURIComponent(accountDeviceRename[1]), alias: body.alias,
-        credential: bearerCredential(req),
+        credential: resolveAccountCredential({ requireCsrf: true }),
       });
       jsonResponse(res, 200, result);
       return true;
@@ -851,7 +868,7 @@ export async function handleOwnerAuthRoutes({
 
     if (path === '/v1/owner-auth/account/session/logout' && req.method === 'POST') {
       await readJsonBody(req);
-      const result = await broker.logoutAccountSession({ credential: bearerCredential(req) });
+      const result = await broker.logoutAccountSession({ credential: resolveAccountCredential({ requireCsrf: true }) });
       jsonResponse(res, 200, result);
       return true;
     }
@@ -860,7 +877,7 @@ export async function handleOwnerAuthRoutes({
     if (accountDeviceRevoke && req.method === 'POST') {
       const result = await broker.revokeAccountDirectoryDevice({
         deviceId: decodeURIComponent(accountDeviceRevoke[1]),
-        credential: bearerCredential(req),
+        credential: resolveAccountCredential({ requireCsrf: true }),
       });
       jsonResponse(res, 200, result);
       return true;
@@ -897,7 +914,7 @@ export async function handleOwnerAuthRoutes({
 
     if (path === '/v1/owner-auth/rendezvous' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const result = await broker.createAccountRendezvous(body, { credential: bearerCredential(req) });
+      const result = await broker.createAccountRendezvous(body, { credential: resolveAccountCredential({ requireCsrf: true }) });
       jsonResponse(res, 201, result);
       return true;
     }
@@ -936,7 +953,7 @@ export async function handleOwnerAuthRoutes({
         if (req.aborted || res.destroyed) disconnect();
         try {
           const result = await broker.getAccountRendezvousResult({ ...body, requestId },
-            { credential: bearerCredential(req), signal: controller.signal });
+            { credential: resolveAccountCredential({ requireCsrf: true }), signal: controller.signal });
           if (!controller.signal.aborted && !res.destroyed) jsonResponse(res, 200, result);
         } catch (error) {
           if (!controller.signal.aborted) throw error;
@@ -949,10 +966,10 @@ export async function handleOwnerAuthRoutes({
       const result = action === 'poll'
         ? await broker.pollAccountRendezvous({ ...body, requestId })
         : action === 'grant'
-          ? await broker.submitAccountRendezvousGrant({ ...body, requestId }, { credential: bearerCredential(req) })
+          ? await broker.submitAccountRendezvousGrant({ ...body, requestId }, { credential: resolveAccountCredential({ requireCsrf: true }) })
         : action === 'complete'
           ? await broker.completeAccountRendezvous({ ...body, requestId })
-          : await broker.getAccountRendezvousResult({ ...body, requestId }, { credential: bearerCredential(req) });
+          : await broker.getAccountRendezvousResult({ ...body, requestId }, { credential: resolveAccountCredential({ requireCsrf: true }) });
       jsonResponse(res, 200, result);
       return true;
     }
@@ -976,7 +993,7 @@ export async function handleOwnerAuthRoutes({
       const result = await broker.authorizeAccountJoinIntent({
         ...body,
         intentId: decodeURIComponent(accountIntentAuthorize[1]),
-      }, { credential: bearerCredential(req) });
+      }, { credential: resolveAccountCredential({ requireCsrf: true }) });
       jsonResponse(res, 200, result);
       return true;
     }

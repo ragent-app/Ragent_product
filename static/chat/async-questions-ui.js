@@ -626,8 +626,11 @@
         });
         ok = res !== false && !res?.error;
         if (!ok && res?.error) errorMessage = String(res.error);
-      } else if (typeof root?.fetch === "function" && sid && sid !== "__default__") {
-        const resp = await root.fetch(`/api/sessions/${encodeURIComponent(sid)}/messages`, {
+      } else if ((typeof root?.RagentTransport?.fetch === "function" || typeof root?.fetch === "function") && sid && sid !== "__default__") {
+        const fetchImpl = root?.RagentTransport?.mode === "remote" && typeof root?.RagentTransport?.fetch === "function"
+          ? root.RagentTransport.fetch
+          : root.fetch;
+        const resp = await fetchImpl(`/api/sessions/${encodeURIComponent(sid)}/messages`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({

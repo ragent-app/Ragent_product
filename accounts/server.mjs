@@ -18,6 +18,9 @@ import { createAccountEntitlementResolver } from './turn-lease-policy.mjs';
 import { loadDemoAccountAuth, unavailableRagentAccountAuth } from './demo-credentials.mjs';
 import { ensureDefaultRagentAccount } from './default-ragent-account.mjs';
 import { handleOwnerAuthRoutes } from './owner-auth-routes.mjs';
+import { handleWebSessionRoutes } from './web-session-routes.mjs';
+import { deriveWebCsrfSecret, resolveWebSessionCredential } from './web-session-cookie.mjs';
+import { issueSignalJoinToken } from '../lib/browser-connection-grant.mjs';
 import { createRefreshLeaseBroker } from './refresh-lease-broker.mjs';
 import { handleRefreshLeaseRoutes } from './refresh-lease-routes.mjs';
 import { createTemporaryPairingBroker } from './temporary-pairing-broker.mjs';
@@ -204,6 +207,8 @@ export async function createAccountsServer({
   accountDeletionEnabled = false,
   googleNativeClientIds = resolveGoogleNativeServerClientIds(),
   accountDeletionWorkerIntervalMs = 1000,
+  webRemoteEnabled: webRemoteEnabledOverride,
+  allowedWebOrigins: allowedWebOriginsOverride,
 } = {}) {
   const keyRing = await loadOrCreateSigningKeyRing(signingKeyFile, { clock });
   const turnKeyFile = turnBrokerSigningKeyFile
@@ -255,15 +260,35 @@ export async function createAccountsServer({
   const demoAccountAuth = defaultRagentAccountUnavailable
     ? unavailableRagentAccountAuth() : await loadDemoAccountAuth(demoAccountPolicyFile, { clock });
   const resolveEntitlement = createAccountEntitlementResolver(demoAccountAuth);
+  const webRemoteEnabled = webRemoteEnabledOverride ?? (process.env.RAGENT_ACCOUNTS_WEB_REMOTE_ENABLED !== '0');
+  const allowedWebOrigins = allowedWebOriginsOverride
+    ?? String(process.env.RAGENT_ACCOUNTS_WEB_REMOTE_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const webCsrfSecret = deriveWebCsrfSecret(keyRing);
+  const accountsOrigin = new URL(publicBaseUrl).origin;
+  const signBrowserSignalJoinToken = ({ roomId, instanceId, clientId, connectionId, nowMs = clock() }) => {
+    const activeKey = keyRing?.keys?.[keyRing?.primaryKid];
+    if (!activeKey?.privateKey) return null;
+    return issueSignalJoinToken({
+      privateKey: activeKey.privateKey,
+      issuer: accountsOrigin,
+      kid: activeKey.kid,
+      roomId,
+      instanceId,
+      clientId,
+      connectionId,
+      nowMs,
+    });
+  };
   const broker = createOwnerAuthBroker({
     demoAccountAuth, resolveEntitlement,
     store: stateStore,
-    issuer: new URL(publicBaseUrl).origin,
+    issuer: accountsOrigin,
     verifyGoogleCredential: verifier,
     verifyNativeGoogleCredential: nativeVerifier,
     resolveAccount,
     signAssertion: signAssertionFactory(keyRing),
     signTurnBrokerCapability: signAssertionFactory(turnBrokerKeyRing),
+    signBrowserSignalJoinToken,
     allowInsecureReturnUrl: allowInsecurePublicBaseUrl,
     audit,
     clock,
@@ -384,13 +409,29 @@ export async function createAccountsServer({
       audit,
     });
     if (handledByLeases) return true;
+    if (await handleWebSessionRoutes({
+      req,
+      res,
+      pathname: rawPathname,
+      broker,
+      publicBaseUrl,
+      allowedWebOrigins,
+      googleWebClientId,
+      webCsrfSecret,
+      webRemoteEnabled,
+      allowInsecurePublicBaseUrl,
+      audit,
+    })) return true;
     return handleOwnerAuthRoutes({
       req,
       res,
       pathname: rawPathname,
       broker,
       publicBaseUrl,
+      allowedWebOrigins,
       googleWebClientId,
+      webCsrfSecret,
+      webRemoteEnabled,
       allowInsecurePublicBaseUrl,
       audit,
     });
@@ -399,6 +440,9 @@ export async function createAccountsServer({
     handler,
     broker,
     store: stateStore,
+    webCsrfSecret,
+    webRemoteEnabled,
+    allowedWebOrigins,
     temporaryBroker,
     temporaryControlBroker,
     accountPairingBroker,
@@ -592,6 +636,16 @@ export async function startAccountsServer(options = {}) {
     fastify.addContentTypeParser('application/vnd.ragent.attachment-relay',
       (_request, payload, done) => done(null, payload));
     const bearer = request => /^Bearer\s+([A-Za-z0-9_-]+)$/i.exec(request.headers.authorization || '')?.[1] || '';
+    const relayAccountCredential = (request, { requireCsrf = false } = {}) => resolveWebSessionCredential(
+      { method: request.method, headers: request.headers },
+      {
+        publicBaseUrl: serverOptions.publicBaseUrl,
+        allowedWebOrigins: app.allowedWebOrigins,
+        csrfSecret: app.webCsrfSecret,
+        webRemoteEnabled: app.webRemoteEnabled,
+        requireCsrf,
+      },
+    ).credential;
     for (const path of asrPath('/v1/owner-auth/account/attachment-relay/reservations')) {
       fastify.post(path, { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
         reply.headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
@@ -601,7 +655,7 @@ export async function startAccountsServer(options = {}) {
           return reply.code(400).send({ code: 'attachment_relay_invalid' });
         }
         try {
-          const account = await app.broker.authenticateAccountAsr({ credential: bearer(request) });
+          const account = await app.broker.authenticateAccountAsr({ credential: relayAccountCredential(request, { requireCsrf: true }) });
           return reply.code(201).send(attachmentRelay.reserve(account.accountId, body.sizeBytes));
         } catch (error) {
           const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500
@@ -623,7 +677,7 @@ export async function startAccountsServer(options = {}) {
       fastify.get(path, { config: { rateLimit: { max: 24, timeWindow: '1 minute' } } }, async (request, reply) => {
         reply.headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
         try {
-          await app.broker.authenticateAccountAsr({ credential: bearer(request) });
+          await app.broker.authenticateAccountAsr({ credential: relayAccountCredential(request) });
           return reply.send(attachmentRelay.capabilities());
         } catch (error) {
           return reply.code(error?.statusCode === 401 ? 401 : 403).send({ code: 'attachment_relay_unavailable' });
@@ -639,7 +693,7 @@ export async function startAccountsServer(options = {}) {
           return reply.code(400).send({ code: 'attachment_relay_invalid' });
         }
         try {
-          const account = await app.broker.authenticateAccountAsr({ credential: bearer(request) });
+          const account = await app.broker.authenticateAccountAsr({ credential: relayAccountCredential(request, { requireCsrf: true }) });
           return reply.code(201).send(attachmentRelay.reserveV2(account.accountId, body));
         } catch (error) {
           const status = error?.message === 'Relay capacity exhausted' ? 429 :
@@ -657,7 +711,7 @@ export async function startAccountsServer(options = {}) {
           return reply.code(400).send({ code: 'attachment_relay_invalid' });
         }
         try {
-          const account = await app.broker.authenticateAccountAsr({ credential: bearer(request) });
+          const account = await app.broker.authenticateAccountAsr({ credential: relayAccountCredential(request, { requireCsrf: true }) });
           return attachmentRelay.cancelV2(account.accountId, body) ? reply.code(204).send() : reply.code(404).send();
         } catch (error) {
           const status = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 409;

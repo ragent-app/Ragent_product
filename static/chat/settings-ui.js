@@ -606,7 +606,10 @@ function openChangePasswordDialog() {
     }
     saveBtn.disabled = true;
     try {
-      const response = await fetch("/api/account/password", {
+      const fetchImpl = window.RagentTransport?.mode === "remote" && typeof window.RagentTransport.fetch === "function"
+        ? window.RagentTransport.fetch
+        : fetch;
+      const response = await fetchImpl("/api/account/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ currentPassword, newPassword }),

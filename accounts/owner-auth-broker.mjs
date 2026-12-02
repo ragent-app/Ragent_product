@@ -26,6 +26,7 @@ import {
   buildAccountCredentialRefreshMessage,
   buildAccountSessionMessage,
   buildDesktopAccountSessionAuthorization,
+  buildWebSessionBindMessage,
   createDevicePublicKeyFingerprint,
   normalizeDevicePublicKey,
   verifyDeviceAuthSignature,
@@ -983,6 +984,7 @@ export function createOwnerAuthBroker({
   resolveAccount: resolveAccountImpl,
   signAssertion,
   signTurnBrokerCapability,
+  signBrowserSignalJoinToken = null,
   clock = () => Date.now(),
   allowInsecureReturnUrl = false,
   issuer = 'ragent-accounts',
@@ -2336,6 +2338,41 @@ export function createOwnerAuthBroker({
   }
 
   const inboxWait = createRendezvousInboxWait();
+  const INSTANCE_PRESENCE_RECENT_MS = 45 * 1000;
+  const instancePresence = new Map();
+  function markInstancePresenceEnter(instanceId) {
+    const id = trimString(instanceId);
+    if (!id) return;
+    const entry = instancePresence.get(id) || { activeWaiters: 0, lastPollAtMs: 0 };
+    entry.activeWaiters += 1;
+    entry.lastPollAtMs = clock();
+    instancePresence.set(id, entry);
+  }
+  function markInstancePresenceExit(instanceId) {
+    const id = trimString(instanceId);
+    if (!id) return;
+    const entry = instancePresence.get(id);
+    if (!entry) return;
+    entry.activeWaiters = Math.max(0, entry.activeWaiters - 1);
+    entry.lastPollAtMs = clock();
+    if (instancePresence.size > 4096) {
+      const cutoff = clock() - 10 * 60 * 1000;
+      for (const [key, item] of instancePresence) {
+        if (item.activeWaiters === 0 && item.lastPollAtMs < cutoff) instancePresence.delete(key);
+      }
+    }
+  }
+  function getInstancePresence(instanceId, nowMs = clock()) {
+    const entry = instancePresence.get(trimString(instanceId));
+    if (!entry) return { online: false, reachability: 'offline', lastPollAt: null };
+    const recent = entry.lastPollAtMs > 0 && nowMs - entry.lastPollAtMs < INSTANCE_PRESENCE_RECENT_MS;
+    const active = entry.activeWaiters > 0;
+    return {
+      online: active || recent,
+      reachability: active ? 'rendezvous_ready' : (recent ? 'recently_seen' : 'offline'),
+      lastPollAt: entry.lastPollAtMs > 0 ? new Date(entry.lastPollAtMs).toISOString() : null,
+    };
+  }
 
   async function pollAccountRendezvousInbox(input, { signal } = {}) {
     signal?.throwIfAborted();
@@ -2423,7 +2460,12 @@ export function createOwnerAuthBroker({
       signal?.throwIfAborted();
       return result;
     };
-    return inboxWait.poll({ instanceId, waitMs: input?.waitMs, signal, read });
+    markInstancePresenceEnter(instanceId);
+    try {
+      return await inboxWait.poll({ instanceId, waitMs: input?.waitMs, signal, read });
+    } finally {
+      markInstancePresenceExit(instanceId);
+    }
   }
 
   async function completeAccountRendezvous(input) {
@@ -2495,7 +2537,39 @@ export function createOwnerAuthBroker({
           && item.accountId === intent.accountId && item.grantHash === hashSecret(intent.rendezvousGrant)) : null;
       const grantExpiry = !grant?.redeemedAt ? Date.parse(grant?.expiresAt || '') : NaN;
       const grantExpired = Number.isFinite(grantExpiry) && grantExpiry <= clock();
-      return { value: { ...publicRendezvousResult(intent), ...(grantExpired ? { grantExpired: true } : {}) },
+      const baseValue = { ...publicRendezvousResult(intent), ...(grantExpired ? { grantExpired: true } : {}) };
+      if (baseValue.result && intent.platform === 'web' && typeof signBrowserSignalJoinToken === 'function') {
+        const roomId = trimString(
+          baseValue.result?.p2p?.roomId
+          || baseValue.result?.bootstrap?.candidates?.find((c) => c?.kind === 'webrtc')?.metadata?.roomId,
+        );
+        const connectionId = trimString(
+          baseValue.result?.bootstrap?.turn?.connectionId
+          || baseValue.result?.turn?.connectionId
+          || intent.rendezvousRequestId,
+        );
+        if (roomId) {
+          try {
+            const issued = signBrowserSignalJoinToken({
+              roomId,
+              instanceId: intent.instanceId,
+              clientId: authenticated.device.deviceId,
+              connectionId,
+              nowMs: clock(),
+            });
+            if (issued?.token) {
+              baseValue.browserSignalJoin = {
+                joinToken: issued.token,
+                roomId,
+                instanceId: intent.instanceId,
+                clientId: authenticated.device.deviceId,
+                connectionId,
+              };
+            }
+          } catch {}
+        }
+      }
+      return { value: baseValue,
         grantDeadline: Number.isFinite(grantExpiry) ? grantExpiry : null,
         subjectId: `${authenticated.credential.accountId}\0${authenticated.credential.deviceId}` };
     };
@@ -3397,36 +3471,45 @@ export function createOwnerAuthBroker({
         && (effectiveDeviceKind(item) !== 'phone' || isCurrentPhone(item)))
       .map((device) => {
         const deviceBinding = bindings.find((item) => item.instanceId === device.instanceId);
+        const kind = effectiveDeviceKind(device);
+        const presence = kind === 'computer' ? getInstancePresence(device.instanceId, nowMs) : null;
+        const storedLastSeen = device.lastSeenAt || deviceBinding?.lastSeenAt || deviceBinding?.boundAt || device.createdAt;
+        const liveLastSeen = presence?.lastPollAt && (!storedLastSeen || Date.parse(presence.lastPollAt) > Date.parse(storedLastSeen))
+          ? presence.lastPollAt : storedLastSeen;
         return {
           deviceId: device.deviceId,
           instanceId: device.instanceId,
           alias: device.alias || deviceBinding?.deviceAlias || '',
           sub: device.accountId,
-          deviceKind: effectiveDeviceKind(device),
+          deviceKind: kind,
+          ...(kind === 'computer' ? { online: presence.online, reachability: presence.reachability } : {}),
           endpoint: deviceBinding?.publicEndpoint || null,
           ...(deviceBinding?.instancePublicKey ? { instancePublicKey: deviceBinding.instancePublicKey } : {}),
           ...(deviceBinding?.instanceKeyFingerprint ? { instanceKeyFingerprint: deviceBinding.instanceKeyFingerprint } : {}),
           boundAt: deviceBinding?.boundAt || device.createdAt,
           unboundAt: device.unboundAt || deviceBinding?.revokedAt || null,
-          lastSeenAt: device.lastSeenAt || deviceBinding?.lastSeenAt || deviceBinding?.boundAt || device.createdAt,
+          lastSeenAt: liveLastSeen,
           ...(localInstanceId ? { source: device.instanceId === localInstanceId ? 'local' : 'remote' } : {}),
         };
       })
       .sort((a, b) => String(a.boundAt).localeCompare(String(b.boundAt)));
     const knownDeviceIds = new Set(devices.map((device) => device.deviceId));
-    // Account-session phones have an `adev_` identity and intentionally do
-    // not create a target-local trusted-device row. Include them directly so
-    // the account directory includes only devices with a live login session.
+    // Account-session phones and browsers have an account-device identity and
+    // intentionally do not create a target-local trusted-device row. Include
+    // them directly so the account directory includes live client sessions.
     for (const accountDevice of getAccountDevices(draft)
       .filter((item) => item.accountId === accountId && !item.unboundAt && !item.revokedAt
         && activePhoneIds.has(item.deviceId))) {
       if (knownDeviceIds.has(accountDevice.deviceId)) continue;
+      const isWeb = trimString(accountDevice.platform).toLowerCase() === 'web';
       devices.push({
         deviceId: accountDevice.deviceId,
         instanceId: accountDevice.deviceId,
-        alias: accountDevice.alias || 'Android device',
+        alias: accountDevice.alias || (isWeb ? 'Web browser' : 'Android device'),
         sub: accountId,
         deviceKind: 'phone',
+        platform: trimString(accountDevice.platform) || (isWeb ? 'web' : 'android'),
+        clientSurface: isWeb ? 'browser' : 'android',
         endpoint: null,
         boundAt: accountDevice.createdAt || null,
         unboundAt: accountDevice.unboundAt || accountDevice.revokedAt || null,
@@ -3440,20 +3523,56 @@ export function createOwnerAuthBroker({
     for (const binding of getInstanceBindings(draft)
       .filter((item) => item.accountId === accountId && !item.revokedAt)) {
       if (knownDeviceIds.has(binding.instanceId)) continue;
+      const presence = getInstancePresence(binding.instanceId, nowMs);
+      const storedLastSeen = binding.lastSeenAt || binding.boundAt || null;
+      const liveLastSeen = presence.lastPollAt && (!storedLastSeen || Date.parse(presence.lastPollAt) > Date.parse(storedLastSeen))
+        ? presence.lastPollAt : storedLastSeen;
       devices.push({
         deviceId: binding.instanceId,
         instanceId: binding.instanceId,
         alias: binding.deviceAlias || 'Ragent computer',
         sub: accountId,
         deviceKind: 'computer',
+        online: presence.online,
+        reachability: presence.reachability,
         endpoint: binding.publicEndpoint || null,
         ...(binding.instancePublicKey ? { instancePublicKey: binding.instancePublicKey } : {}),
         ...(binding.instanceKeyFingerprint ? { instanceKeyFingerprint: binding.instanceKeyFingerprint } : {}),
         boundAt: binding.boundAt || null,
         unboundAt: binding.revokedAt || null,
-        lastSeenAt: binding.lastSeenAt || binding.boundAt || null,
+        lastSeenAt: liveLastSeen,
         ...(localInstanceId ? { source: binding.instanceId === localInstanceId ? 'local' : 'remote' } : {}),
       });
+      knownDeviceIds.add(binding.instanceId);
+    }
+    // Also project computers shared with this account via active workspace access grants.
+    for (const grant of (draft.instanceAccessGrants || [])) {
+      if (grant.accountId !== accountId || grant.revokedAt || knownDeviceIds.has(grant.instanceId)) continue;
+      const access = resolveInstanceWorkspaceAccess(draft, { instanceId: grant.instanceId, accountId });
+      if (!access?.binding) continue;
+      const binding = access.binding;
+      const presence = getInstancePresence(binding.instanceId, nowMs);
+      const storedLastSeen = binding.lastSeenAt || binding.boundAt || null;
+      const liveLastSeen = presence.lastPollAt && (!storedLastSeen || Date.parse(presence.lastPollAt) > Date.parse(storedLastSeen))
+        ? presence.lastPollAt : storedLastSeen;
+      devices.push({
+        deviceId: binding.instanceId,
+        instanceId: binding.instanceId,
+        alias: binding.deviceAlias || 'Shared computer',
+        sub: binding.accountId,
+        deviceKind: 'computer',
+        accessKind: 'workspace',
+        online: presence.online,
+        reachability: presence.reachability,
+        endpoint: binding.publicEndpoint || null,
+        ...(binding.instancePublicKey ? { instancePublicKey: binding.instancePublicKey } : {}),
+        ...(binding.instanceKeyFingerprint ? { instanceKeyFingerprint: binding.instanceKeyFingerprint } : {}),
+        boundAt: grant.createdAt || binding.boundAt || null,
+        unboundAt: null,
+        lastSeenAt: liveLastSeen,
+        ...(localInstanceId ? { source: binding.instanceId === localInstanceId ? 'local' : 'remote' } : {}),
+      });
+      knownDeviceIds.add(binding.instanceId);
     }
     devices.sort((a, b) => String(a.boundAt).localeCompare(String(b.boundAt)));
     const syncCatalog = getAccountSyncCatalog(draft)
@@ -4417,6 +4536,285 @@ export function createOwnerAuthBroker({
     return result;
   }
 
+  // Same-origin Web control-plane login challenges (short-lived, single-use).
+  const WEB_LOGIN_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+  const webLoginChallenges = new Map();
+  function sweepWebLoginChallenges(nowMs = clock()) {
+    for (const [id, entry] of webLoginChallenges) {
+      if (entry.expiresAtMs <= nowMs || entry.used) webLoginChallenges.delete(id);
+    }
+    while (webLoginChallenges.size >= 1024) {
+      webLoginChallenges.delete(webLoginChallenges.keys().next().value);
+    }
+  }
+
+  async function createWebSessionChallenge({ browserState, csrfToken }) {
+    const normalizedState = trimString(browserState);
+    const normalizedCsrf = trimString(csrfToken);
+    if (!normalizedState || !normalizedCsrf) {
+      throw createError('web_login_challenge_invalid', 'Web login challenge parameters are missing.', 400);
+    }
+    const nowMs = clock();
+    sweepWebLoginChallenges(nowMs);
+    const challengeId = makeId('wlc');
+    const nonce = makeId('nonce');
+    const expiresAtMs = nowMs + WEB_LOGIN_CHALLENGE_TTL_MS;
+    webLoginChallenges.set(challengeId, {
+      challengeId,
+      nonce,
+      browserStateHash: hashSecret(normalizedState),
+      csrfToken: normalizedCsrf,
+      createdAt: new Date(nowMs).toISOString(),
+      expiresAtMs,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      used: false,
+    });
+    return {
+      challengeId,
+      nonce,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  function peekWebLoginCsrfToken(challengeId, browserState) {
+    const nowMs = clock();
+    sweepWebLoginChallenges(nowMs);
+    const entry = webLoginChallenges.get(trimString(challengeId));
+    if (!entry || entry.used || entry.expiresAtMs <= nowMs) return '';
+    if (!trimString(browserState) || entry.browserStateHash !== hashSecret(trimString(browserState))) return '';
+    return entry.csrfToken;
+  }
+
+  async function finalizeWebSession({ challengeId, browserState, device, signature, resolveVerifiedIdentity }) {
+    const nowMs = clock();
+    sweepWebLoginChallenges(nowMs);
+    const entry = webLoginChallenges.get(trimString(challengeId));
+    if (!entry || entry.used || entry.expiresAtMs <= nowMs) {
+      throw createError('web_login_challenge_expired', 'Web login challenge is expired or unknown.', 410);
+    }
+    if (!trimString(browserState) || entry.browserStateHash !== hashSecret(trimString(browserState))) {
+      throw createError('web_login_state_invalid', 'Web login browser state mismatch.', 403);
+    }
+    const dev = device && typeof device === 'object' ? device : {};
+    const deviceId = trimString(dev.deviceId);
+    const normalizedKey = normalizeDevicePublicKey(dev.publicKey);
+    const deviceAlias = normalizeDeviceAlias(dev.alias) || 'Web browser';
+    if (!isProtocolField(deviceId, { min: 8, max: 160 }) || !normalizedKey || !trimString(signature)) {
+      throw createError('web_login_device_invalid', 'Valid browser device key and proof signature are required.', 400);
+    }
+    const keyFingerprint = createDevicePublicKeyFingerprint(normalizedKey.publicKey);
+    const bindMessage = buildWebSessionBindMessage({
+      challengeId: entry.challengeId,
+      deviceId,
+      publicKeyFingerprint: keyFingerprint,
+      nonce: entry.nonce,
+    });
+    if (!verifyDeviceAuthSignature({
+      publicKey: normalizedKey.publicKey,
+      algorithm: normalizedKey.algorithm,
+      message: bindMessage,
+      signature: trimString(signature),
+    })) {
+      throw createError('web_login_device_signature_invalid', 'Browser device proof signature is invalid.', 401);
+    }
+    // Consume challenge before external/store verification to prevent replay.
+    entry.used = true;
+    webLoginChallenges.delete(entry.challengeId);
+
+    const verified = await resolveVerifiedIdentity(entry.nonce);
+    const result = await store.mutate(async (draft) => {
+      pruneAccountSessionRecords(draft, clock());
+      let accountId = trimString(verified.accountId);
+      let accountEmail = trimString(verified.email);
+      let displayName = trimString(verified.name || verified.username || '');
+      if (!accountId) {
+        const account = await resolveAccount({
+          draft,
+          googleIdentity: {
+            providerSubject: trimString(verified.providerSubject || verified.sub),
+            email: accountEmail,
+            name: displayName,
+          },
+        });
+        accountId = trimString(account?.accountId || account?.id);
+        if (accountEmail && account && !account.email) account.email = accountEmail;
+        if (displayName && account && !account.name) account.name = displayName;
+      } else {
+        if (!Array.isArray(draft.accounts)) draft.accounts = [];
+        let account = draft.accounts.find((item) => item.accountId === accountId);
+        if (!account) {
+          account = {
+            accountId,
+            provider: verified.provider || 'demo',
+            providerSubject: verified.providerSubject || verified.username || accountId,
+            email: accountEmail,
+            name: displayName,
+            createdAt: nowIso(clock),
+          };
+          draft.accounts.push(account);
+        }
+      }
+      if (!accountId) throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
+      assertAccountNotDeleting(draft, accountId);
+      assertDemoAccount(draft, accountId);
+
+      const devices = getAccountDevices(draft);
+      const keys = getAccountDeviceKeys(draft);
+      const credentials = getAccountCredentials(draft);
+      const existingDevice = devices.find((item) => item.deviceId === deviceId);
+      if (existingDevice && existingDevice.accountId !== accountId) {
+        throw createError('owner_auth_account_device_mismatch', 'This browser installation belongs to another Account.', 403);
+      }
+      if (existingDevice?.revokedAt) {
+        throw createError('owner_auth_account_device_revoked', 'This browser device has been revoked.', 403);
+      }
+      const now = nowIso(clock);
+      let accountDevice = existingDevice;
+      if (!accountDevice) {
+        accountDevice = {
+          deviceId,
+          accountId,
+          alias: deviceAlias,
+          platform: 'web',
+          createdAt: now,
+          lastSeenAt: now,
+          unboundAt: '',
+          revokedAt: '',
+        };
+        devices.push(accountDevice);
+      } else {
+        accountDevice.alias = deviceAlias || accountDevice.alias;
+        accountDevice.platform = 'web';
+        accountDevice.lastSeenAt = now;
+        accountDevice.unboundAt = '';
+      }
+      let key = keys.find((item) => item.accountId === accountId && item.fingerprint === keyFingerprint);
+      if (key) {
+        key.deviceId = deviceId;
+        key.revokedAt = '';
+      } else {
+        for (const oldKey of keys.filter((item) => item.accountId === accountId && item.deviceId === deviceId && !item.revokedAt)) {
+          oldKey.revokedAt = now;
+        }
+        for (const oldCred of credentials.filter((item) => item.accountId === accountId && item.deviceId === deviceId && !item.revokedAt)) {
+          oldCred.revokedAt = now;
+        }
+        key = {
+          keyId: accountSessionKeyId(accountId, normalizedKey),
+          accountId,
+          deviceId,
+          publicKey: normalizedKey.publicKey,
+          fingerprint: keyFingerprint,
+          createdAt: now,
+          revokedAt: '',
+        };
+        keys.push(key);
+      }
+      for (const oldCred of credentials.filter((item) => item.accountId === accountId && item.deviceId === deviceId && !item.revokedAt)) {
+        oldCred.revokedAt = now;
+      }
+      const rawCredential = makeAccountCredential();
+      const expiresAt = new Date(clock() + ACCOUNT_CREDENTIAL_TTL_MS).toISOString();
+      const credential = {
+        credentialId: makeId('racid'),
+        tokenHash: hashSecret(rawCredential),
+        accountId,
+        deviceId,
+        keyId: key.keyId,
+        scope: 'account-directory',
+        issuedAt: now,
+        expiresAt,
+        revokedAt: '',
+        lastUsedAt: now,
+      };
+      credentials.push(credential);
+      const entitlement = resolveEntitlement(draft, accountId, clock());
+      return {
+        rawCredential,
+        credentialId: credential.credentialId,
+        expiresAt,
+        accountId,
+        email: accountEmail,
+        displayName,
+        plan: entitlement.plan,
+        deviceId,
+        keyFingerprint: key.fingerprint,
+        alias: accountDevice.alias,
+      };
+    });
+    audit({ event: 'web_session.completed', accountId: result.accountId, deviceId: result.deviceId });
+    return result;
+  }
+
+  async function completeWebGoogleSession({ challengeId, browserState, idToken, device, signature }) {
+    const token = trimString(idToken);
+    if (!token || Buffer.byteLength(token) > 16_384) {
+      throw createError('web_login_google_invalid', 'Google ID token is required.', 400);
+    }
+    return finalizeWebSession({
+      challengeId,
+      browserState,
+      device,
+      signature,
+      resolveVerifiedIdentity: async (nonce) => {
+        try {
+          return await verifyGoogleCredential({ idToken: token, nonce });
+        } catch {
+          throw createError('web_login_google_invalid', 'Google sign-in verification failed.', 401);
+        }
+      },
+    });
+  }
+
+  async function completeWebPasswordSession({ challengeId, browserState, username, password, device, signature }) {
+    if (!demoAccountAuth || demoAccountAuth.instanceAccess !== 'account') {
+      throw createError('owner_auth_demo_unavailable', 'Ragent password login is unavailable.', 403);
+    }
+    return finalizeWebSession({
+      challengeId,
+      browserState,
+      device,
+      signature,
+      resolveVerifiedIdentity: async () => {
+        const verified = await demoAccountAuth.verify({ username, password });
+        return {
+          accountId: verified.accountId,
+          provider: 'demo',
+          providerSubject: verified.username,
+          username: verified.username,
+          email: '',
+          name: verified.username,
+        };
+      },
+    });
+  }
+
+  async function getWebSessionInfo({ credential: rawCredential = '' } = {}) {
+    return store.mutate(async (draft) => {
+      const authenticated = authenticateAccountCredential(draft, rawCredential, 'account-directory');
+      const account = (draft.accounts || []).find((item) => item.accountId === authenticated.credential.accountId);
+      const entitlement = resolveEntitlement(draft, authenticated.credential.accountId, clock());
+      return {
+        account: {
+          accountId: authenticated.credential.accountId,
+          email: trimString(account?.email || ''),
+          displayName: trimString(account?.name || account?.providerSubject || ''),
+          plan: entitlement.plan,
+        },
+        device: {
+          deviceId: authenticated.device.deviceId,
+          alias: authenticated.device.alias || 'Web browser',
+          platform: authenticated.device.platform || 'web',
+          keyFingerprint: authenticated.key.fingerprint,
+        },
+        credential: {
+          credentialId: authenticated.credential.credentialId,
+          expiresAt: authenticated.credential.expiresAt,
+        },
+      };
+    });
+  }
+
   return {
     canSignInDemoInstances: demoAccountAuth?.instanceAccess === 'account',
     // This reports policy availability, not the health of any target instance.
@@ -4444,6 +4842,12 @@ export function createOwnerAuthBroker({
     completeDelegatedAccountSessionInTransaction: (input, draft) => completeAccountSession(input,
       { desktopAuthorization: true, transaction: (fn) => fn(draft) }),
     refreshAccountSession,
+    createWebSessionChallenge,
+    peekWebLoginCsrfToken,
+    completeWebGoogleSession,
+    completeWebPasswordSession,
+    getWebSessionInfo,
+    getInstancePresence,
     createAccountJoinIntent,
     authorizeAccountJoinIntent,
     createAccountRendezvous,

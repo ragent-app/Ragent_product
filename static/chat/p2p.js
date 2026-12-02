@@ -71,6 +71,9 @@
   // 供 session-http-helpers 的 fetchJsonOrRedirect 调用。
   // 可用且成功时返回 {status, headers, text}；不适用或失败返回 null（回落原生 fetch）。
   async function tryRequest(url, method, headers, body) {
+    if (root.RagentTransport?.mode === "remote" && typeof root.RagentTransport.tryP2PRequest === "function") {
+      return root.RagentTransport.tryP2PRequest(url, method, headers, body);
+    }
     if (state.status !== "ready" || !state.client) return null;
     if (body !== undefined && typeof body !== "string") return null; // FormData/二进制走原通道
     let requestUrl;
@@ -86,7 +89,10 @@
     } else if (headers && typeof headers === "object") {
       Object.assign(mergedHeaders, headers);
     }
-    if (root.document?.cookie) mergedHeaders["Cookie"] = root.document.cookie;
+    // Never forward Accounts / cloud domain cookies over P2P in remote mode.
+    if (!root.__RAGENT_REMOTE_MODE__ && root.document?.cookie) {
+      mergedHeaders["Cookie"] = root.document.cookie;
+    }
     try {
       const response = await state.client.request({
         method,

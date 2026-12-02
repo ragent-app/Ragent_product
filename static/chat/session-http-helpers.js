@@ -12,6 +12,10 @@ function urlBase64ToUint8Array(base64String) {
 
 function redirectToLogin() {
   window.ragentInvalidateSessionHttpCache?.();
+  if (window.RagentTransport?.mode === "remote") {
+    window.RagentTransport.onAuthRequired?.();
+    return;
+  }
   const loginPath = typeof window.ragentResolveProductPath === "function"
     ? window.ragentResolveProductPath("/login")
     : "/login";
@@ -25,12 +29,16 @@ const PRODUCT_LOCAL_HREF_RE = /^\/(?:api|share|share-asset|agent|visitor|login|l
 
 function enhanceRenderedContentLinks(root) {
   if (!root) return;
+  const remoteTransport = typeof window !== "undefined" && window.RagentTransport?.mode === "remote"
+    ? window.RagentTransport
+    : null;
 
   root.querySelectorAll("a[href]").forEach((link) => {
     let href = (link.getAttribute("href") || "").trim();
     if (!href) return;
 
-    if (PRODUCT_LOCAL_HREF_RE.test(href) && typeof window.ragentResolveProductPath === "function") {
+    const isProductLocal = PRODUCT_LOCAL_HREF_RE.test(href);
+    if (isProductLocal && typeof window.ragentResolveProductPath === "function") {
       const resolvedHref = window.ragentResolveProductPath(href);
       if (resolvedHref) {
         href = resolvedHref;
@@ -42,6 +50,15 @@ function enhanceRenderedContentLinks(root) {
       }
     }
 
+    if (remoteTransport && isProductLocal && typeof remoteTransport.downloadFile === "function" && !link.dataset?.ragentRemoteBound) {
+      if (link.dataset) link.dataset.ragentRemoteBound = "1";
+      link.addEventListener?.("click", (event) => {
+        event.preventDefault();
+        const filename = (link.getAttribute("download") || link.textContent || "").trim();
+        void remoteTransport.downloadFile(href, filename);
+      });
+    }
+
     if (/^(https?:|mailto:|tel:)/i.test(href)) {
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -51,11 +68,25 @@ function enhanceRenderedContentLinks(root) {
   root.querySelectorAll("img[src]").forEach((image) => {
     const src = (image.getAttribute("src") || "").trim();
     if (!src) return;
-    if (PRODUCT_LOCAL_HREF_RE.test(src) && typeof window.ragentResolveProductPath === "function") {
-      const resolvedSrc = window.ragentResolveProductPath(src);
-      if (resolvedSrc) {
+    const isProductLocal = PRODUCT_LOCAL_HREF_RE.test(src);
+    let resolvedSrc = src;
+    if (isProductLocal && typeof window.ragentResolveProductPath === "function") {
+      resolvedSrc = window.ragentResolveProductPath(src) || src;
+      if (resolvedSrc !== src) {
         image.setAttribute("src", resolvedSrc);
       }
+    }
+    if (remoteTransport && isProductLocal && typeof remoteTransport.fetchBlobUrl === "function" && !image.dataset?.ragentRemoteHydrated) {
+      if (image.dataset) {
+        image.dataset.ragentRemoteHydrated = "1";
+        image.dataset.ragentRemoteSrc = resolvedSrc;
+      }
+      image.removeAttribute("src");
+      void remoteTransport.fetchBlobUrl(resolvedSrc).then((blobUrl) => {
+        if (blobUrl && image.dataset?.ragentRemoteSrc === resolvedSrc) {
+          image.setAttribute("src", blobUrl);
+        }
+      }).catch(() => {});
     }
     image.loading = "lazy";
   });
@@ -925,9 +956,12 @@ async function fetchJsonOrRedirect(url, options = {}) {
 
   const directRequest = async () => {
     const deadline = createRequestDeadline(requestOptions.signal);
+    const transportFetch = window.RagentTransport?.mode === "remote" && typeof window.RagentTransport.fetch === "function"
+      ? window.RagentTransport.fetch
+      : fetch;
     let res;
     try {
-      res = await fetch(requestUrl, {
+      res = await transportFetch(requestUrl, {
         ...requestOptions,
         method,
         headers,
@@ -941,6 +975,10 @@ async function fetchJsonOrRedirect(url, options = {}) {
     }
     return parseJsonResponseOrRedirect(res, { cacheKey, cached, cacheMaxAgeMs });
   };
+
+  if (window.RagentTransport?.mode === "remote") {
+    return directRequest();
+  }
 
   if (!skipP2P && window.RagentP2P?.ready && Date.now() >= p2pUnavailableUntil) {
     if (requestOptions.signal?.aborted) {

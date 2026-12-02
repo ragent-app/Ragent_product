@@ -21,7 +21,7 @@
     "accounts": {
       "files": [
         "accounts/package.json", "accounts/package-lock.json", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md",
-        "lib/account-sync.mjs", "lib/account-pairing-protocol.mjs", "lib/device-auth-protocol.mjs", "lib/google-id-token.mjs",
+        "lib/account-sync.mjs", "lib/account-pairing-protocol.mjs", "lib/browser-connection-grant.mjs", "lib/connection-bootstrap-contract.mjs", "lib/device-auth-protocol.mjs", "lib/google-id-token.mjs",
         "lib/instance-proof-protocol.mjs", "lib/temporary-pairing-protocol.mjs",
         "lib/temporary-pairing-broker-protocol.mjs", "lib/temporary-device-access.mjs",
         "lib/temporary-control-policy.mjs", "lib/temporary-control-protocol.mjs",
