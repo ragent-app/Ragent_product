@@ -11,6 +11,13 @@
 
 #define MAX_ARGS (1024 * 1024)
 
+static int match_env_prefix(const char *entry, const char *prefix, size_t len, const char **out) {
+  if (strncmp(entry, prefix, len) != 0) return 0;
+  if (*out) return -1;
+  *out = entry + len;
+  return 1;
+}
+
 int main(int argc, char **argv) {
   if (argc != 5) return 2;
   char *end = NULL;
@@ -42,9 +49,16 @@ int main(int argc, char **argv) {
   while (p < limit && *p) {
     size_t len = strnlen(p, (size_t)(limit - p));
     if (len == (size_t)(limit - p)) goto done;
-    if (strncmp(p, "HOME=", 5) == 0) { if (home) goto done; home = p + 5; }
-    if (strncmp(p, "RAGENT_CONFIG_DIR=", 19) == 0) { if (config) goto done; config = p + 19; }
-    if (strncmp(p, "RAGENT_INSTANCE_ROOT=", 22) == 0) { if (instance) goto done; instance = p + 22; }
+    int match = match_env_prefix(p, "HOME=", sizeof("HOME=") - 1, &home);
+    if (match < 0) goto done;
+    if (!match) {
+      match = match_env_prefix(p, "RAGENT_CONFIG_DIR=", sizeof("RAGENT_CONFIG_DIR=") - 1, &config);
+      if (match < 0) goto done;
+    }
+    if (!match) {
+      match = match_env_prefix(p, "RAGENT_INSTANCE_ROOT=", sizeof("RAGENT_INSTANCE_ROOT=") - 1, &instance);
+      if (match < 0) goto done;
+    }
     p += len + 1;
   }
   if (!home || strcmp(home, argv[2]) != 0) { result = 1; goto done; }

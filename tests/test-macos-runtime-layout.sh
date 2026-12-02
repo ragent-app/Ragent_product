@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-test_dir="$(mktemp -d "${TMPDIR:-/tmp}/ragent-mac-runtime.XXXXXX")"
+tmpdir="${TMPDIR:-/tmp}"
+test_dir="$(mktemp -d "${tmpdir%/}/ragent-mac-runtime.XXXXXX")"
 trap 'rm -rf "$test_dir"' EXIT
 bundle="$test_dir/Ragent App.app/Contents/Resources"
 mkdir -p "$bundle/runtime" "$bundle/app/bin" "$bundle/app/vendor/codex/bin"
