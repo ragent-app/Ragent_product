@@ -26,6 +26,7 @@ import {
 import { bindPullToRefresh, createFloatingDockController } from './dock.js';
 import { renderUsageStatsPage } from './usage-view.js';
 import { createNativeChatController } from './chat-view.js';
+import { mountHorizonAura } from './horizon-aura.js';
 import { applyStaticI18n, setLocale, t } from './i18n.js';
 
 const LAST_INSTANCE_KEY = 'ragent.webRemote.lastInstanceId';
@@ -96,7 +97,10 @@ const els = {
   sessionsContentMount: document.getElementById('sessionsContentMount'),
 
   chatPane: document.getElementById('chatPane'),
+  chatHorizonAura: document.getElementById('chatHorizonAura'),
   chatBackBtn: document.getElementById('chatBackBtn'),
+  chatMenuBackdrop: document.getElementById('chatMenuBackdrop'),
+  chatFrostedMenu: document.getElementById('chatFrostedMenu'),
   runIslandBackdrop: document.getElementById('runIslandBackdrop'),
   runIslandShell: document.getElementById('runIslandShell'),
   runIslandPill: document.getElementById('runIslandPill'),
@@ -190,6 +194,9 @@ const state = {
   chatOpen: false, // mobile fullscreen chat overlay
   islandExpanded: false,
   islandDetailsExpanded: false,
+  islandActiveTab: 'metrics', // metrics | files | trace
+  chatMenuOpen: false,
+  voiceListening: false,
   settingsPage: null, // null | 'account' | 'permission' | 'computers' | 'workspace' | 'theme' | 'language' | 'usage' | 'diagnostics' | 'version'
   searchQuery: '',
 
@@ -204,6 +211,7 @@ const state = {
 
 let refreshCatalogTimer = null;
 let dockController = null;
+let chatAuraController = null;
 
 function isDesktop() {
   return window.innerWidth >= DESKTOP_BREAKPOINT;
@@ -268,7 +276,7 @@ function normalizeSession(raw) {
     : (Date.parse(raw.lastReviewedAt || '') || 0);
   return {
     id,
-    title: String(raw.title || raw.name || '未命名对话').trim() || '未命名对话',
+    title: String(raw.title || raw.name || t('chat.untitled')).trim() || t('chat.untitled'),
     projectId: String(raw.projectId || '').trim(),
     folder: String(raw.folder || raw.cwd || '').trim(),
     pinned: Boolean(raw.pinned),
@@ -287,7 +295,7 @@ function normalizeProject(raw) {
   if (!id) return null;
   return {
     id,
-    name: String(raw.name || raw.title || raw.folder || '默认工作区').trim(),
+    name: String(raw.name || raw.title || raw.folder || t('chat.default_workspace')).trim(),
     folder: String(raw.folder || raw.path || '').trim(),
     archived: Boolean(raw.archived),
   };
@@ -303,7 +311,9 @@ function summarizeHomeSessions() {
 
 function updateHorizonAura() {
   let phase = 'idle';
-  if (state.connStatus === 'connecting' || state.connStatus === 'reconnecting') {
+  if (state.voiceListening) {
+    phase = 'listening';
+  } else if (state.connStatus === 'connecting' || state.connStatus === 'reconnecting') {
     phase = 'connecting';
   } else if (state.connStatus === 'error') {
     phase = 'error';
@@ -318,6 +328,7 @@ function updateHorizonAura() {
     }
   }
   els.horizonAura.dataset.phase = phase;
+  chatAuraController?.setPhase(phase);
 }
 
 // ---- Native Chat Controller ----
@@ -355,17 +366,47 @@ function ensureChatController() {
     onToast: (msg) => showToast(msg),
     onOpenSheet: (cfg) => openSheet(cfg),
     onCloseSheet: () => closeSheet(),
+    onOpenWorkspacePage: () => {
+      exitChatOverlay();
+      openSettingsSubpage('workspace');
+    },
+    onVoiceListeningChange: (listening) => {
+      state.voiceListening = Boolean(listening);
+      updateHorizonAura();
+    },
+    onOpenSessionId: (newSessionId, newTitle) => {
+      openChatOverlay({ sessionId: newSessionId, sessionTitle: newTitle || t('chat.new_conversation') });
+    },
   });
   return chatController;
 }
 
-// ---- In-Place Morphing RunDetailsIsland (Android RunDetailsIsland.kt Parity) ----
-function openRunIsland() {
-  if (state.islandExpanded) {
+function formatDurationCompact(ms) {
+  const n = Math.max(0, Number(ms) || 0);
+  if (!n) return '—';
+  const totalSec = Math.round(n / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return sec > 0 ? `${min}m ${sec}s` : `${min}m`;
+}
+
+function formatCompactCount(n) {
+  const num = Number(n) || 0;
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+  return String(num);
+}
+
+// ---- In-Place Morphing RunDetailsIsland (Android RunDetailsIsland.kt + RunSheetTabs.kt Parity) ----
+function openRunIsland({ expandDetails = false } = {}) {
+  closeChatFrostedMenu();
+  if (state.islandExpanded && !expandDetails) {
     closeRunIsland();
     return;
   }
   state.islandExpanded = true;
+  if (expandDetails) state.islandDetailsExpanded = true;
   els.chatPane.dataset.islandExpanded = 'true';
   els.runIslandShell.dataset.expanded = 'true';
   els.runIslandPill.setAttribute('aria-expanded', 'true');
@@ -395,6 +436,11 @@ function renderRunIslandBody() {
   const comp = state.activeComputer;
   const runDetails = chatController?.getRunDetails?.() || {
     runStatus: state.activeRunStatus || 'idle',
+    durationMs: 0,
+    toolCallCount: 0,
+    totalTokens: 0,
+    toolLabel: '',
+    modelLabel: '',
     stepTraces: [],
     changedFiles: [],
     pendingApprovals: [],
@@ -454,7 +500,7 @@ function renderRunIslandBody() {
   statusBar.appendChild(carrierPill);
   mount.appendChild(statusBar);
 
-  // Row 2: Short Summary Line
+  // Row 2: Exact Android 18sp / 26sp Medium Summary Headline
   const sum = document.createElement('p');
   sum.className = 'island-summary-copy';
   sum.textContent = detailCopy;
@@ -477,71 +523,163 @@ function renderRunIslandBody() {
     mount.appendChild(actRow);
   }
 
-  // Expanded Details Section (Steps, Changed Files, Quick Computer Switcher)
+  // Expanded Details Section: Exact Android RunSheetTabs (3-tab segmented pill + Metrics / Files / Steps)
   if (state.islandDetailsExpanded) {
     const det = document.createElement('div');
     det.className = 'island-details-section';
 
-    if (runDetails.stepTraces.length > 0) {
-      const sh = document.createElement('div');
-      sh.className = 'section-overline';
-      sh.textContent = t('island.steps', { n: runDetails.stepTraces.length });
-      det.appendChild(sh);
-      for (const step of runDetails.stepTraces.slice(-6)) {
-        const line = document.createElement('div');
-        line.className = 'row-subtitle';
-        line.textContent = `• ${step.title}`;
-        det.appendChild(line);
+    const tabs = [
+      { id: 'metrics', label: t('island.tab.metrics') },
+      {
+        id: 'files',
+        label: runDetails.changedFiles.length > 0
+          ? `${t('island.tab.files')} (${runDetails.changedFiles.length})`
+          : t('island.tab.files'),
+      },
+      {
+        id: 'trace',
+        label: runDetails.stepTraces.length > 0
+          ? `${t('island.tab.trace')} (${runDetails.stepTraces.length})`
+          : t('island.tab.trace'),
+      },
+    ];
+    const activeTabIdx = Math.max(0, tabs.findIndex((tb) => tb.id === state.islandActiveTab));
+
+    const segBar = document.createElement('div');
+    segBar.className = 'island-segmented-tabs';
+    segBar.setAttribute('role', 'tablist');
+
+    const indicator = document.createElement('div');
+    indicator.className = 'island-tab-indicator';
+    indicator.style.transform = `translateX(${activeTabIdx * 100}%)`;
+    segBar.appendChild(indicator);
+
+    tabs.forEach((tb) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.role = 'tab';
+      const active = tb.id === state.islandActiveTab;
+      btn.className = `island-tab-btn${active ? ' is-active' : ''}`;
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.textContent = tb.label;
+      btn.addEventListener('click', () => {
+        state.islandActiveTab = tb.id;
+        renderRunIslandBody();
+      });
+      segBar.appendChild(btn);
+    });
+    det.appendChild(segBar);
+
+    const panel = document.createElement('div');
+    panel.className = 'island-tab-panel';
+
+    if (state.islandActiveTab === 'metrics') {
+      const grid = document.createElement('div');
+      grid.className = 'island-metrics-grid';
+      const metrics = [
+        { label: t('island.metric.duration'), value: formatDurationCompact(runDetails.durationMs) },
+        { label: t('island.metric.tools'), value: String(runDetails.toolCallCount || 0) },
+        { label: t('island.metric.files'), value: String(runDetails.changedFiles.length) },
+        { label: t('island.metric.tokens'), value: runDetails.totalTokens > 0 ? formatCompactCount(runDetails.totalTokens) : '—' },
+      ];
+      for (const m of metrics) {
+        const cell = document.createElement('div');
+        cell.className = 'island-metric-cell';
+        const val = document.createElement('span');
+        val.className = 'island-metric-value';
+        val.textContent = m.value;
+        const cap = document.createElement('span');
+        cap.className = 'island-metric-label';
+        cap.textContent = m.label;
+        cell.append(val, cap);
+        grid.appendChild(cell);
+      }
+      panel.appendChild(grid);
+
+      if (runDetails.modelLabel || runDetails.toolLabel) {
+        const metaLine = document.createElement('div');
+        metaLine.className = 'island-meta-caption';
+        metaLine.textContent = [runDetails.toolLabel, runDetails.modelLabel].filter(Boolean).join(' · ');
+        panel.appendChild(metaLine);
+      }
+
+      const qRow = document.createElement('div');
+      qRow.className = 'quiet-card-actions';
+      qRow.style.justifyContent = 'flex-start';
+      const swBtn = document.createElement('button');
+      swBtn.type = 'button';
+      swBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+      swBtn.textContent = t('island.switch_computer');
+      swBtn.addEventListener('click', () => { closeRunIsland(); openComputerSwitcherSheet(); });
+      const reBtn = document.createElement('button');
+      reBtn.type = 'button';
+      reBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+      reBtn.textContent = t('home.reconnect');
+      reBtn.addEventListener('click', () => { closeRunIsland(); if (comp) void connectToComputer(comp); });
+      const bindBtn = document.createElement('button');
+      bindBtn.type = 'button';
+      bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      bindBtn.textContent = t('island.bind_new');
+      bindBtn.addEventListener('click', () => { closeRunIsland(); openBindNewComputerSheet(); });
+      qRow.append(swBtn, reBtn, bindBtn);
+      panel.appendChild(qRow);
+    } else if (state.islandActiveTab === 'files') {
+      if (!runDetails.changedFiles.length) {
+        const empty = document.createElement('p');
+        empty.className = 'island-tab-empty';
+        empty.textContent = t('island.no_files');
+        panel.appendChild(empty);
+      } else {
+        const list = document.createElement('div');
+        list.className = 'island-trace-list';
+        for (const fp of runDetails.changedFiles.slice(-12)) {
+          const row = document.createElement('div');
+          row.className = 'island-file-row';
+          row.append(createIconSvg('file', 14), document.createTextNode(fp));
+          list.appendChild(row);
+        }
+        panel.appendChild(list);
+      }
+    } else {
+      if (!runDetails.stepTraces.length) {
+        const empty = document.createElement('p');
+        empty.className = 'island-tab-empty';
+        empty.textContent = t('island.no_trace');
+        panel.appendChild(empty);
+      } else {
+        const list = document.createElement('div');
+        list.className = 'island-trace-list';
+        for (const step of runDetails.stepTraces.slice(-12)) {
+          const row = document.createElement('div');
+          row.className = 'island-trace-row';
+          const sDot = document.createElement('span');
+          sDot.className = `status-dot ${step.status === 'failed' ? 'error' : step.status === 'running' ? 'running' : 'ready'}`;
+          sDot.style.width = '6px';
+          sDot.style.height = '6px';
+          const txt = document.createElement('span');
+          txt.textContent = step.title;
+          row.append(sDot, txt);
+          list.appendChild(row);
+        }
+        panel.appendChild(list);
       }
     }
 
-    if (runDetails.changedFiles.length > 0) {
-      const fh = document.createElement('div');
-      fh.className = 'section-overline';
-      fh.textContent = t('island.files', { n: runDetails.changedFiles.length });
-      det.appendChild(fh);
-      for (const fp of runDetails.changedFiles.slice(-8)) {
-        const line = document.createElement('div');
-        line.className = 'row-subtitle';
-        line.style.fontFamily = 'var(--font-mono)';
-        line.textContent = fp;
-        det.appendChild(line);
-      }
-    }
-
-    const qRow = document.createElement('div');
-    qRow.className = 'quiet-card-actions';
-    qRow.style.justifyContent = 'flex-start';
-    const swBtn = document.createElement('button');
-    swBtn.type = 'button';
-    swBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-    swBtn.textContent = t('island.switch_computer');
-    swBtn.addEventListener('click', () => { closeRunIsland(); openComputerSwitcherSheet(); });
-    const reBtn = document.createElement('button');
-    reBtn.type = 'button';
-    reBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-    reBtn.textContent = t('home.reconnect');
-    reBtn.addEventListener('click', () => { closeRunIsland(); if (comp) void connectToComputer(comp); });
-    const bindBtn = document.createElement('button');
-    bindBtn.type = 'button';
-    bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-    bindBtn.textContent = t('island.bind_new');
-    bindBtn.addEventListener('click', () => { closeRunIsland(); openBindNewComputerSheet(); });
-    qRow.append(swBtn, reBtn, bindBtn);
-    det.appendChild(qRow);
+    det.appendChild(panel);
     mount.appendChild(det);
   }
 
-  // Bottom Disclosure Handle (exact Android RunIslandExpansionHandle)
+  // Exact Android RunIslandExpansionHandle: centered 48dp hit row with 32dp circular pill & 20dp accent ChevronDown (no text!)
   const handleBtn = document.createElement('button');
   handleBtn.type = 'button';
-  handleBtn.className = 'island-handle-btn';
-  const chevron = createIconSvg('chevron-down', 14);
-  if (state.islandDetailsExpanded) chevron.style.transform = 'rotate(180deg)';
-  handleBtn.append(
-    document.createTextNode(state.islandDetailsExpanded ? t('island.collapse_details') : t('island.expand_details')),
-    chevron,
-  );
+  handleBtn.className = 'island-handle-hit';
+  const handleLabel = state.islandDetailsExpanded ? t('island.collapse_details') : t('island.expand_details');
+  handleBtn.setAttribute('aria-label', handleLabel);
+  handleBtn.title = handleLabel;
+  const handlePill = document.createElement('span');
+  handlePill.className = `island-handle-pill${state.islandDetailsExpanded ? ' is-expanded' : ''}`;
+  handlePill.appendChild(createIconSvg('chevron-down', 20));
+  handleBtn.appendChild(handlePill);
   handleBtn.addEventListener('click', () => {
     state.islandDetailsExpanded = !state.islandDetailsExpanded;
     renderRunIslandBody();
@@ -640,6 +778,10 @@ window.addEventListener('popstate', () => {
     closeCommandPalette();
     return;
   }
+  if (state.chatMenuOpen) {
+    closeChatFrostedMenu();
+    return;
+  }
   if (state.islandExpanded) {
     closeRunIsland();
     return;
@@ -687,9 +829,9 @@ function updateDockContextAction() {
     return;
   }
   if (state.selectedProjectId) {
-    dockController?.setContextAction({ icon: 'new-chat', label: '新建对话' });
+    dockController?.setContextAction({ icon: 'new-chat', label: t('nav.new_chat') });
   } else {
-    dockController?.setContextAction({ icon: 'folder-plus', label: '新建项目' });
+    dockController?.setContextAction({ icon: 'folder-plus', label: t('home.new_project') });
   }
 }
 
@@ -738,7 +880,7 @@ function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, 
     void ctrl.openSession(sessionId);
   } else if (startNew) {
     state.activeSessionId = '';
-    state.activeSessionTitle = '新对话';
+    state.activeSessionTitle = t('chat.new_conversation');
     ctrl.startNewSession();
   } else if (!state.activeSessionId && state.sessions.length > 0) {
     const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
@@ -815,10 +957,10 @@ async function refreshDirectory({ silent = false } = {}) {
     renderCurrentTab();
   } catch (err) {
     if (err?.status === 401) {
-      await showLoginView('登录已过期，请重新登录。');
+      await showLoginView(t('login.expired'));
       return;
     }
-    if (!silent) showToast(err?.message || '刷新设备列表失败');
+    if (!silent) showToast(err?.message || t('devices.refresh_failed'));
   }
 }
 
@@ -844,7 +986,7 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
       state.sessions = list.map(normalizeSession).filter(Boolean);
     }
   } catch (err) {
-    if (!silent) showToast(err?.message || '同步工作区数据失败');
+    if (!silent) showToast(err?.message || t('sessions.sync_failed'));
   } finally {
     state.catalogLoading = false;
     updateHorizonAura();
@@ -906,7 +1048,7 @@ async function ensureTransport() {
       onAuthRequired: () => {
         state.transport?.disconnect?.({ releaseTurn: true });
         chatController?.destroy?.();
-        void showLoginView('登录会话或设备授权已失效，请重新登录。');
+        void showLoginView(t('login.auth_invalid'));
       },
       onConnectionStateChange: (event) => {
         state.connStatus = event.status || 'disconnected';
@@ -947,7 +1089,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
   updateHorizonAura();
 
   if (!silent) {
-    els.connectingTitle.textContent = `正在连接 ${computer.alias || computer.instanceId}…`;
+    els.connectingTitle.textContent = t('connect.title', { name: computer.alias || computer.instanceId });
     els.connectError.textContent = '';
     updateConnectStage('creating_rendezvous');
     els.connectingOverlay.hidden = false;
@@ -990,7 +1132,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     });
     void loadAccountPolicy();
 
-    if (!silent) showToast(`已连接 ${computer.alias || computer.instanceId}`);
+    if (!silent) showToast(t('connect.connected_toast', { name: computer.alias || computer.instanceId }));
     if (openChatAfter) {
       openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle });
     }
@@ -1003,11 +1145,11 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
       return;
     }
     state.connStatus = 'error';
-    state.connDetail = error?.message || '连接失败';
+    state.connDetail = error?.message || t('connect.failed_toast');
     updateConnectionIndicators();
     updateHorizonAura();
     if (!silent) {
-      showToast(error?.message || '连接失败，请确认目标电脑已开机且 Ragent 正在运行');
+      showToast(error?.message || t('connect.failed_toast'));
     }
   }
 }
@@ -1637,8 +1779,8 @@ function buildSessionsGroup(titleText, sessions) {
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button';
     moreBtn.className = 'session-row-more';
-    moreBtn.title = '更多操作';
-    moreBtn.setAttribute('aria-label', '会话操作');
+    moreBtn.title = t('quick.more_actions');
+    moreBtn.setAttribute('aria-label', t('quick.title'));
     moreBtn.appendChild(createIconSvg('more', 18));
     moreBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1665,25 +1807,41 @@ async function markSessionReviewed(sessionId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lastReviewedAt: new Date().toISOString() }),
     });
-    if (!res.ok) throw new Error(`操作失败 (${res.status})`);
-    showToast('已标为已读');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    showToast(t('home.marked_read'));
     await refreshRemoteCatalog({ silent: true });
   } catch (err) {
-    showToast(err?.message || '标记失败');
+    showToast(err?.message || 'Error');
+  }
+}
+
+async function deleteSessionById(sessionId) {
+  if (!sessionId || !state.transport?.isRealtimeConnected?.()) return;
+  const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+  if (res.ok) {
+    showToast(t('sessions.deleted'));
+    if (state.activeSessionId === sessionId) {
+      state.activeSessionId = '';
+      state.activeSessionTitle = '';
+      chatController?.startNewSession?.();
+    }
+    void refreshRemoteCatalog({ silent: true });
+  } else {
+    showToast(`HTTP ${res.status}`);
   }
 }
 
 function openSessionActionsSheet(sess) {
   openSheet({
     title: sess.title,
-    subtitle: `上次活跃：${formatRelativeTime(sess.updatedMs)}`,
+    subtitle: t('home.last_active', { time: formatRelativeTime(sess.updatedMs) }),
     renderBody(container) {
       const card = document.createElement('div');
       card.className = 'grouped-card';
       const items = [
         {
           icon: 'pin',
-          label: sess.pinned ? '取消置顶' : '置顶对话',
+          label: sess.pinned ? t('sessions.action.unpin') : t('sessions.action.pin'),
           action: async () => {
             closeSheet();
             const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sess.id)}`, {
@@ -1692,14 +1850,14 @@ function openSessionActionsSheet(sess) {
               body: JSON.stringify({ pinned: !sess.pinned }),
             });
             if (res.ok) {
-              showToast(sess.pinned ? '已取消置顶' : '已置顶');
+              showToast(sess.pinned ? t('sessions.action.unpin') : t('sessions.action.pin'));
               void refreshRemoteCatalog({ silent: true });
             }
           },
         },
         {
           icon: 'edit',
-          label: '重命名',
+          label: t('sessions.action.rename'),
           action: () => {
             closeSheet();
             openRenameSessionSheet(sess);
@@ -1707,29 +1865,19 @@ function openSessionActionsSheet(sess) {
         },
         {
           icon: 'copy',
-          label: '复制会话 ID',
+          label: t('sessions.action.copy_id'),
           action: async () => {
             closeSheet();
-            try { await navigator.clipboard.writeText(sess.id); showToast('已复制会话 ID'); } catch {}
+            try { await navigator.clipboard.writeText(sess.id); showToast(t('sessions.copied_id')); } catch {}
           },
         },
         {
           icon: 'trash',
-          label: '删除对话',
+          label: t('sessions.action.delete'),
           danger: true,
           action: async () => {
             closeSheet();
-            const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sess.id)}`, { method: 'DELETE' });
-            if (res.ok) {
-              showToast('已删除对话');
-              if (state.activeSessionId === sess.id) {
-                state.activeSessionId = '';
-                state.activeSessionTitle = '';
-              }
-              void refreshRemoteCatalog({ silent: true });
-            } else {
-              showToast('删除失败');
-            }
+            await deleteSessionById(sess.id);
           },
         },
       ];
@@ -2994,41 +3142,41 @@ function renderSettingsDetail(pageId) {
 function openComputerSwitcherSheet({ fromIsland = false } = {}) {
   const comp = state.activeComputer;
   const mode = state.connPathInfo?.mode === 'direct'
-    ? '局域网直连'
+    ? t('connect.mode.direct')
     : state.connPathInfo?.mode === 'turn'
-      ? 'TURN 中继'
-      : '未连接';
+      ? t('connect.mode.turn')
+      : t('connect.status.disconnected');
   const rtt = state.connPathInfo?.rttMs != null ? ` · ${state.connPathInfo.rttMs}ms` : '';
   const runDetails = fromIsland ? chatController?.getRunDetails?.() : null;
 
   openSheet({
-    title: fromIsland && runDetails?.title ? runDetails.title : (fromIsland && comp ? (comp.alias || comp.instanceId) : '电脑与连接状态'),
+    title: fromIsland && runDetails?.title ? runDetails.title : (fromIsland && comp ? (comp.alias || comp.instanceId) : t('devices.status_title')),
     subtitle: state.connStatus === 'ready'
-      ? `${comp?.alias || ''} · ${mode}${rtt} · DTLS 端到端加密`
-      : '选择要连接的电脑实例',
+      ? `${comp?.alias || ''} · ${mode}${rtt} · ${t('connect.mode.e2e')}`
+      : t('devices.status_sub_disconnected'),
     renderBody(container) {
       // Live Run Details Section (Android RunDetailsIsland parity)
       if (fromIsland && runDetails && state.connStatus === 'ready') {
         const statusLabel = runDetails.runStatus === 'waiting'
-          ? `等待审批 (${runDetails.pendingApprovals.length})`
+          ? `${t('island.waiting_approval')} (${runDetails.pendingApprovals.length})`
           : runDetails.runStatus === 'running'
-            ? '任务正在运行'
+            ? t('island.processing')
             : runDetails.runStatus === 'failed'
-              ? '上次运行异常'
-              : '就绪';
+              ? t('island.failed')
+              : t('island.ready');
         const runCard = document.createElement('div');
         runCard.className = 'grouped-card quiet-card-body';
         const head = document.createElement('div');
         head.className = 'section-header-row';
         const st = document.createElement('span');
         st.className = 'row-title';
-        st.textContent = `运行状态：${statusLabel}`;
+        st.textContent = t('island.status_label', { status: statusLabel });
         head.appendChild(st);
         if (runDetails.runStatus === 'running' || runDetails.runStatus === 'waiting') {
           const stopBtn = document.createElement('button');
           stopBtn.type = 'button';
           stopBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
-          stopBtn.textContent = '停止运行';
+          stopBtn.textContent = t('island.stop_run');
           stopBtn.addEventListener('click', () => {
             closeSheet();
             void chatController?.cancelRun?.();
@@ -3040,7 +3188,7 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
         if (runDetails.stepTraces.length > 0) {
           const sh = document.createElement('div');
           sh.className = 'section-overline';
-          sh.textContent = `执行步骤 (${runDetails.stepTraces.length})`;
+          sh.textContent = t('island.steps', { n: runDetails.stepTraces.length });
           runCard.appendChild(sh);
           const ul = document.createElement('div');
           ul.style.display = 'flex';
@@ -3058,7 +3206,7 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
         if (runDetails.changedFiles.length > 0) {
           const fh = document.createElement('div');
           fh.className = 'section-overline';
-          fh.textContent = `涉及文件 (${runDetails.changedFiles.length})`;
+          fh.textContent = t('island.files', { n: runDetails.changedFiles.length });
           runCard.appendChild(fh);
           for (const f of runDetails.changedFiles.slice(-8)) {
             const item = document.createElement('div');
@@ -3079,7 +3227,7 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
         const reconnectBtn = document.createElement('button');
         reconnectBtn.type = 'button';
         reconnectBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-        reconnectBtn.textContent = '重新连接';
+        reconnectBtn.textContent = t('home.reconnect');
         reconnectBtn.addEventListener('click', () => {
           closeSheet();
           void connectToComputer(comp);
@@ -3087,7 +3235,7 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
         const homeBtn = document.createElement('button');
         homeBtn.type = 'button';
         homeBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-        homeBtn.textContent = '回主页';
+        homeBtn.textContent = t('quick.home');
         homeBtn.addEventListener('click', () => {
           closeSheet();
           exitChatOverlay();
@@ -3096,7 +3244,7 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
         const bindBtn = document.createElement('button');
         bindBtn.type = 'button';
         bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-        bindBtn.textContent = '+ 绑定电脑';
+        bindBtn.textContent = t('island.bind_new');
         bindBtn.addEventListener('click', () => {
           closeSheet();
           openBindNewComputerSheet();
@@ -3109,11 +3257,11 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
       listHead.className = 'section-header-row';
       const h = document.createElement('h3');
       h.className = 'section-overline';
-      h.textContent = '切换电脑';
+      h.textContent = t('island.switch_computer');
       const refBtn = document.createElement('button');
       refBtn.type = 'button';
       refBtn.className = 'text-action-btn';
-      refBtn.textContent = '刷新在线状态';
+      refBtn.textContent = t('devices.refresh_online');
       refBtn.addEventListener('click', async () => {
         await refreshDirectory();
         closeSheet();
@@ -3126,7 +3274,7 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
       if (!state.computers.length) {
         const empty = document.createElement('div');
         empty.className = 'quiet-card-body muted-copy';
-        empty.textContent = '当前账号下还没有绑定电脑。';
+        empty.textContent = t('home.no_computers');
         card.appendChild(empty);
       } else {
         state.computers.forEach((c, idx) => {
@@ -3138,19 +3286,19 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
           dot.className = `status-dot ${isActive ? 'ready' : c.online ? 'online' : 'idle'}`;
           const copy = document.createElement('span');
           copy.className = 'row-copy';
-          const t = document.createElement('span');
-          t.className = 'row-title';
-          t.textContent = c.alias || c.instanceId;
+          const titleEl = document.createElement('span');
+          titleEl.className = 'row-title';
+          titleEl.textContent = c.alias || c.instanceId;
           const s = document.createElement('span');
           s.className = 'row-subtitle';
-          s.textContent = `${c.online ? '在线' : '离线'} · ${formatRelativeTime(c.lastSeenAt)}`;
-          copy.append(t, s);
+          s.textContent = `${c.online ? t('home.badge.online') : t('home.badge.offline')} · ${formatRelativeTime(c.lastSeenAt)}`;
+          copy.append(titleEl, s);
           const trail = document.createElement('span');
           trail.className = 'row-trailing';
           if (isActive) {
             const b = document.createElement('span');
             b.className = 'mini-badge brand';
-            b.textContent = '当前';
+            b.textContent = t('devices.current_badge');
             trail.appendChild(b);
           } else {
             trail.appendChild(createIconSvg('chevron-right', 17));
@@ -3174,51 +3322,78 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
   });
 }
 
-function openChatQuickActionsSheet() {
+// Exact Android AgentoFrostedMenu top-right popover (WorkbenchScreen.kt:4290-4373, RagentComponents.kt:586-679)
+function closeChatFrostedMenu() {
+  if (!state.chatMenuOpen) return;
+  state.chatMenuOpen = false;
+  if (els.chatFrostedMenu) els.chatFrostedMenu.hidden = true;
+  if (els.chatMenuBackdrop) els.chatMenuBackdrop.hidden = true;
+  els.chatQuickActionsBtn?.setAttribute('aria-expanded', 'false');
+}
+
+function openChatFrostedMenu() {
+  if (state.chatMenuOpen) {
+    closeChatFrostedMenu();
+    return;
+  }
+  closeRunIsland();
+  const menu = els.chatFrostedMenu;
+  if (!menu) return;
+  menu.replaceChildren();
+
   const activeSess = state.sessions.find((s) => s.id === state.activeSessionId)
     || (state.activeSessionId ? { id: state.activeSessionId, title: state.activeSessionTitle || t('chat.new_conversation') } : null);
-  openSheet({
-    title: t('quick.title'),
-    subtitle: state.activeComputer?.alias || '',
-    renderBody(container) {
-      const card = document.createElement('div');
-      card.className = 'grouped-card';
-      const actions = [
-        { icon: 'new-chat', label: t('quick.new_chat'), run: () => { closeSheet(); openChatOverlay({ startNew: true }); } },
-        ...(activeSess ? [
-          { icon: 'edit', label: t('quick.rename_chat'), run: () => { closeSheet(); openRenameSessionSheet(activeSess); } },
-          { icon: 'sliders', label: t('quick.compact'), run: () => { closeSheet(); void chatController?.compactSession?.(); } },
-        ] : []),
-        { icon: 'home', label: t('quick.home'), run: () => { closeSheet(); exitChatOverlay(); selectTab('home'); } },
-        { icon: 'monitor', label: t('quick.switch_computer'), run: () => { closeSheet(); openComputerSwitcherSheet(); } },
-        { icon: 'usage', label: t('quick.usage'), run: () => { closeSheet(); exitChatOverlay(); openSettingsSubpage('usage'); } },
-        { icon: 'settings', label: t('quick.settings'), run: () => { closeSheet(); exitChatOverlay(); selectTab('settings'); } },
-      ];
-      actions.forEach((a, idx) => {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'list-row-btn';
-        const badge = document.createElement('span');
-        badge.className = 'row-icon-badge';
-        badge.appendChild(createIconSvg(a.icon, 18));
-        const copy = document.createElement('span');
-        copy.className = 'row-copy';
-        const t = document.createElement('span');
-        t.className = 'row-title';
-        t.textContent = a.label;
-        copy.appendChild(t);
-        row.append(badge, copy);
-        row.addEventListener('click', a.run);
-        card.appendChild(row);
-        if (idx < actions.length - 1) {
-          const d = document.createElement('div');
-          d.className = 'row-divider';
-          card.appendChild(d);
-        }
-      });
-      container.appendChild(card);
-    },
-  });
+
+  const items = [
+    { icon: 'info', label: t('quick.run_details'), run: () => { closeChatFrostedMenu(); openRunIsland({ expandDetails: true }); } },
+    { icon: 'new-chat', label: t('quick.new_chat'), run: () => { closeChatFrostedMenu(); openChatOverlay({ startNew: true }); } },
+    ...(activeSess ? [
+      { icon: 'edit', label: t('quick.rename_chat'), run: () => { closeChatFrostedMenu(); openRenameSessionSheet(activeSess); } },
+      {
+        icon: 'copy',
+        label: t('quick.copy_id'),
+        run: async () => {
+          closeChatFrostedMenu();
+          try { await navigator.clipboard.writeText(activeSess.id); showToast(t('sessions.copied_id')); } catch {}
+        },
+      },
+      { icon: 'refresh', label: t('quick.compact'), run: () => { closeChatFrostedMenu(); void chatController?.compactSession?.(); } },
+    ] : []),
+    { icon: 'monitor', label: t('quick.switch_computer'), run: () => { closeChatFrostedMenu(); openComputerSwitcherSheet(); } },
+  ];
+
+  const appendMenuRow = (item) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.role = 'menuitem';
+    btn.className = `frosted-menu-item${item.danger ? ' is-danger' : ''}`;
+    btn.append(createIconSvg(item.icon, 18), document.createTextNode(item.label));
+    btn.addEventListener('click', () => { void item.run(); });
+    menu.appendChild(btn);
+  };
+
+  for (const item of items) appendMenuRow(item);
+
+  if (activeSess) {
+    const div = document.createElement('div');
+    div.className = 'frosted-menu-divider';
+    menu.appendChild(div);
+    appendMenuRow({
+      icon: 'trash',
+      label: t('quick.delete_chat'),
+      danger: true,
+      run: async () => {
+        closeChatFrostedMenu();
+        await deleteSessionById(activeSess.id);
+      },
+    });
+  }
+
+  state.chatMenuOpen = true;
+  if (els.chatMenuBackdrop) els.chatMenuBackdrop.hidden = false;
+  menu.hidden = false;
+  els.chatQuickActionsBtn?.setAttribute('aria-expanded', 'true');
+  pushHistoryLayer('chat-menu');
 }
 
 // ---- Desktop Command Palette (Ctrl/Cmd + K) ----
@@ -3414,7 +3589,7 @@ async function showLoginView(errorMessage = '') {
               });
               await enterSignedInApp({ autoConnectLast: true });
             } catch (err) {
-              els.loginError.textContent = err?.message || 'Google 登录失败';
+              els.loginError.textContent = err?.message || t('login.google_failed');
               state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
             }
           },
@@ -3442,7 +3617,7 @@ async function showLoginView(errorMessage = '') {
       }
     }
   } catch (error) {
-    els.loginError.textContent = error?.message || '无法连接账号服务，请稍后重试。';
+    els.loginError.textContent = error?.message || t('login.service_unavailable');
   }
 }
 
@@ -3491,6 +3666,7 @@ async function handleLogout() {
 // ---- Event Wiring ----
 function wireEvents() {
   hydrateIcons(document);
+  chatAuraController = mountHorizonAura(els.chatHorizonAura);
 
   // Floating Mobile Glass Lens Dock
   dockController = createFloatingDockController({
@@ -3525,7 +3701,7 @@ function wireEvents() {
     const show = els.passwordLoginForm.hidden;
     els.passwordDivider.hidden = !show;
     els.passwordLoginForm.hidden = !show;
-    els.togglePasswordLoginBtn.textContent = show ? '收起账号密码登录' : '使用 Ragent 账号密码登录';
+    els.togglePasswordLoginBtn.textContent = show ? t('login.hide_password') : t('login.use_password');
     if (show) requestAnimationFrame(() => els.loginUsername.focus());
   });
 
@@ -3546,7 +3722,7 @@ function wireEvents() {
       els.loginPassword.value = '';
       await enterSignedInApp({ autoConnectLast: true });
     } catch (error) {
-      els.loginError.textContent = error?.message || '账号或密码错误';
+      els.loginError.textContent = error?.message || t('login.password_failed');
       state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
     } finally {
       els.passwordLoginBtn.disabled = false;
@@ -3563,7 +3739,7 @@ function wireEvents() {
   const refreshHomeAll = async () => {
     await refreshDirectory({ silent: true });
     await refreshRemoteCatalog({ silent: true });
-    showToast('已刷新');
+    showToast(t('nav.refreshed'));
   };
   bindPullToRefresh(els.homeScrollArea, els.homePullIndicator, refreshHomeAll);
   els.homeRefreshBtn.addEventListener('click', () => { void refreshHomeAll(); });
@@ -3594,14 +3770,16 @@ function wireEvents() {
     els.sessionsSearchInput.focus();
   });
 
-  // Chat Overlay & In-Place Morphing RunDetailsIsland
+  // Chat Overlay, In-Place Morphing RunDetailsIsland & Anchored AgentoFrostedMenu
   els.chatBackBtn.addEventListener('click', () => {
+    closeChatFrostedMenu();
     closeRunIsland();
     exitChatOverlay();
   });
   els.runIslandPill.addEventListener('click', () => openRunIsland());
   els.runIslandBackdrop.addEventListener('click', () => closeRunIsland());
-  els.chatQuickActionsBtn.addEventListener('click', () => openChatQuickActionsSheet());
+  els.chatQuickActionsBtn.addEventListener('click', () => openChatFrostedMenu());
+  els.chatMenuBackdrop?.addEventListener('click', () => closeChatFrostedMenu());
   els.chatEmptyPrimaryBtn.addEventListener('click', () => {
     const first = state.computers.find((c) => c.online);
     if (first) void connectToComputer(first, { openChatAfter: true });
@@ -3643,6 +3821,7 @@ function wireEvents() {
       openChatOverlay({ startNew: true });
     } else if (e.key === 'Escape') {
       if (state.cmdOpen) closeCommandPalette();
+      else if (state.chatMenuOpen) closeChatFrostedMenu();
       else if (state.islandExpanded) closeRunIsland();
       else if (state.sheetOpen) closeSheet();
     }
@@ -3683,6 +3862,7 @@ function applyLocaleRefresh() {
   updateConnectionIndicators();
   chatController?.rerenderLocale?.();
   if (state.islandExpanded) renderRunIslandBody();
+  if (state.chatMenuOpen) closeChatFrostedMenu();
   renderCurrentTab();
 }
 

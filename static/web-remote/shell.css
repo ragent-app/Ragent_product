@@ -18,16 +18,27 @@
   --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
   /* Light Mode — Exact Android RagentTheme.kt (LightRagentColors + AgentoFrostedTokens) */
-  --canvas: #F4F4F7;
-  --chat-canvas: #F4F4F7;
+  --canvas: #F2F2F7;
+  --chat-canvas: #F2F2F7;
   --user-bubble-bg: #E9EBF1;
   --glass-floating: rgba(255, 255, 255, 0.72);
   --glass-popover: rgba(246, 247, 251, 0.90);
   --composer-halo: 0 2px 8px rgba(0, 0, 0, 0.022), 0 4px 22px rgba(0, 0, 0, 0.040);
   --action-disc-bg: rgba(0, 0, 0, 0.047);
-  --fab-bg: rgba(244, 244, 247, 0.96);
+  --fab-bg: rgba(242, 242, 247, 0.96);
   --fab-border: rgba(28, 28, 30, 0.14);
   --island-scrim: rgba(0, 0, 0, 0.18);
+  --island-handle-bg: rgba(0, 0, 0, 0.08);
+  --code-header-bg: #ECEFF5;
+  --code-body-bg: #F7F8FA;
+  --inline-code-bg: #E7E9EF;
+  --inline-code-fg: #1F2328;
+  --blockquote-bg: rgba(0, 0, 0, 0.031);
+  --blockquote-bar: rgba(83, 106, 194, 0.40);
+  --switch-track-off: #E2E4E9;
+  --effort-track-bg: rgba(28, 28, 30, 0.14);
+  --action-group-bg: rgba(0, 0, 0, 0.026);
+  --action-tile-bg: rgba(0, 0, 0, 0.035);
   --surface-0: rgba(233, 237, 243, 0.82);
   --surface-1: rgba(255, 255, 255, 0.84);
   --surface-2: rgba(229, 234, 241, 0.90);
@@ -98,6 +109,17 @@
     --fab-bg: rgba(14, 14, 16, 0.92);
     --fab-border: rgba(255, 255, 255, 0.18);
     --island-scrim: rgba(0, 0, 0, 0.36);
+    --island-handle-bg: rgba(255, 255, 255, 0.16);
+    --code-header-bg: #161E2E;
+    --code-body-bg: #0E131B;
+    --inline-code-bg: #1F222A;
+    --inline-code-fg: #E6EDF3;
+    --blockquote-bg: rgba(255, 255, 255, 0.05);
+    --blockquote-bar: rgba(142, 168, 255, 0.45);
+    --switch-track-off: #383C46;
+    --effort-track-bg: rgba(255, 255, 255, 0.16);
+    --action-group-bg: rgba(255, 255, 255, 0.045);
+    --action-tile-bg: rgba(255, 255, 255, 0.06);
     --surface-0: rgba(38, 38, 38, 0.72);
     --surface-1: rgba(30, 30, 34, 0.84);
     --surface-2: rgba(43, 43, 46, 0.86);
@@ -159,6 +181,17 @@
   --fab-bg: rgba(14, 14, 16, 0.92);
   --fab-border: rgba(255, 255, 255, 0.18);
   --island-scrim: rgba(0, 0, 0, 0.36);
+  --island-handle-bg: rgba(255, 255, 255, 0.16);
+  --code-header-bg: #161E2E;
+  --code-body-bg: #0E131B;
+  --inline-code-bg: #1F222A;
+  --inline-code-fg: #E6EDF3;
+  --blockquote-bg: rgba(255, 255, 255, 0.05);
+  --blockquote-bar: rgba(142, 168, 255, 0.45);
+  --switch-track-off: #383C46;
+  --effort-track-bg: rgba(255, 255, 255, 0.16);
+  --action-group-bg: rgba(255, 255, 255, 0.045);
+  --action-tile-bg: rgba(255, 255, 255, 0.06);
   --surface-0: rgba(38, 38, 38, 0.72);
   --surface-1: rgba(30, 30, 34, 0.84);
   --surface-2: rgba(43, 43, 46, 0.86);
@@ -1646,35 +1679,231 @@ button {
 }
 
 .island-summary-copy {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 19px;
+  margin: 2px 0 0;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
   color: var(--text-primary);
 }
 
 .island-details-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 6px;
+  gap: 12px;
+  padding-top: 8px;
   border-top: 0.5px solid var(--hairline);
 }
 
-.island-handle-btn {
-  width: 100%;
-  height: 34px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 550;
+/* Exact Android RunSheetTabs 3-tab segmented pill with sliding indicator */
+.island-segmented-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--action-disc-bg);
+}
+
+.island-tab-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 999px;
+  background: var(--surface-solid);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  transition: transform 240ms var(--ease-spring);
+  pointer-events: none;
+}
+
+.island-tab-btn {
+  position: relative;
+  z-index: 1;
+  height: 30px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  white-space: nowrap;
+  padding: 0 6px;
+  transition: color 160ms ease;
+}
+
+.island-tab-btn.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.island-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Exact Android 2x2 quiet metrics grid separated by 0.5px hairline */
+.island-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-radius: 14px;
+  background: var(--action-group-bg);
+  overflow: hidden;
+}
+
+.island-metric-cell {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.island-metric-cell:nth-child(odd) {
+  border-right: 0.5px solid var(--hairline);
+}
+
+.island-metric-cell:nth-child(n+3) {
+  border-top: 0.5px solid var(--hairline);
+}
+
+.island-metric-value {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 21px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.island-metric-label {
+  font-size: 11.5px;
   color: var(--text-secondary);
 }
 
-.island-handle-btn:hover {
+.island-meta-caption {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.island-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.island-file-row,
+.island-trace-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.island-file-row {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+
+.island-tab-empty {
+  margin: 0;
+  padding: 10px 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+/* Exact Android RunIslandExpansionHandle: centered 48dp hit row with 32dp tinted circle & 20dp accent chevron */
+.island-handle-hit {
+  width: 100%;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  margin-top: 2px;
+}
+
+.island-handle-pill {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--island-handle-bg);
+  color: var(--brand-accent);
+  display: grid;
+  place-items: center;
+  transition: transform 240ms var(--ease-spring), background-color 140ms ease;
+}
+
+.island-handle-pill.is-expanded svg {
+  transform: rotate(180deg);
+}
+
+.island-handle-pill svg {
+  transition: transform 240ms var(--ease-spring);
+}
+
+/* Exact Android AgentoFrostedMenu (Top-Right Anchored Popover) */
+.chat-frosted-menu-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 34;
+}
+
+.chat-frosted-menu {
+  position: absolute;
+  top: calc(56px + var(--safe-top));
+  right: 16px;
+  z-index: 35;
+  min-width: 196px;
+  max-width: 280px;
+  padding: 6px;
+  border-radius: 20px;
+  background: var(--glass-popover);
+  backdrop-filter: blur(32px) saturate(1.22);
+  -webkit-backdrop-filter: blur(32px) saturate(1.22);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.16), 0 2px 10px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transform-origin: top right;
+  animation: fadeIn 140ms var(--ease-spring);
+}
+
+.chat-frosted-menu[hidden] {
+  display: none;
+}
+
+.frosted-menu-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  font-size: 14.5px;
+  font-weight: 450;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.frosted-menu-item:hover {
   background: var(--surface-muted);
+}
+
+.frosted-menu-item.is-danger {
+  color: var(--destructive);
+}
+
+.frosted-menu-divider {
+  height: 0.5px;
+  margin: 4px 10px;
+  background: var(--hairline);
 }
 
 .chat-empty-state {
@@ -2559,21 +2788,6 @@ button {
     opacity: 1 !important;
     pointer-events: auto !important;
   }
-  .chat-top-overlay {
-    justify-content: flex-end;
-    left: auto;
-    right: 54px;
-    top: 6px;
-  }
-  .run-island-pill {
-    margin: 0;
-    height: 34px;
-    max-width: 280px;
-  }
-  .floating-circle-btn {
-    width: 34px;
-    height: 34px;
-  }
 
   /* Settings Master-Detail Split */
   .settings-overview-pane {
@@ -2606,27 +2820,87 @@ button {
 }
 
 /* ==========================================================================
- * 100% Android ChatSurface Parity (TurnTimeline + AgentComposer + Popovers)
- * Matches WorkbenchScreen.kt, TurnTimeline.kt, AgentUiComponents.kt, RagentTheme.kt
+ * 100% Android ChatSurface Parity (HorizonAura + TurnTimeline + AgentComposer + Popovers)
+ * Matches WorkbenchScreen.kt, AgentoHorizonAura.kt, TurnTimeline.kt, AgentMarkdown.kt,
+ * AgentUiComponents.kt, ChatComposerAddons.kt, RagentTheme.kt
  * ========================================================================== */
 .chat-pane {
   background: var(--chat-canvas);
+  overflow: hidden;
+}
+
+/* Layer 0 inside ChatSurface: AgentoHorizonAura (27% idle / 34% active behind timeline & frosted composer) */
+.chat-horizon-aura {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 27%;
+  min-height: 180px;
+  max-height: 320px;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  transition: height 420ms var(--ease-spring), opacity 300ms ease;
+}
+
+.chat-horizon-aura[data-phase="running"],
+.chat-horizon-aura[data-phase="waiting"],
+.chat-horizon-aura[data-phase="listening"],
+.chat-horizon-aura[data-phase="connecting"] {
+  height: 34%;
+  max-height: 380px;
+}
+
+.chat-horizon-aura .horizon-aura-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.chat-horizon-aura .horizon-aura-glow {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(64% 96% at 50% 108%, var(--aura-primary) 0%, transparent 72%),
+    radial-gradient(50% 82% at 24% 110%, rgba(143, 112, 245, 0.22) 0%, transparent 74%),
+    radial-gradient(50% 82% at 76% 110%, rgba(82, 194, 250, 0.20) 0%, transparent 74%);
+  transition: opacity 320ms ease;
+}
+
+.chat-horizon-aura .horizon-aura-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--aura-dot) 1.25px, transparent 1.6px);
+  background-size: 12px 12px;
+  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, transparent 76%);
+  mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, transparent 76%);
+}
+
+.chat-horizon-aura.has-webgl .horizon-aura-glow,
+.chat-horizon-aura.has-webgl .horizon-aura-dots {
+  display: none;
 }
 
 .native-chat-mount,
 .native-chat-root {
   position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--chat-canvas);
+  background: transparent;
   overflow: hidden;
 }
 
 .chat-timeline-scroll {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   padding: calc(74px + var(--safe-top)) 20px calc(116px + var(--safe-bottom));
@@ -2635,29 +2909,80 @@ button {
 .chat-timeline-inner {
   width: 100%;
   max-width: 600px;
+  min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.chat-ready-empty {
-  margin: auto;
-  padding: 20vh 16px 24px;
-  max-width: 360px;
+.chat-timeline-inner.is-empty-state {
+  justify-content: flex-end;
+  padding-bottom: 12px;
+}
+
+/* Exact Android EmptyConversationSuggestionRail (WorkbenchScreen.kt:4580-4669) */
+.empty-suggestion-rail {
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  text-align: center;
-  gap: 10px;
+  gap: 8px;
+  padding: 16px 0 8px;
 }
 
-.chat-ready-title {
-  margin: 2px 0 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+.empty-suggestion-prompt {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+.suggestion-pill-chip {
+  min-width: 190px;
+  max-width: 308px;
+  min-height: 42px;
+  padding: 9px 15px;
+  border-radius: 999px;
+  background: var(--glass-floating);
+  backdrop-filter: blur(28px) saturate(1.22);
+  -webkit-backdrop-filter: blur(28px) saturate(1.22);
+  box-shadow: var(--composer-halo);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 500;
   color: var(--text-primary);
+  transition: transform 140ms var(--ease-press), background-color 140ms ease;
+}
+
+.suggestion-pill-chip:hover {
+  background: var(--surface-solid);
+}
+
+.suggestion-pill-chip:active {
+  transform: scale(0.97);
+}
+
+.suggestion-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.suggestion-pill-icon.tint-accent {
+  color: var(--brand-accent);
+}
+
+.suggestion-pill-icon.tint-green {
+  color: #30D158;
+}
+
+.suggestion-pill-icon.tint-purple {
+  color: #BF5AF2;
 }
 
 .load-older-pill {
@@ -2694,15 +3019,16 @@ button {
   opacity: 0.55;
 }
 
-/* Turn Group Wrapper (10dp spacing inside turn) */
+/* Turn Group Wrapper (10dp spacing inside turn, 4dp vertical padding) */
 .turn-group {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding: 4px 0;
   width: 100%;
 }
 
-/* UserPromptBlock (TurnTimeline.kt: #E9EBF1/#1C1C22, 20/20/6/20, no border, max 85% / 520dp) */
+/* UserPromptBlock (TurnTimeline.kt: #E9EBF1/#1C1C22, 20/20/6/20, no border, max 85% / 520dp, Markdown!) */
 .turn-user-row {
   position: relative;
   display: flex;
@@ -2723,7 +3049,7 @@ button {
   border-radius: 20px 20px 6px 20px;
   background: var(--user-bubble-bg);
   color: var(--text-primary);
-  font-size: 15.5px;
+  font-size: 16px;
   line-height: 25px;
   font-weight: 450;
   word-break: break-word;
@@ -2735,8 +3061,19 @@ button {
   transform: scale(0.985);
 }
 
-.turn-user-text {
-  white-space: pre-wrap;
+.turn-user-text > *:first-child { margin-top: 0; }
+.turn-user-text > *:last-child { margin-bottom: 0; }
+.turn-user-text p { margin: 0 0 8px; }
+.turn-user-text ul,
+.turn-user-text ol { margin: 0 0 8px; padding-left: 20px; }
+.turn-user-text code {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
 }
 
 .turn-user-text.is-clipped {
@@ -2884,7 +3221,15 @@ button {
   padding-left: 2px;
 }
 
-/* ResultBlock (TurnTimeline.kt: pure Markdown prose directly on canvas, 15.5sp / 25sp / w450) */
+.process-commentary-line {
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  padding: 2px 4px;
+  white-space: pre-wrap;
+}
+
+/* ResultBlock (AgentMarkdown.kt: 16sp / 25sp / w450, exact vertical rhythm & RagentodeBlock) */
 .turn-assistant-block {
   display: flex;
   flex-direction: column;
@@ -2895,7 +3240,7 @@ button {
 
 .turn-assistant-prose {
   width: 100%;
-  font-size: 15.5px;
+  font-size: 16px;
   line-height: 25px;
   font-weight: 450;
   color: var(--text-primary);
@@ -2908,41 +3253,66 @@ button {
 .turn-assistant-prose ul,
 .turn-assistant-prose ol { margin: 0 0 12px; padding-left: 22px; }
 .turn-assistant-prose li { margin: 4px 0; }
-.turn-assistant-prose h1 { margin: 18px 0 8px; font-size: 22px; line-height: 30px; font-weight: 700; }
-.turn-assistant-prose h2 { margin: 16px 0 8px; font-size: 19px; line-height: 26px; font-weight: 700; }
-.turn-assistant-prose h3 { margin: 14px 0 6px; font-size: 17px; line-height: 24px; font-weight: 600; }
-.turn-assistant-prose h4 { margin: 12px 0 6px; font-size: 15.5px; line-height: 23px; font-weight: 600; }
-.turn-assistant-prose strong { font-weight: 700; }
+.turn-assistant-prose h1 { margin: 22px 0 6px; font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.014em; }
+.turn-assistant-prose h2 { margin: 18px 0 6px; font-size: 18px; line-height: 25px; font-weight: 600; letter-spacing: -0.01em; }
+.turn-assistant-prose h3 { margin: 14px 0 6px; font-size: 16px; line-height: 23px; font-weight: 600; }
+.turn-assistant-prose h4 { margin: 12px 0 6px; font-size: 15px; line-height: 22px; font-weight: 600; }
+.turn-assistant-prose strong { font-weight: 650; }
+.turn-assistant-prose hr {
+  border: 0;
+  height: 0.5px;
+  background: var(--hairline-strong);
+  margin: 16px 0;
+}
 
 .turn-assistant-prose a {
   color: var(--brand-accent);
   font-weight: 500;
+  text-decoration: none;
+}
+
+.turn-assistant-prose a:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 .turn-assistant-prose code {
   font-family: var(--font-mono);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
-  padding: 1.5px 6px;
-  border-radius: 6px;
-  background: var(--surface-muted);
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--inline-code-bg);
+  color: var(--inline-code-fg);
 }
 
 .turn-assistant-prose blockquote {
   margin: 10px 0;
-  padding: 4px 12px;
-  border-left: 2.5px solid var(--hairline-strong);
+  padding: 8px 12px 8px 14px;
+  border-radius: 0 8px 8px 0;
+  border-left: 3px solid var(--blockquote-bar);
+  background: var(--blockquote-bg);
   font-size: 15px;
   line-height: 23px;
   color: var(--text-secondary);
 }
 
+.turn-assistant-prose blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.md-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0;
+  border-radius: 12px;
+  border: 0.5px solid var(--hairline);
+}
+
 .turn-assistant-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 10px 0;
+  margin: 0;
   font-size: 13.5px;
   line-height: 19px;
 }
@@ -2956,75 +3326,114 @@ button {
 
 .turn-assistant-prose th {
   font-weight: 600;
-  background: var(--surface-muted);
+  background: var(--code-header-bg);
 }
 
+/* Exact Android RagentodeBlock (AgentMarkdown.kt: 16dp radius, zero border, 34dp header bar) */
 .md-code-wrap {
   position: relative;
-  margin: 10px 0;
-  border-radius: 12px;
-  background: var(--surface-solid);
-  border: 0.5px solid var(--hairline);
+  margin: 12px 0;
+  border-radius: 16px;
+  background: var(--code-body-bg);
+  border: 0;
   overflow: hidden;
 }
 
-:root[data-theme="dark"] .md-code-wrap,
-:root[data-theme="blue"] .md-code-wrap,
-:root[data-theme="purple"] .md-code-wrap,
-:root[data-theme="green"] .md-code-wrap,
-:root[data-theme="rose"] .md-code-wrap,
-:root[data-theme="teal"] .md-code-wrap {
-  background: #0D0D11;
+.md-code-header {
+  height: 34px;
+  padding: 0 10px 0 14px;
+  background: var(--code-header-bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.md-code-lang {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.01em;
+}
+
+.md-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.md-code-fold-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--action-disc-bg);
+}
+
+.md-code-fold-btn:hover {
+  color: var(--text-primary);
+}
+
+.md-code-copy-disc {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  background: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.md-code-copy-disc:hover {
+  background: var(--action-disc-bg);
+  color: var(--text-primary);
+}
+
+.md-code-copy-disc.is-copied {
+  color: #34C759;
 }
 
 .md-code-wrap pre {
   margin: 0;
-  padding: 12px 14px;
+  padding: 10px 12px 12px;
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 20px;
+  color: var(--inline-code-fg);
+}
+
+.md-code-wrap pre.is-code-collapsed {
+  max-height: 480px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 78%, transparent 100%);
 }
 
 .md-code-wrap pre code {
   background: transparent;
   padding: 0;
+  border-radius: 0;
   font-size: inherit;
   font-weight: 400;
+  color: inherit;
 }
 
-.md-code-copy {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 550;
-  background: var(--surface-muted);
-  color: var(--text-secondary);
-}
-
-.md-code-copy:hover {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-/* Android AgentMessageActionBar (AgentUiComponents.kt: 32dp tinted circles inside 44dp hit targets) */
+/* Android AgentMessageActionBar (AgentUiComponents.kt: 48dp hit targets, 32dp tinted circles) */
 .agent-action-bar {
   display: flex;
   align-items: center;
   margin-top: 2px;
-  margin-left: -6px;
+  margin-left: -8px;
 }
 
 .agent-action-hit {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   display: grid;
   place-items: center;
   transition: transform 140ms var(--ease-press);
@@ -3339,12 +3748,16 @@ button {
 .agent-composer-shell[data-expanded="false"] .composer-editor-wrap {
   position: absolute;
   inset: 0;
-  padding: 0 16px 0 46px;
+  padding: 0 56px 0 48px;
   z-index: 1;
 }
 
 .agent-composer-shell[data-expanded="false"][data-has-right-action="true"] .composer-editor-wrap {
-  padding-right: 54px;
+  padding-right: 102px;
+}
+
+.agent-composer-shell[data-expanded="false"][data-plan-mode="true"] .composer-editor-wrap {
+  padding-left: 118px;
 }
 
 .agent-composer-shell[data-expanded="true"] .composer-editor-wrap {
@@ -3413,9 +3826,14 @@ button {
   pointer-events: auto;
 }
 
+.composer-action-rail[hidden],
+.composer-voice-rail[hidden] {
+  display: none;
+}
+
 .composer-plus-btn {
   pointer-events: auto;
-  width: 36px;
+  width: 40px;
   height: 48px;
   display: grid;
   place-items: center;
@@ -3432,26 +3850,281 @@ button {
   transform: scale(0.90);
 }
 
+/* Exact Android PlanModeBadge (AgentUiComponents.kt:1866-1921: 34dp pill, "Plan" + 24dp close disc) */
+.plan-mode-badge {
+  pointer-events: auto;
+  height: 34px;
+  padding: 0 5px 0 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-accent) 14%, transparent);
+  color: var(--brand-accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  flex: none;
+}
+
+.plan-mode-badge[hidden] {
+  display: none;
+}
+
+.plan-mode-badge-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--brand-accent) 16%, transparent);
+  color: var(--brand-accent);
+}
+
 .composer-rail-spacer {
   flex: 1;
 }
 
-.composer-speedometer-btn {
+.composer-speedometer-btn,
+.composer-mic-btn {
   pointer-events: auto;
   width: 44px;
-  height: 44px;
+  height: 48px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  transition: transform 140ms var(--ease-press), opacity 160ms ease;
+  color: var(--text-secondary);
+  transition: transform 140ms var(--ease-press), color 140ms ease, opacity 160ms ease;
 }
 
-.composer-speedometer-btn[hidden] {
+.composer-mic-btn:hover {
+  color: var(--text-primary);
+}
+
+.composer-speedometer-btn[hidden],
+.composer-mic-btn[hidden] {
   display: none;
 }
 
-.composer-speedometer-btn:active {
+.composer-speedometer-btn:active,
+.composer-mic-btn:active {
   transform: scale(0.90);
+}
+
+/* Exact Android VoiceCaptureActionRail (AgentUiComponents.kt:2622-2651) */
+.composer-voice-rail {
+  height: 48px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+}
+
+.voice-rail-cancel {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--text-secondary);
+  background: var(--action-disc-bg);
+}
+
+.voice-wave-wrap {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.voice-wave-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+}
+
+.voice-wave-bar {
+  width: 3px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--brand-accent);
+  animation: voiceWavePulse 900ms ease-in-out infinite;
+  animation-delay: calc(var(--bar-idx, 0) * 90ms);
+}
+
+@keyframes voiceWavePulse {
+  0%, 100% { height: 6px; opacity: 0.55; }
+  50% { height: 18px; opacity: 1; }
+}
+
+.voice-status-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+/* Exact Android ComposerActionSheet & AgentoSwitch (ChatComposerAddons.kt + RagentComponents.kt) */
+.composer-action-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.composer-action-tile {
+  min-height: 68px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--action-tile-bg);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  transition: transform 140ms var(--ease-press), background-color 140ms ease;
+}
+
+.composer-action-tile:hover {
+  background: var(--surface-hover);
+}
+
+.composer-action-tile:active {
+  transform: scale(0.97);
+}
+
+.composer-tile-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.composer-tile-icon.tint-accent {
+  background: color-mix(in srgb, var(--brand-accent) 16%, transparent);
+  color: var(--brand-accent);
+}
+
+.composer-tile-icon.tint-green {
+  background: rgba(48, 209, 88, 0.16);
+  color: #30D158;
+}
+
+.composer-tile-label {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.composer-action-group {
+  border-radius: 18px;
+  background: var(--action-group-bg);
+  overflow: hidden;
+}
+
+.composer-action-row {
+  width: 100%;
+  min-height: 52px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-action-row.is-clickable:hover {
+  background: var(--surface-muted);
+}
+
+.composer-action-row-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--action-disc-bg);
+  color: var(--text-primary);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.composer-action-row-label {
+  flex: 1;
+  font-size: 14.5px;
+  font-weight: 450;
+  color: var(--text-primary);
+}
+
+.composer-action-row-chev {
+  color: var(--text-tertiary);
+  display: inline-flex;
+}
+
+.composer-action-divider {
+  height: 0.5px;
+  margin-left: 56px;
+  background: var(--hairline);
+}
+
+.composer-slash-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.composer-slash-pill {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--action-tile-bg);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+  transition: transform 140ms var(--ease-press), background-color 140ms ease;
+}
+
+.composer-slash-pill:hover {
+  background: var(--surface-hover);
+}
+
+.composer-slash-pill:active {
+  transform: scale(0.96);
+}
+
+/* Exact Android AgentoSwitch (48x28dp pill, 22dp pure white thumb) */
+.agento-switch {
+  position: relative;
+  width: 48px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--switch-track-off);
+  padding: 3px;
+  flex: none;
+  transition: background-color 200ms ease;
+}
+
+.agento-switch.is-checked {
+  background: var(--brand-primary);
+}
+
+.agento-switch-thumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 220ms var(--ease-spring);
+}
+
+.agento-switch.is-checked .agento-switch-thumb {
+  transform: translateX(20px);
 }
 
 /* Android AgentoSendButton (34dp disc inside 44-48dp hit area; hidden when idle & empty!) */
@@ -3551,26 +4224,95 @@ button {
   color: var(--text-secondary);
 }
 
+/* Exact Android 20dp capsule track + 4dp stop dots + 32dp pure white circular thumb */
 .effort-slider-wrap {
-  padding: 4px 2px 2px;
+  padding: 6px 2px 2px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
-.effort-range {
-  width: 100%;
-  accent-color: var(--brand-accent);
-  height: 22px;
+.android-effort-slider {
+  position: relative;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.android-effort-track {
+  position: relative;
+  width: 100%;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--effort-track-bg);
+  overflow: hidden;
+}
+
+.android-effort-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--brand-accent);
+  transition: width 120ms ease;
+}
+
+.android-effort-dots {
+  position: absolute;
+  inset: 0 8px;
+  pointer-events: none;
+}
+
+.android-effort-dot {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(128, 128, 134, 0.55);
+}
+
+.android-effort-dot.is-active {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.android-effort-thumb {
+  position: absolute;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 0.5px solid rgba(0, 0, 0, 0.10);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.08);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: left 120ms ease;
 }
 
 .effort-stops-row {
   display: flex;
   justify-content: space-between;
+  padding: 0 4px;
+}
+
+.effort-stop-label {
   font-size: 11.5px;
+  font-weight: 450;
   color: var(--text-secondary);
-  padding: 0 2px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.effort-stop-label.is-selected {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .popover-divider {
@@ -3642,17 +4384,20 @@ button {
   gap: 2px;
 }
 
+/* Exact Android ComposerRuntimePickerOption: 48dp min-height, 14dp radius, NO blue background fill on selected! */
 .picker-option {
-  min-height: 40px;
-  padding: 6px 10px;
-  border-radius: 10px;
+  min-height: 48px;
+  padding: 8px 12px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   text-align: left;
-  font-size: 13.5px;
+  font-size: 14.5px;
+  font-weight: 400;
   color: var(--text-primary);
+  background: transparent;
 }
 
 .picker-option:hover {
@@ -3660,9 +4405,16 @@ button {
 }
 
 .picker-option.is-selected {
-  background: var(--brand-container);
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.picker-option-check {
   color: var(--brand-accent);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
 }
 
 /* QR Camera Scanner Box */

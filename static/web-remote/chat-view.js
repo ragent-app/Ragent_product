@@ -1,15 +1,64 @@
-// 100% Android ChatSurface Parity (TurnTimelineView + AgentComposer + EffortSliderPopover + ScrollToBottomFab)
-// Directly mirrors WorkbenchScreen.kt, TurnTimeline.kt, and AgentUiComponents.kt over E2E RagentTransport.
+// 100% Code-Faithful Android ChatSurface Parity
+// Directly ports WorkbenchScreen.kt, TurnTimeline.kt, TurnTimelineModels.kt, AgentUiComponents.kt,
+// AgentMarkdown.kt, and ChatComposerAddons.kt over E2E RagentTransport.
 
 import { createIconSvg } from './icons.js';
-import { t } from './i18n.js';
+import { getLocale, t } from './i18n.js';
 
 const PAGE_LIMIT = 50;
-const COLLAPSED_USER_HEIGHT_PX = 160;
 const FULLSCREEN_LINE_THRESHOLD = 4;
+const CODE_COLLAPSE_THRESHOLD = 48;
 
 const DEFAULT_EFFORT_KEYS = ['low', 'medium', 'high', 'max'];
 const RISK_MODE_IDS = ['recommended', 'safe', 'conservative-auto', 'full-auto'];
+const SLASH_QUICK_COMMANDS = ['/schedule', '/grill-me', '/learn'];
+
+const LANG_DISPLAY_NAMES = {
+  js: 'JavaScript',
+  javascript: 'JavaScript',
+  jsx: 'JSX',
+  ts: 'TypeScript',
+  typescript: 'TypeScript',
+  tsx: 'TSX',
+  py: 'Python',
+  python: 'Python',
+  kt: 'Kotlin',
+  kotlin: 'Kotlin',
+  java: 'Java',
+  go: 'Go',
+  rs: 'Rust',
+  rust: 'Rust',
+  sh: 'Shell',
+  bash: 'Bash',
+  zsh: 'Zsh',
+  ps1: 'PowerShell',
+  powershell: 'PowerShell',
+  pwsh: 'PowerShell',
+  json: 'JSON',
+  yaml: 'YAML',
+  yml: 'YAML',
+  toml: 'TOML',
+  xml: 'XML',
+  html: 'HTML',
+  css: 'CSS',
+  scss: 'SCSS',
+  sql: 'SQL',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  c: 'C',
+  cpp: 'C++',
+  cs: 'C#',
+  swift: 'Swift',
+  dart: 'Dart',
+  dockerfile: 'Dockerfile',
+  diff: 'Diff',
+};
+
+function formatCodeLanguage(rawLang) {
+  const key = String(rawLang || '').trim().toLowerCase();
+  if (!key) return t('chat.plain_text');
+  return LANG_DISPLAY_NAMES[key] || (key.length <= 4 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1));
+}
 
 // ---- Exact Android AgentoSpeedometerIcon SVG (AgentUiComponents.kt:816-879) ----
 function createSpeedometerSvg(effortFraction = 0.5) {
@@ -45,7 +94,28 @@ function createSpeedometerSvg(effortFraction = 0.5) {
   return tpl.content.firstElementChild;
 }
 
-// ---- Safe Markdown Rendering (reuses bundled ./marked.min.js + strict DOM sanitization) ----
+// ---- Android AgentoSwitch (RagentComponents.kt: 48x28px pill track, 22px white thumb) ----
+function createAgentoSwitch(checked, onToggle, ariaLabel) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.role = 'switch';
+  btn.className = `agento-switch${checked ? ' is-checked' : ''}`;
+  btn.setAttribute('aria-checked', checked ? 'true' : 'false');
+  if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+  const thumb = document.createElement('span');
+  thumb.className = 'agento-switch-thumb';
+  btn.appendChild(thumb);
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const next = !btn.classList.contains('is-checked');
+    btn.classList.toggle('is-checked', next);
+    btn.setAttribute('aria-checked', next ? 'true' : 'false');
+    onToggle?.(next);
+  });
+  return btn;
+}
+
+// ---- Safe Markdown Rendering (AgentMarkdown.kt + RagentodeBlock parity) ----
 let markedReadyPromise = null;
 function ensureMarkedLoaded() {
   if (window.marked?.parse) return Promise.resolve(window.marked);
@@ -129,23 +199,76 @@ function renderMarkdownInto(container, markdownText, onCopy) {
       const html = window.marked.parse(text, { gfm: true, breaks: true });
       const cleanBody = sanitizeMarkdownHtml(html);
       while (cleanBody.firstChild) container.appendChild(cleanBody.firstChild);
+
+      // Exact Android RagentodeBlock (AgentMarkdown.kt: 16dp radius, 34dp header bar, icon-only 28dp copy disc, >=48 line fold)
       for (const pre of container.querySelectorAll('pre')) {
+        const codeEl = pre.querySelector('code');
+        const langMatch = (codeEl?.className || '').match(/language-([a-z0-9_+-]+)/i);
+        const langLabel = formatCodeLanguage(langMatch ? langMatch[1] : '');
+        const codeText = pre.textContent || '';
+        const lineCount = codeText.split('\n').length;
+
         const wrap = document.createElement('div');
         wrap.className = 'md-code-wrap';
+
+        const header = document.createElement('div');
+        header.className = 'md-code-header';
+
+        const langSpan = document.createElement('span');
+        langSpan.className = 'md-code-lang';
+        langSpan.textContent = langLabel;
+
+        const actions = document.createElement('div');
+        actions.className = 'md-code-actions';
+
+        let collapsed = lineCount >= CODE_COLLAPSE_THRESHOLD;
+        let toggleBtn = null;
+        if (collapsed) {
+          pre.classList.add('is-code-collapsed');
+          toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'md-code-fold-btn';
+          toggleBtn.textContent = t('chat.show_all_lines', { n: lineCount });
+          toggleBtn.addEventListener('click', () => {
+            collapsed = !collapsed;
+            pre.classList.toggle('is-code-collapsed', collapsed);
+            toggleBtn.textContent = collapsed ? t('chat.show_all_lines', { n: lineCount }) : t('chat.collapse_code');
+          });
+          actions.appendChild(toggleBtn);
+        }
+
         const copyBtn = document.createElement('button');
         copyBtn.type = 'button';
-        copyBtn.className = 'md-code-copy';
+        copyBtn.className = 'md-code-copy-disc';
         copyBtn.title = t('chat.copy_code');
-        copyBtn.append(createIconSvg('copy', 13), document.createTextNode(t('chat.copy_code')));
-        const codeText = pre.textContent || '';
+        copyBtn.setAttribute('aria-label', t('chat.copy_code'));
+        copyBtn.appendChild(createIconSvg('copy', 13));
         copyBtn.addEventListener('click', async () => {
           try {
             await navigator.clipboard.writeText(codeText);
+            copyBtn.classList.add('is-copied');
+            copyBtn.replaceChildren(createIconSvg('check', 13));
             onCopy?.(t('chat.copied_code'));
+            setTimeout(() => {
+              copyBtn.classList.remove('is-copied');
+              copyBtn.replaceChildren(createIconSvg('copy', 13));
+            }, 2000);
           } catch {}
         });
+        actions.appendChild(copyBtn);
+
+        header.append(langSpan, actions);
         pre.replaceWith(wrap);
-        wrap.append(copyBtn, pre);
+        wrap.append(header, pre);
+      }
+
+      // Wrap wide tables in horizontal scroll container matching AgentMarkdown.kt
+      for (const table of container.querySelectorAll('table')) {
+        if (table.parentElement?.classList.contains('md-table-scroll')) continue;
+        const scroller = document.createElement('div');
+        scroller.className = 'md-table-scroll';
+        table.replaceWith(scroller);
+        scroller.appendChild(table);
       }
       return;
     } catch {}
@@ -156,7 +279,18 @@ function renderMarkdownInto(container, markdownText, onCopy) {
   container.appendChild(p);
 }
 
-// ---- Event Helpers ----
+// ---- Event & TurnGroupProjector Helpers (TurnTimelineModels.kt parity) ----
+const HIDDEN_EVENT_TYPES = new Set([
+  'approval_request', 'approval_response', 'privileged_batch_request', 'privileged_batch_response',
+  'privileged_exec_result', 'approved_action_batch_request', 'approved_action_batch_response',
+  'approved_action_state', 'run_regenerate', 'run_terminal', 'context_barrier',
+]);
+
+const PROCESS_ONLY_TYPES = new Set([
+  'thinking_block', 'collapsed_block', 'thinking', 'reasoning',
+  'tool_use', 'tool_result', 'operation',
+]);
+
 function extractEventText(ev) {
   for (const key of ['content', 'text', 'delta', 'bodyMarkdown', 'body', 'detail', 'output', 'message']) {
     if (typeof ev?.[key] === 'string' && ev[key].length > 0) return ev[key];
@@ -169,6 +303,136 @@ function eventSeq(ev) {
     if (Number.isInteger(ev?.[k]) && ev[k] > 0) return ev[k];
   }
   return 0;
+}
+
+function isUserEvent(ev) {
+  const type = String(ev?.type || '').toLowerCase();
+  const role = String(ev?.role || (type === 'user_message' ? 'user' : '')).toLowerCase();
+  return role === 'user' || type === 'user_message';
+}
+
+function isNoticeEvent(ev) {
+  const type = String(ev?.type || '').toLowerCase();
+  const role = String(ev?.role || '').toLowerCase();
+  return type === 'status' || role === 'system';
+}
+
+function isProcessOnlyEvent(ev) {
+  const type = String(ev?.type || '').toLowerCase();
+  return PROCESS_ONLY_TYPES.has(type);
+}
+
+function isAssistantMessageEvent(ev) {
+  if (isUserEvent(ev) || isNoticeEvent(ev) || isProcessOnlyEvent(ev)) return false;
+  const text = extractEventText(ev);
+  const atts = Array.isArray(ev?.attachments) ? ev.attachments : [];
+  return Boolean(text.trim() || atts.length > 0);
+}
+
+function isFinalAnswerPhase(ev) {
+  const phase = String(ev?.messagePhase || ev?.phase || ev?.metadata?.messagePhase || '').toLowerCase();
+  return phase === 'final_answer' || phase === 'final';
+}
+
+/**
+ * Exact port of TurnGroupProjector + splitTurnEntries (TurnTimelineModels.kt:204-253, 332-543).
+ * Groups events into turns anchored by each user prompt. Within each turn, finds the final
+ * assistant reply and collapses all preceding thinking rows, tool operations, AND intermediate
+ * assistant commentary into processEntries under a single quiet "处理过程 >" toggle!
+ */
+function projectTurnGroups(events, isSessionWorking) {
+  const visible = (events || []).filter((ev) => !HIDDEN_EVENT_TYPES.has(String(ev?.type || '').toLowerCase()));
+  const rawTurns = [];
+  let current = null;
+
+  for (let i = 0; i < visible.length; i += 1) {
+    const ev = visible[i];
+    if (isUserEvent(ev)) {
+      const text = extractEventText(ev);
+      const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
+      if (!text.trim() && !attachments.length) continue;
+      current = {
+        key: ev.id || ev.requestId || `turn-${i}`,
+        userEvent: ev,
+        userText: text,
+        userRequestId: ev.requestId || '',
+        userAttachments: attachments,
+        entries: [],
+      };
+      rawTurns.push(current);
+    } else {
+      if (!current) {
+        current = {
+          key: `turn-leading-${i}`,
+          userEvent: null,
+          userText: '',
+          userRequestId: '',
+          userAttachments: [],
+          entries: [],
+        };
+        rawTurns.push(current);
+      }
+      current.entries.push(ev);
+    }
+  }
+
+  return rawTurns.map((turn, turnIdx) => {
+    const isLastTurn = turnIdx === rawTurns.length - 1;
+    const isTurnActive = isLastTurn && isSessionWorking;
+    const entries = turn.entries;
+
+    // Locate finalIndex: prefer explicit final_answer phase, else when settled use last assistant message
+    let finalIndex = -1;
+    for (let j = entries.length - 1; j >= 0; j -= 1) {
+      if (isAssistantMessageEvent(entries[j]) && isFinalAnswerPhase(entries[j])) {
+        finalIndex = j;
+        break;
+      }
+    }
+    if (finalIndex === -1 && !isTurnActive) {
+      for (let j = entries.length - 1; j >= 0; j -= 1) {
+        if (isAssistantMessageEvent(entries[j])) {
+          finalIndex = j;
+          break;
+        }
+      }
+    }
+
+    const processEntries = [];
+    const outsideEntries = [];
+
+    if (finalIndex >= 0) {
+      for (let j = 0; j < entries.length; j += 1) {
+        const entry = entries[j];
+        if (j < finalIndex) {
+          if (isNoticeEvent(entry)) {
+            if (extractEventText(entry).trim()) outsideEntries.push(entry);
+          } else {
+            processEntries.push(entry);
+          }
+        } else {
+          outsideEntries.push(entry);
+        }
+      }
+    } else {
+      // Turn is still actively working with no final_answer yet
+      for (const entry of entries) {
+        if (isNoticeEvent(entry)) {
+          if (extractEventText(entry).trim()) outsideEntries.push(entry);
+        } else {
+          processEntries.push(entry);
+        }
+      }
+    }
+
+    return {
+      ...turn,
+      isLastTurn,
+      isTurnActive,
+      processEntries,
+      outsideEntries,
+    };
+  });
 }
 
 function formatFileSize(bytes) {
@@ -194,6 +458,19 @@ function normalizeEffortLevels(modelMeta) {
   });
 }
 
+function resolveSpeechLang(locale) {
+  const map = {
+    en: 'en-US',
+    'zh-CN': 'zh-CN',
+    'zh-TW': 'zh-TW',
+    ja: 'ja-JP',
+    ko: 'ko-KR',
+    fr: 'fr-FR',
+    es: 'es-ES',
+  };
+  return map[locale] || 'en-US';
+}
+
 export function createNativeChatController({
   mountEl,
   getTransport,
@@ -203,6 +480,11 @@ export function createNativeChatController({
   onSessionStateChange,
   onCatalogDirty,
   onToast,
+  onOpenSheet,
+  onCloseSheet,
+  onOpenWorkspacePage,
+  onVoiceListeningChange,
+  onOpenSessionId,
 }) {
   const ctx = {
     sessionId: '',
@@ -219,6 +501,8 @@ export function createNativeChatController({
     runStatus: 'idle', // idle | running | waiting | failed | completed
     activeRunId: '',
     runStartedAt: 0,
+    runEndedAt: 0,
+    totalTokens: 0,
     streamingText: '',
     pendingApprovals: [],
     stepTraces: [],
@@ -232,6 +516,12 @@ export function createNativeChatController({
     editingRequestId: '',
     composerExpanded: false,
     composerFullscreen: false,
+    planMode: false,
+    sessionGoalMode: false,
+    fastResponses: false,
+    voiceListening: false,
+    voiceRecognition: null,
+    voiceBaseDraft: '',
     popoverMode: null, // null | 'effort' | 'tools' | 'models'
     toolsCatalog: [],
     selectedTool: '',
@@ -322,6 +612,8 @@ export function createNativeChatController({
   composerShell.dataset.expanded = 'false';
   composerShell.dataset.fullscreen = 'false';
   composerShell.dataset.hasRightAction = 'false';
+  composerShell.dataset.planMode = 'false';
+  composerShell.dataset.voiceActive = 'false';
 
   // Inline / Fullscreen Header (OpposingCornersIcon when >= 4 lines)
   const inlineHeader = document.createElement('div');
@@ -336,7 +628,7 @@ export function createNativeChatController({
   fsToggleBtn.style.height = '34px';
   fsToggleBtn.title = t('chat.fullscreen_edit');
   fsToggleBtn.setAttribute('aria-label', t('chat.fullscreen_edit'));
-  fsToggleBtn.appendChild(createIconSvg('expand', 15));
+  fsToggleBtn.appendChild(createIconSvg('expand', 16));
   fsToggleBtn.addEventListener('click', () => {
     ctx.composerFullscreen = !ctx.composerFullscreen;
     renderComposerControls();
@@ -380,14 +672,17 @@ export function createNativeChatController({
       e.preventDefault();
       void handlePrimaryAction();
     } else if (e.key === 'Escape') {
-      if (ctx.popoverMode) closePopover();
-      else if (ctx.composerFullscreen) {
+      if (ctx.voiceListening) {
+        stopVoiceCapture({ commit: false });
+      } else if (ctx.popoverMode) {
+        closePopover();
+      } else if (ctx.composerFullscreen) {
         ctx.composerFullscreen = false;
         renderComposerControls();
       } else if (ctx.editingRequestId) {
         ctx.editingRequestId = '';
         renderComposerControls();
-      } else if (!ctx.draftText.trim() && !ctx.attachments.length) {
+      } else if (!ctx.draftText.trim() && !ctx.attachments.length && !ctx.planMode) {
         ctx.composerExpanded = false;
         textarea.blur();
         renderComposerControls();
@@ -410,7 +705,18 @@ export function createNativeChatController({
     }
   });
 
-  // Hidden file picker
+  // Hidden image & file pickers (invoked by ComposerActionSheet tiles)
+  const imageInput = document.createElement('input');
+  imageInput.type = 'file';
+  imageInput.accept = 'image/*';
+  imageInput.multiple = true;
+  imageInput.hidden = true;
+  imageInput.addEventListener('change', () => {
+    const files = [...(imageInput.files || [])];
+    imageInput.value = '';
+    if (files.length) addAttachmentFiles(files);
+  });
+
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.multiple = true;
@@ -421,17 +727,35 @@ export function createNativeChatController({
     if (files.length) addAttachmentFiles(files);
   });
 
-  // Bottom Action Rail (Android composer-action-rail)
+  // Bottom Action Rail (Android composer-action-rail: Plus + PlanModeBadge + Spacer + Speedometer + Microphone + Send/Stop)
   const actionRail = document.createElement('div');
   actionRail.className = 'composer-action-rail';
 
   const plusBtn = document.createElement('button');
   plusBtn.type = 'button';
   plusBtn.className = 'composer-plus-btn';
-  plusBtn.title = t('chat.add_attachment');
-  plusBtn.setAttribute('aria-label', t('chat.add_attachment'));
+  plusBtn.title = t('chat.actions.title');
+  plusBtn.setAttribute('aria-label', t('chat.actions.title'));
   plusBtn.appendChild(createIconSvg('new-chat', 19));
-  plusBtn.addEventListener('click', () => fileInput.click());
+  plusBtn.addEventListener('click', () => openComposerActionSheet());
+
+  // Exact Android PlanModeBadge (AgentUiComponents.kt:1866-1921: 34dp pill, "Plan" + 24dp circular close)
+  const planBadge = document.createElement('div');
+  planBadge.className = 'plan-mode-badge';
+  planBadge.hidden = true;
+  const planBadgeLabel = document.createElement('span');
+  planBadgeLabel.textContent = t('chat.plan');
+  const planBadgeClose = document.createElement('button');
+  planBadgeClose.type = 'button';
+  planBadgeClose.className = 'plan-mode-badge-close';
+  planBadgeClose.setAttribute('aria-label', t('chat.cancel'));
+  planBadgeClose.appendChild(createIconSvg('close', 12));
+  planBadgeClose.addEventListener('click', (e) => {
+    e.stopPropagation();
+    ctx.planMode = false;
+    renderComposerControls();
+  });
+  planBadge.append(planBadgeLabel, planBadgeClose);
 
   const railSpacer = document.createElement('div');
   railSpacer.className = 'composer-rail-spacer';
@@ -448,6 +772,18 @@ export function createNativeChatController({
     else openPopover('effort');
   });
 
+  // Exact Android Microphone button (AgentUiComponents.kt:2144-2152: 48dp hit target, 20dp solid mic icon)
+  const micBtn = document.createElement('button');
+  micBtn.type = 'button';
+  micBtn.className = 'composer-mic-btn';
+  micBtn.title = t('chat.voice.start');
+  micBtn.setAttribute('aria-label', t('chat.voice.start'));
+  micBtn.appendChild(createIconSvg('microphone', 20));
+  micBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    startVoiceCapture();
+  });
+
   const sendHit = document.createElement('button');
   sendHit.type = 'button';
   sendHit.className = 'composer-send-hit';
@@ -458,9 +794,49 @@ export function createNativeChatController({
   sendHit.appendChild(sendDisc);
   sendHit.addEventListener('click', () => { void handlePrimaryAction(); });
 
-  actionRail.append(plusBtn, railSpacer, speedoBtn, sendHit);
-  composerBody.append(editorWrap, actionRail);
-  composerShell.append(inlineHeader, attachStrip, composerBody, fileInput);
+  actionRail.append(plusBtn, planBadge, railSpacer, speedoBtn, micBtn, sendHit);
+
+  // Exact Android VoiceCaptureActionRail (AgentUiComponents.kt:2622-2651)
+  const voiceRail = document.createElement('div');
+  voiceRail.className = 'composer-voice-rail';
+  voiceRail.hidden = true;
+
+  const voiceCancelBtn = document.createElement('button');
+  voiceCancelBtn.type = 'button';
+  voiceCancelBtn.className = 'voice-rail-cancel';
+  voiceCancelBtn.setAttribute('aria-label', t('chat.voice.cancel'));
+  voiceCancelBtn.appendChild(createIconSvg('close', 18));
+  voiceCancelBtn.addEventListener('click', () => stopVoiceCapture({ commit: false }));
+
+  const voiceWaveWrap = document.createElement('div');
+  voiceWaveWrap.className = 'voice-wave-wrap';
+  const voiceBars = document.createElement('div');
+  voiceBars.className = 'voice-wave-bars';
+  for (let i = 0; i < 9; i += 1) {
+    const bar = document.createElement('span');
+    bar.className = 'voice-wave-bar';
+    bar.style.setProperty('--bar-idx', String(i));
+    voiceBars.appendChild(bar);
+  }
+  const voiceStatusLabel = document.createElement('span');
+  voiceStatusLabel.className = 'voice-status-label';
+  voiceStatusLabel.textContent = t('chat.voice.listening');
+  voiceWaveWrap.append(voiceBars, voiceStatusLabel);
+
+  const voiceDoneBtn = document.createElement('button');
+  voiceDoneBtn.type = 'button';
+  voiceDoneBtn.className = 'composer-send-hit';
+  voiceDoneBtn.setAttribute('aria-label', t('chat.voice.stop'));
+  const voiceDoneDisc = document.createElement('span');
+  voiceDoneDisc.className = 'composer-send-disc';
+  voiceDoneDisc.appendChild(createIconSvg('check', 17));
+  voiceDoneBtn.appendChild(voiceDoneDisc);
+  voiceDoneBtn.addEventListener('click', () => stopVoiceCapture({ commit: true }));
+
+  voiceRail.append(voiceCancelBtn, voiceWaveWrap, voiceDoneBtn);
+
+  composerBody.append(editorWrap, actionRail, voiceRail);
+  composerShell.append(inlineHeader, attachStrip, composerBody, imageInput, fileInput);
   composerFrame.append(popoverEl, editBanner, composerShell);
   composerHost.appendChild(composerFrame);
 
@@ -470,7 +846,15 @@ export function createNativeChatController({
   timelineScroll.addEventListener('pointerdown', () => {
     dismissContextMenu();
     if (ctx.popoverMode) closePopover();
-    if (ctx.composerExpanded && !ctx.composerFullscreen && !ctx.draftText.trim() && !ctx.attachments.length && !ctx.editingRequestId) {
+    if (
+      ctx.composerExpanded
+      && !ctx.composerFullscreen
+      && !ctx.voiceListening
+      && !ctx.draftText.trim()
+      && !ctx.attachments.length
+      && !ctx.editingRequestId
+      && !ctx.planMode
+    ) {
       ctx.composerExpanded = false;
       textarea.blur();
       renderComposerControls();
@@ -486,6 +870,218 @@ export function createNativeChatController({
       void loadOlderEvents();
     }
   }, { passive: true });
+
+  // ---- Voice Dictation (VoiceCaptureActionRail) ----
+  function startVoiceCapture() {
+    if (ctx.voiceListening) {
+      stopVoiceCapture({ commit: true });
+      return;
+    }
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      onToast?.(t('chat.voice.unsupported'));
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = resolveSpeechLang(getLocale());
+      ctx.voiceBaseDraft = ctx.draftText;
+      ctx.voiceRecognition = rec;
+      ctx.voiceListening = true;
+      ctx.composerExpanded = true;
+      onVoiceListeningChange?.(true);
+      renderComposerControls();
+
+      rec.onresult = (event) => {
+        let transcript = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          transcript += event.results[i][0]?.transcript || '';
+        }
+        const prefix = ctx.voiceBaseDraft ? `${ctx.voiceBaseDraft.trimEnd()} ` : '';
+        ctx.draftText = `${prefix}${transcript}`.trimStart();
+        textarea.value = ctx.draftText;
+        syncComposerHeight();
+      };
+      rec.onerror = () => {
+        if (ctx.voiceListening) {
+          onToast?.(t('chat.voice.error'));
+          stopVoiceCapture({ commit: true });
+        }
+      };
+      rec.onend = () => {
+        if (ctx.voiceListening) {
+          stopVoiceCapture({ commit: true });
+        }
+      };
+      rec.start();
+    } catch {
+      ctx.voiceListening = false;
+      ctx.voiceRecognition = null;
+      onVoiceListeningChange?.(false);
+      onToast?.(t('chat.voice.unsupported'));
+      renderComposerControls();
+    }
+  }
+
+  function stopVoiceCapture({ commit = true } = {}) {
+    const rec = ctx.voiceRecognition;
+    ctx.voiceRecognition = null;
+    ctx.voiceListening = false;
+    onVoiceListeningChange?.(false);
+    if (rec) {
+      try { rec.onend = null; rec.onerror = null; rec.stop(); } catch {}
+    }
+    if (!commit) {
+      ctx.draftText = ctx.voiceBaseDraft;
+      textarea.value = ctx.draftText;
+    }
+    syncComposerHeight();
+    renderComposerControls();
+    if (commit) requestAnimationFrame(() => textarea.focus());
+  }
+
+  // ---- Exact Android ComposerActionSheet (ChatComposerAddons.kt:173-560) ----
+  function openComposerActionSheet() {
+    closePopover();
+    if (typeof onOpenSheet !== 'function') {
+      fileInput.click();
+      return;
+    }
+    onOpenSheet({
+      title: t('chat.actions.title'),
+      renderBody(container) {
+        // 1. 2-column Quick Tiles: Images & Files
+        const tileGrid = document.createElement('div');
+        tileGrid.className = 'composer-action-tiles';
+
+        const makeTile = (iconName, label, tintClass, onClick) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'composer-action-tile';
+          const circle = document.createElement('span');
+          circle.className = `composer-tile-icon ${tintClass}`;
+          circle.appendChild(createIconSvg(iconName, 18));
+          const lbl = document.createElement('span');
+          lbl.className = 'composer-tile-label';
+          lbl.textContent = label;
+          btn.append(circle, lbl);
+          btn.addEventListener('click', () => {
+            onCloseSheet?.();
+            onClick();
+          });
+          return btn;
+        };
+
+        tileGrid.append(
+          makeTile('image', t('chat.actions.images'), 'tint-accent', () => imageInput.click()),
+          makeTile('file', t('chat.actions.files'), 'tint-green', () => fileInput.click()),
+        );
+        container.appendChild(tileGrid);
+
+        // 2. Group 1: Plan mode + Session goal (with Android AgentoSwitch)
+        const group1 = document.createElement('div');
+        group1.className = 'composer-action-group';
+
+        const makeToggleRow = (iconName, label, checked, onChange) => {
+          const row = document.createElement('div');
+          row.className = 'composer-action-row';
+          const iconWrap = document.createElement('span');
+          iconWrap.className = 'composer-action-row-icon';
+          iconWrap.appendChild(createIconSvg(iconName, 16));
+          const lbl = document.createElement('span');
+          lbl.className = 'composer-action-row-label';
+          lbl.textContent = label;
+          const sw = createAgentoSwitch(checked, onChange, label);
+          row.addEventListener('click', () => sw.click());
+          row.append(iconWrap, lbl, sw);
+          return row;
+        };
+
+        group1.appendChild(makeToggleRow('edit', t('chat.actions.plan_mode'), ctx.planMode, (next) => {
+          ctx.planMode = next;
+          if (next) ctx.composerExpanded = true;
+          renderComposerControls();
+        }));
+        const d1 = document.createElement('div');
+        d1.className = 'composer-action-divider';
+        group1.appendChild(d1);
+        group1.appendChild(makeToggleRow('target-arrow', t('chat.actions.session_goal'), ctx.sessionGoalMode, (next) => {
+          ctx.sessionGoalMode = next;
+          void persistSessionRuntime({ sessionGoalMode: next });
+        }));
+        container.appendChild(group1);
+
+        // 3. Group 2: Agents & apps + Connectors
+        const group2 = document.createElement('div');
+        group2.className = 'composer-action-group';
+
+        const makeNavRow = (iconName, label, onClick) => {
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'composer-action-row is-clickable';
+          const iconWrap = document.createElement('span');
+          iconWrap.className = 'composer-action-row-icon';
+          iconWrap.appendChild(createIconSvg(iconName, 16));
+          const lbl = document.createElement('span');
+          lbl.className = 'composer-action-row-label';
+          lbl.textContent = label;
+          const chev = document.createElement('span');
+          chev.className = 'composer-action-row-chev';
+          chev.appendChild(createIconSvg('chevron-right', 16));
+          row.append(iconWrap, lbl, chev);
+          row.addEventListener('click', () => {
+            onCloseSheet?.();
+            onClick();
+          });
+          return row;
+        };
+
+        group2.appendChild(makeNavRow('sparkle', t('chat.actions.agents'), () => {
+          if (onOpenWorkspacePage) onOpenWorkspacePage();
+          else insertDraftPrefix('/');
+        }));
+        const d2 = document.createElement('div');
+        d2.className = 'composer-action-divider';
+        group2.appendChild(d2);
+        group2.appendChild(makeNavRow('share', t('chat.actions.connectors'), () => {
+          if (onOpenWorkspacePage) onOpenWorkspacePage();
+          else openPopover('tools');
+        }));
+        container.appendChild(group2);
+
+        // 4. Horizontal Slash-Command Pills (/schedule, /grill-me, /learn)
+        const slashRow = document.createElement('div');
+        slashRow.className = 'composer-slash-pills';
+        for (const cmd of SLASH_QUICK_COMMANDS) {
+          const pill = document.createElement('button');
+          pill.type = 'button';
+          pill.className = 'composer-slash-pill';
+          pill.textContent = cmd;
+          pill.addEventListener('click', () => {
+            onCloseSheet?.();
+            insertDraftPrefix(`${cmd} `);
+          });
+          slashRow.appendChild(pill);
+        }
+        container.appendChild(slashRow);
+      },
+    });
+  }
+
+  function insertDraftPrefix(text) {
+    const existing = ctx.draftText.trim();
+    ctx.draftText = existing ? `${text}${existing}` : text;
+    textarea.value = ctx.draftText;
+    ctx.composerExpanded = true;
+    syncComposerHeight();
+    renderComposerControls();
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    });
+  }
 
   function syncComposerHeight() {
     if (!ctx.composerExpanded || ctx.composerFullscreen) {
@@ -518,7 +1114,7 @@ export function createNativeChatController({
       sessionId: ctx.sessionId,
       projectId: ctx.sessionMeta?.projectId || getActiveProjectId?.() || '',
       projectName: resolveProjectName(),
-      title: ctx.sessionMeta?.title || ctx.sessionMeta?.name || (ctx.sessionId ? '对话' : '新会话'),
+      title: ctx.sessionMeta?.title || ctx.sessionMeta?.name || t('chat.new_conversation'),
       runStatus: ctx.runStatus,
       stepCount: ctx.stepTraces.length,
       fileCount: ctx.changedFiles.length,
@@ -546,7 +1142,7 @@ export function createNativeChatController({
   }
 
   function getSelectedToolMeta() {
-    return ctx.toolsCatalog.find((t) => t.id === (ctx.selectedTool || ctx.sessionMeta?.tool)) || ctx.toolsCatalog[0] || null;
+    return ctx.toolsCatalog.find((tl) => tl.id === (ctx.selectedTool || ctx.sessionMeta?.tool)) || ctx.toolsCatalog[0] || null;
   }
 
   function getSelectedModelMeta() {
@@ -570,11 +1166,13 @@ export function createNativeChatController({
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
     const showStop = ctx.runStatus === 'waiting' || (isWorking && !hasContent);
     const showSendAction = hasContent || isWorking || ctx.sending;
-    const expanded = ctx.composerExpanded || ctx.composerFullscreen || hasContent || Boolean(ctx.popoverMode);
+    const expanded = ctx.composerExpanded || ctx.composerFullscreen || hasContent || ctx.voiceListening || Boolean(ctx.popoverMode);
 
     composerShell.dataset.expanded = expanded ? 'true' : 'false';
     composerShell.dataset.fullscreen = ctx.composerFullscreen ? 'true' : 'false';
     composerShell.dataset.hasRightAction = showSendAction ? 'true' : 'false';
+    composerShell.dataset.planMode = ctx.planMode ? 'true' : 'false';
+    composerShell.dataset.voiceActive = ctx.voiceListening ? 'true' : 'false';
     editBanner.hidden = !ctx.editingRequestId;
 
     // Inline / fullscreen expand button when >= 4 lines or in fullscreen
@@ -582,12 +1180,22 @@ export function createNativeChatController({
     const showInlineHeader = ctx.composerFullscreen || (expanded && (lineCount >= FULLSCREEN_LINE_THRESHOLD || textarea.scrollHeight >= 110));
     inlineHeader.hidden = !showInlineHeader;
     fsTitle.textContent = ctx.composerFullscreen ? t('chat.edit_message') : '';
-    fsToggleBtn.replaceChildren(createIconSvg(ctx.composerFullscreen ? 'compress' : 'expand', 15));
+    fsToggleBtn.replaceChildren(createIconSvg(ctx.composerFullscreen ? 'compress' : 'expand', 16));
 
-    // Keep dynamic placeholder & aria-labels synced with active locale
+    // Sync dynamic placeholder, aria-labels, and badges with active locale
     textarea.placeholder = t('chat.composer_prompt');
+    textarea.setAttribute('aria-label', t('chat.composer_prompt'));
     editBannerText.textContent = t('chat.editing_banner');
     editCancelBtn.textContent = t('chat.cancel');
+    planBadge.hidden = !ctx.planMode;
+    planBadgeLabel.textContent = t('chat.plan');
+    voiceStatusLabel.textContent = t('chat.voice.listening');
+    voiceCancelBtn.setAttribute('aria-label', t('chat.voice.cancel'));
+    voiceDoneBtn.setAttribute('aria-label', t('chat.voice.stop'));
+
+    // Voice capture rail swaps in place of actionRail when listening
+    actionRail.hidden = ctx.voiceListening;
+    voiceRail.hidden = !ctx.voiceListening;
 
     // Speedometer ONLY appears in expanded state (exact Android AgentComposer!)
     speedoBtn.hidden = !expanded || ctx.composerFullscreen;
@@ -595,15 +1203,16 @@ export function createNativeChatController({
       speedoBtn.replaceChildren(createSpeedometerSvg(getEffortFraction()));
     }
 
+    // Microphone ALWAYS visible in both collapsed and expanded states (exact Android AgentComposer!)
+    micBtn.hidden = ctx.composerFullscreen;
+
     // Send/Stop button ONLY appears when hasContent || working (exact Android AnimatedVisibility!)
     sendHit.hidden = !showSendAction;
     sendHit.disabled = ctx.sending;
     sendDisc.classList.toggle('is-stop', showStop);
     sendDisc.replaceChildren();
     if (showStop) {
-      const sq = document.createElement('span');
-      sq.className = 'stop-square';
-      sendDisc.appendChild(sq);
+      sendDisc.appendChild(createIconSvg('stop', 14));
       sendHit.setAttribute('aria-label', t('chat.stop_generating'));
       sendHit.title = t('chat.stop_generating');
     } else {
@@ -633,6 +1242,120 @@ export function createNativeChatController({
     popoverEl.hidden = true;
   }
 
+  // Exact Android 20dp rounded capsule track + 4dp stop dots + 32dp pure white circular thumb
+  function buildAndroidEffortSlider(effortLevels, currentIdx, onChange, onCommit) {
+    const wrap = document.createElement('div');
+    wrap.className = 'effort-slider-wrap';
+
+    const maxIdx = Math.max(1, effortLevels.length - 1);
+    let activeIdx = Math.max(0, Math.min(maxIdx, currentIdx));
+
+    const sliderHit = document.createElement('div');
+    sliderHit.className = 'android-effort-slider';
+    sliderHit.setAttribute('role', 'slider');
+    sliderHit.setAttribute('tabindex', '0');
+    sliderHit.setAttribute('aria-label', t('chat.thinking_effort'));
+    sliderHit.setAttribute('aria-valuemin', '0');
+    sliderHit.setAttribute('aria-valuemax', String(maxIdx));
+
+    const track = document.createElement('div');
+    track.className = 'android-effort-track';
+
+    const fill = document.createElement('div');
+    fill.className = 'android-effort-fill';
+    track.appendChild(fill);
+
+    const dotsWrap = document.createElement('div');
+    dotsWrap.className = 'android-effort-dots';
+    const dotEls = effortLevels.map((_, i) => {
+      const dot = document.createElement('span');
+      dot.className = 'android-effort-dot';
+      dot.style.left = `${(i / maxIdx) * 100}%`;
+      dotsWrap.appendChild(dot);
+      return dot;
+    });
+    track.appendChild(dotsWrap);
+
+    const thumb = document.createElement('div');
+    thumb.className = 'android-effort-thumb';
+
+    sliderHit.append(track, thumb);
+
+    const stopsRow = document.createElement('div');
+    stopsRow.className = 'effort-stops-row';
+    const stopBtns = effortLevels.map((lv, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'effort-stop-label';
+      btn.textContent = lv.label;
+      btn.addEventListener('click', () => {
+        setIdx(i, true);
+      });
+      stopsRow.appendChild(btn);
+      return btn;
+    });
+
+    const paint = () => {
+      const frac = activeIdx / maxIdx;
+      const pct = frac * 100;
+      fill.style.width = `${pct}%`;
+      thumb.style.left = `calc(16px + (100% - 32px) * ${frac.toFixed(4)})`;
+      sliderHit.setAttribute('aria-valuenow', String(activeIdx));
+      sliderHit.setAttribute('aria-valuetext', effortLevels[activeIdx]?.label || '');
+      dotEls.forEach((d, i) => d.classList.toggle('is-active', i <= activeIdx));
+      stopBtns.forEach((b, i) => b.classList.toggle('is-selected', i === activeIdx));
+    };
+
+    const setIdx = (nextIdx, commitNow = false) => {
+      const clamped = Math.max(0, Math.min(maxIdx, Math.round(nextIdx)));
+      if (clamped !== activeIdx) {
+        activeIdx = clamped;
+        paint();
+        onChange?.(effortLevels[activeIdx], activeIdx);
+      }
+      if (commitNow) onCommit?.(effortLevels[activeIdx], activeIdx);
+    };
+
+    const idxFromClientX = (clientX) => {
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return activeIdx;
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return Math.round(frac * maxIdx);
+    };
+
+    let dragging = false;
+    sliderHit.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      sliderHit.setPointerCapture?.(e.pointerId);
+      setIdx(idxFromClientX(e.clientX), false);
+    });
+    sliderHit.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      setIdx(idxFromClientX(e.clientX), false);
+    });
+    const endDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      sliderHit.releasePointerCapture?.(e.pointerId);
+      onCommit?.(effortLevels[activeIdx], activeIdx);
+    };
+    sliderHit.addEventListener('pointerup', endDrag);
+    sliderHit.addEventListener('pointercancel', endDrag);
+    sliderHit.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setIdx(activeIdx + 1, true);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        setIdx(activeIdx - 1, true);
+      }
+    });
+
+    paint();
+    wrap.append(sliderHit, stopsRow);
+    return wrap;
+  }
+
   function renderPopover() {
     popoverEl.replaceChildren();
     if (!ctx.popoverMode) return;
@@ -645,7 +1368,7 @@ export function createNativeChatController({
       const curIdx = Math.max(0, effortLevels.findIndex((l) => l.id.toLowerCase() === String(ctx.selectedEffort || 'medium').toLowerCase()));
       const curLevel = effortLevels[curIdx] || effortLevels[0];
 
-      // 1. Thinking Effort Header + Stepped Slider (EffortSliderPopover parity)
+      // 1. Thinking Effort Header + Custom 20dp/32dp Android Slider
       const head = document.createElement('div');
       head.className = 'popover-head';
       const title = document.createElement('span');
@@ -658,36 +1381,37 @@ export function createNativeChatController({
       popoverEl.appendChild(head);
 
       if (effortLevels.length > 1) {
-        const sliderWrap = document.createElement('div');
-        sliderWrap.className = 'effort-slider-wrap';
-        const range = document.createElement('input');
-        range.type = 'range';
-        range.className = 'effort-range';
-        range.min = '0';
-        range.max = String(effortLevels.length - 1);
-        range.step = '1';
-        range.value = String(curIdx);
-        range.setAttribute('aria-label', t('chat.thinking_effort'));
-        range.addEventListener('input', () => {
-          const next = effortLevels[Number(range.value)] || effortLevels[0];
-          if (!next) return;
-          ctx.selectedEffort = next.id;
-          sup.textContent = next.label;
-          speedoBtn.replaceChildren(createSpeedometerSvg(getEffortFraction()));
-        });
-        range.addEventListener('change', () => {
-          void persistSessionRuntime({ effort: ctx.selectedEffort });
-        });
+        popoverEl.appendChild(buildAndroidEffortSlider(
+          effortLevels,
+          curIdx,
+          (next) => {
+            if (!next) return;
+            ctx.selectedEffort = next.id;
+            sup.textContent = next.label;
+            speedoBtn.replaceChildren(createSpeedometerSvg(getEffortFraction()));
+          },
+          () => {
+            void persistSessionRuntime({ effort: ctx.selectedEffort });
+          },
+        ));
+      }
 
-        const stops = document.createElement('div');
-        stops.className = 'effort-stops-row';
-        for (const lv of effortLevels) {
-          const s = document.createElement('span');
-          s.textContent = lv.label;
-          stops.appendChild(s);
-        }
-        sliderWrap.append(range, stops);
-        popoverEl.appendChild(sliderWrap);
+      // Optional Fast Responses toggle (EffortSliderPopover.kt: when model supportsFast)
+      if (modelMeta?.supportsFast || modelMeta?.fastModeSupported || modelMeta?.supportsFastResponses) {
+        const divFast = document.createElement('div');
+        divFast.className = 'popover-divider';
+        popoverEl.appendChild(divFast);
+
+        const fastRow = document.createElement('div');
+        fastRow.className = 'popover-row';
+        const fLbl = document.createElement('span');
+        fLbl.textContent = t('chat.fast_responses');
+        const fSwitch = createAgentoSwitch(ctx.fastResponses, (next) => {
+          ctx.fastResponses = next;
+          void persistSessionRuntime({ fastMode: next });
+        }, t('chat.fast_responses'));
+        fastRow.append(fLbl, fSwitch);
+        popoverEl.appendChild(fastRow);
       }
 
       // 2. Model Row -> opens Models picker
@@ -760,15 +1484,15 @@ export function createNativeChatController({
         ctx.popoverMode = ctx.toolsCatalog.length > 1 ? 'tools' : 'effort';
         renderPopover();
       });
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'text-action-btn';
-      closeBtn.textContent = t('nav.back');
-      closeBtn.addEventListener('click', () => {
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'text-action-btn';
+      doneBtn.textContent = t('chat.done');
+      doneBtn.addEventListener('click', () => {
         ctx.popoverMode = 'effort';
         renderPopover();
       });
-      head.append(backBtn, closeBtn);
+      head.append(backBtn, doneBtn);
       popoverEl.appendChild(head);
 
       const list = document.createElement('div');
@@ -789,7 +1513,12 @@ export function createNativeChatController({
           const lbl = document.createElement('span');
           lbl.textContent = m.label || m.id;
           opt.appendChild(lbl);
-          if (selected) opt.appendChild(createIconSvg('check', 16));
+          if (selected) {
+            const chk = document.createElement('span');
+            chk.className = 'picker-option-check';
+            chk.appendChild(createIconSvg('check', 18));
+            opt.appendChild(chk);
+          }
           opt.addEventListener('click', () => {
             ctx.selectedModel = m.id;
             void persistSessionRuntime({ model: m.id });
@@ -813,25 +1542,30 @@ export function createNativeChatController({
       const back = document.createElement('button');
       back.type = 'button';
       back.className = 'text-action-btn';
-      back.textContent = t('nav.back');
+      back.textContent = t('chat.done');
       back.addEventListener('click', () => { ctx.popoverMode = 'effort'; renderPopover(); });
       head.append(title, back);
       popoverEl.appendChild(head);
 
       const list = document.createElement('div');
       list.className = 'picker-list';
-      for (const t of ctx.toolsCatalog) {
-        const selected = (ctx.selectedTool || toolMeta?.id) === t.id;
+      for (const tl of ctx.toolsCatalog) {
+        const selected = (ctx.selectedTool || toolMeta?.id) === tl.id;
         const opt = document.createElement('button');
         opt.type = 'button';
         opt.className = `picker-option${selected ? ' is-selected' : ''}`;
         const lbl = document.createElement('span');
-        lbl.textContent = t.label || t.id;
+        lbl.textContent = tl.label || tl.id;
         opt.appendChild(lbl);
-        if (selected) opt.appendChild(createIconSvg('check', 16));
+        if (selected) {
+          const chk = document.createElement('span');
+          chk.className = 'picker-option-check';
+          chk.appendChild(createIconSvg('check', 18));
+          opt.appendChild(chk);
+        }
         opt.addEventListener('click', () => {
-          ctx.selectedTool = t.id;
-          const firstModel = t.models?.[0]?.id || '';
+          ctx.selectedTool = tl.id;
+          const firstModel = tl.models?.[0]?.id || '';
           ctx.selectedModel = firstModel;
           ctx.popoverMode = 'models';
           renderComposerControls();
@@ -858,11 +1592,11 @@ export function createNativeChatController({
       }
       const name = document.createElement('span');
       name.className = 'attach-draft-name';
-      name.textContent = att.uploading ? `上传中… ${att.originalName}` : att.originalName;
+      name.textContent = att.uploading ? `${t('chat.uploading')} ${att.originalName}` : att.originalName;
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.className = 'attach-draft-rm';
-      rm.setAttribute('aria-label', '移除附件');
+      rm.setAttribute('aria-label', t('chat.remove_attachment'));
       rm.appendChild(createIconSvg('close', 12));
       rm.addEventListener('click', () => {
         if (att.previewUrl) try { URL.revokeObjectURL(att.previewUrl); } catch {}
@@ -877,14 +1611,14 @@ export function createNativeChatController({
   function addAttachmentFiles(files) {
     for (const file of files) {
       if (ctx.attachments.length >= 8) {
-        onToast?.('单次最多添加 8 个附件');
+        onToast?.(t('chat.max_attachments'));
         break;
       }
       const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
       ctx.attachments.push({
         localId: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         file,
-        originalName: file.name || 'attachment',
+        originalName: file.name || t('chat.attachment'),
         mimeType: file.type || 'application/octet-stream',
         sizeBytes: file.size || 0,
         assetId: '',
@@ -922,25 +1656,25 @@ export function createNativeChatController({
           sizeBytes: att.sizeBytes,
         }),
       });
-      if (!intentRes.ok) throw new Error(`附件上传准备失败 (${intentRes.status})`);
+      if (!intentRes.ok) throw new Error(`Upload intent failed (${intentRes.status})`);
       const intent = await intentRes.json();
       const uploadUrl = intent?.upload?.url || intent?.uploadUrl;
       const assetId = intent?.asset?.id || intent?.assetId;
-      if (!uploadUrl || !assetId) throw new Error('附件上传响应无效');
+      if (!uploadUrl || !assetId) throw new Error('Invalid upload response');
 
       const putRes = await transport.fetch(uploadUrl, {
         method: intent?.upload?.method || 'PUT',
         headers: { 'Content-Type': att.mimeType || 'application/octet-stream' },
         body: att.file,
       });
-      if (!putRes.ok) throw new Error(`附件上传失败 (${putRes.status})`);
+      if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`);
 
       const finRes = await transport.fetch(`/api/assets/${encodeURIComponent(assetId)}/finalize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId }),
       });
-      if (!finRes.ok) throw new Error(`附件校验失败 (${finRes.status})`);
+      if (!finRes.ok) throw new Error(`Upload finalize failed (${finRes.status})`);
       att.assetId = assetId;
       att.uploading = false;
       uploaded.push({
@@ -965,6 +1699,12 @@ export function createNativeChatController({
     const activeRun = data?.activeRun || data?.run || null;
     ctx.activeRunId = activeRun?.id || activeRun?.runId || '';
     ctx.runStartedAt = activeRun?.startedAt ? Date.parse(activeRun.startedAt) || 0 : 0;
+    ctx.runEndedAt = activeRun?.completedAt || activeRun?.endedAt ? Date.parse(activeRun.completedAt || activeRun.endedAt) || 0 : 0;
+
+    const usageObj = activeRun?.usage || data?.usage || data?.session?.usage || null;
+    if (usageObj) {
+      ctx.totalTokens = Number(usageObj.totalTokens || ((Number(usageObj.inputTokens) || 0) + (Number(usageObj.outputTokens) || 0))) || 0;
+    }
 
     const approvals = [];
     if (Array.isArray(data?.pendingApprovals)) approvals.push(...data.pendingApprovals);
@@ -1002,11 +1742,16 @@ export function createNativeChatController({
   function deriveRunArtifactsFromEvents() {
     const traces = [];
     const files = new Set();
+    let tokenSum = 0;
     for (const ev of ctx.events) {
       const type = String(ev?.type || '').toLowerCase();
       if (type === 'tool_use' || type === 'operation' || type === 'thinking_block' || type === 'collapsed_block') {
-        const title = ev.title || ev.toolName || ev.name || ev.summary || (type.includes('think') ? '思考过程' : '工具调用');
-        traces.push({ title: String(title), status: ev.status || 'completed' });
+        const title = ev.title || ev.toolName || ev.name || ev.summary || (type.includes('think') ? t('chat.thinking') : t('chat.operation_fallback'));
+        traces.push({
+          title: String(title),
+          status: ev.status || 'completed',
+          isTool: type === 'tool_use' || type === 'operation',
+        });
       }
       const fp = ev?.filePath || ev?.path || ev?.file;
       if (typeof fp === 'string' && fp.trim()) files.add(fp.trim());
@@ -1016,7 +1761,10 @@ export function createNativeChatController({
           else if (f?.path) files.add(f.path);
         }
       }
+      const evTokens = Number(ev?.usage?.totalTokens || ev?.tokens || 0);
+      if (evTokens > 0) tokenSum += evTokens;
     }
+    if (tokenSum > ctx.totalTokens) ctx.totalTokens = tokenSum;
     ctx.stepTraces = traces.slice(-30);
     ctx.changedFiles = [...files].slice(-40);
   }
@@ -1026,11 +1774,11 @@ export function createNativeChatController({
     const confirmedReqs = new Set(ctx.events.map((e) => e.requestId).filter(Boolean));
     const confirmedTexts = new Set(
       ctx.events
-        .filter((e) => e.role === 'user' || e.type === 'user_message')
+        .filter((e) => isUserEvent(e))
         .map((e) => extractEventText(e).trim()),
     );
-    ctx.optimisticTurns = ctx.optimisticTurns.filter((t) =>
-      !confirmedReqs.has(t.requestId) && !confirmedTexts.has(t.text.trim()),
+    ctx.optimisticTurns = ctx.optimisticTurns.filter((turn) =>
+      !confirmedReqs.has(turn.requestId) && !confirmedTexts.has(turn.text.trim()),
     );
   }
 
@@ -1047,9 +1795,13 @@ export function createNativeChatController({
     ctx.optimisticTurns = [];
     ctx.editingRequestId = '';
     ctx.runStatus = 'idle';
+    ctx.runStartedAt = 0;
+    ctx.runEndedAt = 0;
+    ctx.totalTokens = 0;
     ctx.followTail = true;
     ctx.composerExpanded = false;
     ctx.composerFullscreen = false;
+    if (ctx.voiceListening) stopVoiceCapture({ commit: false });
     closePopover();
     dismissContextMenu();
     stopPolling();
@@ -1065,7 +1817,7 @@ export function createNativeChatController({
     }
 
     if (!transport?.isRealtimeConnected?.()) {
-      ctx.loadError = '尚未连接到电脑，请先选择在线电脑。';
+      ctx.loadError = t('chat.connect_first');
       renderTimeline();
       return;
     }
@@ -1078,14 +1830,14 @@ export function createNativeChatController({
       const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/snapshot?limit=${PAGE_LIMIT}`, {
         method: 'GET',
       });
-      if (!res.ok) throw new Error(`加载会话失败 (${res.status})`);
+      if (!res.ok) throw new Error(`${t('chat.load_failed')} (${res.status})`);
       const data = await res.json();
       ctx.loadingInitial = false;
       applySnapshot(data);
       scrollToBottom(false);
     } catch (err) {
       ctx.loadingInitial = false;
-      ctx.loadError = err?.message || '无法读取会话记录';
+      ctx.loadError = err?.message || t('chat.load_failed');
       renderTimeline();
     }
   }
@@ -1157,7 +1909,13 @@ export function createNativeChatController({
         ctx.pendingApprovals = data.pendingApproval ? [data.pendingApproval] : [];
       }
       const activeRun = data?.activeRun || data?.run || null;
-      if (activeRun) ctx.activeRunId = activeRun.id || activeRun.runId || ctx.activeRunId;
+      if (activeRun) {
+        ctx.activeRunId = activeRun.id || activeRun.runId || ctx.activeRunId;
+        if (activeRun.startedAt) ctx.runStartedAt = Date.parse(activeRun.startedAt) || ctx.runStartedAt;
+        if (activeRun.completedAt || activeRun.endedAt) {
+          ctx.runEndedAt = Date.parse(activeRun.completedAt || activeRun.endedAt) || ctx.runEndedAt;
+        }
+      }
       const statusRaw = String(activeRun?.status || data?.status || data?.session?.status || '').toLowerCase();
       if (ctx.pendingApprovals.length > 0 || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
         ctx.runStatus = 'waiting';
@@ -1192,7 +1950,7 @@ export function createNativeChatController({
     }
   }
 
-  // ---- Send / Cancel / Regenerate / Approval ----
+  // ---- Send / Cancel / Branch / Regenerate / Approval ----
   async function handlePrimaryAction() {
     const hasContent = ctx.draftText.trim().length > 0 || ctx.attachments.length > 0;
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
@@ -1215,18 +1973,48 @@ export function createNativeChatController({
         res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/cancel`, { method: 'POST' });
       }
       if (res?.ok) {
-        onToast?.('已停止运行');
+        onToast?.(t('chat.stopped'));
         void fetchDelta();
       }
     } catch (err) {
-      onToast?.(err?.message || '停止失败');
+      onToast?.(err?.message || t('chat.stop_failed'));
+    }
+  }
+
+  async function branchFromEvent(ev) {
+    const transport = getTransport?.();
+    if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) return;
+    try {
+      const seq = eventSeq(ev);
+      const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/fork`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(seq > 0 ? { upToSeq: seq, seq } : {}),
+          ...(ev?.requestId ? { requestId: ev.requestId } : {}),
+        }),
+      });
+      if (!res.ok) throw new Error(`${t('chat.branch_failed')} (${res.status})`);
+      const data = await res.json().catch(() => ({}));
+      const newSess = data?.session || data;
+      const newId = newSess?.id || data?.sessionId || '';
+      if (newId) {
+        onToast?.(t('chat.branch_created'));
+        onCatalogDirty?.();
+        if (onOpenSessionId) onOpenSessionId(newId, newSess?.title || '');
+        else await openSession(newId);
+      } else {
+        onToast?.(t('chat.branch_failed'));
+      }
+    } catch (err) {
+      onToast?.(err?.message || t('chat.branch_failed'));
     }
   }
 
   async function sendCurrentMessage({ overrideText = null, overrideEditTarget = '' } = {}) {
     const transport = getTransport?.();
     if (!transport?.isRealtimeConnected?.()) {
-      onToast?.('请先连接一台在线电脑');
+      onToast?.(t('chat.connect_first'));
       return;
     }
     const text = (overrideText !== null ? overrideText : ctx.draftText).trim();
@@ -1235,6 +2023,7 @@ export function createNativeChatController({
     if (ctx.sending) return;
 
     ctx.sending = true;
+    if (ctx.voiceListening) stopVoiceCapture({ commit: true });
     closePopover();
     ctx.composerFullscreen = false;
     ctx.composerExpanded = false;
@@ -1252,26 +2041,30 @@ export function createNativeChatController({
             ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
           }),
         });
-        if (!createRes.ok) throw new Error(`新建会话失败 (${createRes.status})`);
+        if (!createRes.ok) throw new Error(`${t('chat.send_failed')} (${createRes.status})`);
         const created = await createRes.json();
         ctx.sessionMeta = created?.session || created;
         ctx.sessionId = ctx.sessionMeta?.id || created?.id || '';
-        if (!ctx.sessionId) throw new Error('未能获取新会话 ID');
+        if (!ctx.sessionId) throw new Error(t('chat.send_failed'));
       }
 
       const uploadedAttachments = hadAttachments ? await uploadAttachments(ctx.sessionId) : [];
       const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const editTarget = overrideEditTarget || ctx.editingRequestId;
+      const sendText = ctx.planMode && overrideText === null && !text.startsWith('/plan')
+        ? `/plan ${text}`
+        : text;
 
       ctx.optimisticTurns.push({
         requestId,
-        text,
+        text: sendText,
         attachments: uploadedAttachments,
         createdAt: Date.now(),
       });
       if (overrideText === null) {
         ctx.draftText = '';
         ctx.editingRequestId = '';
+        ctx.planMode = false;
         textarea.value = '';
         for (const a of ctx.attachments) {
           if (a.previewUrl) try { URL.revokeObjectURL(a.previewUrl); } catch {}
@@ -1279,6 +2072,8 @@ export function createNativeChatController({
         ctx.attachments = [];
       }
       ctx.runStatus = 'running';
+      ctx.runStartedAt = Date.now();
+      ctx.runEndedAt = 0;
       ctx.followTail = true;
       syncComposerHeight();
       notifyOuterState();
@@ -1291,12 +2086,13 @@ export function createNativeChatController({
         : `/api/sessions/${encodeURIComponent(ctx.sessionId)}/messages`;
 
       const payload = {
-        text,
+        text: sendText,
         requestId,
         ...(editTarget ? { targetRequestId: editTarget } : {}),
         ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
         ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
         ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
+        ...(ctx.fastResponses ? { fastMode: true } : {}),
         ...(ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode, permissionMode: ctx.selectedRiskMode } : {}),
       };
 
@@ -1307,7 +2103,7 @@ export function createNativeChatController({
       });
       if (!sendRes.ok) {
         const err = await sendRes.json().catch(() => ({}));
-        throw new Error(err?.error || `发送失败 (${sendRes.status})`);
+        throw new Error(err?.error || `${t('chat.send_failed')} (${sendRes.status})`);
       }
       const respData = await sendRes.json().catch(() => ({}));
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
@@ -1317,7 +2113,7 @@ export function createNativeChatController({
     } catch (err) {
       ctx.optimisticTurns = [];
       ctx.runStatus = 'idle';
-      onToast?.(err?.message || '发送失败');
+      onToast?.(err?.message || t('chat.send_failed'));
       notifyOuterState();
       renderTimeline();
     } finally {
@@ -1344,14 +2140,14 @@ export function createNativeChatController({
         },
       );
       if (!res.ok && res.status !== 404 && res.status !== 409) {
-        throw new Error(`提交审批失败 (${res.status})`);
+        throw new Error(`${t('chat.approval_failed')} (${res.status})`);
       }
       ctx.pendingApprovals = ctx.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId);
-      onToast?.(decision === 'deny' ? '已拒绝' : '已批准');
+      onToast?.(decision === 'deny' ? t('chat.denied') : t('chat.approved'));
       void fetchDelta();
       onCatalogDirty?.();
     } catch (err) {
-      onToast?.(err?.message || '审批提交失败');
+      onToast?.(err?.message || t('chat.approval_failed'));
     }
   }
 
@@ -1363,7 +2159,7 @@ export function createNativeChatController({
     }
   }
 
-  function openUserBubbleContextMenu(anchorRect, { text, requestId }) {
+  function openUserBubbleContextMenu(anchorRect, { text, requestId, event }) {
     dismissContextMenu();
     const wrap = document.createElement('div');
     const backdrop = document.createElement('div');
@@ -1372,9 +2168,9 @@ export function createNativeChatController({
 
     const menu = document.createElement('div');
     menu.className = 'bubble-context-menu';
-    const menuWidth = 176;
+    const menuWidth = 186;
     const left = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, anchorRect.right - menuWidth));
-    const top = Math.max(64, Math.min(window.innerHeight - 130, anchorRect.bottom + 6));
+    const top = Math.max(64, Math.min(window.innerHeight - 160, anchorRect.bottom + 6));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
 
@@ -1395,6 +2191,11 @@ export function createNativeChatController({
         try { await navigator.clipboard.writeText(text); onToast?.(t('chat.copied')); } catch {}
       });
     }
+    if (ctx.sessionId && event) {
+      addItem('fork', t('chat.branch'), () => {
+        void branchFromEvent(event);
+      });
+    }
     if (requestId && ctx.runStatus !== 'running' && ctx.runStatus !== 'waiting') {
       addItem('edit', t('chat.edit_and_resend'), () => {
         ctx.editingRequestId = requestId;
@@ -1412,9 +2213,134 @@ export function createNativeChatController({
     ctx.activeContextMenu = wrap;
   }
 
-  // ---- Render TurnTimelineView ----
+  // ---- Exact Android EmptyConversationSuggestionRail (WorkbenchScreen.kt:4580-4669) ----
+  function buildEmptySuggestionRail() {
+    const rail = document.createElement('div');
+    rail.className = 'empty-suggestion-rail';
+
+    const prompt = document.createElement('div');
+    prompt.className = 'empty-suggestion-prompt';
+    prompt.textContent = t('chat.composer_prompt');
+    rail.appendChild(prompt);
+
+    const suggestions = [
+      { icon: 'folder-solid', tint: 'accent', label: t('chat.suggestion.organize') },
+      { icon: 'file', tint: 'green', label: t('chat.suggestion.explain') },
+      { icon: 'target-arrow', tint: 'purple', label: t('chat.suggestion.plan') },
+    ];
+
+    for (const s of suggestions) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'suggestion-pill-chip';
+      const iconSpan = document.createElement('span');
+      iconSpan.className = `suggestion-pill-icon tint-${s.tint}`;
+      iconSpan.appendChild(createIconSvg(s.icon, 16));
+      const textSpan = document.createElement('span');
+      textSpan.textContent = s.label;
+      chip.append(iconSpan, textSpan);
+      chip.addEventListener('click', () => {
+        ctx.draftText = s.label;
+        textarea.value = s.label;
+        ctx.composerExpanded = true;
+        syncComposerHeight();
+        renderComposerControls();
+        requestAnimationFrame(() => textarea.focus());
+      });
+      rail.appendChild(chip);
+    }
+
+    return rail;
+  }
+
+  // ---- Render TurnTimelineView (Exact Android TurnGroupProjector + splitTurnEntries) ----
+  function buildProcessDisclosure(groupKey, items) {
+    if (!items.length) return null;
+    const expanded = ctx.expandedProcessGroups.has(groupKey);
+    const wrap = document.createElement('div');
+    wrap.className = 'process-disclosure';
+
+    // Exact Android TurnTimelineView: transparent 36dp row ("处理过程 >" / "Activity >")
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'process-toggle-row';
+    toggle.append(
+      document.createTextNode(t('chat.process')),
+      createIconSvg(expanded ? 'chevron-down' : 'chevron-right', 14),
+    );
+    toggle.addEventListener('click', () => {
+      if (expanded) ctx.expandedProcessGroups.delete(groupKey);
+      else ctx.expandedProcessGroups.add(groupKey);
+      renderTimeline();
+    });
+    wrap.appendChild(toggle);
+
+    if (expanded) {
+      const list = document.createElement('div');
+      list.className = 'process-list';
+      items.forEach((pEv, pIdx) => {
+        const pType = String(pEv.type || '').toLowerCase();
+        const detailText = extractEventText(pEv);
+        if (pType.includes('think') || pType === 'reasoning') {
+          const tKey = pEv.id || `${groupKey}-t-${pIdx}`;
+          const tOpen = ctx.expandedThinkingRows.has(tKey);
+          const tRow = document.createElement('div');
+          tRow.className = 'thinking-row';
+          const tHead = document.createElement('button');
+          tHead.type = 'button';
+          tHead.className = `thinking-header${tOpen ? ' is-open' : ''}`;
+          const firstLine = detailText.split('\n').map((l) => l.trim()).find(Boolean) || '';
+          const lbl = document.createElement('span');
+          lbl.textContent = t('chat.thinking');
+          tHead.appendChild(lbl);
+          if (!tOpen && firstLine) {
+            const prev = document.createElement('span');
+            prev.className = 'thinking-preview';
+            prev.textContent = firstLine;
+            tHead.appendChild(prev);
+          } else {
+            const sp = document.createElement('span');
+            sp.style.flex = '1';
+            tHead.appendChild(sp);
+          }
+          if (detailText) {
+            tHead.appendChild(createIconSvg(tOpen ? 'chevron-down' : 'chevron-right', 14));
+            tHead.addEventListener('click', () => {
+              if (tOpen) ctx.expandedThinkingRows.delete(tKey);
+              else ctx.expandedThinkingRows.add(tKey);
+              renderTimeline();
+            });
+          }
+          tRow.appendChild(tHead);
+          if (tOpen && detailText) {
+            const pre = document.createElement('pre');
+            pre.className = 'thinking-detail';
+            pre.textContent = detailText;
+            tRow.appendChild(pre);
+          }
+          list.appendChild(tRow);
+        } else if (isAssistantMessageEvent(pEv)) {
+          // Intermediate assistant commentary tucked cleanly inside 处理过程
+          const comm = document.createElement('div');
+          comm.className = 'process-commentary-line';
+          comm.textContent = detailText.trim();
+          list.appendChild(comm);
+        } else {
+          const line = document.createElement('div');
+          line.className = 'process-op-line';
+          const title = pEv.summary || pEv.title || pEv.toolName || pEv.name || detailText.split('\n')[0] || t('chat.operation_fallback');
+          line.textContent = String(title).slice(0, 140);
+          list.appendChild(line);
+        }
+      });
+      wrap.appendChild(list);
+    }
+    return wrap;
+  }
+
   function renderTimeline() {
     timelineInner.replaceChildren();
+    timelineInner.classList.remove('is-empty-state');
 
     if (ctx.loadingInitial) {
       const skel = document.createElement('div');
@@ -1446,19 +2372,8 @@ export function createNativeChatController({
     }
 
     if (!ctx.events.length && !ctx.optimisticTurns.length && !ctx.streamingText) {
-      const comp = getActiveComputer?.();
-      const empty = document.createElement('div');
-      empty.className = 'chat-ready-empty';
-      const h = document.createElement('h2');
-      h.className = 'chat-ready-title';
-      h.textContent = t('chat.composer_prompt');
-      const sub = document.createElement('p');
-      sub.className = 'muted-copy';
-      sub.textContent = comp
-        ? t('chat.empty_sub_connected', { name: comp.alias || comp.instanceId })
-        : t('chat.empty_sub_idle');
-      empty.append(h, sub);
-      timelineInner.appendChild(empty);
+      timelineInner.classList.add('is-empty-state');
+      timelineInner.appendChild(buildEmptySuggestionRail());
       return;
     }
 
@@ -1472,164 +2387,67 @@ export function createNativeChatController({
       timelineInner.appendChild(olderBtn);
     }
 
-    const hiddenTypes = new Set([
-      'approval_request', 'approval_response', 'privileged_batch_request', 'privileged_batch_response',
-      'privileged_exec_result', 'approved_action_batch_request', 'approved_action_batch_response',
-      'approved_action_state', 'run_regenerate', 'run_terminal', 'context_barrier',
-    ]);
+    const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
+    const turns = projectTurnGroups(ctx.events, isWorking);
 
-    // Find index of the very last assistant message so only the final reply gets full AgentMessageActionBar
-    let lastAssistantIdx = -1;
-    let lastUserTurn = null;
-    ctx.events.forEach((ev, i) => {
-      const type = String(ev?.type || '').toLowerCase();
-      if (hiddenTypes.has(type)) return;
-      const role = String(ev?.role || (type === 'user_message' ? 'user' : 'assistant')).toLowerCase();
-      if (role === 'user' && extractEventText(ev).trim()) {
-        lastUserTurn = { text: extractEventText(ev), requestId: ev.requestId || '' };
-      } else if (role !== 'system' && type !== 'status' && !['thinking_block', 'collapsed_block', 'thinking', 'reasoning', 'tool_use', 'tool_result', 'operation'].includes(type)) {
-        if (extractEventText(ev).trim() || (Array.isArray(ev?.attachments) && ev.attachments.length)) {
-          lastAssistantIdx = i;
+    for (const turn of turns) {
+      const groupEl = document.createElement('div');
+      groupEl.className = 'turn-group';
+
+      if (turn.userEvent) {
+        groupEl.appendChild(buildUserBubble({
+          id: turn.key,
+          requestId: turn.userRequestId,
+          text: turn.userText,
+          attachments: turn.userAttachments,
+          event: turn.userEvent,
+        }));
+      }
+
+      const procEl = buildProcessDisclosure(`proc-${turn.key}`, turn.processEntries);
+      if (procEl) groupEl.appendChild(procEl);
+
+      turn.outsideEntries.forEach((ev, outIdx) => {
+        const text = extractEventText(ev);
+        const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
+        if (isNoticeEvent(ev)) {
+          if (!text.trim()) return;
+          const notice = document.createElement('div');
+          const errLike = String(ev.level || ev.status || '').includes('err') || String(ev.status || '').includes('fail');
+          notice.className = `timeline-notice${errLike ? ' is-error' : ''}`;
+          notice.textContent = text;
+          groupEl.appendChild(notice);
+          return;
         }
-      }
-    });
-
-    let processBuffer = [];
-    const flushProcessBuffer = (groupKey) => {
-      if (!processBuffer.length) return;
-      const items = processBuffer;
-      processBuffer = [];
-      const expanded = ctx.expandedProcessGroups.has(groupKey);
-      const wrap = document.createElement('div');
-      wrap.className = 'process-disclosure';
-
-      // Exact Android TurnTimelineView: transparent 36dp row ("处理过程 >" / "Activity >")
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'process-toggle-row';
-      toggle.append(
-        document.createTextNode(t('chat.process')),
-        createIconSvg(expanded ? 'chevron-down' : 'chevron-right', 14),
-      );
-      toggle.addEventListener('click', () => {
-        if (expanded) ctx.expandedProcessGroups.delete(groupKey);
-        else ctx.expandedProcessGroups.add(groupKey);
-        renderTimeline();
-      });
-      wrap.appendChild(toggle);
-
-      if (expanded) {
-        const list = document.createElement('div');
-        list.className = 'process-list';
-        items.forEach((pEv, pIdx) => {
-          const pType = String(pEv.type || '').toLowerCase();
-          const detailText = extractEventText(pEv);
-          if (pType.includes('think') || pType === 'reasoning') {
-            const tKey = pEv.id || `${groupKey}-t-${pIdx}`;
-            const tOpen = ctx.expandedThinkingRows.has(tKey);
-            const tRow = document.createElement('div');
-            tRow.className = 'thinking-row';
-            const tHead = document.createElement('button');
-            tHead.type = 'button';
-            tHead.className = `thinking-header${tOpen ? ' is-open' : ''}`;
-            const firstLine = detailText.split('\n').map((l) => l.trim()).find(Boolean) || '';
-            const lbl = document.createElement('span');
-            lbl.textContent = t('chat.thinking');
-            tHead.appendChild(lbl);
-            if (!tOpen && firstLine) {
-              const prev = document.createElement('span');
-              prev.className = 'thinking-preview';
-              prev.textContent = firstLine;
-              tHead.appendChild(prev);
-            } else {
-              const sp = document.createElement('span');
-              sp.style.flex = '1';
-              tHead.appendChild(sp);
-            }
-            if (detailText) {
-              tHead.appendChild(createIconSvg(tOpen ? 'chevron-down' : 'chevron-right', 14));
-              tHead.addEventListener('click', () => {
-                if (tOpen) ctx.expandedThinkingRows.delete(tKey);
-                else ctx.expandedThinkingRows.add(tKey);
-                renderTimeline();
-              });
-            }
-            tRow.appendChild(tHead);
-            if (tOpen && detailText) {
-              const pre = document.createElement('pre');
-              pre.className = 'thinking-detail';
-              pre.textContent = detailText;
-              tRow.appendChild(pre);
-            }
-            list.appendChild(tRow);
-          } else {
-            const line = document.createElement('div');
-            line.className = 'process-op-line';
-            const title = pEv.summary || pEv.title || pEv.toolName || pEv.name || detailText.split('\n')[0] || '执行操作';
-            line.textContent = String(title).slice(0, 140);
-            list.appendChild(line);
-          }
-        });
-        wrap.appendChild(list);
-      }
-      timelineInner.appendChild(wrap);
-    };
-
-    ctx.events.forEach((ev, idx) => {
-      const type = String(ev?.type || '').toLowerCase();
-      if (hiddenTypes.has(type)) return;
-      const role = String(ev?.role || (type === 'user_message' ? 'user' : 'assistant')).toLowerCase();
-      const text = extractEventText(ev);
-      const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
-
-      if (type === 'thinking_block' || type === 'collapsed_block' || type === 'thinking' || type === 'reasoning'
-        || type === 'tool_use' || type === 'tool_result' || type === 'operation') {
-        processBuffer.push(ev);
-        return;
-      }
-
-      if (type === 'status' || role === 'system') {
-        if (!text.trim()) return;
-        flushProcessBuffer(`proc-${idx}`);
-        const notice = document.createElement('div');
-        notice.className = `timeline-notice${String(ev.level || ev.status || '').includes('err') || String(ev.status || '').includes('fail') ? ' is-error' : ''}`;
-        notice.textContent = text;
-        timelineInner.appendChild(notice);
-        return;
-      }
-
-      if (role === 'user') {
-        flushProcessBuffer(`proc-${idx}`);
         if (!text.trim() && !attachments.length) return;
-        timelineInner.appendChild(buildUserBubble({
-          id: ev.id || `u-${idx}`,
-          requestId: ev.requestId || '',
+        const isLastOutside = outIdx === turn.outsideEntries.length - 1;
+        const settled = !turn.isTurnActive && !ctx.streamingText;
+        const showCopyBar = settled && isLastOutside;
+        const showRegenerate = showCopyBar && turn.isLastTurn && Boolean(turn.userText);
+        groupEl.appendChild(buildAssistantBlock({
           text,
           attachments,
+          event: ev,
+          showActionBar: showCopyBar,
+          showBranch: showCopyBar && Boolean(ctx.sessionId),
+          lastUserTurn: showRegenerate ? { text: turn.userText, requestId: turn.userRequestId } : null,
         }));
-        return;
-      }
+      });
 
-      if (!text.trim() && !attachments.length) return;
-      flushProcessBuffer(`proc-${idx}`);
-      const isFinalReply = idx === lastAssistantIdx && ctx.runStatus !== 'running' && ctx.runStatus !== 'waiting' && !ctx.streamingText;
-      timelineInner.appendChild(buildAssistantBlock({
-        text,
-        attachments,
-        showActionBar: isFinalReply,
-        lastUserTurn: isFinalReply ? lastUserTurn : null,
-      }));
-    });
-    flushProcessBuffer('proc-tail');
+      timelineInner.appendChild(groupEl);
+    }
 
     for (const opt of ctx.optimisticTurns) {
-      timelineInner.appendChild(buildUserBubble({
+      const groupEl = document.createElement('div');
+      groupEl.className = 'turn-group';
+      groupEl.appendChild(buildUserBubble({
         id: opt.requestId,
         requestId: opt.requestId,
         text: opt.text,
         attachments: opt.attachments,
         pending: true,
       }));
+      timelineInner.appendChild(groupEl);
     }
 
     if (ctx.streamingText) {
@@ -1652,7 +2470,7 @@ export function createNativeChatController({
     }
   }
 
-  function buildUserBubble({ id, requestId, text, attachments = [], pending = false }) {
+  function buildUserBubble({ id, requestId, text, attachments = [], pending = false, event = null }) {
     const row = document.createElement('div');
     row.className = `turn-user-row${pending ? ' is-pending' : ''}`;
 
@@ -1663,11 +2481,12 @@ export function createNativeChatController({
     if (text || !attachments.length) {
       const bubble = document.createElement('div');
       bubble.className = 'turn-user-bubble';
-      bubble.title = '长按或右键可复制 / 编辑重发';
+      bubble.title = t('chat.bubble_hint');
 
       const body = document.createElement('div');
       body.className = 'turn-user-text';
-      body.textContent = text;
+      // Exact Android UserPromptBlock parity: render Markdown inside user bubble!
+      renderMarkdownInto(body, text, (msg) => onToast?.(msg));
       const expanded = ctx.expandedUserMsgs.has(id);
       const isLong = text.length > 260 || text.split('\n').length > 6;
       if (isLong && !expanded) body.classList.add('is-clipped');
@@ -1695,13 +2514,13 @@ export function createNativeChatController({
       if (!pending) {
         bubble.addEventListener('contextmenu', (e) => {
           e.preventDefault();
-          openUserBubbleContextMenu(bubble.getBoundingClientRect(), { text, requestId });
+          openUserBubbleContextMenu(bubble.getBoundingClientRect(), { text, requestId, event });
         });
         let pressTimer = null;
         bubble.addEventListener('touchstart', () => {
           pressTimer = setTimeout(() => {
             pressTimer = null;
-            openUserBubbleContextMenu(bubble.getBoundingClientRect(), { text, requestId });
+            openUserBubbleContextMenu(bubble.getBoundingClientRect(), { text, requestId, event });
           }, 480);
         }, { passive: true });
         bubble.addEventListener('touchend', () => { if (pressTimer) clearTimeout(pressTimer); }, { passive: true });
@@ -1714,7 +2533,14 @@ export function createNativeChatController({
     return row;
   }
 
-  function buildAssistantBlock({ text, attachments = [], showActionBar = false, lastUserTurn = null }) {
+  function buildAssistantBlock({
+    text,
+    attachments = [],
+    event = null,
+    showActionBar = false,
+    showBranch = false,
+    lastUserTurn = null,
+  }) {
     const block = document.createElement('div');
     block.className = 'turn-assistant-block';
 
@@ -1729,7 +2555,7 @@ export function createNativeChatController({
       block.appendChild(buildAttachmentsStrip(attachments));
     }
 
-    // Exact Android AgentMessageActionBar: 32px circular tinted discs (Copy + Regenerate)
+    // Exact Android AgentMessageActionBar: 48dp hit targets, 32dp circular discs (Copy + Branch + 2-arrow Regenerate)
     if (showActionBar && text) {
       const bar = document.createElement('div');
       bar.className = 'agent-action-bar';
@@ -1760,6 +2586,12 @@ export function createNativeChatController({
         } catch {}
       }));
 
+      if (showBranch && event) {
+        bar.appendChild(makeAction('fork', t('chat.branch'), () => {
+          void branchFromEvent(event);
+        }));
+      }
+
       if (lastUserTurn?.text) {
         bar.appendChild(makeAction('refresh', t('chat.regenerate'), () => {
           void sendCurrentMessage({
@@ -1781,7 +2613,7 @@ export function createNativeChatController({
     const transport = getTransport?.();
 
     for (const att of attachments) {
-      const name = att.originalName || att.filename || att.name || '附件';
+      const name = att.originalName || att.filename || att.name || t('chat.attachment');
       const mime = String(att.mimeType || '');
       const url = att.downloadUrl || att.url || (att.assetId ? `/api/assets/${encodeURIComponent(att.assetId)}/download` : '');
 
@@ -1801,12 +2633,12 @@ export function createNativeChatController({
         chip.type = 'button';
         chip.className = 'msg-attach-chip';
         chip.append(
-          createIconSvg('folder', 14),
+          createIconSvg('file', 14),
           document.createTextNode(`${name}${att.sizeBytes ? ` (${formatFileSize(att.sizeBytes)})` : ''}`),
         );
         if (url && transport?.downloadFile) {
           chip.addEventListener('click', () => {
-            void transport.downloadFile(url, name).catch((err) => onToast?.(err?.message || '下载失败'));
+            void transport.downloadFile(url, name).catch((err) => onToast?.(err?.message || t('chat.download_failed')));
           });
         }
         strip.appendChild(chip);
@@ -1927,10 +2759,12 @@ export function createNativeChatController({
     },
     rerenderLocale() {
       scrollBottomFab.setAttribute('aria-label', t('chat.scroll_bottom'));
-      plusBtn.title = t('chat.add_attachment');
-      plusBtn.setAttribute('aria-label', t('chat.add_attachment'));
+      plusBtn.title = t('chat.actions.title');
+      plusBtn.setAttribute('aria-label', t('chat.actions.title'));
       speedoBtn.title = t('chat.thinking_effort');
       speedoBtn.setAttribute('aria-label', t('chat.thinking_effort'));
+      micBtn.title = t('chat.voice.start');
+      micBtn.setAttribute('aria-label', t('chat.voice.start'));
       fsToggleBtn.title = t('chat.fullscreen_edit');
       fsToggleBtn.setAttribute('aria-label', t('chat.fullscreen_edit'));
       renderComposerControls();
@@ -1942,6 +2776,12 @@ export function createNativeChatController({
     compactSession: compactCurrentSession,
     handleRealtimeEvent,
     getRunDetails() {
+      const toolMeta = getSelectedToolMeta();
+      const modelMeta = getSelectedModelMeta();
+      const durationMs = ctx.runStartedAt > 0
+        ? Math.max(0, (ctx.runEndedAt || Date.now()) - ctx.runStartedAt)
+        : 0;
+      const toolCallCount = ctx.stepTraces.filter((s) => s.isTool).length || ctx.stepTraces.length;
       return {
         sessionId: ctx.sessionId,
         projectId: ctx.sessionMeta?.projectId || getActiveProjectId?.() || '',
@@ -1950,6 +2790,11 @@ export function createNativeChatController({
         runStatus: ctx.runStatus,
         activeRunId: ctx.activeRunId,
         runStartedAt: ctx.runStartedAt,
+        durationMs,
+        toolCallCount,
+        totalTokens: ctx.totalTokens,
+        toolLabel: toolMeta?.label || ctx.selectedTool || '',
+        modelLabel: modelMeta?.label || ctx.selectedModel || '',
         stepTraces: [...ctx.stepTraces],
         changedFiles: [...ctx.changedFiles],
         pendingApprovals: [...ctx.pendingApprovals],
@@ -1957,6 +2802,7 @@ export function createNativeChatController({
     },
     destroy() {
       stopPolling();
+      if (ctx.voiceListening) stopVoiceCapture({ commit: false });
       closePopover();
       dismissContextMenu();
     },

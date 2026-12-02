@@ -184,19 +184,26 @@
 
           <!-- Right / Fullscreen Chat Pane (100% Android ChatSurface Parity) -->
           <div id="chatPane" class="chat-pane">
+            <!-- Layer 0: Chat-Scoped AgentoHorizonAura (WebGL shader + CSS fallback behind timeline & glass composer) -->
+            <div id="chatHorizonAura" class="chat-horizon-aura" data-phase="idle" aria-hidden="true"></div>
+
             <!-- Layer 1.5: ChatTopGradientMask -->
             <div class="chat-top-gradient-mask" aria-hidden="true"></div>
 
-            <!-- Layer A: Android FloatingTopChrome (36px glass side discs) -->
+            <!-- Layer A: Android FloatingTopChrome (36px glass side discs, 24px exact Android AgentoWebIcon) -->
             <div id="chatTopOverlay" class="chat-top-overlay">
               <button type="button" id="chatBackBtn" class="chat-side-disc-hit mobile-only" data-i18n-aria="nav.back">
-                <span class="chat-side-disc"><span data-icon="chevron-left" data-icon-size="18"></span></span>
+                <span class="chat-side-disc"><span data-icon="chevron-left" data-icon-size="24"></span></span>
               </button>
               <div class="chat-top-spacer" aria-hidden="true"></div>
-              <button type="button" id="chatQuickActionsBtn" class="chat-side-disc-hit" data-i18n-title="quick.title" data-i18n-aria="quick.title">
-                <span class="chat-side-disc"><span data-icon="more" data-icon-size="18"></span></span>
+              <button type="button" id="chatQuickActionsBtn" class="chat-side-disc-hit" data-i18n-title="quick.more_actions" data-i18n-aria="quick.more_actions" aria-haspopup="menu" aria-expanded="false">
+                <span class="chat-side-disc"><span data-icon="more" data-icon-size="24"></span></span>
               </button>
             </div>
+
+            <!-- Anchored Top-Right AgentoFrostedMenu Popover (WorkbenchScreen.kt:4290-4373) -->
+            <div id="chatMenuBackdrop" class="chat-frosted-menu-backdrop" hidden></div>
+            <div id="chatFrostedMenu" class="chat-frosted-menu" role="menu" hidden></div>
 
             <!-- In-Place Morphing RunDetailsIsland (Android RunDetailsIsland.kt parity) -->
             <div id="runIslandBackdrop" class="run-island-backdrop" hidden></div>
