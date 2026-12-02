@@ -339,7 +339,16 @@ mkdir -p "$NODE_CACHE_DIR"
 if [ ! -f "$NODE_CACHE_DIR/$NODE_TARBALL" ]; then
   curl -fsSL --retry 3 --connect-timeout 15 "$NODE_BASE_URL/$NODE_TARBALL" -o "$NODE_CACHE_DIR/$NODE_TARBALL"
 fi
-curl -fsSL --retry 3 --connect-timeout 15 "$NODE_BASE_URL/SHASUMS256.txt" -o "$WORK_DIR/SHASUMS256.txt"
+CACHED_SHASUMS="$NODE_CACHE_DIR/${NODE_VERSION}-SHASUMS256.txt"
+if curl -fsSL --retry 3 --connect-timeout 15 "$NODE_BASE_URL/SHASUMS256.txt" -o "$WORK_DIR/SHASUMS256.txt.tmp"; then
+  mv "$WORK_DIR/SHASUMS256.txt.tmp" "$WORK_DIR/SHASUMS256.txt"
+  cp "$WORK_DIR/SHASUMS256.txt" "$CACHED_SHASUMS"
+elif [ -s "$CACHED_SHASUMS" ]; then
+  cp "$CACHED_SHASUMS" "$WORK_DIR/SHASUMS256.txt"
+else
+  echo "Unable to download or locate cached $NODE_VERSION SHASUMS256.txt" >&2
+  exit 1
+fi
 EXPECTED_SHA="$(awk -v name="$NODE_TARBALL" '$2 == name { print $1 }' "$WORK_DIR/SHASUMS256.txt")"
 [ -n "$EXPECTED_SHA" ] || { echo "Missing Node checksum for $NODE_TARBALL" >&2; exit 1; }
 ACTUAL_SHA="$(shasum -a 256 "$NODE_CACHE_DIR/$NODE_TARBALL" | awk '{ print $1 }')"
