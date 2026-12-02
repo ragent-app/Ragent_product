@@ -537,6 +537,7 @@ export function createNativeChatController({
     activeContextMenu: null,
     pollTimer: null,
     deltaInFlight: false,
+    openGeneration: 0,
   };
 
   void ensureMarkedLoaded();
@@ -1692,11 +1693,14 @@ export function createNativeChatController({
   // ---- Session Data Loading & Delta Polling ----
   function applySnapshot(data) {
     if (data?.session) ctx.sessionMeta = data.session;
-    const rawEvents = Array.isArray(data?.events) ? data.events : [];
-    ctx.events = rawEvents;
-    ctx.latestSeq = Number(data?.latestSeq) || rawEvents.reduce((m, e) => Math.max(m, eventSeq(e)), 0);
-    ctx.earliestSeq = rawEvents.length ? eventSeq(rawEvents[0]) : 0;
-    ctx.hasOlder = Boolean(data?.hasOlder || data?.hasMoreBefore);
+    if (Array.isArray(data?.events)) {
+      ctx.events = data.events;
+      ctx.latestSeq = Number(data?.latestSeq) || ctx.events.reduce((m, e) => Math.max(m, eventSeq(e)), 0);
+      ctx.earliestSeq = ctx.events.length ? eventSeq(ctx.events[0]) : 0;
+    } else if (Number(data?.latestSeq) > ctx.latestSeq) {
+      ctx.latestSeq = Number(data.latestSeq);
+    }
+    ctx.hasOlder = Boolean(data?.hasOlder || data?.hasMoreBefore || data?.pagination?.hasOlder || data?.pagination?.hasMoreBefore);
 
     const activeRun = data?.activeRun || data?.run || null;
     ctx.activeRunId = activeRun?.id || activeRun?.runId || '';
@@ -1786,6 +1790,7 @@ export function createNativeChatController({
 
   async function openSession(sessionId) {
     const transport = getTransport?.();
+    const gen = ++ctx.openGeneration;
     ctx.sessionId = String(sessionId || '');
     ctx.events = [];
     ctx.latestSeq = 0;
@@ -1832,12 +1837,15 @@ export function createNativeChatController({
       const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/snapshot?limit=${PAGE_LIMIT}`, {
         method: 'GET',
       });
+      if (gen !== ctx.openGeneration) return;
       if (!res.ok) throw new Error(`${t('chat.load_failed')} (${res.status})`);
       const data = await res.json();
+      if (gen !== ctx.openGeneration) return;
       ctx.loadingInitial = false;
       applySnapshot(data);
       scrollToBottom(false);
     } catch (err) {
+      if (gen !== ctx.openGeneration) return;
       ctx.loadingInitial = false;
       ctx.loadError = err?.message || t('chat.load_failed');
       renderTimeline();
@@ -1878,21 +1886,45 @@ export function createNativeChatController({
 
   async function fetchDelta() {
     const transport = getTransport?.();
-    if (!ctx.sessionId || ctx.deltaInFlight || !transport?.isRealtimeConnected?.()) return;
+    const sessionId = ctx.sessionId;
+    const gen = ctx.openGeneration;
+    if (!sessionId || ctx.deltaInFlight || !transport?.isRealtimeConnected?.()) return;
     ctx.deltaInFlight = true;
     try {
       const res = await transport.fetch(
-        `/api/sessions/${encodeURIComponent(ctx.sessionId)}/events/delta?filter=visible&afterSeq=${ctx.latestSeq}`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/events/delta?filter=visible&afterSeq=${ctx.latestSeq}`,
         { method: 'GET', lane: 'bg' },
       );
-      if (!res.ok) return;
+      if (!res.ok || gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
       const data = await res.json();
-      if (data?.snapshot || data?.resetRequired) {
-        applySnapshot(data.snapshot || data);
+      if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
+      if (data?.snapshot) {
+        applySnapshot(data.snapshot);
         return;
       }
       const incoming = Array.isArray(data?.events) ? data.events : [];
-      if (incoming.length) {
+      const serverLatestSeq = Number(data?.latestSeq || 0);
+      if (data?.resetRequired) {
+        // Backend visible-delta returns `resetRequired: true` with `events: []` whenever `afterSeq`
+        // is already at `latestSeq` (bounded projection refresh). Never overwrite loaded history with
+        // an empty delta; only reload the authoritative snapshot when the timeline actually changed.
+        const needsSnapshotReload = incoming.length > 0
+          || serverLatestSeq !== ctx.latestSeq
+          || (ctx.events.length === 0 && serverLatestSeq > 0);
+        if (needsSnapshotReload) {
+          const snapRes = await transport.fetch(
+            `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${PAGE_LIMIT}`,
+            { method: 'GET' },
+          );
+          if (snapRes.ok && gen === ctx.openGeneration && ctx.sessionId === sessionId) {
+            const snapData = await snapRes.json();
+            if (gen === ctx.openGeneration && ctx.sessionId === sessionId) {
+              applySnapshot(snapData);
+            }
+          }
+          return;
+        }
+      } else if (incoming.length) {
         const seen = new Set(ctx.events.map((e) => e.id || eventSeq(e)));
         for (const ev of incoming) {
           const key = ev.id || eventSeq(ev);
