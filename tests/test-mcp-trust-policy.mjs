@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const tempBase = process.env.TEMP || 'G:/AgentoC/_task-temp';
+const tempBase = process.env.TEMP || process.env.TMPDIR || tmpdir();
 await mkdir(tempBase, { recursive: true });
 const root = await mkdtemp(join(tempBase, 'ragent-mcp-trust-test-'));
 const instanceDir = join(root, 'instance');
