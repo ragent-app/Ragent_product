@@ -765,12 +765,27 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     updateHorizonAura();
     syncAppShellAttributes();
 
-    void refreshRemoteCatalog({ silent: false });
+    void refreshRemoteCatalog({ silent: false }).then(() => {
+      // Once catalog loads, auto-open the most recent session inside workbench so it never sits on an empty/home view.
+      if (!state.activeSessionId && state.sessions.length > 0) {
+        const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
+        if (latest) {
+          state.activeSessionId = latest.id;
+          state.activeSessionTitle = latest.title;
+          sendToWorkbench({ type: 'ragent:open-session', sessionId: latest.id, queueIfPending: true });
+          updateConnectionIndicators();
+        }
+      }
+    });
     void loadAccountPolicy();
 
     if (!silent) showToast(`已连接 ${computer.alias || computer.instanceId}`);
     if (openChatAfter) {
-      openChatOverlay();
+      if (state.activeSessionId) {
+        openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle });
+      } else {
+        selectTab('sessions');
+      }
     }
   } catch (error) {
     els.connectingOverlay.hidden = true;
@@ -1147,9 +1162,9 @@ function renderHomeSurface() {
       tile.append(top, title, meta);
       tile.addEventListener('click', () => {
         if (isActive) {
-          openChatOverlay();
+          selectTab('sessions');
         } else {
-          void connectToComputer(comp, { openChatAfter: true });
+          void connectToComputer(comp, { openChatAfter: false });
         }
       });
       grid.appendChild(tile);

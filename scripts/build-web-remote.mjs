@@ -43,7 +43,7 @@ function buildStaticWorkbenchHtml(template, assetVersion) {
   const parityCssTag = `<link rel="stylesheet" href="android-workbench-parity.css?v=${assetVersion}">`;
   const replacements = {
     BUILD_TITLE: `Ragent Cloud Web (${assetVersion})`,
-    PAGE_HEAD_TAGS: parityCssTag,
+    PAGE_HEAD_TAGS: '',
     PRODUCT_BASE_HREF: './',
     ASSET_VERSION: assetVersion,
     PAGE_TITLE: 'Ragent Workbench',
@@ -59,6 +59,8 @@ function buildStaticWorkbenchHtml(template, assetVersion) {
   for (const [key, value] of Object.entries(replacements)) {
     html = html.replaceAll(`{{${key}}}`, value);
   }
+  // Place android-workbench-parity.css at the very end of <head> so it overrides chat-m3-tokens.css & chat-material-finish.css.
+  html = html.replace('</head>', `${parityCssTag}\n</head>`);
   // Strip empty nonce="" attributes so CSP script-src 'self' allows static script tags cleanly.
   html = html.replace(/\s+nonce=""/g, '');
   return html;
@@ -67,12 +69,35 @@ function buildStaticWorkbenchHtml(template, assetVersion) {
 const WORKBENCH_BRIDGE_JS = `"use strict";
 (function attachRemoteWorkbenchBridge(win) {
   win.__RAGENT_REMOTE_MODE__ = true;
+  if (typeof win.renderP2PSettingsStatus !== "function") {
+    win.renderP2PSettingsStatus = function noopP2PSettingsStatus() {};
+  }
   try {
     if (win.parent && win.parent !== win && win.parent.RagentTransport) {
       win.RagentTransport = win.parent.RagentTransport;
     }
   } catch (err) {
     console.error("[ragent-web-remote] failed to inherit parent RagentTransport", err);
+  }
+
+  // Intercept any direct window.fetch('/api/...') inside workbench.html so modules
+  // that call native fetch instead of ragentFetch still route cleanly over E2E WebRTC.
+  if (typeof win.fetch === "function" && win.RagentTransport && win.RagentTransport.mode === "remote") {
+    var nativeFetch = win.fetch.bind(win);
+    win.fetch = function remoteBridgedFetch(input, init) {
+      try {
+        var rawUrl = typeof input === "string" ? input : (input && typeof input.url === "string" ? input.url : "");
+        var parsed = new URL(rawUrl, win.location.href);
+        if (parsed.origin === win.location.origin && parsed.pathname.indexOf("/api/") === 0) {
+          var method = (init && init.method) || (input && typeof input === "object" && input.method) || "GET";
+          var headers = (init && init.headers) || (input && typeof input === "object" && input.headers) || undefined;
+          var body = init && "body" in init ? init.body : undefined;
+          var signal = (init && init.signal) || (input && typeof input === "object" && input.signal) || null;
+          return win.RagentTransport.fetch(parsed.pathname + parsed.search, { method: method, headers: headers, body: body, signal: signal });
+        }
+      } catch {}
+      return nativeFetch(input, init);
+    };
   }
 
   function postParent(payload) {

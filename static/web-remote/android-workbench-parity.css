@@ -1,5 +1,5 @@
 /* ==========================================================================
- * Android Expressive Workspace Parity Overlay — loaded ONLY inside
+ * Android Expressive Workspace Parity Overlay — loaded LAST inside
  * https://app.agentoncloud.com/workbench.html (body.ragent-web-remote).
  * Zero impact on local desktop templates/chat.html.
  * ========================================================================== */
@@ -16,9 +16,11 @@
   --m3-primary-container: #EDF0FD;
   --m3-on-primary-container: #2D3F8F;
   --bg: #F2F2F7;
+  --bg-secondary: #FFFFFF;
   --chat-area-bg: #F2F2F7;
   --accent: #536AC2;
   --accent-dim: #EDF0FD;
+  --notice: #566DD0;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -34,9 +36,11 @@
     --m3-primary-container: #232C48;
     --m3-on-primary-container: #CFD9FF;
     --bg: #000000;
+    --bg-secondary: #1C1C1E;
     --chat-area-bg: #000000;
     --accent: #8EA8FF;
     --accent-dim: #232C48;
+    --notice: #8EA8FF;
   }
 }
 
@@ -52,9 +56,11 @@
   --m3-primary-container: #232C48;
   --m3-on-primary-container: #CFD9FF;
   --bg: #000000;
+  --bg-secondary: #1C1C1E;
   --chat-area-bg: #000000;
   --accent: #8EA8FF;
   --accent-dim: #232C48;
+  --notice: #8EA8FF;
 }
 
 /* 2. Reading Rhythm — Android 15.5px / 25px (450 weight) */
@@ -82,9 +88,35 @@ body.ragent-web-remote .run-sheet {
   border-radius: 22px;
 }
 
-/* 5. Chrome Coordination with Outer Shell (Zero Duplicate Headers!) */
-/* Mobile (< 1140px): Outer shell owns Top Back + RunDetailsIsland + Quick Actions.
-   Keep workbench header ultra-clean and prevent overlap with the floating top island. */
+/* 5. Always hide workbench's duplicate left sidebar & duplicate Home screen!
+   The outer Android-parity shell owns Home, Projects, Sessions, and Rail/Dock.
+   Only reveal workbench's internal sidebar when user explicitly opens Computer Settings/Agents. */
+body.ragent-web-remote:not(.ragent-remote-show-sidebar) .sidebar-overlay {
+  display: none !important;
+  pointer-events: none !important;
+  visibility: hidden !important;
+}
+
+body.ragent-web-remote:not(.ragent-remote-show-sidebar) .header,
+body.ragent-web-remote:not(.ragent-remote-show-sidebar) .app-container {
+  margin-left: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+}
+
+body.ragent-web-remote .header #homeBtn,
+body.ragent-web-remote:not(.ragent-remote-show-sidebar) .header #menuBtn,
+body.ragent-web-remote .header-leading-actions {
+  display: none !important;
+}
+
+/* Hide legacy desktop WebUI home dashboard inside iframe so Chat view never flashes old WebUI */
+body.ragent-web-remote #homeWorkspace,
+body.ragent-web-remote .home-workspace {
+  display: none !important;
+}
+
+/* 6. Clean Top Spacing for Outer Shell's Floating RunDetailsIsland & Back Button */
 body.ragent-web-remote.ragent-remote-mobile .header {
   padding-top: calc(52px + env(safe-area-inset-top, 0px)) !important;
   height: auto !important;
@@ -93,7 +125,6 @@ body.ragent-web-remote.ragent-remote-mobile .header {
   border-bottom: 0 !important;
 }
 
-body.ragent-web-remote.ragent-remote-mobile .header-leading-actions,
 body.ragent-web-remote.ragent-remote-mobile .header-title-block {
   display: none !important;
 }
@@ -102,27 +133,6 @@ body.ragent-web-remote.ragent-remote-mobile .messages {
   padding-top: calc(64px + env(safe-area-inset-top, 0px)) !important;
 }
 
-/* Desktop (>= 1140px): Outer shell owns the left Navigation Rail + Master-Detail Sessions list.
-   Collapse workbench's redundant built-in sessions sidebar unless user explicitly opens Settings/Agents. */
-body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .sidebar-overlay {
-  pointer-events: none !important;
-  transform: translateX(-110%) !important;
-  visibility: hidden !important;
-}
-
-body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .header,
-body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .app-container {
-  margin-left: 0 !important;
-  left: 0 !important;
-  width: 100% !important;
-}
-
-body.ragent-web-remote.ragent-remote-desktop .header #homeBtn,
-body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .header #menuBtn {
-  display: none !important;
-}
-
-/* Leave comfortable top-right space on desktop for outer shell's compact RunDetailsIsland pill */
 body.ragent-web-remote.ragent-remote-desktop .header {
   padding-right: 340px;
 }
