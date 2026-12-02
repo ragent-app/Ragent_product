@@ -240,15 +240,25 @@ export class RagentCloudAuthClient {
     });
 
     onStage?.('waiting_computer');
+    const MAX_SERVER_WAIT_MS = 10_000;
     const deadline = Date.now() + 35_000;
     while (Date.now() < deadline) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const remainingMs = Math.max(1_000, Math.min(25_000, deadline - Date.now()));
-      const resultResp = await this._json(`/v1/owner-auth/rendezvous/${encodeURIComponent(requestId)}/result`, {
-        method: 'POST',
-        signal,
-        body: { waitMs: remainingMs },
-      });
+      const remainingMs = Math.max(0, Math.min(MAX_SERVER_WAIT_MS, Math.floor(deadline - Date.now())));
+      let resultResp;
+      try {
+        resultResp = await this._json(`/v1/owner-auth/rendezvous/${encodeURIComponent(requestId)}/result`, {
+          method: 'POST',
+          signal,
+          body: { waitMs: remainingMs },
+        });
+      } catch (err) {
+        if (err?.code === 'owner_auth_rendezvous_wait_busy' || err?.status === 429) {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+          continue;
+        }
+        throw err;
+      }
       if (resultResp?.result) {
         return {
           requestId,

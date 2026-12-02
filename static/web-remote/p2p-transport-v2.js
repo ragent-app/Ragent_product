@@ -67,9 +67,10 @@ async function verifyEnvelope(secret, envelope, cryptoImpl = globalThis.crypto) 
   return envelope.mac === slash || envelope.mac === plain;
 }
 
-function toSignalingWsUrl(value) {
+export function toSignalingWsUrl(value) {
   const url = new URL(value, globalThis.location?.href || 'https://app.agentoncloud.com/');
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (url.protocol === 'https:') url.protocol = 'wss:';
+  else if (url.protocol === 'http:') url.protocol = 'ws:';
   if (url.pathname === '/') url.pathname = '/signal';
   return url.toString();
 }

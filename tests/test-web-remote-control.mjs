@@ -38,6 +38,7 @@ import {
 import {
   AGR2ResponseAssembler,
   buildAGB3ChunkFrame,
+  toSignalingWsUrl,
 } from '../static/web-remote/p2p-transport-v2.js';
 
 const TEMP_ROOT = resolve('G:/AgentoC/_task-temp', `web-remote-test-${process.pid}-${Date.now()}`);
@@ -248,6 +249,11 @@ async function testAgr2AndAgb3Frames() {
   assert.ok(completed, 'AGR2 transfer must complete');
   assert.equal(completed.status, 200);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(completed.bodyBytes)), payloadObj);
+
+  // Signaling URL normalization must preserve wss:// without downgrading to ws://
+  assert.equal(toSignalingWsUrl('wss://ragent.agentoncloud.com/signal'), 'wss://ragent.agentoncloud.com/signal');
+  assert.equal(toSignalingWsUrl('https://ragent.agentoncloud.com/signal'), 'wss://ragent.agentoncloud.com/signal');
+  assert.equal(toSignalingWsUrl('/signal'), 'wss://app.agentoncloud.com/signal');
 
   // AGB3 header format check
   const agb3 = buildAGB3ChunkFrame('req_up_1', 7, new Uint8Array([1, 2, 3, 4]));
@@ -492,12 +498,12 @@ async function testAccountsWebRemoteFlow() {
   });
   assert.equal(completeRes.statusCode, 200, completeRes.body);
 
-  // Browser fetches result and receives signed browserSignalJoin token
+  // Browser fetches result with bounded max waitMs=10000 and receives signed browserSignalJoin token
   const resultRes = await invokeHandler(app.handler, {
     method: 'POST',
     url: `/accounts/v1/owner-auth/rendezvous/${encodeURIComponent(rdvReqId)}/result`,
     headers: { origin, cookie: formatCookieHeader(jar), 'x-ragent-csrf': loginData.csrfToken },
-    body: { waitMs: 0 },
+    body: { waitMs: 10_000 },
   });
   assert.equal(resultRes.statusCode, 200, resultRes.body);
   const resultData = resultRes.json();
