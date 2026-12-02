@@ -14,6 +14,14 @@ contextBridge.exposeInMainWorld("ragentDesktop", Object.freeze({
   },
   writeText: (value) => ipcRenderer.invoke("desktop:write-text", value),
   retryService: () => ipcRenderer.send("desktop:retry"),
+  getServiceState: () => ipcRenderer.invoke("desktop:service-get"),
+  startService: () => ipcRenderer.invoke("desktop:service-start"),
+  onServiceState: (listener) => {
+    if (typeof listener !== "function") return () => {};
+    const handler = (_event, state) => listener(state);
+    ipcRenderer.on("desktop:service-state", handler);
+    return () => ipcRenderer.removeListener("desktop:service-state", handler);
+  },
   onExternalOpenFailed: (listener) => {
     if (typeof listener !== "function") return () => {};
     const handler = () => listener();

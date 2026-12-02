@@ -57,7 +57,7 @@ DESKTOP_MACHINE="$(od -An -tx1 -j18 -N2 "$DESKTOP_ROOT/ragent" | tr -d ' \n')"
 [ "$DESKTOP_MACHINE" = "$EXPECTED_ELF_MACHINE" ] || { echo 'Electron architecture mismatch' >&2; exit 1; }
 DESKTOP_APP="$DESKTOP_ROOT/resources/app"
 mkdir -p "$DESKTOP_APP/assets"
-for name in main.cjs preload.cjs update-check.cjs auto-update.cjs update-linux.sh update-macos.sh update-windows.ps1 wait.html; do
+for name in main.cjs preload.cjs service-manager.cjs update-check.cjs auto-update.cjs update-linux.sh update-macos.sh update-windows.ps1 wait.html; do
   install -m 0644 "$ROOT/desktop/$name" "$DESKTOP_APP/$name"
 done
 chmod 0755 "$DESKTOP_APP/update-linux.sh"
@@ -225,6 +225,7 @@ install -m 0755 "$ROOT/packaging/deb/run-as-service-user" "$STAGE/usr/lib/ragent
 install -m 0755 "$ROOT/packaging/deb/repair-state-access" "$STAGE/usr/lib/ragent/repair-state-access"
 install -m 0755 "$ROOT/packaging/deb/retire-legacy-cc-switch" "$STAGE/usr/lib/ragent/retire-legacy-cc-switch"
 install -m 0755 "$ROOT/packaging/deb/notify-exec" "$STAGE/usr/lib/ragent/notify-exec"
+install -m 0755 "$ROOT/packaging/deb/start-service" "$STAGE/usr/lib/ragent/start-service"
 install -m 0644 "$ROOT/packaging/deb/socket-paths.env" "$STAGE/usr/lib/ragent/socket-paths.env"
 PRIVILEGED_CC="${RAGENT_PRIVILEGED_CC:-cc}"
 "$PRIVILEGED_CC" -O2 -Wall -Wextra \
@@ -249,6 +250,8 @@ install -m 0644 "$ROOT/packaging/deb/ragent-privileged-executor.service" "$STAGE
 install -m 0644 "$ROOT/packaging/deb/ragent-storage-gc.service" "$STAGE/lib/systemd/system/ragent-storage-gc.service"
 install -m 0644 "$ROOT/packaging/deb/ragent-storage-gc.timer" "$STAGE/lib/systemd/system/ragent-storage-gc.timer"
 install -m 0640 "$ROOT/packaging/deb/ragent.env" "$STAGE/etc/ragent/ragent.env"
+mkdir -p "$STAGE/usr/share/polkit-1/actions"
+install -m 0644 "$ROOT/packaging/deb/com.agentoncloud.ragent.policy" "$STAGE/usr/share/polkit-1/actions/com.agentoncloud.ragent.policy"
 install -m 0644 "$ROOT/packaging/deb/ragent.desktop" "$STAGE/usr/share/applications/ragent.desktop"
 install -m 0644 "$ROOT/static/icon-512.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/ragent.png"
 

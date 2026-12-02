@@ -6,6 +6,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const updateCheck = require("./update-check.cjs");
 const autoUpdate = require("./auto-update.cjs");
+const serviceManagerModule = require("./service-manager.cjs");
 
 const portArg = process.platform === "darwin" ? process.argv.find((value) => value.startsWith("--ragent-service-port=")) : "";
 const configuredPort = portArg ? portArg.slice("--ragent-service-port=".length) : process.env.RAGENT_DESKTOP_PORT || "7690";
@@ -36,14 +37,73 @@ let installationPending = null;
 let tray = null;
 let quitting = false;
 let trayServiceReady = false;
+let serviceState = { state: "starting" };
+let autoStartAttempted = false;
+let serviceStartPromise = null;
+let serviceManager = null;
+
+function getServiceManager() {
+  if (serviceManager) return serviceManager;
+  if (!serviceManagerModule || typeof serviceManagerModule.createServiceManager !== "function") return null;
+  const appPath = typeof app.getAppPath === "function" ? app.getAppPath() : "";
+  serviceManager = serviceManagerModule.createServiceManager({
+    appPath,
+    port: Number(configuredPort),
+  });
+  return serviceManager;
+}
+
+function publishServiceState(next) {
+  if (!next || typeof next !== "object") return;
+  serviceState = { ...next };
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && typeof mainWindow.webContents.send === "function") {
+    mainWindow.webContents.send("desktop:service-state", serviceState);
+  }
+}
+
+async function triggerServiceStart({ interactive = true } = {}) {
+  const manager = getServiceManager();
+  if (!manager) return serviceState;
+  if (serviceStartPromise) return serviceStartPromise;
+  serviceStartPromise = (async () => {
+    publishServiceState({
+      state: "starting",
+      canStart: false,
+      message: "正在启动本地 Ragent 服务，请稍候…",
+    });
+    const outcome = await manager.ensureServiceStarted({ interactive });
+    publishServiceState(outcome);
+    return outcome;
+  })().finally(() => {
+    serviceStartPromise = null;
+    if (serviceState && serviceState.state === "starting") {
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      pollTimer = setTimeout(() => void checkService(), 300);
+    }
+  });
+  return serviceStartPromise;
+}
 
 function updateTrayMenu() {
   if (!tray) return;
   tray.setToolTip(trayServiceReady ? "Ragent · 服务运行中" : "Ragent · 服务未连接");
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const items = [
     { label: trayServiceReady ? "服务运行中" : "服务未连接", enabled: false },
     { label: "打开 Ragent", click: showMainWindow },
-  ]));
+  ];
+  if (!trayServiceReady && getServiceManager()) {
+    items.push({
+      label: "启动 Ragent 服务",
+      click: () => {
+        showMainWindow();
+        void triggerServiceStart({ interactive: true });
+      },
+    });
+  }
+  tray.setContextMenu(Menu.buildFromTemplate(items));
 }
 
 function showMainWindow() {
@@ -150,6 +210,19 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => {
     showMainWindow();
+    if (!managerLoaded && !serviceStartPromise && getServiceManager()) {
+      void (async () => {
+        const ready = await serviceIsReady();
+        if (ready) {
+          void checkService();
+          return;
+        }
+        const status = await getServiceManager().getServiceStatus();
+        if (status && (status.state === "stopped" || status.state === "failed" || serviceState.state === "permission-required")) {
+          await triggerServiceStart({ interactive: true });
+        }
+      })();
+    }
   });
 
   app.whenReady().then(() => {
@@ -278,7 +351,7 @@ function createMainWindow() {
   });
   mainWindow.on("closed", () => {
     mainWindow = null;
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     clearInterval(updateTimer);
     pollTimer = null;
   });
@@ -295,8 +368,20 @@ function createMainWindow() {
     const { clipboard } = require("electron");
     try { await clipboard.writeText(value); return true; } catch { return false; }
   });
+  ipcMain.handle("desktop:service-get", (event) => (
+    event.sender === mainWindow?.webContents ? serviceState : { state: "error" }
+  ));
+  ipcMain.handle("desktop:service-start", async (event) => {
+    if (event.sender !== mainWindow?.webContents) return { state: "error" };
+    return triggerServiceStart({ interactive: true });
+  });
   ipcMain.on("desktop:retry", (event) => {
-    if (event.sender === mainWindow?.webContents) void checkService();
+    if (event.sender !== mainWindow?.webContents) return;
+    if (!managerLoaded && getServiceManager()) {
+      void triggerServiceStart({ interactive: true });
+    } else {
+      void checkService();
+    }
   });
 
   const waitPage = path.join(appRoot, "wait.html");
@@ -355,12 +440,40 @@ async function checkService() {
     updateTrayMenu();
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (ready && !managerLoaded) {
+      autoStartAttempted = true;
       managerLoaded = true;
+      publishServiceState({ state: "ready" });
       await mainWindow.loadURL(MANAGER_URL);
       return;
     }
+    if (ready) {
+      autoStartAttempted = true;
+      publishServiceState({ state: "ready" });
+      return;
+    }
+    if (!ready && !managerLoaded && !serviceStartPromise) {
+      const manager = getServiceManager();
+      if (manager) {
+        const status = await manager.getServiceStatus();
+        if (!autoStartAttempted && (status.state === "stopped" || status.state === "failed")) {
+          autoStartAttempted = true;
+          await triggerServiceStart({ interactive: true });
+          return;
+        }
+        autoStartAttempted = true;
+        if (serviceState.state !== "permission-required" || status.state === "starting") {
+          publishServiceState(status);
+        }
+      }
+    }
     if (!ready && managerLoaded && consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
       managerLoaded = false;
+      const manager = getServiceManager();
+      if (manager) {
+        publishServiceState(await manager.getServiceStatus());
+      } else {
+        publishServiceState({ state: "stopped" });
+      }
       await mainWindow.loadFile(path.join(app.getAppPath(), "wait.html"));
     }
   } catch {

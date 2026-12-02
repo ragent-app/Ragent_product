@@ -36,4 +36,5 @@ if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :
 /usr/lib/ragent
 /usr/lib/systemd/system/ragent*
 /usr/share/applications/ragent.desktop
+/usr/share/polkit-1/actions/com.agentoncloud.ragent.policy
 /usr/share/icons/hicolor/512x512/apps/ragent.png

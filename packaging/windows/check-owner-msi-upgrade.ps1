@@ -14,6 +14,7 @@ function Initialize-OwnerUpgradeTokenReader {
 using System;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;using System.Security.Principal;
 public sealed class RagentOwnerUpgradeTokenFacts {public string userSid;public int integrityRid,sessionId;public bool elevated,enabledAdministrators;public string[] privileges;}
 public sealed class RagentOwnerBrokerFacts {public string account,binary;public int state,startType,serviceType;}
+public sealed class RagentOwnerServiceConfigFacts {public string account,binary;public string[] dependencies,requiredPrivileges;public int state,startType,serviceType,pid,serviceSidType;}
 public static class RagentOwnerUpgradeTokenReader {
  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]struct ServiceConfig {public int serviceType,startType,errorControl;public IntPtr binary,group;public int tag;public IntPtr dependencies,account,displayName;}
  [StructLayout(LayoutKind.Sequential)]struct ServiceStatus {public int serviceType,state,controlsAccepted,win32ExitCode,serviceSpecificExitCode,checkPoint,waitHint,processId,flags;}
@@ -21,13 +22,52 @@ public static class RagentOwnerUpgradeTokenReader {
  [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern IntPtr OpenService(IntPtr manager,string name,uint access);
  [DllImport("advapi32.dll",SetLastError=true)]static extern bool CloseServiceHandle(IntPtr handle);
  [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool QueryServiceConfig(IntPtr service,IntPtr buffer,int size,out int needed);
+ [DllImport("advapi32.dll",EntryPoint="QueryServiceConfig2W",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool QueryServiceConfig2(IntPtr service,uint level,IntPtr buffer,uint size,out uint needed);
  [DllImport("advapi32.dll",SetLastError=true)]static extern bool QueryServiceStatusEx(IntPtr service,int level,out ServiceStatus status,int size,out int needed);
+ internal static string[] ParseMultiSz(IntPtr value,long maxBytes){
+  var items=new List<string>();if(value==IntPtr.Zero){return items.ToArray();}
+  Need(maxBytes>=2&&maxBytes<=65536);long offset=0;
+  while(true){
+   Need(offset+2<=maxBytes);long start=offset;int length=0;bool terminated=false;
+   while(offset+2<=maxBytes){short ch=Marshal.ReadInt16(value,(int)offset);offset+=2;if(ch==0){terminated=true;break;}length++;}
+   Need(terminated);if(length==0)break;
+   string entry=Marshal.PtrToStringUni(new IntPtr(value.ToInt64()+start),length);Need(!String.IsNullOrEmpty(entry));items.Add(entry);
+  }
+  return items.ToArray();
+ }
  public static RagentOwnerBrokerFacts ReadBroker(string name){
   IntPtr manager=OpenSCManager(null,null,1);Need(manager!=IntPtr.Zero);try{IntPtr service=OpenService(manager,name,5);Need(service!=IntPtr.Zero);try{
    int needed;QueryServiceConfig(service,IntPtr.Zero,0,out needed);Need(needed>0&&needed<=65536);IntPtr buffer=Marshal.AllocHGlobal(needed);try{
     Need(QueryServiceConfig(service,buffer,needed,out needed));var c=(ServiceConfig)Marshal.PtrToStructure(buffer,typeof(ServiceConfig));ServiceStatus s;Need(QueryServiceStatusEx(service,0,out s,Marshal.SizeOf(typeof(ServiceStatus)),out needed));
     return new RagentOwnerBrokerFacts{account=Marshal.PtrToStringUni(c.account),binary=Marshal.PtrToStringUni(c.binary),state=s.state,startType=c.startType,serviceType=c.serviceType};
    }finally{Marshal.FreeHGlobal(buffer);}
+  }finally{CloseServiceHandle(service);}}finally{CloseServiceHandle(manager);}
+ }
+ public static RagentOwnerServiceConfigFacts ReadOwnerService(string name){
+  Need(name=="Ragent-ControlPlane"||name=="Ragent-RunnerSupervisor");
+  IntPtr manager=OpenSCManager(null,null,1);Need(manager!=IntPtr.Zero);try{IntPtr service=OpenService(manager,name,5);Need(service!=IntPtr.Zero);try{
+   int needed;QueryServiceConfig(service,IntPtr.Zero,0,out needed);Need(needed>0&&needed<=65536);IntPtr buffer=Marshal.AllocHGlobal(needed);
+   string account,binary;string[] dependencies;int startType,configServiceType;
+   try{
+    Need(QueryServiceConfig(service,buffer,needed,out needed));var c=(ServiceConfig)Marshal.PtrToStructure(buffer,typeof(ServiceConfig));
+    account=Marshal.PtrToStringUni(c.account);binary=Marshal.PtrToStringUni(c.binary);startType=c.startType;configServiceType=c.serviceType;
+    if(c.dependencies==IntPtr.Zero){dependencies=new string[0];}else{long baseAddr=buffer.ToInt64(),depAddr=c.dependencies.ToInt64(),endAddr=baseAddr+(long)needed;Need(depAddr>=baseAddr&&depAddr<endAddr);dependencies=ParseMultiSz(c.dependencies,endAddr-depAddr);}
+   }finally{Marshal.FreeHGlobal(buffer);}
+   ServiceStatus s;Need(QueryServiceStatusEx(service,0,out s,Marshal.SizeOf(typeof(ServiceStatus)),out needed));
+   IntPtr sidBuffer=Marshal.AllocHGlobal(4);int serviceSidType;
+   try{uint sidNeeded;Need(QueryServiceConfig2(service,5,sidBuffer,4,out sidNeeded));serviceSidType=Marshal.ReadInt32(sidBuffer);}finally{Marshal.FreeHGlobal(sidBuffer);}
+   uint size=(uint)(IntPtr.Size+512),reqNeeded=0;IntPtr reqBuffer=Marshal.AllocHGlobal((int)size);string[] requiredPrivileges;
+   try{
+    if(!QueryServiceConfig2(service,6,reqBuffer,size,out reqNeeded)){
+     Need(Marshal.GetLastWin32Error()==122&&reqNeeded>size&&reqNeeded<=65536);
+     Marshal.FreeHGlobal(reqBuffer);reqBuffer=IntPtr.Zero;size=reqNeeded;reqBuffer=Marshal.AllocHGlobal((int)size);
+     Need(QueryServiceConfig2(service,6,reqBuffer,size,out reqNeeded));
+    }
+    IntPtr value=Marshal.ReadIntPtr(reqBuffer);
+    if(value==IntPtr.Zero){requiredPrivileges=new string[0];}else{long baseAddr=reqBuffer.ToInt64(),valAddr=value.ToInt64(),endAddr=baseAddr+(long)size;Need(valAddr>=baseAddr+IntPtr.Size&&valAddr<endAddr);requiredPrivileges=ParseMultiSz(value,endAddr-valAddr);}
+   }finally{if(reqBuffer!=IntPtr.Zero)Marshal.FreeHGlobal(reqBuffer);}
+   int verifiedServiceType=(configServiceType==16&&s.serviceType==16)?16:0;
+   return new RagentOwnerServiceConfigFacts{account=account,binary=binary,dependencies=dependencies,requiredPrivileges=requiredPrivileges,state=s.state,startType=startType,serviceType=verifiedServiceType,pid=s.processId,serviceSidType=serviceSidType};
   }finally{CloseServiceHandle(service);}}finally{CloseServiceHandle(manager);}
  }
  [DllImport("kernel32.dll",SetLastError=true)]static extern IntPtr OpenProcess(uint access,bool inherit,int pid);
@@ -107,7 +147,7 @@ function Invoke-OwnerUpgradeAdmission {
  foreach($name in @('owner-policy.install-lock','security\owner-policy.install-lock')){if(Test-OwnerServicePreparationPresence (Join-Path (Get-OwnerInstanceRoot) $name)){throw 'OUG_OWNER_TRANSACTION_PRESENT'}}
  $script:upgradeStage='services';$services=@();foreach($role in @('control','supervisor')){
   $name=if($role -ceq 'control'){'Ragent-ControlPlane'}else{'Ragent-RunnerSupervisor'};$service=Get-CimInstance Win32_Service -Filter ("Name='"+$name+"'")
-  if(-not $service -or $service.StartName -ine ('NT SERVICE\'+$name) -or $service.State -cne 'Running' -or $service.StartMode -cne 'Auto' -or $service.ProcessId -le 0){throw 'OUG_SERVICE_STATE_REFUSED'}
+  if(-not $service -or $service.StartName -ine ('NT SERVICE\'+$name) -or $service.StartMode -cne 'Auto' -or -not (($service.State -ceq 'Running' -and $service.ProcessId -gt 0) -or ($service.State -ceq 'Stopped' -and $service.ProcessId -eq 0))){throw 'OUG_SERVICE_STATE_REFUSED'}
   $instanceRoot=Get-OwnerInstanceRoot
   $config=if($role -ceq 'control'){Join-Path $instanceRoot 'config'}else{Join-Path $instanceRoot 'executor\config'}
   $command=' --role '+$role+' --config-dir "'+$config+'" --instance-root "'+$instanceRoot+'"'
@@ -116,10 +156,22 @@ function Invoke-OwnerUpgradeAdmission {
   Assert-UpgradePath $exe $false ([IO.Path]::GetDirectoryName($exe))
   $sourceRoot=[IO.Path]::GetDirectoryName($exe)
   foreach($relative in @('payload\node.exe','payload\chat-server.mjs','payload\chat\runner-supervisor-daemon.mjs','payload\owner-bootstrap-release.json','payload\Ragent.OwnerBootstrap.exe')){Assert-UpgradePath (Join-Path $sourceRoot $relative) $false $sourceRoot}
-  $token=[RagentOwnerUpgradeTokenReader]::Read([int]$service.ProcessId)
   $expectedSid=[Security.Principal.NTAccount]::new('NT SERVICE',$name).Translate([Security.Principal.SecurityIdentifier]).Value
-  if($token.userSid -cne $expectedSid -or $token.integrityRid -ne 8192 -or $token.sessionId -ne 0 -or $token.elevated -or $token.enabledAdministrators -or @($token.privileges).Count -ne 1 -or $token.privileges[0] -cne 'SeChangeNotifyPrivilege'){throw 'OUG_SERVICE_TOKEN_REFUSED'}
-  $services+=@{name=$name;role=$role;sid=$expectedSid;pid=[int]$service.ProcessId;exe=$exe}
+  $serviceConfig=[RagentOwnerUpgradeTokenReader]::ReadOwnerService($name)
+  $expectedDep=if($role -ceq 'control'){'Ragent-RunnerSupervisor'}else{$null}
+  $actualDeps=@($serviceConfig.dependencies)
+  $depsMatch=if($expectedDep){$actualDeps.Count -eq 1 -and $actualDeps[0] -ceq $expectedDep}else{$actualDeps.Count -eq 0}
+  if(-not $serviceConfig -or $serviceConfig.account -ine ('NT SERVICE\'+$name) -or $serviceConfig.startType -ne 2 -or $serviceConfig.serviceType -ne 16 -or $serviceConfig.serviceSidType -notin @(0,1) -or $serviceConfig.binary -cne $service.PathName -or -not $depsMatch){throw 'OUG_SERVICE_STATE_REFUSED'}
+  $actualReqPrivs=@($serviceConfig.requiredPrivileges)
+  if($actualReqPrivs.Count -ne 1 -or $actualReqPrivs[0] -cne 'SeChangeNotifyPrivilege'){throw 'OUG_SERVICE_TOKEN_REFUSED'}
+  if($service.State -ceq 'Running'){
+   if($serviceConfig.state -ne 4 -or $serviceConfig.pid -ne [int]$service.ProcessId){throw 'OUG_SERVICE_STATE_REFUSED'}
+   $token=[RagentOwnerUpgradeTokenReader]::Read([int]$service.ProcessId)
+   if($token.userSid -cne $expectedSid -or $token.integrityRid -ne 8192 -or $token.sessionId -ne 0 -or $token.elevated -or $token.enabledAdministrators -or @($token.privileges).Count -ne 1 -or $token.privileges[0] -cne 'SeChangeNotifyPrivilege'){throw 'OUG_SERVICE_TOKEN_REFUSED'}
+  }else{
+   if($serviceConfig.state -ne 1 -or $serviceConfig.pid -ne 0){throw 'OUG_SERVICE_STATE_REFUSED'}
+  }
+  $services+=@{name=$name;role=$role;sid=$expectedSid;pid=[int]$service.ProcessId;state=[string]$service.State;exe=$exe}
  }
  $script:upgradeStage='policy-and-receipts';$control=$services|Where-Object {$_.role -ceq 'control'};$executor=$services|Where-Object {$_.role -ceq 'supervisor'}
  $root=Get-OwnerDataRoot;$ownerRoot=Get-OwnerInstanceRoot;$policyPath=Join-Path $ownerRoot 'security\owner-bootstrap-install.json'
@@ -155,9 +207,9 @@ function Invoke-OwnerUpgradeAdmission {
  }
  $script:upgradeStage='broker';$broker=[RagentOwnerUpgradeTokenReader]::ReadBroker('Ragent-PrivilegedBroker')
  $brokerBinary=Join-Path $product 'Broker\Ragent.PrivilegedBroker.exe'
- if(-not $broker -or $broker.account -ine 'LocalSystem' -or $broker.state -ne 4 -or $broker.startType -ne 2 -or $broker.serviceType -ne 16 -or $broker.binary.Trim('"') -ine $brokerBinary){throw 'OUG_BROKER_STATE_REFUSED'}
+ if(-not $broker -or $broker.account -ine 'LocalSystem' -or $broker.state -notin @(1,4) -or $broker.startType -ne 2 -or $broker.serviceType -ne 16 -or $broker.binary.Trim('"') -ine $brokerBinary){throw 'OUG_BROKER_STATE_REFUSED'}
  Assert-UpgradePath $brokerBinary $false $product
- return @{ok=$true;readOnly=$true;upgradeAdmitted=$true;credentialContentsRead=$false;identityReused=$true;dataMigration='in-place-preserve';services=@($services|ForEach-Object {@{name=$_.name;role=$_.role;tokenVerified=$true}});dataLayoutVerified=$true;brokerServicePresent=$true;authorityIssued=$false}
+ return @{ok=$true;readOnly=$true;upgradeAdmitted=$true;credentialContentsRead=$false;identityReused=$true;dataMigration='in-place-preserve';services=@($services|ForEach-Object {@{name=$_.name;role=$_.role;state=$_.state;tokenVerified=($_.state -ceq 'Running');configVerified=$true}});dataLayoutVerified=$true;brokerServicePresent=$true;authorityIssued=$false}
 }
 if(-not $upgradeLibraryOnly){
  try{$script:upgradeStage='token-reader';Initialize-OwnerUpgradeTokenReader;$result=Invoke-OwnerUpgradeAdmission;$result|ConvertTo-Json -Compress}

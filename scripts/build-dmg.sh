@@ -318,7 +318,7 @@ MANAGER="$CONTENTS/Resources/Ragent.app"
 cp -R "$DESKTOP_BUILD/node_modules/electron/dist/Electron.app" "$MANAGER"
 MANAGER_APP="$MANAGER/Contents/Resources/app"
 mkdir -p "$MANAGER_APP/assets"
-for name in main.cjs preload.cjs update-check.cjs auto-update.cjs update-linux.sh update-macos.sh update-windows.ps1 wait.html; do
+for name in main.cjs preload.cjs service-manager.cjs update-check.cjs auto-update.cjs update-linux.sh update-macos.sh update-windows.ps1 wait.html; do
   install -m 0644 "$ROOT/desktop/$name" "$MANAGER_APP/$name"
 done
 install -m 0644 "$ROOT/static/desktop/ragent-android-logo.png" "$MANAGER_APP/assets/ragent-android-logo.png"
@@ -441,6 +441,7 @@ printf 'claude_sha256=%s\n' "$CLAUDE_BINARY_SHA" >> "$CONTENTS/Resources/runtime
 sed "s/{{VERSION}}/$BUNDLE_VERSION/g" "$ROOT/packaging/macos/Info.plist" > "$CONTENTS/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_VERSION" "$CONTENTS/Info.plist"
 install -m 0755 "$ROOT/packaging/macos/Ragent" "$CONTENTS/MacOS/Ragent"
+install -m 0755 "$ROOT/packaging/macos/ragent-ensure-service" "$CONTENTS/Resources/ragent-ensure-service"
 install -m 0755 "$ROOT/packaging/macos/ragent-service" "$CONTENTS/Resources/ragent-service"
 install -m 0755 "$ROOT/packaging/macos/ragent-stop" "$CONTENTS/Resources/ragent-stop"
 install -m 0755 "$ROOT/packaging/macos/ragent-cli" "$CONTENTS/Resources/ragent"
@@ -542,7 +543,7 @@ BUNDLED_NODE_VERSION="$("$CONTENTS/Resources/runtime/node" --version)"
   echo "Bundled Node reports $BUNDLED_NODE_VERSION, expected $NODE_VERSION" >&2
   exit 1
 }
-for script in "$CONTENTS/MacOS/Ragent" "$CONTENTS/Resources/ragent-service" "$CONTENTS/Resources/ragent-stop" "$CONTENTS/Resources/ragent" "$CONTENTS/Resources/ragent-login" "$CONTENTS/Resources/ragent-env.sh"; do
+for script in "$CONTENTS/MacOS/Ragent" "$CONTENTS/Resources/ragent-ensure-service" "$CONTENTS/Resources/ragent-service" "$CONTENTS/Resources/ragent-stop" "$CONTENTS/Resources/ragent" "$CONTENTS/Resources/ragent-login" "$CONTENTS/Resources/ragent-env.sh"; do
   bash -n "$script" || { echo "Launcher syntax error: $script" >&2; exit 1; }
 done
 for required in \

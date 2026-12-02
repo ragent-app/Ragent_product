@@ -1,0 +1,15 @@
+#!/bin/sh
+# Fixed, argument-free privileged entrypoint for starting the Ragent systemd service
+# from the Linux desktop manager via pkexec.
+set -eu
+
+for unit in \
+  ragent-runner-lifecycle.service \
+  ragent-runner-supervisor.service \
+  ragent-privileged-executor.service \
+  ragent.service
+do
+  systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+done
+
+exec systemctl start ragent.service

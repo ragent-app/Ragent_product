@@ -16,9 +16,10 @@ cp "$root/packaging/macos/Info.plist" "$contents/Info.plist"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$contents/Info.plist")" = cloud.agenton.ragent ]
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$contents/Info.plist")" = Ragent ]
 cp "$root/packaging/macos/Ragent" "$contents/MacOS/Ragent"
+cp "$root/packaging/macos/ragent-ensure-service" "$contents/Resources/ragent-ensure-service"
 cp "$root/packaging/macos/ragent-env.sh" "$contents/Resources/ragent-env.sh"
 cp "$root/packaging/macos/ragent-stop" "$contents/Resources/ragent-stop"
-chmod 0755 "$contents/MacOS/Ragent" "$contents/Resources/ragent-stop"
+chmod 0755 "$contents/MacOS/Ragent" "$contents/Resources/ragent-ensure-service" "$contents/Resources/ragent-stop"
 xcrun clang -Wall -Wextra -Werror -mmacosx-version-min=13.0 "$root/native/macos-instance-check.c" -o "$contents/Resources/runtime/ragent-macos-instance-check"
 ln -s "$(command -v node)" "$contents/Resources/runtime/node"
 printf '#!/bin/sh\nexit 0\n' > "$contents/Resources/runtime/codex"

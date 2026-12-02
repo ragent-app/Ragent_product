@@ -535,6 +535,10 @@ namespace Ragent.ServiceHost
                 return @"\\.\pipe\ragent-"+a+"-"+b;
             }
         }
+        internal static bool IsEndpointFree(string root,string instance) {
+            if(WaitNamedPipe(Endpoint(root,instance),1))return false;
+            return Marshal.GetLastWin32Error()==2;
+        }
         static void Need(bool condition,string code){if(!condition)throw new InvalidOperationException(code);}
         static byte[] Read(FileStream file) {
             Need(file.Length>0&&file.Length<=8192,"SHT_OWNERSHIP_METADATA_INVALID");file.Position=0;var bytes=new byte[file.Length];int offset=0;
@@ -680,6 +684,7 @@ namespace Ragent.ServiceHost
                 var policy=OwnedChildMarker.FlatJson(ReadAdministrativeInput(Path.Combine(instanceRoot,@"security\owner-bootstrap-install.json"),recoveryPolicyPins,8192),new[]{"version","instanceId","controlSid","executorSid","ownerSid","port"});
                 if(!(policy["version"] is int)||(int)policy["version"]!=1||!(policy["port"] is int)||(int)policy["port"]!=7690||policy["controlSid"] as string!=WindowsIdentity.GetCurrent().User.Value||!(policy["instanceId"] is string)||!Regex.IsMatch((string)policy["instanceId"],@"\Ainst_[a-f0-9]{32}\z"))throw new InvalidOperationException("SHT_OWNERSHIP_POLICY_INVALID");
                 recoveryInstance=(string)policy["instanceId"];
+                ArchiveStaleOwnershipBeforeStart(Path.GetDirectoryName(stopFilePath), recoveryInstance);
             }
             if(role=="supervisor") supervisorPipe=new RunnerSupervisorPipe(supervisorBackendName, () => {
                 try { var current=child; return current!=null && !current.HasExited ? current.Id : 0; } catch { return 0; }
@@ -695,6 +700,91 @@ namespace Ragent.ServiceHost
                 WriteEvent(1004,EventLogEntryType.Error,"Ragent "+role+" startup refused: "+code);
                 throw;
             }
+        }
+
+        // Only clean up an orphaned ownership marker after an unclean shutdown
+        // when the named pipe endpoint and any previously recorded child PID
+        // are both confirmed absent. Active sibling services remain fail-closed.
+        private void ArchiveStaleOwnershipBeforeStart(string runtimeDir, string instanceId)
+        {
+            if (String.IsNullOrEmpty(runtimeDir) || String.IsNullOrEmpty(instanceId)) return;
+            string ownershipPath = Path.Combine(runtimeDir, "instance-ownership.json");
+            if (!File.Exists(ownershipPath)) return;
+            using (var runtimePin = ServiceDirectoryPin.Directory(runtimeDir))
+            {
+                if ((File.GetAttributes(ownershipPath) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("SHT_OWNERSHIP_REPARSE_REFUSED");
+                if (!OwnedChildMarker.IsEndpointFree(instanceRoot, instanceId))
+                    return;
+
+                int existingPid = 0;
+                DateTime existingStartedAt = DateTime.MinValue;
+                bool hasStartedAt = false;
+                try
+                {
+                    var raw = File.ReadAllBytes(ownershipPath);
+                    if (raw.Length > 0 && raw.Length <= 8192)
+                    {
+                        var marker = OwnedChildMarker.FlatJson(raw, new[] { "version", "instanceId", "endpointName", "pid", "token", "startedAt" });
+                        if (marker["pid"] is int) existingPid = (int)marker["pid"];
+                        var startedText = marker["startedAt"] as string;
+                        if (!String.IsNullOrEmpty(startedText))
+                        {
+                            hasStartedAt = DateTime.TryParseExact(
+                                startedText,
+                                "yyyy-MM-dd'T'HH:mm:ss.fff'Z'",
+                                System.Globalization.CultureInfo.InvariantCulture,
+                                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                                out existingStartedAt);
+                        }
+                    }
+                }
+                catch { }
+
+                if (existingPid > 0 && IsLiveBundledNodeProcess(existingPid, hasStartedAt, existingStartedAt))
+                    return;
+
+                string archivePath = Path.Combine(
+                    runtimeDir,
+                    "instance-ownership.stale-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmssZ") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".json");
+                File.Move(ownershipPath, archivePath);
+                CleanupUnlockedStaleLeases(runtimeDir);
+                WriteEvent(1007, EventLogEntryType.Warning, "Archived stale Ragent control ownership marker before service startup (previous pid " + existingPid + ").");
+            }
+        }
+
+        private bool IsLiveBundledNodeProcess(int pid, bool hasStartedAt, DateTime expectedStartedAt)
+        {
+            try
+            {
+                using (var proc = Process.GetProcessById(pid))
+                {
+                    if (proc.HasExited) return false;
+                    string file = proc.MainModule != null ? proc.MainModule.FileName : null;
+                    if (String.IsNullOrEmpty(file) || !String.Equals(Path.GetFullPath(file), Path.GetFullPath(nodePath), StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    if (hasStartedAt && Math.Abs((proc.StartTime.ToUniversalTime() - expectedStartedAt).TotalMinutes) > 5.0)
+                        return false;
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+
+        private static void CleanupUnlockedStaleLeases(string runtimeDir)
+        {
+            try
+            {
+                foreach (var leasePath in Directory.GetFiles(runtimeDir, ".owned-child-*.lease"))
+                {
+                    try
+                    {
+                        using (new FileStream(leasePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose)) { }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         // Caller holds childGate. The nonce only correlates a marker with the
@@ -1262,6 +1352,11 @@ namespace Ragent.ServiceHost
                 Environment.ExitCode = RunnerSupervisorPipe.Client(args);
                 return;
             }
+            if (args.Length > 0 && args[0] == "--start-services")
+            {
+                Environment.ExitCode = StartServicesCli(args);
+                return;
+            }
             var role = Value(args, "--role") ?? "control";
             var payload = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "payload");
             var node = Value(args, "--node") ?? Path.Combine(payload, "node.exe");
@@ -1273,6 +1368,79 @@ namespace Ragent.ServiceHost
             var instanceRoot=Value(args,"--instance-root");
             var productRoot=Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\');
             ServiceBase.Run(new RagentService(serviceName, role, node, script, working, config, instanceRoot, productRoot));
+        }
+
+        private static int StartServicesCli(string[] args)
+        {
+            if (args.Length == 2 && args[1] == "--check")
+            {
+                Console.WriteLine("{\"ok\":true,\"supported\":true}");
+                return 0;
+            }
+            if (args.Length != 1)
+            {
+                Console.WriteLine("{\"ok\":false,\"code\":\"SHT_START_SERVICES_ARGUMENTS\"}");
+                return 2;
+            }
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                Console.WriteLine("{\"ok\":false,\"code\":\"SHT_START_SERVICES_ADMIN_REQUIRED\"}");
+                return 5;
+            }
+            string expectedExe = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Ragent.ServiceHost.exe"));
+            string[] names = new[] { "Ragent-RunnerSupervisor", "Ragent-ControlPlane" };
+            try
+            {
+                foreach (var serviceName in names)
+                {
+                    VerifyInstalledServiceHostBinding(serviceName, expectedExe);
+                    using (var sc = new ServiceController(serviceName))
+                    {
+                        if (sc.Status == ServiceControllerStatus.StopPending)
+                            sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+                        if (sc.Status == ServiceControllerStatus.Stopped)
+                            sc.Start();
+                        if (sc.Status != ServiceControllerStatus.Running)
+                            sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(45));
+                    }
+                }
+                Console.WriteLine("{\"ok\":true}");
+                return 0;
+            }
+            catch (Exception error)
+            {
+                string code = error is InvalidOperationException && error.Message.StartsWith("SHT_", StringComparison.Ordinal)
+                    ? error.Message
+                    : "SHT_START_SERVICES_FAILED";
+                Console.WriteLine("{\"ok\":false,\"code\":\"" + code + "\"}");
+                return 1;
+            }
+        }
+
+        private static void VerifyInstalledServiceHostBinding(string serviceName, string expectedExe)
+        {
+            using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + serviceName, false))
+            {
+                if (key == null) throw new InvalidOperationException("SHT_SERVICE_NOT_INSTALLED");
+                var raw = key.GetValue("ImagePath") as string;
+                if (String.IsNullOrWhiteSpace(raw)) throw new InvalidOperationException("SHT_SERVICE_BINDING_INVALID");
+                string trimmed = raw.Trim();
+                string exe;
+                if (trimmed.StartsWith("\"", StringComparison.Ordinal))
+                {
+                    int close = trimmed.IndexOf('"', 1);
+                    if (close <= 1) throw new InvalidOperationException("SHT_SERVICE_BINDING_INVALID");
+                    exe = trimmed.Substring(1, close - 1);
+                }
+                else
+                {
+                    int idx = trimmed.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+                    if (idx <= 0) throw new InvalidOperationException("SHT_SERVICE_BINDING_INVALID");
+                    exe = trimmed.Substring(0, idx + 4);
+                }
+                if (!String.Equals(Path.GetFullPath(exe), expectedExe, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("SHT_SERVICE_BINDING_MISMATCH");
+            }
         }
 
         private static int PrintBuildInfo(string[] args) {

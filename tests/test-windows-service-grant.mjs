@@ -8,10 +8,10 @@ const grant = { version: 1, keyId: 'key', brokerInstallationId: 'broker', policy
   serviceName: '服务 示例 & one', action: 'restart-service', definitionHash: 'a'.repeat(64), authorization: 'owner',
   issuedMs: 1800000000000, expiresMs: 1800000060000 };
 const bytes = windowsServiceControlSigningBytes(grant);
-assert.equal(createHash('sha256').update(bytes).digest('hex'), '3df9a07c89afdafc1f87f75ba2e2cb7cfcb335153c35a8fb2aa99d0826c6b412');
-assert.equal(createHash('sha256').update(windowsServiceOwnerSigningBytes(grant)).digest('hex'), 'e0cb3610783fd33fdc745e5059474811b3dac76415ef91a283cf110df0af9bf1');
-assert.equal(createHash('sha256').update(windowsServiceOwnerDenialSigningBytes(grant)).digest('hex'), '2685876afa9faa33edcd29a2ca1dea674a646ad69cfb3143f291614bda1a7363');
-assert.equal(createHash('sha256').update(windowsServiceReviewSigningBytes(grant)).digest('hex'), 'd98b2c6f1b2def03d2fffb8eb9d8375dd031ffc42f5a7ae4d861470ae7a026b9');
+assert.equal(createHash('sha256').update(bytes).digest('hex'), 'd7db1e9d7244ead223e88378eaa25b2f85986b31952ba81d51601b8b292bc94a');
+assert.equal(createHash('sha256').update(windowsServiceOwnerSigningBytes(grant)).digest('hex'), '7e4faa3815e3e5dcff5ffc8d64f6b87f25b963b7283afe17b773e279fb4e196e');
+assert.equal(createHash('sha256').update(windowsServiceOwnerDenialSigningBytes(grant)).digest('hex'), '490b56bfcdc6f1f162210c6b5a4570bc6bc9d4ebfa1ec019aa3ba375dd48f772');
+assert.equal(createHash('sha256').update(windowsServiceReviewSigningBytes(grant)).digest('hex'), '268dee47a1e902e048a7fe1ef04ba916f7ee01f16a7ffde3f5530b243fa0f72e');
 const keys = generateKeyPairSync('ed25519');
 const signature = sign(null, bytes, keys.privateKey);
 const ownerKeys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });

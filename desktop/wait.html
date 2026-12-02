@@ -9,24 +9,102 @@
     :root { color-scheme: light dark; font: 15px "Segoe UI", sans-serif; }
     * { box-sizing: border-box; }
     body { display: grid; min-height: 100vh; margin: 0; place-items: center; background: #f4f6fa; color: #20242b; }
-    main { width: min(440px, calc(100% - 40px)); padding: 36px; border: 1px solid #dce2ec; border-radius: 20px; background: white; box-shadow: 0 12px 40px #16244714; text-align: center; }
+    main { width: min(460px, calc(100% - 40px)); padding: 36px; border: 1px solid #dce2ec; border-radius: 20px; background: white; box-shadow: 0 12px 40px #16244714; text-align: center; }
     img { width: 72px; height: 72px; object-fit: contain; }
-    h1 { margin: 15px 0 7px; font-size: 23px; }
+    h1 { margin: 15px 0 7px; font-size: 22px; }
     p { margin: 0; color: #5b6472; line-height: 1.5; }
-    button { min-height: 42px; margin-top: 24px; padding: 0 20px; border: 0; border-radius: 22px; background: #315bd7; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+    .detail { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #f2f4f8; color: #4a5362; font-size: 12.5px; line-height: 1.45; word-break: break-word; text-align: left; }
+    .detail[hidden] { display: none; }
+    button { min-height: 42px; margin-top: 22px; padding: 0 22px; border: 0; border-radius: 22px; background: #315bd7; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: default; }
     button:focus-visible { outline: 3px solid #9db3ff; outline-offset: 3px; }
-    @media (prefers-color-scheme: dark) { body { background: #161b22; color: #eef1f7; } main { border-color: #394150; background: #202731; } p { color: #b0bac9; } }
+    @media (prefers-color-scheme: dark) {
+      body { background: #161b22; color: #eef1f7; }
+      main { border-color: #394150; background: #202731; }
+      p { color: #b0bac9; }
+      .detail { background: #171d26; color: #b8c2d1; }
+    }
   </style>
 </head>
 <body>
   <main>
     <img src="assets/ragent-android-logo.png" alt="">
-    <h1>Ragent is starting</h1>
+    <h1 id="serviceHeading">Ragent is starting</h1>
     <p id="serviceState" role="status" aria-live="polite">Waiting for the local Ragent service. This window will connect automatically when it is ready.</p>
+    <p id="serviceDetail" class="detail" hidden></p>
     <button id="retry" type="button">Retry now</button>
   </main>
   <script>
-    document.getElementById("retry").addEventListener("click", () => window.ragentDesktop?.retryService());
+    const heading = document.getElementById("serviceHeading");
+    const statusText = document.getElementById("serviceState");
+    const detailText = document.getElementById("serviceDetail");
+    const actionButton = document.getElementById("retry");
+    let currentState = { state: "starting" };
+
+    function render(next) {
+      currentState = next && typeof next === "object" ? next : { state: "starting" };
+      const state = currentState.state || "starting";
+      const titles = {
+        starting: "正在启动 Ragent 服务",
+        stopped: "Ragent 服务未运行",
+        failed: "Ragent 服务启动失败",
+        "permission-required": "需要管理员授权",
+        "port-conflict": "本地端口被占用",
+        "not-installed": "未检测到后台服务",
+        ready: "已连接到 Ragent 服务",
+      };
+      const defaults = {
+        starting: "正在启动并等待本地 Ragent 服务就绪，连接成功后将自动进入主界面。",
+        stopped: "本地 Ragent 后台服务当前处于停止状态，点击下方按钮启动服务。",
+        failed: "本地 Ragent 服务未能正常启动，可点击重试启动或查看日志排查原因。",
+        "permission-required": "启动 Ragent 后台服务需要系统管理员授权，请点击下方按钮并在授权提示中允许。",
+        "port-conflict": "本地服务端口已被其他程序占用，请释放端口后重试。",
+        "not-installed": "当前机器未安装 Ragent 后台服务，请重新运行安装包。",
+        ready: "正在打开 Ragent 主界面…",
+      };
+      heading.textContent = titles[state] || "Ragent 服务未连接";
+      statusText.textContent = currentState.message || defaults[state] || defaults.stopped;
+
+      if (currentState.logHint) {
+        detailText.textContent = "日志位置 / 排查命令：" + currentState.logHint;
+        detailText.hidden = false;
+      } else {
+        detailText.textContent = "";
+        detailText.hidden = true;
+      }
+
+      if (state === "starting") {
+        actionButton.textContent = "正在启动…";
+        actionButton.disabled = true;
+        actionButton.hidden = false;
+      } else if (state === "not-installed") {
+        actionButton.hidden = true;
+      } else if (state === "stopped" || state === "failed" || state === "permission-required") {
+        actionButton.textContent = state === "failed" ? "重试启动服务" : "启动服务";
+        actionButton.disabled = false;
+        actionButton.hidden = false;
+      } else {
+        actionButton.textContent = "立即重试";
+        actionButton.disabled = false;
+        actionButton.hidden = false;
+      }
+    }
+
+    actionButton.addEventListener("click", () => {
+      if (window.ragentDesktop?.startService && currentState.state !== "port-conflict") {
+        render({ state: "starting", message: "正在尝试启动本地 Ragent 服务…" });
+        void window.ragentDesktop.startService().then(render).catch(() => {});
+        return;
+      }
+      window.ragentDesktop?.retryService();
+    });
+
+    if (window.ragentDesktop?.onServiceState) {
+      window.ragentDesktop.onServiceState(render);
+    }
+    if (window.ragentDesktop?.getServiceState) {
+      void window.ragentDesktop.getServiceState().then(render).catch(() => {});
+    }
   </script>
 </body>
 </html>
