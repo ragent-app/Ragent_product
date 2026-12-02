@@ -36,6 +36,10 @@ const ICON_PATHS = {
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   sliders: '<path d="M4 7h16"/><path d="M4 17h16"/><circle cx="9" cy="7" r="2.2" fill="var(--surface-solid)"/><circle cx="15" cy="17" r="2.2" fill="var(--surface-solid)"/>',
   qr: '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-1"/><path d="M14 20h7v-1"/>',
+  'triangle-send': '<path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" stroke-width="2.3"/>',
+  fork: '<path d="M3 12h5l10-8M13 4h6v6M8 12l10 8M13 20h6v-6"/>',
+  expand: '<path d="M15 4h5v5M20 4l-6 6M9 20H4v-5M4 20l6-6"/>',
+  compress: '<path d="M4 14h6v6M10 14l-6 6M20 10h-6V4M14 10l6-6"/>',
 };
 
 export function createIconSvg(name, size = 20) {

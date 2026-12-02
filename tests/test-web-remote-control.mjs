@@ -608,6 +608,7 @@ async function testBuildWebRemoteBundle() {
   assert.ok(indexHtml.includes('nativeChatMount'));
   assert.equal(indexHtml.includes('workbenchFrame'), false, 'index.html must use native ChatSurface instead of iframe');
   assert.ok(info.files['chat-view.js']?.bytes > 0);
+  assert.ok(info.files['i18n.js']?.bytes > 0);
   assert.ok(info.files['marked.min.js']?.bytes > 0);
   assert.ok(info.files['dock.js']?.bytes > 0);
   assert.ok(info.files['usage-view.js']?.bytes > 0);

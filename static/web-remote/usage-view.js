@@ -5,6 +5,8 @@
 // - 24-hour vertical bar chart
 // - Breakdown by Project / Tool / Model with proportional bars
 
+import { t } from './i18n.js';
+
 function formatCompactNumber(n) {
   const num = Number(n) || 0;
   if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(2)}B`;
@@ -96,7 +98,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     empty.innerHTML = '';
     const p = document.createElement('p');
     p.className = 'muted-copy';
-    p.textContent = '请先连接一台在线电脑，即可查看该电脑的 180 天用量热力图与 24 小时 Token 分布。';
+    p.textContent = t('usage.need_conn');
     empty.appendChild(p);
     mountEl.appendChild(empty);
     return;
@@ -118,12 +120,12 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       const qs = new URLSearchParams({ heatmapDays: '180', tzOffsetMinutes: String(tzOffsetMinutes) });
       if (dateOverride) qs.set('hourlyDate', dateOverride);
       const res = await transport.fetch(`/api/usage/summary?${qs.toString()}`, { method: 'GET', lane: 'bg' });
-      if (!res.ok) throw new Error(`读取用量失败 (${res.status})`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       model = parseUsageModel(data, dateOverride);
       selectedDate = model?.hourlyDate || dateOverride;
     } catch (err) {
-      errorText = err?.message || '无法加载用量数据';
+      errorText = err?.message || 'Error';
     } finally {
       loading = false;
       draw();
@@ -138,7 +140,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       card.className = 'frosted-card quiet-card-body';
       const p = document.createElement('p');
       p.className = 'muted-copy';
-      p.textContent = `正在从 ${computerName || '目标电脑'} 同步用量统计…`;
+      p.textContent = t('usage.loading');
       card.appendChild(p);
       mountEl.appendChild(card);
       return;
@@ -153,7 +155,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-      retry.textContent = '重试';
+      retry.textContent = t('devices.retry');
       retry.addEventListener('click', () => { void fetchUsage(selectedDate); });
       card.append(p, retry);
       mountEl.appendChild(card);
@@ -166,10 +168,10 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     const kpiGrid = document.createElement('div');
     kpiGrid.className = 'usage-kpi-grid';
     const kpis = [
-      { label: `总 Token (${model.windowDays}天)`, value: formatCompactNumber(model.totals.total), sub: `${model.totals.runs} 次运行` },
-      { label: '新增输入', value: formatCompactNumber(model.totals.newInput), sub: `总输入 ${formatCompactNumber(model.totals.grossInput)}` },
-      { label: '缓存命中', value: formatCompactNumber(model.totals.cacheHit), sub: `命中率 ${formatPercent(model.totals.cacheShare)}` },
-      { label: '输出 Token', value: formatCompactNumber(model.totals.output), sub: computerName || '当前电脑' },
+      { label: `${t('usage.total_tokens')} (${model.windowDays}d)`, value: formatCompactNumber(model.totals.total), sub: `${model.totals.runs} runs` },
+      { label: t('usage.input_tokens'), value: formatCompactNumber(model.totals.newInput), sub: `${formatCompactNumber(model.totals.grossInput)}` },
+      { label: 'Cache Hit', value: formatCompactNumber(model.totals.cacheHit), sub: `${formatPercent(model.totals.cacheShare)}` },
+      { label: t('usage.output_tokens'), value: formatCompactNumber(model.totals.output), sub: computerName || '' },
     ];
     for (const item of kpis) {
       const card = document.createElement('div');
@@ -196,7 +198,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       hmHead.className = 'section-header-row';
       const hmTitle = document.createElement('h3');
       hmTitle.className = 'section-overline';
-      hmTitle.textContent = `近 ${model.windowDays} 天活跃热力图（点击任意日期查看 24 小时分布）`;
+      hmTitle.textContent = t('usage.heatmap_title');
       hmHead.appendChild(hmTitle);
 
       const hmCard = document.createElement('div');
@@ -239,7 +241,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     hourlyHead.className = 'section-header-row';
     const hourlyTitle = document.createElement('h3');
     hourlyTitle.className = 'section-overline';
-    hourlyTitle.textContent = `24 小时分布${selectedDate ? ` · ${selectedDate}` : ''}${loading ? '（更新中…）' : ''}`;
+    hourlyTitle.textContent = t('usage.hourly_title', { date: selectedDate || '' });
     hourlyHead.appendChild(hourlyTitle);
 
     const hourlyCard = document.createElement('div');
