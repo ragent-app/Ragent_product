@@ -32,7 +32,7 @@ try {
     if (-not (Test-Path -LiteralPath $machine -PathType Leaf)) { throw 'Machine MSI build failed.' }
     & (Join-Path $source 'packaging\windows\generate-brand-assets.ps1') -SourceRoot $source -OutputDirectory $brand
     New-Item -ItemType Directory -Force $desktopBuild | Out-Null
-    foreach ($name in @('package.json','package-lock.json','main.cjs','preload.cjs','update-check.cjs','auto-update.cjs','update-linux.sh','update-macos.sh','update-windows.ps1','wait.html','stage-windows.mjs')) {
+    foreach ($name in @('package.json','package-lock.json','main.cjs','preload.cjs','service-manager.cjs','update-check.cjs','auto-update.cjs','update-linux.sh','update-macos.sh','update-windows.ps1','wait.html','stage-windows.mjs')) {
         Copy-Item -LiteralPath (Join-Path $source ('desktop\' + $name)) -Destination (Join-Path $desktopBuild $name)
     }
     Push-Location $desktopBuild
