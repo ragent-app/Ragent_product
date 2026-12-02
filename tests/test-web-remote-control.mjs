@@ -542,8 +542,16 @@ async function testBuildWebRemoteBundle() {
   const workbenchHtml = await readFile(join(outDir, 'workbench.html'), 'utf8');
   assert.equal(/\{\{[A-Z0-9_]+\}\}/.test(workbenchHtml), false, 'workbench.html must have no unresolved placeholders');
   assert.ok(workbenchHtml.includes('web-remote-workbench-bridge.js'));
+  assert.ok(workbenchHtml.includes('android-workbench-parity.css'));
   const indexHtml = await readFile(join(outDir, 'index.html'), 'utf8');
   assert.ok(indexHtml.includes('./shell.js'));
+  assert.ok(indexHtml.includes('bottomDockNav'));
+  assert.ok(indexHtml.includes('desktopRail'));
+  assert.ok(info.files['dock.js']?.bytes > 0);
+  assert.ok(info.files['usage-view.js']?.bytes > 0);
+  assert.ok(info.files['theme.js']?.bytes > 0);
+  assert.ok(info.files['icons.js']?.bytes > 0);
+  assert.ok(info.files['android-workbench-parity.css']?.bytes > 0);
 }
 
 try {

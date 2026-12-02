@@ -1,0 +1,128 @@
+/* ==========================================================================
+ * Android Expressive Workspace Parity Overlay — loaded ONLY inside
+ * https://app.agentoncloud.com/workbench.html (body.ragent-web-remote).
+ * Zero impact on local desktop templates/chat.html.
+ * ========================================================================== */
+
+/* 1. Canvas & Brand Accent Alignment (AgentoFrostedTokens.kt) */
+:root,
+:root[data-theme="light"] {
+  --m3-surface: #F2F2F7;
+  --m3-surface-container-low: #E9EDF3;
+  --m3-surface-container: #E5EAF1;
+  --m3-surface-container-high: #FFFFFF;
+  --m3-primary: #566DD0;
+  --m3-on-primary: #FFFFFF;
+  --m3-primary-container: #EDF0FD;
+  --m3-on-primary-container: #2D3F8F;
+  --bg: #F2F2F7;
+  --chat-area-bg: #F2F2F7;
+  --accent: #536AC2;
+  --accent-dim: #EDF0FD;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --m3-surface: #000000;
+    --m3-surface-container-lowest: #000000;
+    --m3-surface-container-low: #121214;
+    --m3-surface-container: #1B1B1E;
+    --m3-surface-container-high: #26262A;
+    --m3-surface-container-highest: #303036;
+    --m3-primary: #8EA8FF;
+    --m3-on-primary: #0B0F17;
+    --m3-primary-container: #232C48;
+    --m3-on-primary-container: #CFD9FF;
+    --bg: #000000;
+    --chat-area-bg: #000000;
+    --accent: #8EA8FF;
+    --accent-dim: #232C48;
+  }
+}
+
+:root[data-theme="dark"] {
+  --m3-surface: #000000;
+  --m3-surface-container-lowest: #000000;
+  --m3-surface-container-low: #121214;
+  --m3-surface-container: #1B1B1E;
+  --m3-surface-container-high: #26262A;
+  --m3-surface-container-highest: #303036;
+  --m3-primary: #8EA8FF;
+  --m3-on-primary: #0B0F17;
+  --m3-primary-container: #232C48;
+  --m3-on-primary-container: #CFD9FF;
+  --bg: #000000;
+  --chat-area-bg: #000000;
+  --accent: #8EA8FF;
+  --accent-dim: #232C48;
+}
+
+/* 2. Reading Rhythm — Android 15.5px / 25px (450 weight) */
+body.ragent-web-remote .msg-content,
+body.ragent-web-remote .msg-user-bubble {
+  font-size: 15.5px;
+  line-height: 25px;
+  font-weight: 450;
+}
+
+/* 3. Compact Frosted Pill Composer (Android TaskComposer parity) */
+body.ragent-web-remote .input-wrapper {
+  border-radius: 26px !important;
+  border-color: transparent !important;
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.12),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.14) !important;
+}
+
+/* 4. Rounded Expressive Cards & Sheets */
+body.ragent-web-remote .decision-sheet,
+body.ragent-web-remote .approval-card,
+body.ragent-web-remote .modal-content,
+body.ragent-web-remote .run-sheet {
+  border-radius: 22px;
+}
+
+/* 5. Chrome Coordination with Outer Shell (Zero Duplicate Headers!) */
+/* Mobile (< 1140px): Outer shell owns Top Back + RunDetailsIsland + Quick Actions.
+   Keep workbench header ultra-clean and prevent overlap with the floating top island. */
+body.ragent-web-remote.ragent-remote-mobile .header {
+  padding-top: calc(52px + env(safe-area-inset-top, 0px)) !important;
+  height: auto !important;
+  min-height: 44px;
+  background: transparent !important;
+  border-bottom: 0 !important;
+}
+
+body.ragent-web-remote.ragent-remote-mobile .header-leading-actions,
+body.ragent-web-remote.ragent-remote-mobile .header-title-block {
+  display: none !important;
+}
+
+body.ragent-web-remote.ragent-remote-mobile .messages {
+  padding-top: calc(64px + env(safe-area-inset-top, 0px)) !important;
+}
+
+/* Desktop (>= 1140px): Outer shell owns the left Navigation Rail + Master-Detail Sessions list.
+   Collapse workbench's redundant built-in sessions sidebar unless user explicitly opens Settings/Agents. */
+body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .sidebar-overlay {
+  pointer-events: none !important;
+  transform: translateX(-110%) !important;
+  visibility: hidden !important;
+}
+
+body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .header,
+body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .app-container {
+  margin-left: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+}
+
+body.ragent-web-remote.ragent-remote-desktop .header #homeBtn,
+body.ragent-web-remote.ragent-remote-desktop:not(.ragent-remote-show-sidebar) .header #menuBtn {
+  display: none !important;
+}
+
+/* Leave comfortable top-right space on desktop for outer shell's compact RunDetailsIsland pill */
+body.ragent-web-remote.ragent-remote-desktop .header {
+  padding-right: 340px;
+}

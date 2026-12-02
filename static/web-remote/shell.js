@@ -1,11 +1,33 @@
-// Ragent Cloud Web Control-Plane Shell
-// Coordinates Login -> Computer Picker -> E2E WebRTC Connect -> Workbench iframe mount.
+// Ragent Cloud Adaptive App Shell — Mobile Android 100% Parity + Desktop Master-Detail
+// Coordinates:
+// - Welcome & Auth (Google GSI + Ragent password)
+// - 3-Destination Navigation (Sessions / Home / Settings) + Drag-to-Scrub Floating Glass Lens Dock + Desktop Rail
+// - Browser History Back-Stack (sheet -> chat -> subpage -> home)
+// - Realtime E2E WebRTC Hub (Home Needs Attention, Active Tasks, Projects, Sessions, Horizon Aura, RunDetailsIsland)
+// - Full Settings Overview + Native Subpages (Account, Permission Policy, Computers/Devices, Theme Swatches, Language, Usage Stats, Diagnostics)
+// - Desktop Command Palette (Ctrl/Cmd+K) & Keyboard Shortcuts
 
 import { loadOrCreateBrowserDeviceIdentity } from './device-key-store.js';
 import { RagentCloudAuthClient } from './cloud-auth.js';
 import { RemoteWebTransportController } from './remote-transport.js';
+import { createIconSvg, hydrateIcons } from './icons.js';
+import {
+  LANGUAGE_OPTIONS,
+  LANGUAGE_STORAGE_KEY,
+  THEME_PRESETS,
+  THEME_STORAGE_KEY,
+  applyShellLanguage,
+  applyShellTheme,
+  getLanguageLabel,
+  getThemeLabel,
+  readStoredLanguage,
+  readStoredTheme,
+} from './theme.js';
+import { bindPullToRefresh, createFloatingDockController } from './dock.js';
+import { renderUsageStatsPage } from './usage-view.js';
 
 const LAST_INSTANCE_KEY = 'ragent.webRemote.lastInstanceId';
+const DESKTOP_BREAKPOINT = 1140;
 const STAGES = [
   'creating_rendezvous',
   'authorizing_join',
@@ -14,66 +36,645 @@ const STAGES = [
   'negotiating_capabilities',
 ];
 
-const views = {
-  loading: document.getElementById('loadingView'),
-  login: document.getElementById('loginView'),
-  picker: document.getElementById('pickerView'),
-  connecting: document.getElementById('connectingView'),
-  workbench: document.getElementById('workbenchView'),
-};
+const accountsBasePath = window.__RAGENT_ACCOUNTS_BASE_PATH__ || '/accounts';
+const workbenchUrl = window.__RAGENT_WORKBENCH_URL__ || './workbench.html';
+const cloudAuth = new RagentCloudAuthClient({ accountsBasePath });
 
+// ---- DOM References ----
 const els = {
+  horizonAura: document.getElementById('horizonAura'),
+  loadingView: document.getElementById('loadingView'),
+  loadingSubtitle: document.getElementById('loadingSubtitle'),
+  loginView: document.getElementById('loginView'),
   googleButtonWrap: document.getElementById('googleButtonWrap'),
+  togglePasswordLoginBtn: document.getElementById('togglePasswordLoginBtn'),
   passwordDivider: document.getElementById('passwordDivider'),
   passwordLoginForm: document.getElementById('passwordLoginForm'),
   loginUsername: document.getElementById('loginUsername'),
   loginPassword: document.getElementById('loginPassword'),
   passwordLoginBtn: document.getElementById('passwordLoginBtn'),
   loginError: document.getElementById('loginError'),
-  accountSummary: document.getElementById('accountSummary'),
-  computerList: document.getElementById('computerList'),
-  pickerError: document.getElementById('pickerError'),
-  refreshComputersBtn: document.getElementById('refreshComputersBtn'),
-  pickerLogoutBtn: document.getElementById('pickerLogoutBtn'),
+
+  appShell: document.getElementById('appShell'),
+  desktopRail: document.getElementById('desktopRail'),
+  railStatusDot: document.getElementById('railStatusDot'),
+  railSearchBtn: document.getElementById('railSearchBtn'),
+  railUsageBtn: document.getElementById('railUsageBtn'),
+  railComputerBtn: document.getElementById('railComputerBtn'),
+
+  tabSessions: document.getElementById('tabSessions'),
+  tabHome: document.getElementById('tabHome'),
+  tabSettings: document.getElementById('tabSettings'),
+
+  // Home
+  homeCollapsedBar: document.getElementById('homeCollapsedBar'),
+  homeCollapsedConnPill: document.getElementById('homeCollapsedConnPill'),
+  homeCollapsedUsageBtn: document.getElementById('homeCollapsedUsageBtn'),
+  homeScrollArea: document.getElementById('homeScrollArea'),
+  homePullIndicator: document.getElementById('homePullIndicator'),
+  homeLargeHeader: document.getElementById('homeLargeHeader'),
+  homeGreetingSub: document.getElementById('homeGreetingSub'),
+  homeConnPill: document.getElementById('homeConnPill'),
+  homeRefreshBtn: document.getElementById('homeRefreshBtn'),
+  homeUsageBtn: document.getElementById('homeUsageBtn'),
+  homeBodyMount: document.getElementById('homeBodyMount'),
+
+  // Sessions & Chat
+  projectsHeaderRow: document.getElementById('projectsHeaderRow'),
+  sessionsComputerPill: document.getElementById('sessionsComputerPill'),
+  desktopNewChatBtn: document.getElementById('desktopNewChatBtn'),
+  projectDrillHeaderRow: document.getElementById('projectDrillHeaderRow'),
+  projectBackBtn: document.getElementById('projectBackBtn'),
+  projectDrillTitle: document.getElementById('projectDrillTitle'),
+  projectDrillSubtitle: document.getElementById('projectDrillSubtitle'),
+  projectSettingsBtn: document.getElementById('projectSettingsBtn'),
+  sessionsSearchInput: document.getElementById('sessionsSearchInput'),
+  sessionsSearchClearBtn: document.getElementById('sessionsSearchClearBtn'),
+  sessionsScrollArea: document.getElementById('sessionsScrollArea'),
+  sessionsPullIndicator: document.getElementById('sessionsPullIndicator'),
+  sessionsContentMount: document.getElementById('sessionsContentMount'),
+
+  chatBackBtn: document.getElementById('chatBackBtn'),
+  runIslandPill: document.getElementById('runIslandPill'),
+  islandDot: document.getElementById('islandDot'),
+  islandTitle: document.getElementById('islandTitle'),
+  islandSubtitle: document.getElementById('islandSubtitle'),
+  chatQuickActionsBtn: document.getElementById('chatQuickActionsBtn'),
+  chatEmptyState: document.getElementById('chatEmptyState'),
+  chatEmptyTitle: document.getElementById('chatEmptyTitle'),
+  chatEmptyDesc: document.getElementById('chatEmptyDesc'),
+  chatEmptyPrimaryBtn: document.getElementById('chatEmptyPrimaryBtn'),
+  chatEmptySecondaryBtn: document.getElementById('chatEmptySecondaryBtn'),
+  workbenchFrame: document.getElementById('workbenchFrame'),
+
+  // Settings
+  settingsOverviewMount: document.getElementById('settingsOverviewMount'),
+  settingsDetailPane: document.getElementById('settingsDetailPane'),
+  settingsSubpageBackBtn: document.getElementById('settingsSubpageBackBtn'),
+  settingsSubpageTitle: document.getElementById('settingsSubpageTitle'),
+  settingsSubpageSubtitle: document.getElementById('settingsSubpageSubtitle'),
+  settingsSubpageActions: document.getElementById('settingsSubpageActions'),
+  settingsDetailMount: document.getElementById('settingsDetailMount'),
+
+  // Bottom Dock
+  bottomDockHost: document.getElementById('bottomDockHost'),
+  bottomDockNav: document.getElementById('bottomDockNav'),
+  dockLens: document.getElementById('dockLens'),
+  dockContextActionBtn: document.getElementById('dockContextActionBtn'),
+  dockContextActionIcon: document.getElementById('dockContextActionIcon'),
+
+  // Overlays
+  sheetOverlay: document.getElementById('sheetOverlay'),
+  sheetBackdrop: document.getElementById('sheetBackdrop'),
+  sheetTitle: document.getElementById('sheetTitle'),
+  sheetSubtitle: document.getElementById('sheetSubtitle'),
+  sheetCloseBtn: document.getElementById('sheetCloseBtn'),
+  sheetBody: document.getElementById('sheetBody'),
+
+  connectingOverlay: document.getElementById('connectingOverlay'),
   connectingTitle: document.getElementById('connectingTitle'),
   connectSteps: document.getElementById('connectSteps'),
-  cancelConnectBtn: document.getElementById('cancelConnectBtn'),
   connectError: document.getElementById('connectError'),
-  topbarDot: document.getElementById('topbarDot'),
-  activeComputerName: document.getElementById('activeComputerName'),
-  connectionPill: document.getElementById('connectionPill'),
-  switchComputerBtn: document.getElementById('switchComputerBtn'),
-  topbarLogoutBtn: document.getElementById('topbarLogoutBtn'),
-  workbenchFrame: document.getElementById('workbenchFrame'),
+  cancelConnectBtn: document.getElementById('cancelConnectBtn'),
+
+  cmdPaletteOverlay: document.getElementById('cmdPaletteOverlay'),
+  cmdPaletteBackdrop: document.getElementById('cmdPaletteBackdrop'),
+  cmdPaletteInput: document.getElementById('cmdPaletteInput'),
+  cmdPaletteResults: document.getElementById('cmdPaletteResults'),
+
+  toastHost: document.getElementById('toastHost'),
 };
 
-const accountsBasePath = window.__RAGENT_ACCOUNTS_BASE_PATH__ || '/accounts';
-const workbenchUrl = window.__RAGENT_WORKBENCH_URL__ || './workbench.html';
-const cloudAuth = new RagentCloudAuthClient({ accountsBasePath });
+// ---- App State ----
+const state = {
+  deviceIdentity: null,
+  transport: null,
+  currentChallenge: null,
+  connectAbort: null,
+  realtimeUnsub: null,
 
-let deviceIdentity = null;
-let transport = null;
-let currentChallenge = null;
-let connectAbort = null;
-let computersCache = [];
+  // Cloud directory
+  allDevices: [],
+  computers: [],
+  clientDevices: [],
+  directoryLoaded: false,
 
-function showView(name) {
-  for (const [key, node] of Object.entries(views)) {
-    if (node) node.hidden = key !== name;
+  // Active remote computer state
+  activeComputer: null,
+  connStatus: 'disconnected', // disconnected | connecting | ready | reconnecting | error
+  connPathInfo: null,
+  connDetail: '',
+  capabilities: null,
+  workbenchMountedInstanceId: '',
+  workbenchReady: false,
+  pendingFrameActions: [],
+
+  // Remote workspace catalog
+  projects: [],
+  sessions: [],
+  catalogLoading: false,
+  attentionExpanded: false,
+  accountPolicy: null,
+  accountPolicyMcpRules: [],
+  accountPolicyLoaded: false,
+
+  // Navigation
+  tab: 'home', // sessions | home | settings
+  selectedProjectId: null, // null = Projects list; string = Project Sessions
+  activeSessionId: '',
+  activeSessionTitle: '',
+  activeRunStatus: 'idle',
+  chatOpen: false, // mobile fullscreen chat overlay
+  settingsPage: null, // null | 'account' | 'permission' | 'computers' | 'workspace' | 'theme' | 'language' | 'usage' | 'diagnostics' | 'version'
+  searchQuery: '',
+
+  // Preferences
+  theme: readStoredTheme(),
+  language: readStoredLanguage(),
+
+  // Overlays
+  sheetOpen: false,
+  cmdOpen: false,
+};
+
+let refreshCatalogTimer = null;
+let dockController = null;
+
+function isDesktop() {
+  return window.innerWidth >= DESKTOP_BREAKPOINT;
+}
+
+// ---- Helpers ----
+function showToast(message) {
+  if (!message) return;
+  const pill = document.createElement('div');
+  pill.className = 'toast-pill';
+  pill.textContent = message;
+  els.toastHost.appendChild(pill);
+  setTimeout(() => {
+    pill.style.opacity = '0';
+    pill.style.transform = 'translateY(-6px)';
+    setTimeout(() => pill.remove(), 180);
+  }, 2400);
+}
+
+function formatRelativeTime(value) {
+  if (!value) return '从未活跃';
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return String(value);
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)} 天前`;
+  return new Date(ms).toLocaleDateString();
+}
+
+function getTimeGreeting() {
+  const hour = new Date().getHours();
+  if (hour < 6) return '夜深了';
+  if (hour < 12) return '早上好';
+  if (hour < 14) return '中午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
+}
+
+function getAccountDisplay() {
+  const acct = cloudAuth.session?.account || {};
+  const name = acct.displayName || acct.username || acct.email || 'Ragent 用户';
+  const sub = acct.email || acct.accountId || '';
+  const initial = (name.trim()[0] || 'R').toUpperCase();
+  return { name, sub, initial };
+}
+
+function normalizeSession(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || raw.sessionId || '').trim();
+  if (!id) return null;
+  const statusRaw = String(raw.status || raw.runStatus || raw.state || 'idle').toLowerCase();
+  const hasApproval = Boolean(raw.pendingApproval || raw.pendingApprovals > 0 || statusRaw.includes('approval') || statusRaw === 'waiting_user' || statusRaw === 'waiting');
+  const isRunning = !hasApproval && (statusRaw === 'running' || statusRaw === 'working' || statusRaw === 'streaming' || statusRaw === 'active');
+  const isFailed = statusRaw === 'failed' || statusRaw === 'error';
+  const updatedMs = typeof raw.updatedAt === 'number'
+    ? raw.updatedAt
+    : (Date.parse(raw.updatedAt || raw.lastMessageAt || raw.createdAt || '') || 0);
+  const reviewedMs = typeof raw.lastReviewedAt === 'number'
+    ? raw.lastReviewedAt
+    : (Date.parse(raw.lastReviewedAt || '') || 0);
+  return {
+    id,
+    title: String(raw.title || raw.name || '未命名对话').trim() || '未命名对话',
+    projectId: String(raw.projectId || '').trim(),
+    folder: String(raw.folder || raw.cwd || '').trim(),
+    pinned: Boolean(raw.pinned),
+    status: hasApproval ? 'waiting' : isRunning ? 'running' : isFailed ? 'failed' : 'completed',
+    updatedMs,
+    reviewedMs,
+    unreadAttention: hasApproval || (isFailed && (!reviewedMs || reviewedMs < updatedMs)),
+    tool: String(raw.tool || ''),
+    model: String(raw.model || ''),
+  };
+}
+
+function normalizeProject(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || raw.projectId || '').trim();
+  if (!id) return null;
+  return {
+    id,
+    name: String(raw.name || raw.title || raw.folder || '默认工作区').trim(),
+    folder: String(raw.folder || raw.path || '').trim(),
+    archived: Boolean(raw.archived),
+  };
+}
+
+function summarizeHomeSessions() {
+  const sorted = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs);
+  const focus = sorted.filter((s) => s.unreadAttention);
+  const running = sorted.filter((s) => s.status === 'running');
+  const continueItem = sorted.find((s) => s.status !== 'running' && s.status !== 'waiting');
+  return { focus, running, continueItem, sorted };
+}
+
+function updateHorizonAura() {
+  let phase = 'idle';
+  if (state.connStatus === 'connecting' || state.connStatus === 'reconnecting') {
+    phase = 'connecting';
+  } else if (state.connStatus === 'error') {
+    phase = 'error';
+  } else {
+    const { focus, running } = summarizeHomeSessions();
+    if (focus.some((s) => s.status === 'waiting') || state.activeRunStatus === 'waiting') {
+      phase = 'waiting';
+    } else if (running.length > 0 || state.activeRunStatus === 'running') {
+      phase = 'running';
+    } else if (state.connStatus === 'ready') {
+      phase = 'idle';
+    }
+  }
+  els.horizonAura.dataset.phase = phase;
+}
+
+// ---- Frame Bridge Communication ----
+function sendToWorkbench(payload) {
+  if (!els.workbenchFrame?.contentWindow || !state.workbenchMountedInstanceId) {
+    if (payload.queueIfPending) state.pendingFrameActions.push(payload);
+    return;
+  }
+  if (!state.workbenchReady && payload.queueIfPending) {
+    state.pendingFrameActions.push(payload);
+    return;
+  }
+  try {
+    els.workbenchFrame.contentWindow.postMessage(payload, window.location.origin);
+  } catch {}
+}
+
+function flushPendingFrameActions() {
+  if (!state.workbenchReady || !els.workbenchFrame?.contentWindow) return;
+  const queue = state.pendingFrameActions.splice(0);
+  for (const item of queue) {
+    try {
+      els.workbenchFrame.contentWindow.postMessage(item, window.location.origin);
+    } catch {}
   }
 }
 
-function formatLastSeen(iso) {
-  if (!iso) return '从未上线';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return '刚刚活跃';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前活跃`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前活跃`;
-  return new Date(ms).toLocaleString();
+window.addEventListener('message', (event) => {
+  if (event.origin !== window.location.origin) return;
+  const msg = event.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'ragent:workbench-ready') {
+    state.workbenchReady = true;
+    sendToWorkbench({ type: 'ragent:set-theme', theme: state.theme });
+    sendToWorkbench({ type: 'ragent:set-language', language: state.language });
+    sendToWorkbench({ type: 'ragent:set-viewport-mode', desktop: isDesktop() });
+    flushPendingFrameActions();
+  } else if (msg.type === 'ragent:workbench-session-changed') {
+    if (msg.sessionId) state.activeSessionId = String(msg.sessionId);
+    if (msg.title) state.activeSessionTitle = String(msg.title);
+    if (msg.runStatus) state.activeRunStatus = String(msg.runStatus);
+    updateConnectionIndicators();
+    updateHorizonAura();
+    if (state.tab === 'sessions') renderSessionsSurface();
+  } else if (msg.type === 'ragent:workbench-theme-changed' && msg.theme) {
+    state.theme = applyShellTheme(msg.theme, { persist: false });
+    if (state.tab === 'settings') renderSettingsSurface();
+  } else if (msg.type === 'ragent:workbench-language-changed' && msg.language) {
+    state.language = applyShellLanguage(msg.language, { persist: false });
+    if (state.tab === 'settings') renderSettingsSurface();
+  } else if (msg.type === 'ragent:workbench-keyboard') {
+    dockController?.setKeyboardOpen(Boolean(msg.open));
+  } else if (msg.type === 'ragent:workbench-request-back') {
+    exitChatOverlay();
+  }
+});
+
+// ---- Connection Indicators & RunDetailsIsland ----
+function updateConnectionIndicators() {
+  const comp = state.activeComputer;
+  const status = state.connStatus;
+  let dotClass = 'idle';
+  let shortLabel = '未连接';
+  let pathDetail = '选择一台电脑建立端到端加密通道';
+
+  if (status === 'ready' && comp) {
+    dotClass = state.activeRunStatus === 'waiting'
+      ? 'waiting'
+      : state.activeRunStatus === 'running'
+        ? 'running'
+        : 'ready';
+    shortLabel = comp.alias || comp.instanceId;
+    const mode = state.connPathInfo?.mode === 'direct'
+      ? '局域网直连'
+      : state.connPathInfo?.mode === 'turn'
+        ? 'TURN 中继'
+        : 'E2E 加密';
+    const rtt = state.connPathInfo?.rttMs != null ? ` · ${state.connPathInfo.rttMs}ms` : '';
+    pathDetail = `${mode}${rtt}`;
+  } else if (status === 'connecting' || status === 'reconnecting') {
+    dotClass = 'reconnecting';
+    shortLabel = comp ? `连接 ${comp.alias || comp.instanceId}…` : '正在连接…';
+    pathDetail = '正在协商端到端通道…';
+  } else if (status === 'error') {
+    dotClass = 'error';
+    shortLabel = comp ? `${comp.alias || comp.instanceId} (断开)` : '连接断开';
+    pathDetail = state.connDetail || '点击重试连接';
+  }
+
+  for (const dot of document.querySelectorAll('[data-role="conn-dot"]')) {
+    dot.className = `status-dot ${dotClass}`;
+  }
+  for (const lbl of document.querySelectorAll('[data-role="conn-label"]')) {
+    lbl.textContent = shortLabel;
+  }
+  if (els.railStatusDot) {
+    els.railStatusDot.className = `status-dot ${dotClass}`;
+  }
+
+  // Update RunDetailsIsland pill
+  els.islandDot.className = `status-dot ${dotClass}`;
+  els.islandTitle.textContent = state.activeSessionTitle || (comp ? (comp.alias || comp.instanceId) : 'Ragent');
+  els.islandSubtitle.textContent = status === 'ready'
+    ? `${comp?.alias || '已连接'} · ${pathDetail}`
+    : pathDetail;
+
+  // Toggle workbench vs empty state
+  const connected = status === 'ready' && Boolean(state.workbenchMountedInstanceId);
+  els.workbenchFrame.hidden = !connected;
+  els.chatEmptyState.hidden = connected;
+  if (!connected) {
+    const onlineCount = state.computers.filter((c) => c.online).length;
+    els.chatEmptyTitle.textContent = onlineCount > 0 ? '选择一台在线电脑开始工作' : '暂无在线电脑';
+    els.chatEmptyDesc.textContent = onlineCount > 0
+      ? `你的账号下有 ${onlineCount} 台在线电脑，点击即可建立 DTLS 端到端加密通道。`
+      : '请先在目标电脑安装并登录 Ragent，保持电脑处于联网状态。';
+    els.chatEmptyPrimaryBtn.hidden = onlineCount === 0;
+  }
 }
 
+// ---- Browser History Stack (Android Back Layer Parity) ----
+function pushHistoryLayer(layer) {
+  try {
+    window.history.pushState({ ragentLayer: layer, t: Date.now() }, '');
+  } catch {}
+}
+
+window.addEventListener('popstate', () => {
+  if (state.cmdOpen) {
+    closeCommandPalette();
+    return;
+  }
+  if (state.sheetOpen) {
+    closeSheet();
+    return;
+  }
+  if (state.chatOpen && !isDesktop()) {
+    exitChatOverlay({ fromPopstate: true });
+    return;
+  }
+  if (state.tab === 'sessions' && state.selectedProjectId) {
+    state.selectedProjectId = null;
+    renderSessionsSurface();
+    updateDockContextAction();
+    return;
+  }
+  if (state.tab === 'settings' && state.settingsPage && !isDesktop()) {
+    state.settingsPage = null;
+    renderSettingsSurface();
+    syncAppShellAttributes();
+    return;
+  }
+  if (state.tab !== 'home') {
+    selectTab('home', { pushHistory: false });
+  }
+});
+
+// ---- Navigation & Surface Coordination ----
+const TAB_RANK = { sessions: 0, home: 1, settings: 2 };
+
+function syncAppShellAttributes() {
+  els.appShell.dataset.tab = state.tab;
+  els.appShell.dataset.chatOpen = state.chatOpen && !isDesktop() ? 'true' : 'false';
+  const hasMobileSubpage = !isDesktop() && state.tab === 'settings' && Boolean(state.settingsPage);
+  els.appShell.dataset.subpage = hasMobileSubpage ? 'true' : 'false';
+  dockController?.setActiveTab(state.tab);
+  updateDockContextAction();
+}
+
+function updateDockContextAction() {
+  if (isDesktop() || state.tab !== 'sessions' || state.chatOpen || state.connStatus !== 'ready') {
+    dockController?.setContextAction(null);
+    return;
+  }
+  if (state.selectedProjectId) {
+    dockController?.setContextAction({ icon: 'new-chat', label: '新建对话' });
+  } else {
+    dockController?.setContextAction({ icon: 'folder-plus', label: '新建项目' });
+  }
+}
+
+function selectTab(nextTab, { pushHistory = true } = {}) {
+  const prevRank = TAB_RANK[state.tab] ?? 1;
+  const nextRank = TAB_RANK[nextTab] ?? 1;
+  const enterOffset = nextRank >= prevRank ? '18px' : '-18px';
+  state.tab = nextTab;
+
+  const map = { sessions: els.tabSessions, home: els.tabHome, settings: els.tabSettings };
+  for (const [key, pane] of Object.entries(map)) {
+    if (!pane) continue;
+    if (key === nextTab) {
+      pane.style.setProperty('--pane-enter-x', enterOffset);
+      pane.hidden = false;
+    } else {
+      pane.hidden = true;
+    }
+  }
+
+  // Update desktop rail active state
+  for (const item of els.desktopRail.querySelectorAll('.rail-item')) {
+    const active = item.dataset.navTarget === nextTab;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', active ? 'true' : 'false');
+  }
+
+  if (nextTab === 'home') renderHomeSurface();
+  else if (nextTab === 'sessions') renderSessionsSurface();
+  else if (nextTab === 'settings') {
+    if (isDesktop() && !state.settingsPage) state.settingsPage = 'account';
+    renderSettingsSurface();
+  }
+
+  syncAppShellAttributes();
+  if (pushHistory) pushHistoryLayer(`tab:${nextTab}`);
+}
+
+function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, projectId = '' } = {}) {
+  if (state.tab !== 'sessions') selectTab('sessions', { pushHistory: false });
+  if (sessionId) {
+    state.activeSessionId = sessionId;
+    if (sessionTitle) state.activeSessionTitle = sessionTitle;
+    sendToWorkbench({ type: 'ragent:open-session', sessionId, queueIfPending: true });
+  } else if (startNew) {
+    sendToWorkbench({ type: 'ragent:new-session', projectId: projectId || state.selectedProjectId || '', queueIfPending: true });
+  }
+  if (!isDesktop()) {
+    state.chatOpen = true;
+    pushHistoryLayer('chat');
+  }
+  updateConnectionIndicators();
+  renderSessionsSurface();
+  syncAppShellAttributes();
+}
+
+function exitChatOverlay({ fromPopstate = false } = {}) {
+  if (!state.chatOpen) return;
+  state.chatOpen = false;
+  syncAppShellAttributes();
+  if (!fromPopstate && state.connStatus === 'ready') {
+    void refreshRemoteCatalog({ silent: true });
+  }
+}
+
+function openSettingsSubpage(pageId, { pushHistory = true } = {}) {
+  if (state.tab !== 'settings') selectTab('settings', { pushHistory: false });
+  state.settingsPage = pageId;
+  renderSettingsSurface();
+  syncAppShellAttributes();
+  if (pushHistory && !isDesktop()) pushHistoryLayer(`settings:${pageId}`);
+}
+
+// ---- Sheet / Modal Helper ----
+function openSheet({ title, subtitle = '', renderBody }) {
+  els.sheetTitle.textContent = title || '';
+  els.sheetSubtitle.textContent = subtitle || '';
+  els.sheetSubtitle.hidden = !subtitle;
+  els.sheetBody.replaceChildren();
+  if (typeof renderBody === 'function') renderBody(els.sheetBody);
+  hydrateIcons(els.sheetBody);
+  els.sheetOverlay.hidden = false;
+  state.sheetOpen = true;
+  els.runIslandPill.setAttribute('aria-expanded', 'true');
+  pushHistoryLayer('sheet');
+}
+
+function closeSheet() {
+  if (!state.sheetOpen) return;
+  els.sheetOverlay.hidden = true;
+  state.sheetOpen = false;
+  els.runIslandPill.setAttribute('aria-expanded', 'false');
+}
+
+// ---- Remote Catalog & Policy Fetching ----
+async function refreshDirectory({ silent = false } = {}) {
+  try {
+    const dir = await cloudAuth.listDevices();
+    const all = Array.isArray(dir?.devices) ? dir.devices : [];
+    state.allDevices = all;
+    state.computers = all
+      .filter((d) => d.deviceKind === 'computer' && !d.unboundAt)
+      .sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
+    state.clientDevices = all.filter((d) => d.deviceKind !== 'computer' && !d.unboundAt);
+    state.directoryLoaded = true;
+    if (state.activeComputer) {
+      const updated = state.computers.find((c) => c.instanceId === state.activeComputer.instanceId);
+      if (updated) state.activeComputer = updated;
+    }
+    updateConnectionIndicators();
+    renderCurrentTab();
+  } catch (err) {
+    if (err?.status === 401) {
+      await showLoginView('登录已过期，请重新登录。');
+      return;
+    }
+    if (!silent) showToast(err?.message || '刷新设备列表失败');
+  }
+}
+
+async function refreshRemoteCatalog({ silent = false } = {}) {
+  if (!state.transport?.isRealtimeConnected?.()) return;
+  if (!silent) {
+    state.catalogLoading = true;
+    renderCurrentTab();
+  }
+  try {
+    const [projRes, sessRes] = await Promise.all([
+      state.transport.fetch('/api/projects', { method: 'GET', lane: 'bulk' }).catch(() => null),
+      state.transport.fetch('/api/sessions?view=summary&limit=80', { method: 'GET', lane: 'bulk' }).catch(() => null),
+    ]);
+    if (projRes?.ok) {
+      const data = await projRes.json().catch(() => ({}));
+      const list = Array.isArray(data?.projects) ? data.projects : (Array.isArray(data) ? data : []);
+      state.projects = list.map(normalizeProject).filter((p) => p && !p.archived);
+    }
+    if (sessRes?.ok) {
+      const data = await sessRes.json().catch(() => ({}));
+      const list = Array.isArray(data?.sessions) ? data.sessions : (Array.isArray(data) ? data : []);
+      state.sessions = list.map(normalizeSession).filter(Boolean);
+    }
+  } catch (err) {
+    if (!silent) showToast(err?.message || '同步工作区数据失败');
+  } finally {
+    state.catalogLoading = false;
+    updateHorizonAura();
+    renderCurrentTab();
+  }
+}
+
+function scheduleRemoteCatalogRefresh() {
+  if (refreshCatalogTimer) clearTimeout(refreshCatalogTimer);
+  refreshCatalogTimer = setTimeout(() => {
+    refreshCatalogTimer = null;
+    void refreshRemoteCatalog({ silent: true });
+  }, 650);
+}
+
+async function loadAccountPolicy() {
+  if (!state.transport?.isRealtimeConnected?.()) return;
+  try {
+    const [polRes, rulesRes] = await Promise.all([
+      state.transport.fetch('/api/account-policy', { method: 'GET', lane: 'bg' }).catch(() => null),
+      state.transport.fetch('/api/account-policy/mcp-rules', { method: 'GET', lane: 'bg' }).catch(() => null),
+    ]);
+    if (polRes?.ok) {
+      const data = await polRes.json().catch(() => ({}));
+      state.accountPolicy = data?.policy?.permissionPolicy || 'full-auto';
+    }
+    if (rulesRes?.ok) {
+      const data = await rulesRes.json().catch(() => ({}));
+      state.accountPolicyMcpRules = Array.isArray(data?.rules) ? data.rules : [];
+    }
+    state.accountPolicyLoaded = true;
+  } catch {}
+}
+
+function renderCurrentTab() {
+  if (state.tab === 'home') renderHomeSurface();
+  else if (state.tab === 'sessions') renderSessionsSurface();
+  else if (state.tab === 'settings') renderSettingsSurface();
+}
+
+// ---- Connection Lifecycle ----
 function updateConnectStage(stage) {
   const activeIdx = STAGES.indexOf(stage);
   for (const li of els.connectSteps.querySelectorAll('li')) {
@@ -83,51 +684,2017 @@ function updateConnectStage(stage) {
   }
 }
 
-function updateTopbarConnectionState({ status, pathInfo, detail }) {
-  const pill = els.connectionPill;
-  const dot = els.topbarDot;
-  if (!pill || !dot) return;
-  pill.classList.remove('ready', 'warn');
-  if (status === 'ready') {
-    dot.classList.add('online');
-    pill.classList.add('ready');
-    const modeLabel = pathInfo?.mode === 'direct'
-      ? '局域网直连 · E2E'
-      : pathInfo?.mode === 'turn'
-        ? 'TURN 中继 · E2E'
-        : '端到端加密已连接';
-    pill.textContent = pathInfo?.rttMs != null ? `${modeLabel} (${pathInfo.rttMs}ms)` : modeLabel;
-  } else if (status === 'reconnecting' || status === 'degraded') {
-    dot.classList.remove('online');
-    pill.classList.add('warn');
-    pill.textContent = '正在恢复连接…';
-  } else {
-    dot.classList.remove('online');
-    pill.classList.add('warn');
-    pill.textContent = detail ? `连接断开 (${detail})` : '连接已断开';
-  }
-}
-
 async function ensureTransport() {
-  if (!deviceIdentity) {
-    deviceIdentity = await loadOrCreateBrowserDeviceIdentity();
+  if (!state.deviceIdentity) {
+    state.deviceIdentity = await loadOrCreateBrowserDeviceIdentity();
   }
-  if (!transport) {
-    transport = new RemoteWebTransportController({
+  if (!state.transport) {
+    state.transport = new RemoteWebTransportController({
       cloudAuth,
-      deviceIdentity,
+      deviceIdentity: state.deviceIdentity,
       onAuthRequired: () => {
-        transport?.disconnect?.({ releaseTurn: true });
+        state.transport?.disconnect?.({ releaseTurn: true });
         els.workbenchFrame.src = 'about:blank';
+        state.workbenchMountedInstanceId = '';
+        state.workbenchReady = false;
         void showLoginView('登录会话或设备授权已失效，请重新登录。');
       },
-      onConnectionStateChange: (event) => updateTopbarConnectionState(event),
+      onConnectionStateChange: (event) => {
+        state.connStatus = event.status || 'disconnected';
+        if (event.pathInfo) state.connPathInfo = event.pathInfo;
+        state.connDetail = event.detail || '';
+        updateConnectionIndicators();
+        updateHorizonAura();
+        if (state.tab === 'home' || state.tab === 'settings') renderCurrentTab();
+      },
     });
-    transport.installGlobal(window);
+    state.transport.installGlobal(window);
+    state.realtimeUnsub?.();
+    state.realtimeUnsub = state.transport.subscribeRealtime((payload) => {
+      const type = String(payload?.type || '').toLowerCase();
+      if (type.includes('approval') || type.includes('question')) {
+        state.activeRunStatus = 'waiting';
+        updateHorizonAura();
+        scheduleRemoteCatalogRefresh();
+      } else if (type.includes('run') || type.includes('session') || type.includes('status') || type.includes('project')) {
+        scheduleRemoteCatalogRefresh();
+      }
+    });
   }
-  return transport;
+  return state.transport;
 }
 
+async function connectToComputer(computer, { silent = false, openChatAfter = false } = {}) {
+  if (!computer?.instanceId) return;
+  await ensureTransport();
+  state.connectAbort?.abort();
+  state.connectAbort = new AbortController();
+
+  state.activeComputer = computer;
+  state.connStatus = 'connecting';
+  state.connDetail = '';
+  updateConnectionIndicators();
+  updateHorizonAura();
+
+  if (!silent) {
+    els.connectingTitle.textContent = `正在连接 ${computer.alias || computer.instanceId}…`;
+    els.connectError.textContent = '';
+    updateConnectStage('creating_rendezvous');
+    els.connectingOverlay.hidden = false;
+  }
+
+  try {
+    const { capabilities, pathInfo } = await state.transport.connectInstance(computer, {
+      signal: state.connectAbort.signal,
+      onStage: (stage) => {
+        if (!silent) updateConnectStage(stage);
+      },
+    });
+    state.capabilities = capabilities || null;
+    state.connPathInfo = pathInfo || null;
+    state.connStatus = 'ready';
+    try { sessionStorage.setItem(LAST_INSTANCE_KEY, computer.instanceId); } catch {}
+    els.connectingOverlay.hidden = true;
+
+    // Mount fresh workbench iframe inheriting window.parent.RagentTransport
+    state.workbenchReady = false;
+    state.workbenchMountedInstanceId = computer.instanceId;
+    els.workbenchFrame.src = `${workbenchUrl}?instance=${encodeURIComponent(computer.instanceId)}&t=${Date.now()}`;
+
+    updateConnectionIndicators();
+    updateHorizonAura();
+    syncAppShellAttributes();
+
+    void refreshRemoteCatalog({ silent: false });
+    void loadAccountPolicy();
+
+    if (!silent) showToast(`已连接 ${computer.alias || computer.instanceId}`);
+    if (openChatAfter) {
+      openChatOverlay();
+    }
+  } catch (error) {
+    els.connectingOverlay.hidden = true;
+    if (error?.name === 'AbortError') {
+      state.connStatus = 'disconnected';
+      updateConnectionIndicators();
+      updateHorizonAura();
+      return;
+    }
+    state.connStatus = 'error';
+    state.connDetail = error?.message || '连接失败';
+    updateConnectionIndicators();
+    updateHorizonAura();
+    if (!silent) {
+      showToast(error?.message || '连接失败，请确认目标电脑已开机且 Ragent 正在运行');
+    }
+  }
+}
+
+// ---- HomeSurface Renderer (HomeSurface.kt Parity + 2-Col Desktop) ----
+function renderHomeSurface() {
+  const { name } = getAccountDisplay();
+  els.homeGreetingSub.textContent = `${getTimeGreeting()}，${name}`;
+  els.homeBodyMount.replaceChildren();
+
+  // Loading Skeleton
+  if (!state.directoryLoaded || (state.catalogLoading && !state.sessions.length && !state.projects.length)) {
+    const skelCard = document.createElement('div');
+    skelCard.className = 'grouped-card quiet-card-body';
+    for (let i = 0; i < 4; i += 1) {
+      const line = document.createElement('div');
+      line.className = 'skeleton-line';
+      line.style.width = `${82 - i * 11}%`;
+      skelCard.appendChild(line);
+    }
+    els.homeBodyMount.appendChild(skelCard);
+    return;
+  }
+
+  const leftCol = document.createElement('div');
+  leftCol.className = 'home-col';
+  const rightCol = document.createElement('div');
+  rightCol.className = 'home-col';
+
+  const { focus, running, continueItem } = summarizeHomeSessions();
+
+  // 1. Recoverable Connection Notice Banner
+  if (state.connStatus === 'error' && state.activeComputer) {
+    const banner = document.createElement('div');
+    banner.className = 'grouped-card attention-ring quiet-card-body';
+    const msg = document.createElement('p');
+    msg.className = 'muted-copy';
+    msg.textContent = `与 ${state.activeComputer.alias || state.activeComputer.instanceId} 的加密通道已中断：${state.connDetail || '请检查网络后重连'}`;
+    const act = document.createElement('div');
+    act.className = 'quiet-card-actions';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+    btn.textContent = '重新连接';
+    btn.addEventListener('click', () => { void connectToComputer(state.activeComputer); });
+    act.appendChild(btn);
+    banner.append(msg, act);
+    leftCol.appendChild(banner);
+  }
+
+  // 2. Needs Attention OR Quiet Hero Card
+  if (focus.length > 0) {
+    const sec = document.createElement('div');
+    sec.className = 'section-block';
+    const head = document.createElement('div');
+    head.className = 'section-header-row';
+    const h = document.createElement('h2');
+    h.className = 'section-heading';
+    h.textContent = `需要关注 (${focus.length})`;
+    head.appendChild(h);
+    if (focus.length > 2) {
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'text-action-btn';
+      toggle.textContent = state.attentionExpanded ? '收起' : '查看全部';
+      toggle.addEventListener('click', () => {
+        state.attentionExpanded = !state.attentionExpanded;
+        renderHomeSurface();
+      });
+      head.appendChild(toggle);
+    }
+    const card = document.createElement('div');
+    card.className = 'grouped-card attention-ring';
+    const visible = state.attentionExpanded ? focus : focus.slice(0, 2);
+    visible.forEach((sess, idx) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'session-row-wrap';
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'list-row-btn';
+      const badge = document.createElement('span');
+      badge.className = 'row-icon-badge attention';
+      badge.appendChild(createIconSvg('bell', 18));
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const t = document.createElement('span');
+      t.className = 'row-title';
+      t.textContent = sess.title;
+      const sub = document.createElement('span');
+      sub.className = 'row-subtitle';
+      sub.textContent = `${sess.status === 'waiting' ? '等待你的审批或回复' : '任务执行遇到异常'} · ${formatRelativeTime(sess.updatedMs)}`;
+      copy.append(t, sub);
+      row.append(badge, copy);
+      row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
+      wrap.appendChild(row);
+
+      if (sess.status !== 'waiting') {
+        const readBtn = document.createElement('button');
+        readBtn.type = 'button';
+        readBtn.className = 'session-row-more';
+        readBtn.title = '标为已读';
+        readBtn.setAttribute('aria-label', '标为已读');
+        readBtn.appendChild(createIconSvg('check', 17));
+        readBtn.addEventListener('click', () => { void markSessionReviewed(sess.id); });
+        wrap.appendChild(readBtn);
+      }
+      card.appendChild(wrap);
+      if (idx < visible.length - 1) {
+        const div = document.createElement('div');
+        div.className = 'row-divider';
+        card.appendChild(div);
+      }
+    });
+    sec.append(head, card);
+    leftCol.appendChild(sec);
+  } else {
+    const quietCard = document.createElement('div');
+    quietCard.className = 'grouped-card quiet-card-body';
+    const p = document.createElement('p');
+    p.className = 'muted-copy';
+    p.textContent = state.connStatus === 'ready'
+      ? `一切井然有序。已与 ${state.activeComputer?.alias || '你的电脑'} 建立端到端加密通道，随时可以开始新任务。`
+      : (state.computers.some((c) => c.online)
+          ? '选择下方任意一台在线电脑即可开始远程控制，云端全程不接触业务明文。'
+          : '当前账号下暂无在线电脑。在电脑端打开 Ragent 并登录同一账号即可自动出现。');
+    const actions = document.createElement('div');
+    actions.className = 'quiet-card-actions';
+    if (state.connStatus === 'ready') {
+      const newBtn = document.createElement('button');
+      newBtn.type = 'button';
+      newBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      newBtn.append(createIconSvg('chat', 15), document.createTextNode('开始新对话'));
+      newBtn.addEventListener('click', () => openChatOverlay({ startNew: true }));
+      const enterBtn = document.createElement('button');
+      enterBtn.type = 'button';
+      enterBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+      enterBtn.textContent = '进入工作台';
+      enterBtn.addEventListener('click', () => openChatOverlay());
+      actions.append(enterBtn, newBtn);
+    } else if (state.computers.some((c) => c.online)) {
+      const firstOnline = state.computers.find((c) => c.online);
+      const connBtn = document.createElement('button');
+      connBtn.type = 'button';
+      connBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      connBtn.textContent = `连接 ${firstOnline.alias || firstOnline.instanceId}`;
+      connBtn.addEventListener('click', () => { void connectToComputer(firstOnline, { openChatAfter: false }); });
+      actions.appendChild(connBtn);
+    }
+    quietCard.append(p, actions);
+    leftCol.appendChild(quietCard);
+  }
+
+  // 3. Active Tasks (Running)
+  if (running.length > 0) {
+    const sec = document.createElement('div');
+    sec.className = 'section-block';
+    const head = document.createElement('div');
+    head.className = 'section-header-row';
+    const h = document.createElement('h2');
+    h.className = 'section-heading';
+    h.textContent = `进行中 (${running.length})`;
+    head.appendChild(h);
+    const card = document.createElement('div');
+    card.className = 'grouped-card';
+    running.slice(0, 4).forEach((sess, idx) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'list-row-btn';
+      const badge = document.createElement('span');
+      badge.className = 'row-icon-badge active';
+      const dot = document.createElement('span');
+      dot.className = 'status-dot running';
+      badge.appendChild(dot);
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const t = document.createElement('span');
+      t.className = 'row-title';
+      t.textContent = sess.title;
+      const sub = document.createElement('span');
+      sub.className = 'row-subtitle';
+      sub.textContent = `正在运行 · ${formatRelativeTime(sess.updatedMs)}`;
+      copy.append(t, sub);
+      const chev = document.createElement('span');
+      chev.className = 'row-trailing';
+      chev.appendChild(createIconSvg('chevron-right', 18));
+      row.append(badge, copy, chev);
+      row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
+      card.appendChild(row);
+      if (idx < Math.min(4, running.length) - 1) {
+        const div = document.createElement('div');
+        div.className = 'row-divider';
+        card.appendChild(div);
+      }
+    });
+    sec.append(head, card);
+    leftCol.appendChild(sec);
+  }
+
+  // 4. Continue Work
+  if (continueItem) {
+    const sec = document.createElement('div');
+    sec.className = 'section-block';
+    const head = document.createElement('div');
+    head.className = 'section-header-row';
+    const h = document.createElement('h2');
+    h.className = 'section-heading';
+    h.textContent = '继续工作';
+    head.appendChild(h);
+    const card = document.createElement('div');
+    card.className = 'grouped-card';
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'list-row-btn';
+    const badge = document.createElement('span');
+    badge.className = 'row-icon-badge brand';
+    badge.appendChild(createIconSvg('chat', 18));
+    const copy = document.createElement('span');
+    copy.className = 'row-copy';
+    const t = document.createElement('span');
+    t.className = 'row-title';
+    t.textContent = continueItem.title;
+    const sub = document.createElement('span');
+    sub.className = 'row-subtitle';
+    sub.textContent = `上次活跃 ${formatRelativeTime(continueItem.updatedMs)}`;
+    copy.append(t, sub);
+    const chev = document.createElement('span');
+    chev.className = 'row-trailing';
+    chev.appendChild(createIconSvg('chevron-right', 18));
+    row.append(badge, copy, chev);
+    row.addEventListener('click', () => openChatOverlay({ sessionId: continueItem.id, sessionTitle: continueItem.title }));
+    card.appendChild(row);
+    sec.append(head, card);
+    leftCol.appendChild(sec);
+  }
+
+  // 5. Recent Projects (2-Col Tiles, up to 4 — HomeProjectSpec parity)
+  if (state.connStatus === 'ready') {
+    const sec = document.createElement('div');
+    sec.className = 'section-block';
+    const head = document.createElement('div');
+    head.className = 'section-header-row';
+    const h = document.createElement('h2');
+    h.className = 'section-heading';
+    h.textContent = '最近项目';
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'text-action-btn';
+    allBtn.textContent = '全部项目';
+    allBtn.addEventListener('click', () => {
+      state.selectedProjectId = null;
+      selectTab('sessions');
+    });
+    head.append(h, allBtn);
+
+    const rankedProjects = [...state.projects].sort((a, b) => {
+      const aMax = state.sessions.filter((s) => s.projectId === a.id).reduce((m, s) => Math.max(m, s.updatedMs), 0);
+      const bMax = state.sessions.filter((s) => s.projectId === b.id).reduce((m, s) => Math.max(m, s.updatedMs), 0);
+      return bMax - aMax || a.name.localeCompare(b.name);
+    }).slice(0, 4);
+
+    if (rankedProjects.length > 0) {
+      const grid = document.createElement('div');
+      grid.className = 'tile-grid-2';
+      for (const proj of rankedProjects) {
+        const projSessions = state.sessions.filter((s) => s.projectId === proj.id);
+        const attnCount = projSessions.filter((s) => s.unreadAttention).length;
+        const tile = document.createElement('button');
+        tile.type = 'button';
+        tile.className = 'tile-card';
+        const top = document.createElement('div');
+        top.className = 'tile-top-row';
+        const icon = document.createElement('span');
+        icon.className = 'row-icon-badge brand';
+        icon.appendChild(createIconSvg('folder', 17));
+        top.appendChild(icon);
+        if (attnCount > 0) {
+          const b = document.createElement('span');
+          b.className = 'mini-badge attention';
+          b.textContent = `${attnCount} 待处理`;
+          top.appendChild(b);
+        }
+        const title = document.createElement('span');
+        title.className = 'tile-title';
+        title.textContent = proj.name;
+        const meta = document.createElement('span');
+        meta.className = 'tile-meta';
+        meta.textContent = `${projSessions.length} 个对话`;
+        tile.append(top, title, meta);
+        tile.addEventListener('click', () => {
+          state.selectedProjectId = proj.id;
+          selectTab('sessions');
+        });
+        grid.appendChild(tile);
+      }
+      sec.append(head, grid);
+    } else {
+      const emptyCard = document.createElement('div');
+      emptyCard.className = 'grouped-card quiet-card-body';
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = '还没有创建项目，可随时新建工作区目录。';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      btn.textContent = '新建项目';
+      btn.addEventListener('click', () => openCreateProjectSheet());
+      emptyCard.append(p, btn);
+      sec.append(head, emptyCard);
+    }
+    rightCol.appendChild(sec);
+  }
+
+  // 6. My Computers (2-Col Tile Matrix)
+  const compSec = document.createElement('div');
+  compSec.className = 'section-block';
+  const compHead = document.createElement('div');
+  compHead.className = 'section-header-row';
+  const compTitle = document.createElement('h2');
+  compTitle.className = 'section-heading';
+  compTitle.textContent = `我的电脑 (${state.computers.length})`;
+  const manageBtn = document.createElement('button');
+  manageBtn.type = 'button';
+  manageBtn.className = 'text-action-btn';
+  manageBtn.textContent = '管理设备';
+  manageBtn.addEventListener('click', () => openSettingsSubpage('computers'));
+  compHead.append(compTitle, manageBtn);
+
+  if (!state.computers.length) {
+    const empty = document.createElement('div');
+    empty.className = 'grouped-card quiet-card-body';
+    const p = document.createElement('p');
+    p.className = 'muted-copy';
+    p.textContent = '尚未绑定任何电脑。请在电脑端安装并登录 Ragent，即可在此自动同步。';
+    empty.appendChild(p);
+    compSec.append(compHead, empty);
+  } else {
+    const grid = document.createElement('div');
+    grid.className = 'tile-grid-2';
+    for (const comp of state.computers) {
+      const isActive = state.activeComputer?.instanceId === comp.instanceId && state.connStatus === 'ready';
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = `tile-card${isActive ? ' active-target' : ''}`;
+      const top = document.createElement('div');
+      top.className = 'tile-top-row';
+      const dot = document.createElement('span');
+      dot.className = `status-dot ${isActive ? 'ready' : comp.online ? 'online' : 'idle'}`;
+      const badge = document.createElement('span');
+      badge.className = `mini-badge ${isActive ? 'brand' : comp.online ? 'online' : ''}`;
+      badge.textContent = isActive ? '当前已连' : comp.online ? '在线' : '离线';
+      top.append(dot, badge);
+
+      const title = document.createElement('span');
+      title.className = 'tile-title';
+      title.textContent = comp.alias || comp.instanceId;
+      const meta = document.createElement('span');
+      meta.className = 'tile-meta';
+      meta.textContent = `${comp.accessKind === 'workspace' ? '共享 · ' : ''}${formatRelativeTime(comp.lastSeenAt)}`;
+      tile.append(top, title, meta);
+      tile.addEventListener('click', () => {
+        if (isActive) {
+          openChatOverlay();
+        } else {
+          void connectToComputer(comp, { openChatAfter: true });
+        }
+      });
+      grid.appendChild(tile);
+    }
+    compSec.append(compHead, grid);
+  }
+  rightCol.appendChild(compSec);
+
+  els.homeBodyMount.append(leftCol, rightCol);
+}
+
+// ---- SessionsSurface Renderer (Two-Level Projects -> Project Sessions + Search) ----
+function renderSessionsSurface() {
+  const query = state.searchQuery.trim().toLowerCase();
+  els.sessionsSearchClearBtn.hidden = !query;
+  els.sessionsContentMount.replaceChildren();
+
+  const selectedProject = state.selectedProjectId
+    ? state.projects.find((p) => p.id === state.selectedProjectId) || null
+    : null;
+  if (state.selectedProjectId && !selectedProject) {
+    state.selectedProjectId = null;
+  }
+
+  // Header mode: Level 1 Projects vs Level 2 Project Sessions
+  els.projectsHeaderRow.hidden = Boolean(selectedProject);
+  els.projectDrillHeaderRow.hidden = !selectedProject;
+  if (selectedProject) {
+    els.projectDrillTitle.textContent = selectedProject.name;
+    els.projectDrillSubtitle.textContent = selectedProject.folder || `${state.activeComputer?.alias || ''}`;
+  }
+  updateDockContextAction();
+
+  // Disconnected state
+  if (state.connStatus !== 'ready') {
+    const card = document.createElement('div');
+    card.className = 'grouped-card quiet-card-body';
+    const p = document.createElement('p');
+    p.className = 'muted-copy';
+    p.textContent = state.connStatus === 'connecting'
+      ? '正在建立加密通道…'
+      : '请先选择并连接一台电脑以查看项目与对话。';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+    btn.textContent = '选择电脑';
+    btn.addEventListener('click', () => openComputerSwitcherSheet());
+    card.append(p, btn);
+    els.sessionsContentMount.appendChild(card);
+    return;
+  }
+
+  // Unified Search Mode
+  if (query) {
+    const matchedProjects = state.projects.filter((p) =>
+      p.name.toLowerCase().includes(query) || p.folder.toLowerCase().includes(query),
+    );
+    const matchedSessions = state.sessions.filter((s) =>
+      s.title.toLowerCase().includes(query),
+    );
+    if (!matchedProjects.length && !matchedSessions.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted-copy';
+      empty.style.textAlign = 'center';
+      empty.style.padding = '28px 0';
+      empty.textContent = `未找到匹配「${state.searchQuery}」的项目或对话`;
+      els.sessionsContentMount.appendChild(empty);
+      return;
+    }
+    if (matchedProjects.length) {
+      els.sessionsContentMount.appendChild(buildProjectsGroup('匹配的项目', matchedProjects));
+    }
+    if (matchedSessions.length) {
+      els.sessionsContentMount.appendChild(buildSessionsGroup('匹配的对话', matchedSessions));
+    }
+    return;
+  }
+
+  // Level 2: Inside a specific Project -> Sessions List
+  if (selectedProject) {
+    const projectSessions = state.sessions
+      .filter((s) => s.projectId === selectedProject.id)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedMs - a.updatedMs);
+
+    if (!projectSessions.length) {
+      const empty = document.createElement('div');
+      empty.className = 'grouped-card quiet-card-body';
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = `项目「${selectedProject.name}」还没有对话记录。`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      btn.textContent = '在该项目开始新对话';
+      btn.addEventListener('click', () => openChatOverlay({ startNew: true, projectId: selectedProject.id }));
+      empty.append(p, btn);
+      els.sessionsContentMount.appendChild(empty);
+      return;
+    }
+
+    const pinned = projectSessions.filter((s) => s.pinned);
+    const regular = projectSessions.filter((s) => !s.pinned);
+    if (pinned.length) els.sessionsContentMount.appendChild(buildSessionsGroup('置顶', pinned));
+    if (regular.length) els.sessionsContentMount.appendChild(buildSessionsGroup('全部对话', regular));
+    return;
+  }
+
+  // Level 1: Projects Overview + Unassigned / Recent Sessions
+  if (state.projects.length > 0) {
+    els.sessionsContentMount.appendChild(buildProjectsGroup(`项目 (${state.projects.length})`, state.projects));
+  }
+  const recentSessions = [...state.sessions]
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedMs - a.updatedMs)
+    .slice(0, 15);
+  if (recentSessions.length > 0) {
+    els.sessionsContentMount.appendChild(buildSessionsGroup('最近对话', recentSessions));
+  } else if (!state.projects.length) {
+    const empty = document.createElement('div');
+    empty.className = 'grouped-card quiet-card-body';
+    const p = document.createElement('p');
+    p.className = 'muted-copy';
+    p.textContent = '暂无项目与对话，点击下方按钮立即开始。';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+    btn.textContent = '开始新对话';
+    btn.addEventListener('click', () => openChatOverlay({ startNew: true }));
+    empty.append(p, btn);
+    els.sessionsContentMount.appendChild(empty);
+  }
+}
+
+function buildProjectsGroup(titleText, projects) {
+  const sec = document.createElement('div');
+  sec.className = 'section-block';
+  const head = document.createElement('div');
+  head.className = 'section-header-row';
+  const h = document.createElement('h3');
+  h.className = 'section-overline';
+  h.textContent = titleText;
+  const createBtn = document.createElement('button');
+  createBtn.type = 'button';
+  createBtn.className = 'text-action-btn';
+  createBtn.textContent = '+ 新建项目';
+  createBtn.addEventListener('click', () => openCreateProjectSheet());
+  head.append(h, createBtn);
+
+  const card = document.createElement('div');
+  card.className = 'grouped-card';
+  projects.forEach((proj, idx) => {
+    const count = state.sessions.filter((s) => s.projectId === proj.id).length;
+    const attn = state.sessions.filter((s) => s.projectId === proj.id && s.unreadAttention).length;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'list-row-btn';
+    const badge = document.createElement('span');
+    badge.className = 'row-icon-badge brand';
+    badge.appendChild(createIconSvg('folder', 18));
+    const copy = document.createElement('span');
+    copy.className = 'row-copy';
+    const t = document.createElement('span');
+    t.className = 'row-title';
+    t.textContent = proj.name;
+    const sub = document.createElement('span');
+    sub.className = 'row-subtitle';
+    sub.textContent = `${count} 个对话${proj.folder ? ` · ${proj.folder}` : ''}`;
+    copy.append(t, sub);
+    const trail = document.createElement('span');
+    trail.className = 'row-trailing';
+    if (attn > 0) {
+      const b = document.createElement('span');
+      b.className = 'mini-badge attention';
+      b.textContent = String(attn);
+      trail.appendChild(b);
+    }
+    trail.appendChild(createIconSvg('chevron-right', 17));
+    row.append(badge, copy, trail);
+    row.addEventListener('click', () => {
+      state.selectedProjectId = proj.id;
+      pushHistoryLayer(`project:${proj.id}`);
+      renderSessionsSurface();
+    });
+    card.appendChild(row);
+    if (idx < projects.length - 1) {
+      const div = document.createElement('div');
+      div.className = 'row-divider';
+      card.appendChild(div);
+    }
+  });
+  sec.append(head, card);
+  return sec;
+}
+
+function buildSessionsGroup(titleText, sessions) {
+  const sec = document.createElement('div');
+  sec.className = 'section-block';
+  const h = document.createElement('h3');
+  h.className = 'section-overline';
+  h.textContent = titleText;
+  const card = document.createElement('div');
+  card.className = 'grouped-card';
+
+  sessions.forEach((sess, idx) => {
+    const wrap = document.createElement('div');
+    wrap.className = `session-row-wrap${sess.id === state.activeSessionId ? ' active-session' : ''}`;
+
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'list-row-btn';
+    const badge = document.createElement('span');
+    badge.className = `row-icon-badge${sess.status === 'waiting' ? ' attention' : sess.status === 'running' ? ' active' : ''}`;
+    if (sess.status === 'running') {
+      const dot = document.createElement('span');
+      dot.className = 'status-dot running';
+      badge.appendChild(dot);
+    } else if (sess.status === 'waiting') {
+      badge.appendChild(createIconSvg('bell', 17));
+    } else if (sess.pinned) {
+      badge.appendChild(createIconSvg('pin', 16));
+    } else {
+      badge.appendChild(createIconSvg('chat', 17));
+    }
+    const copy = document.createElement('span');
+    copy.className = 'row-copy';
+    const t = document.createElement('span');
+    t.className = 'row-title';
+    t.textContent = sess.title;
+    const sub = document.createElement('span');
+    sub.className = 'row-subtitle';
+    const statusText = sess.status === 'waiting'
+      ? '待审批 · '
+      : sess.status === 'running'
+        ? '运行中 · '
+        : sess.status === 'failed'
+          ? '异常 · '
+          : '';
+    sub.textContent = `${statusText}${formatRelativeTime(sess.updatedMs)}`;
+    copy.append(t, sub);
+    row.append(badge, copy);
+    row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
+
+    // Long-press on mobile triggers Session Action Sheet
+    let holdTimer = null;
+    row.addEventListener('touchstart', () => {
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        openSessionActionsSheet(sess);
+      }, 520);
+    }, { passive: true });
+    row.addEventListener('touchend', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
+    row.addEventListener('touchmove', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
+
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'session-row-more';
+    moreBtn.title = '更多操作';
+    moreBtn.setAttribute('aria-label', '会话操作');
+    moreBtn.appendChild(createIconSvg('more', 18));
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSessionActionsSheet(sess);
+    });
+
+    wrap.append(row, moreBtn);
+    card.appendChild(wrap);
+    if (idx < sessions.length - 1) {
+      const div = document.createElement('div');
+      div.className = 'row-divider';
+      card.appendChild(div);
+    }
+  });
+  sec.append(h, card);
+  return sec;
+}
+
+// ---- Session Mutations ----
+async function markSessionReviewed(sessionId) {
+  try {
+    const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lastReviewedAt: new Date().toISOString() }),
+    });
+    if (!res.ok) throw new Error(`操作失败 (${res.status})`);
+    showToast('已标为已读');
+    await refreshRemoteCatalog({ silent: true });
+  } catch (err) {
+    showToast(err?.message || '标记失败');
+  }
+}
+
+function openSessionActionsSheet(sess) {
+  openSheet({
+    title: sess.title,
+    subtitle: `上次活跃：${formatRelativeTime(sess.updatedMs)}`,
+    renderBody(container) {
+      const card = document.createElement('div');
+      card.className = 'grouped-card';
+      const items = [
+        {
+          icon: 'pin',
+          label: sess.pinned ? '取消置顶' : '置顶对话',
+          action: async () => {
+            closeSheet();
+            const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sess.id)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pinned: !sess.pinned }),
+            });
+            if (res.ok) {
+              showToast(sess.pinned ? '已取消置顶' : '已置顶');
+              void refreshRemoteCatalog({ silent: true });
+            }
+          },
+        },
+        {
+          icon: 'edit',
+          label: '重命名',
+          action: () => {
+            closeSheet();
+            openRenameSessionSheet(sess);
+          },
+        },
+        {
+          icon: 'copy',
+          label: '复制会话 ID',
+          action: async () => {
+            closeSheet();
+            try { await navigator.clipboard.writeText(sess.id); showToast('已复制会话 ID'); } catch {}
+          },
+        },
+        {
+          icon: 'trash',
+          label: '删除对话',
+          danger: true,
+          action: async () => {
+            closeSheet();
+            const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sess.id)}`, { method: 'DELETE' });
+            if (res.ok) {
+              showToast('已删除对话');
+              if (state.activeSessionId === sess.id) {
+                state.activeSessionId = '';
+                state.activeSessionTitle = '';
+              }
+              void refreshRemoteCatalog({ silent: true });
+            } else {
+              showToast('删除失败');
+            }
+          },
+        },
+      ];
+      items.forEach((item, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'list-row-btn';
+        const badge = document.createElement('span');
+        badge.className = 'row-icon-badge';
+        if (item.danger) badge.style.color = 'var(--destructive)';
+        badge.appendChild(createIconSvg(item.icon, 18));
+        const copy = document.createElement('span');
+        copy.className = 'row-copy';
+        const t = document.createElement('span');
+        t.className = 'row-title';
+        if (item.danger) t.style.color = 'var(--destructive)';
+        t.textContent = item.label;
+        copy.appendChild(t);
+        row.append(badge, copy);
+        row.addEventListener('click', () => { void item.action(); });
+        card.appendChild(row);
+        if (idx < items.length - 1) {
+          const div = document.createElement('div');
+          div.className = 'row-divider';
+          card.appendChild(div);
+        }
+      });
+      container.appendChild(card);
+    },
+  });
+}
+
+function openRenameSessionSheet(sess) {
+  openSheet({
+    title: '重命名对话',
+    renderBody(container) {
+      const form = document.createElement('form');
+      form.className = 'login-form';
+      const input = document.createElement('input');
+      input.className = 'text-input';
+      input.value = sess.title;
+      input.maxLength = 120;
+      input.required = true;
+      const btn = document.createElement('button');
+      btn.type = 'submit';
+      btn.className = 'pill-btn pill-btn-primary full-width';
+      btn.textContent = '保存名称';
+      form.append(input, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const title = input.value.trim();
+        if (!title) return;
+        btn.disabled = true;
+        try {
+          const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sess.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title }),
+          });
+          if (!res.ok) throw new Error('保存失败');
+          if (state.activeSessionId === sess.id) state.activeSessionTitle = title;
+          closeSheet();
+          showToast('已更新名称');
+          void refreshRemoteCatalog({ silent: true });
+        } catch (err) {
+          showToast(err?.message || '重命名失败');
+          btn.disabled = false;
+        }
+      });
+      container.appendChild(form);
+      requestAnimationFrame(() => input.focus());
+    },
+  });
+}
+
+function openCreateProjectSheet() {
+  if (state.connStatus !== 'ready') {
+    showToast('请先连接一台电脑');
+    return;
+  }
+  let currentPath = '';
+  openSheet({
+    title: '新建项目',
+    subtitle: `在 ${state.activeComputer?.alias || '当前电脑'} 上选择目录`,
+    renderBody(container) {
+      const form = document.createElement('form');
+      form.className = 'login-form';
+
+      const nameField = document.createElement('label');
+      nameField.className = 'field-group';
+      nameField.innerHTML = '<span>项目名称</span>';
+      const nameInput = document.createElement('input');
+      nameInput.placeholder = '例如：My App';
+      nameInput.maxLength = 80;
+      nameInput.required = true;
+      nameField.appendChild(nameInput);
+
+      const pathField = document.createElement('label');
+      pathField.className = 'field-group';
+      pathField.innerHTML = '<span>工作区目录路径</span>';
+      const pathInput = document.createElement('input');
+      pathInput.placeholder = '正在加载远端目录…';
+      pathInput.required = true;
+      pathField.appendChild(pathInput);
+
+      const browserList = document.createElement('div');
+      browserList.className = 'folder-browser-list';
+
+      async function loadBrowse(targetPath = '') {
+        browserList.replaceChildren();
+        const loading = document.createElement('div');
+        loading.className = 'quiet-card-body';
+        loading.textContent = '读取目录中…';
+        browserList.appendChild(loading);
+        try {
+          const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
+          const res = await state.transport.fetch(`/api/browse${qs}`, { method: 'GET' });
+          if (!res.ok) throw new Error('目录浏览不可用');
+          const data = await res.json();
+          currentPath = data.path || data.currentPath || targetPath;
+          pathInput.value = currentPath;
+          if (!nameInput.value.trim() && currentPath) {
+            const parts = currentPath.split(/[\\/]/).filter(Boolean);
+            nameInput.placeholder = parts[parts.length - 1] || 'My Project';
+          }
+          browserList.replaceChildren();
+          if (data.parent && data.parent !== currentPath) {
+            const up = document.createElement('button');
+            up.type = 'button';
+            up.className = 'list-row-btn';
+            up.style.minHeight = '44px';
+            up.append(createIconSvg('chevron-left', 16), document.createTextNode('返回上一级'));
+            up.addEventListener('click', () => { void loadBrowse(data.parent); });
+            browserList.appendChild(up);
+          }
+          const dirs = (Array.isArray(data.entries) ? data.entries : (Array.isArray(data.dirs) ? data.dirs : []))
+            .filter((e) => e.isDirectory !== false && e.type !== 'file');
+          for (const d of dirs.slice(0, 60)) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'list-row-btn';
+            row.style.minHeight = '44px';
+            row.append(createIconSvg('folder', 16), document.createTextNode(d.name || d.path));
+            row.addEventListener('click', () => {
+              const next = d.path || `${currentPath.replace(/[\\/]$/, '')}/${d.name}`;
+              void loadBrowse(next);
+            });
+            browserList.appendChild(row);
+          }
+        } catch {
+          browserList.replaceChildren();
+          const note = document.createElement('div');
+          note.className = 'quiet-card-body muted-copy';
+          note.textContent = '请直接输入电脑端目标文件夹绝对路径。';
+          browserList.appendChild(note);
+        }
+      }
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'pill-btn pill-btn-primary full-width';
+      submitBtn.textContent = '创建项目';
+
+      form.append(nameField, pathField, browserList, submitBtn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const folder = pathInput.value.trim();
+        const name = nameInput.value.trim() || folder.split(/[\\/]/).filter(Boolean).pop() || 'New Project';
+        if (!folder) return;
+        submitBtn.disabled = true;
+        try {
+          const res = await state.transport.fetch('/api/projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, folder }),
+          });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || `创建失败 (${res.status})`);
+          }
+          const created = await res.json().catch(() => ({}));
+          closeSheet();
+          showToast(`已创建项目「${name}」`);
+          await refreshRemoteCatalog({ silent: true });
+          const newId = created?.project?.id || created?.id;
+          if (newId) {
+            state.selectedProjectId = newId;
+            selectTab('sessions');
+          }
+        } catch (err) {
+          showToast(err?.message || '创建项目失败');
+          submitBtn.disabled = false;
+        }
+      });
+
+      container.appendChild(form);
+      void loadBrowse('');
+    },
+  });
+}
+
+// ---- Settings Surface (SettingsOverviewContent 4 Groups + All Subpages) ----
+const PERMISSION_MODE_LABELS = {
+  'full-auto': '自主执行（默认）',
+  approval: '请求审批',
+  'conservative-auto': '审慎自主',
+};
+
+function renderSettingsSurface() {
+  renderSettingsOverview();
+  const hasDetail = Boolean(state.settingsPage);
+  els.settingsDetailPane.hidden = !hasDetail && !isDesktop();
+  if (hasDetail) {
+    renderSettingsDetail(state.settingsPage);
+  } else if (isDesktop()) {
+    state.settingsPage = 'account';
+    renderSettingsDetail('account');
+  }
+}
+
+function renderSettingsOverview() {
+  els.settingsOverviewMount.replaceChildren();
+  const acct = getAccountDisplay();
+
+  // Group 1: 账号与安全
+  const g1 = createSettingsGroup('账号与安全', [
+    {
+      id: 'account',
+      customHero: true,
+      title: acct.name,
+      subtitle: acct.sub || '已通过云端会话登录',
+    },
+    {
+      id: 'permission',
+      icon: 'shield',
+      title: '权限模式',
+      value: state.accountPolicy ? (PERMISSION_MODE_LABELS[state.accountPolicy] || state.accountPolicy) : (state.connStatus === 'ready' ? '读取中…' : '需连接电脑'),
+    },
+  ]);
+
+  // Group 2: 设备与工作区
+  const compSub = state.activeComputer
+    ? `${state.activeComputer.alias || state.activeComputer.instanceId} · ${state.connStatus === 'ready' ? '已连接' : '未连接'}`
+    : `${state.computers.length} 台绑定电脑`;
+  const g2 = createSettingsGroup('设备与工作区', [
+    {
+      id: 'computers',
+      icon: 'monitor',
+      title: '设备与电脑管理',
+      subtitle: `${state.computers.length} 台电脑 · ${state.clientDevices.length} 个已授权终端`,
+    },
+    {
+      id: 'workspace',
+      icon: 'sliders',
+      title: '工作区、工具与能力',
+      subtitle: compSub,
+    },
+    {
+      id: 'diagnostics',
+      icon: 'globe',
+      title: '连接与加密通道诊断',
+      value: state.connPathInfo?.mode === 'direct' ? '直连' : state.connPathInfo?.mode === 'turn' ? 'TURN' : '',
+    },
+    {
+      id: 'agents',
+      icon: 'share',
+      title: '分享与 Agents',
+      subtitle: '打开电脑端 Agents 配置',
+      onClick: () => openWorkbenchToolPanel('agents'),
+    },
+  ]);
+
+  // Group 3: 模型、工具与语音
+  const g3 = createSettingsGroup('模型、工具与语音', [
+    {
+      id: 'voice',
+      icon: 'microphone',
+      title: '语音与播报',
+      subtitle: '在当前电脑工作台中配置',
+      onClick: () => openWorkbenchToolPanel('settings'),
+    },
+    {
+      id: 'providers',
+      icon: 'sparkle',
+      title: '模型与 Provider',
+      subtitle: '管理模型接口与默认选项',
+      onClick: () => openWorkbenchToolPanel('settings'),
+    },
+    {
+      id: 'harnesses',
+      icon: 'terminal',
+      title: 'Harnesses 与运行环境',
+      subtitle: '配置桌面端 Agent 运行时',
+      onClick: () => openWorkbenchToolPanel('settings'),
+    },
+  ]);
+
+  // Group 4: 外观与系统
+  const g4 = createSettingsGroup('外观与系统', [
+    {
+      id: 'theme',
+      icon: 'palette',
+      title: '主题与外观',
+      value: getThemeLabel(state.theme),
+    },
+    {
+      id: 'language',
+      icon: 'language',
+      title: '语言',
+      value: getLanguageLabel(state.language),
+    },
+    {
+      id: 'usage',
+      icon: 'usage',
+      title: '用量统计',
+      subtitle: '180 天热力图与 24 小时 Token 分析',
+    },
+    {
+      id: 'version',
+      icon: 'info',
+      title: '关于 Ragent Cloud',
+      value: 'Web Remote',
+    },
+  ]);
+
+  els.settingsOverviewMount.append(g1, g2, g3, g4);
+}
+
+function createSettingsGroup(title, rows) {
+  const sec = document.createElement('section');
+  sec.className = 'settings-group';
+  const h = document.createElement('h2');
+  h.className = 'section-overline';
+  h.textContent = title;
+  const card = document.createElement('div');
+  card.className = 'grouped-card';
+
+  rows.forEach((item, idx) => {
+    const selected = isDesktop() && state.settingsPage === item.id;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `list-row-btn${selected ? ' settings-row-selected' : ''}`;
+
+    if (item.customHero) {
+      const acct = getAccountDisplay();
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar-badge';
+      avatar.textContent = acct.initial;
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const t = document.createElement('span');
+      t.className = 'row-title';
+      t.textContent = item.title;
+      const s = document.createElement('span');
+      s.className = 'row-subtitle';
+      s.textContent = item.subtitle;
+      copy.append(t, s);
+      const trail = document.createElement('span');
+      trail.className = 'row-trailing';
+      trail.appendChild(createIconSvg('chevron-right', 17));
+      btn.append(avatar, copy, trail);
+    } else {
+      const badge = document.createElement('span');
+      badge.className = 'row-icon-badge';
+      badge.appendChild(createIconSvg(item.icon, 18));
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const t = document.createElement('span');
+      t.className = 'row-title';
+      t.textContent = item.title;
+      copy.appendChild(t);
+      if (item.subtitle) {
+        const s = document.createElement('span');
+        s.className = 'row-subtitle';
+        s.textContent = item.subtitle;
+        copy.appendChild(s);
+      }
+      const trail = document.createElement('span');
+      trail.className = 'row-trailing';
+      if (item.value) {
+        const v = document.createElement('span');
+        v.className = 'row-trailing-val';
+        v.textContent = item.value;
+        trail.appendChild(v);
+      }
+      trail.appendChild(createIconSvg('chevron-right', 17));
+      btn.append(badge, copy, trail);
+    }
+
+    btn.addEventListener('click', () => {
+      if (item.onClick) item.onClick();
+      else openSettingsSubpage(item.id);
+    });
+    card.appendChild(btn);
+    if (idx < rows.length - 1) {
+      const div = document.createElement('div');
+      div.className = 'row-divider';
+      card.appendChild(div);
+    }
+  });
+
+  sec.append(h, card);
+  return sec;
+}
+
+function openWorkbenchToolPanel(panel) {
+  if (state.connStatus !== 'ready') {
+    showToast('请先连接一台在线电脑');
+    openComputerSwitcherSheet();
+    return;
+  }
+  openChatOverlay();
+  sendToWorkbench({ type: 'ragent:open-workbench-panel', panel, queueIfPending: true });
+}
+
+function renderSettingsDetail(pageId) {
+  const mount = els.settingsDetailMount;
+  mount.replaceChildren();
+  els.settingsSubpageActions.replaceChildren();
+  els.settingsSubpageSubtitle.textContent = '';
+
+  if (pageId === 'account') {
+    const acct = getAccountDisplay();
+    els.settingsSubpageTitle.textContent = '账号与安全';
+    els.settingsSubpageSubtitle.textContent = acct.sub;
+
+    const hero = document.createElement('div');
+    hero.className = 'grouped-card account-hero-row';
+    const av = document.createElement('span');
+    av.className = 'avatar-badge';
+    av.textContent = acct.initial;
+    const copy = document.createElement('div');
+    copy.className = 'row-copy';
+    const t = document.createElement('strong');
+    t.className = 'row-title';
+    t.textContent = acct.name;
+    const s = document.createElement('span');
+    s.className = 'row-subtitle';
+    s.textContent = acct.sub || '已验证云端会话';
+    copy.append(t, s);
+    hero.append(av, copy);
+
+    const keyCard = document.createElement('div');
+    keyCard.className = 'grouped-card';
+    const fp = state.deviceIdentity?.publicKeyFingerprint || '';
+    const keyRows = [
+      ['浏览器设备名', state.deviceIdentity?.alias || 'Web Browser'],
+      ['密钥存储', state.deviceIdentity?.persistent ? 'IndexedDB 不可导出 P-256 私钥' : '临时会话密钥（无痕模式）'],
+      ['公钥指纹', fp ? `${fp.slice(0, 14)}…${fp.slice(-8)}` : '—'],
+    ];
+    keyRows.forEach(([k, v], idx) => {
+      const row = document.createElement('div');
+      row.className = 'list-row-static';
+      const c = document.createElement('div');
+      c.className = 'row-copy';
+      const kt = document.createElement('span');
+      kt.className = 'row-subtitle';
+      kt.textContent = k;
+      const vt = document.createElement('span');
+      vt.className = 'row-title';
+      vt.textContent = v;
+      c.append(kt, vt);
+      row.appendChild(c);
+      keyCard.appendChild(row);
+      if (idx < keyRows.length - 1) {
+        const d = document.createElement('div');
+        d.className = 'row-divider full';
+        keyCard.appendChild(d);
+      }
+    });
+
+    const logoutBtn = document.createElement('button');
+    logoutBtn.type = 'button';
+    logoutBtn.className = 'pill-btn pill-btn-danger full-width';
+    logoutBtn.append(createIconSvg('sign-out', 18), document.createTextNode('退出当前账号'));
+    logoutBtn.addEventListener('click', () => { void handleLogout(); });
+
+    mount.append(hero, keyCard, logoutBtn);
+    return;
+  }
+
+  if (pageId === 'permission') {
+    els.settingsSubpageTitle.textContent = '权限模式';
+    els.settingsSubpageSubtitle.textContent = '对账号下所有电脑的新会话生效';
+    if (state.connStatus !== 'ready') {
+      const c = document.createElement('div');
+      c.className = 'grouped-card quiet-card-body';
+      c.innerHTML = '<p class="muted-copy">请先连接一台在线电脑，即可读取和修改账号级权限策略。</p>';
+      mount.appendChild(c);
+      return;
+    }
+    if (!state.accountPolicyLoaded) {
+      void loadAccountPolicy().then(() => {
+        if (state.settingsPage === 'permission') renderSettingsDetail('permission');
+      });
+    }
+    const opts = [
+      { id: 'full-auto', title: '自主执行（默认）', desc: '常规与工具操作自动处理；特权操作只执行预授权范围' },
+      { id: 'approval', title: '请求审批', desc: '常规操作自动执行，遇到高风险或需确认操作时等待你的批准' },
+      { id: 'conservative-auto', title: '审慎自主', desc: '仅在受限范围内自动执行，无法确认时默认拒绝' },
+    ];
+    const card = document.createElement('div');
+    card.className = 'grouped-card';
+    opts.forEach((opt, idx) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'list-row-btn';
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const t = document.createElement('span');
+      t.className = 'row-title';
+      t.textContent = opt.title;
+      const d = document.createElement('span');
+      d.className = 'row-subtitle';
+      d.style.whiteSpace = 'normal';
+      d.textContent = opt.desc;
+      copy.append(t, d);
+      const trail = document.createElement('span');
+      trail.className = 'row-trailing';
+      if ((state.accountPolicy || 'full-auto') === opt.id) {
+        trail.style.color = 'var(--brand-accent)';
+        trail.appendChild(createIconSvg('check', 20));
+      }
+      row.append(copy, trail);
+      row.addEventListener('click', async () => {
+        try {
+          const res = await state.transport.fetch('/api/account-policy', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              'Idempotency-Key': crypto.randomUUID?.() || `pol-${Date.now()}`,
+            },
+            body: JSON.stringify({ permissionPolicy: opt.id }),
+          });
+          if (!res.ok) throw new Error(`保存失败 (${res.status})`);
+          state.accountPolicy = opt.id;
+          showToast(`已切换为「${opt.title}」`);
+          renderSettingsSurface();
+        } catch (err) {
+          showToast(err?.message || '未能保存权限策略');
+        }
+      });
+      card.appendChild(row);
+      if (idx < opts.length - 1) {
+        const div = document.createElement('div');
+        div.className = 'row-divider full';
+        card.appendChild(div);
+      }
+    });
+
+    const note = document.createElement('p');
+    note.className = 'muted-copy';
+    note.textContent = '说明：对这个账号下所有电脑的新会话生效，不会改变已创建会话的权限设置。';
+    mount.append(card, note);
+
+    if (state.accountPolicyMcpRules.length > 0) {
+      const ruleHead = document.createElement('h3');
+      ruleHead.className = 'section-overline';
+      ruleHead.textContent = '已始终允许的外部工具规则';
+      const ruleCard = document.createElement('div');
+      ruleCard.className = 'grouped-card';
+      state.accountPolicyMcpRules.forEach((rule, idx) => {
+        const row = document.createElement('div');
+        row.className = 'list-row-static';
+        const copy = document.createElement('div');
+        copy.className = 'row-copy';
+        const t = document.createElement('span');
+        t.className = 'row-title';
+        t.textContent = rule.toolName || rule.approvalKey || rule.id;
+        const s = document.createElement('span');
+        s.className = 'row-subtitle';
+        s.textContent = rule.serverName || rule.scope || 'MCP / 插件工具';
+        copy.append(t, s);
+        const revBtn = document.createElement('button');
+        revBtn.type = 'button';
+        revBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+        revBtn.textContent = '撤销';
+        revBtn.addEventListener('click', async () => {
+          const id = rule.id || rule.approvalKey;
+          const res = await state.transport.fetch(`/api/account-policy/mcp-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (res.ok) {
+            state.accountPolicyMcpRules = state.accountPolicyMcpRules.filter((r) => (r.id || r.approvalKey) !== id);
+            showToast('已撤销该工具规则');
+            renderSettingsDetail('permission');
+          }
+        });
+        row.append(copy, revBtn);
+        ruleCard.appendChild(row);
+        if (idx < state.accountPolicyMcpRules.length - 1) {
+          const d = document.createElement('div');
+          d.className = 'row-divider full';
+          ruleCard.appendChild(d);
+        }
+      });
+      mount.append(ruleHead, ruleCard);
+    }
+    return;
+  }
+
+  if (pageId === 'computers') {
+    els.settingsSubpageTitle.textContent = '设备与电脑管理';
+    const refBtn = document.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'icon-circle-btn';
+    refBtn.title = '刷新';
+    refBtn.appendChild(createIconSvg('refresh', 18));
+    refBtn.addEventListener('click', () => { void refreshDirectory(); });
+    els.settingsSubpageActions.appendChild(refBtn);
+
+    const compHead = document.createElement('h3');
+    compHead.className = 'section-overline';
+    compHead.textContent = `绑定的电脑 (${state.computers.length})`;
+    const compCard = document.createElement('div');
+    compCard.className = 'grouped-card';
+    if (!state.computers.length) {
+      const empty = document.createElement('div');
+      empty.className = 'quiet-card-body muted-copy';
+      empty.textContent = '当前账号下还没有绑定电脑。';
+      compCard.appendChild(empty);
+    } else {
+      state.computers.forEach((comp, idx) => {
+        const isCurrent = state.activeComputer?.instanceId === comp.instanceId && state.connStatus === 'ready';
+        const row = document.createElement('div');
+        row.className = 'list-row-static';
+        const dot = document.createElement('span');
+        dot.className = `status-dot ${isCurrent ? 'ready' : comp.online ? 'online' : 'idle'}`;
+        const copy = document.createElement('div');
+        copy.className = 'row-copy';
+        const t = document.createElement('span');
+        t.className = 'row-title';
+        t.textContent = comp.alias || comp.instanceId;
+        const s = document.createElement('span');
+        s.className = 'row-subtitle';
+        s.textContent = `${comp.online ? '在线' : '离线'} · ${formatRelativeTime(comp.lastSeenAt)}`;
+        copy.append(t, s);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `pill-btn pill-btn-sm ${isCurrent ? 'pill-btn-tinted' : comp.online ? 'pill-btn-primary' : 'pill-btn-ghost'}`;
+        btn.textContent = isCurrent ? '进入' : comp.online ? '连接' : '重试';
+        btn.addEventListener('click', () => {
+          if (isCurrent) openChatOverlay();
+          else void connectToComputer(comp, { openChatAfter: true });
+        });
+        row.append(dot, copy, btn);
+        compCard.appendChild(row);
+        if (idx < state.computers.length - 1) {
+          const d = document.createElement('div');
+          d.className = 'row-divider full';
+          compCard.appendChild(d);
+        }
+      });
+    }
+
+    const cliHead = document.createElement('h3');
+    cliHead.className = 'section-overline';
+    cliHead.textContent = `已授权的浏览器与手机 (${state.clientDevices.length})`;
+    const cliCard = document.createElement('div');
+    cliCard.className = 'grouped-card';
+    if (!state.clientDevices.length) {
+      const empty = document.createElement('div');
+      empty.className = 'quiet-card-body muted-copy';
+      empty.textContent = '暂无其他授权终端。';
+      cliCard.appendChild(empty);
+    } else {
+      state.clientDevices.forEach((dev, idx) => {
+        const isSelf = dev.deviceId === state.deviceIdentity?.deviceId;
+        const row = document.createElement('div');
+        row.className = 'list-row-static';
+        const badge = document.createElement('span');
+        badge.className = `row-icon-badge${isSelf ? ' brand' : ''}`;
+        badge.appendChild(createIconSvg(dev.clientSurface === 'browser' || dev.platform === 'web' ? 'globe' : 'phone', 18));
+        const copy = document.createElement('div');
+        copy.className = 'row-copy';
+        const t = document.createElement('span');
+        t.className = 'row-title';
+        t.textContent = `${dev.alias || dev.deviceId}${isSelf ? '（当前浏览器）' : ''}`;
+        const s = document.createElement('span');
+        s.className = 'row-subtitle';
+        s.textContent = `${dev.platform || dev.clientSurface || 'client'} · ${formatRelativeTime(dev.lastSeenAt || dev.createdAt)}`;
+        copy.append(t, s);
+        row.append(badge, copy);
+        if (!isSelf && dev.deviceId) {
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button';
+          revBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+          revBtn.textContent = '撤销';
+          revBtn.addEventListener('click', async () => {
+            revBtn.disabled = true;
+            try {
+              await cloudAuth.revokeDevice(dev.deviceId);
+              showToast('已撤销设备授权');
+              await refreshDirectory();
+            } catch (err) {
+              showToast(err?.message || '撤销失败');
+              revBtn.disabled = false;
+            }
+          });
+          row.appendChild(revBtn);
+        }
+        cliCard.appendChild(row);
+        if (idx < state.clientDevices.length - 1) {
+          const d = document.createElement('div');
+          d.className = 'row-divider full';
+          cliCard.appendChild(d);
+        }
+      });
+    }
+
+    mount.append(compHead, compCard, cliHead, cliCard);
+    return;
+  }
+
+  if (pageId === 'workspace') {
+    els.settingsSubpageTitle.textContent = '工作区、工具与能力';
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || '未连接电脑';
+    const card = document.createElement('div');
+    card.className = 'grouped-card quiet-card-body';
+    if (state.connStatus !== 'ready') {
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = '请先连接一台电脑，即可查看工作区并打开电脑端完整工具与连接器配置。';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      btn.textContent = '选择电脑';
+      btn.addEventListener('click', () => openComputerSwitcherSheet());
+      card.append(p, btn);
+    } else {
+      const cap = state.capabilities || {};
+      const info = document.createElement('p');
+      info.className = 'muted-copy';
+      info.textContent = `当前电脑「${state.activeComputer?.alias || state.activeComputer?.instanceId}」已就绪，支持 ${state.projects.length} 个工作区项目、端到端加密附件传输与完整桌面工作台设置。`;
+      const actions = document.createElement('div');
+      actions.className = 'quiet-card-actions';
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      openBtn.textContent = '打开电脑端完整设置面板';
+      openBtn.addEventListener('click', () => openWorkbenchToolPanel('settings'));
+      const newProjBtn = document.createElement('button');
+      newProjBtn.type = 'button';
+      newProjBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      newProjBtn.textContent = '新建工作区项目';
+      newProjBtn.addEventListener('click', () => openCreateProjectSheet());
+      actions.append(newProjBtn, openBtn);
+      card.append(info, actions);
+      if (cap.version) {
+        const ver = document.createElement('p');
+        ver.className = 'row-subtitle';
+        ver.textContent = `实例协议版本：${cap.version}`;
+        card.appendChild(ver);
+      }
+    }
+    mount.appendChild(card);
+    return;
+  }
+
+  if (pageId === 'theme') {
+    els.settingsSubpageTitle.textContent = '主题与外观';
+    els.settingsSubpageSubtitle.textContent = '实时同步外层界面与聊天工作台';
+    const grid = document.createElement('div');
+    grid.className = 'theme-swatch-grid';
+    for (const preset of THEME_PRESETS) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      const selected = state.theme === preset.id;
+      card.className = `theme-swatch-card${selected ? ' selected' : ''}`;
+
+      const preview = document.createElement('div');
+      preview.className = `swatch-preview${preset.splitPreview ? ' split' : ''}`;
+      if (!preset.splitPreview) {
+        preview.style.background = preset.canvas;
+      }
+      const bar = document.createElement('div');
+      bar.className = 'swatch-bar';
+      bar.style.background = preset.splitPreview ? 'rgba(140,148,164,0.45)' : preset.surface;
+      const pill = document.createElement('div');
+      pill.className = 'swatch-pill';
+      pill.style.background = preset.splitPreview ? preset.accentLight : preset.accent;
+      preview.append(bar, pill);
+
+      const meta = document.createElement('div');
+      meta.className = 'swatch-meta';
+      const lbl = document.createElement('span');
+      lbl.textContent = preset.label;
+      meta.appendChild(lbl);
+      if (selected) {
+        const chk = document.createElement('span');
+        chk.style.color = 'var(--brand-accent)';
+        chk.appendChild(createIconSvg('check', 16));
+        meta.appendChild(chk);
+      }
+      card.append(preview, meta);
+      card.addEventListener('click', () => {
+        state.theme = applyShellTheme(preset.id, { persist: true, notifyFrame: els.workbenchFrame });
+        renderSettingsSurface();
+      });
+      grid.appendChild(card);
+    }
+    mount.appendChild(grid);
+    return;
+  }
+
+  if (pageId === 'language') {
+    els.settingsSubpageTitle.textContent = '语言';
+    els.settingsSubpageSubtitle.textContent = '同步设置聊天工作台界面语言';
+    const card = document.createElement('div');
+    card.className = 'grouped-card';
+    LANGUAGE_OPTIONS.forEach((opt, idx) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'list-row-btn';
+      const copy = document.createElement('span');
+      copy.className = 'row-copy';
+      const t = document.createElement('span');
+      t.className = 'row-title';
+      t.textContent = opt.label;
+      const s = document.createElement('span');
+      s.className = 'row-subtitle';
+      s.textContent = opt.native;
+      copy.append(t, s);
+      const trail = document.createElement('span');
+      trail.className = 'row-trailing';
+      if (state.language === opt.id) {
+        trail.style.color = 'var(--brand-accent)';
+        trail.appendChild(createIconSvg('check', 19));
+      }
+      row.append(copy, trail);
+      row.addEventListener('click', () => {
+        state.language = applyShellLanguage(opt.id, { persist: true, notifyFrame: els.workbenchFrame });
+        showToast(`语言已设为 ${opt.label}`);
+        renderSettingsSurface();
+      });
+      card.appendChild(row);
+      if (idx < LANGUAGE_OPTIONS.length - 1) {
+        const div = document.createElement('div');
+        div.className = 'row-divider full';
+        card.appendChild(div);
+      }
+    });
+    mount.appendChild(card);
+    return;
+  }
+
+  if (pageId === 'usage') {
+    els.settingsSubpageTitle.textContent = '用量统计';
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || '请先连接电脑';
+    const refBtn = document.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'icon-circle-btn';
+    refBtn.title = '刷新用量';
+    refBtn.appendChild(createIconSvg('refresh', 18));
+    refBtn.addEventListener('click', () => {
+      void renderUsageStatsPage({
+        mountEl: mount,
+        transport: state.transport,
+        computerName: state.activeComputer?.alias || state.activeComputer?.instanceId || '',
+      });
+    });
+    els.settingsSubpageActions.appendChild(refBtn);
+    void renderUsageStatsPage({
+      mountEl: mount,
+      transport: state.transport,
+      computerName: state.activeComputer?.alias || state.activeComputer?.instanceId || '',
+    });
+    return;
+  }
+
+  if (pageId === 'diagnostics') {
+    els.settingsSubpageTitle.textContent = '连接与加密通道诊断';
+    const card = document.createElement('div');
+    card.className = 'grouped-card';
+    const pathMode = state.connPathInfo?.mode === 'direct'
+      ? '局域网直连（WebRTC Direct ICE）'
+      : state.connPathInfo?.mode === 'turn'
+        ? 'Cloudflare TURN 中继（DTLS 端到端加密）'
+        : '未建立通道';
+    const diagRows = [
+      ['目标电脑', state.activeComputer ? (state.activeComputer.alias || state.activeComputer.instanceId) : '未选择'],
+      ['连接状态', state.connStatus === 'ready' ? '端到端加密已就绪' : state.connStatus],
+      ['传输路径', pathMode],
+      ['往返延迟 (RTT)', state.connPathInfo?.rttMs != null ? `${state.connPathInfo.rttMs} ms` : '—'],
+      ['端到端加密', 'DTLS 1.2/1.3 DataChannel + AES-256-GCM 附件中继'],
+    ];
+    diagRows.forEach(([k, v], idx) => {
+      const row = document.createElement('div');
+      row.className = 'list-row-static';
+      const c = document.createElement('div');
+      c.className = 'row-copy';
+      const kt = document.createElement('span');
+      kt.className = 'row-subtitle';
+      kt.textContent = k;
+      const vt = document.createElement('span');
+      vt.className = 'row-title';
+      vt.textContent = v;
+      c.append(kt, vt);
+      row.appendChild(c);
+      card.appendChild(row);
+      if (idx < diagRows.length - 1) {
+        const d = document.createElement('div');
+        d.className = 'row-divider full';
+        card.appendChild(d);
+      }
+    });
+
+    const actions = document.createElement('div');
+    actions.className = 'sheet-actions-row';
+    const reconnectBtn = document.createElement('button');
+    reconnectBtn.type = 'button';
+    reconnectBtn.className = 'pill-btn pill-btn-primary full-width';
+    reconnectBtn.textContent = '重建加密通道';
+    reconnectBtn.disabled = !state.activeComputer;
+    reconnectBtn.addEventListener('click', () => {
+      if (state.activeComputer) void connectToComputer(state.activeComputer);
+    });
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'pill-btn pill-btn-ghost full-width';
+    reloadBtn.textContent = '重载工作台';
+    reloadBtn.disabled = !state.workbenchMountedInstanceId;
+    reloadBtn.addEventListener('click', () => {
+      if (!state.activeComputer) return;
+      state.workbenchReady = false;
+      els.workbenchFrame.src = `${workbenchUrl}?instance=${encodeURIComponent(state.activeComputer.instanceId)}&t=${Date.now()}`;
+      showToast('正在重载工作台…');
+    });
+    actions.append(reconnectBtn, reloadBtn);
+    mount.append(card, actions);
+    return;
+  }
+
+  if (pageId === 'version') {
+    els.settingsSubpageTitle.textContent = '关于 Ragent Cloud';
+    const card = document.createElement('div');
+    card.className = 'grouped-card quiet-card-body';
+    card.innerHTML = '<p class="row-title">Ragent Cloud Web Control Plane</p><p class="muted-copy">支持移动端 PWA 与桌面端双形态自适应，通过 WebRTC DataChannel DTLS 与 AES-256-GCM 实现零知识端到端加密远程控制。</p>';
+    mount.appendChild(card);
+  }
+}
+
+// ---- Expandable RunDetailsIsland & Computer Switcher Sheet ----
+function openComputerSwitcherSheet({ fromIsland = false } = {}) {
+  const comp = state.activeComputer;
+  const mode = state.connPathInfo?.mode === 'direct'
+    ? '局域网直连'
+    : state.connPathInfo?.mode === 'turn'
+      ? 'TURN 中继'
+      : '未连接';
+  const rtt = state.connPathInfo?.rttMs != null ? ` · ${state.connPathInfo.rttMs}ms` : '';
+
+  openSheet({
+    title: fromIsland && comp ? (comp.alias || comp.instanceId) : '电脑与连接状态',
+    subtitle: state.connStatus === 'ready' ? `${mode}${rtt} · DTLS 端到端加密` : '选择要连接的电脑实例',
+    renderBody(container) {
+      if (comp) {
+        const quickRow = document.createElement('div');
+        quickRow.className = 'quiet-card-actions';
+        quickRow.style.justifyContent = 'flex-start';
+
+        if (state.connStatus === 'ready') {
+          const runSheetBtn = document.createElement('button');
+          runSheetBtn.type = 'button';
+          runSheetBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+          runSheetBtn.textContent = '运行详情 / 文件';
+          runSheetBtn.addEventListener('click', () => {
+            closeSheet();
+            openChatOverlay();
+            sendToWorkbench({ type: 'ragent:open-run-sheet', queueIfPending: true });
+          });
+          quickRow.appendChild(runSheetBtn);
+        }
+
+        const reconnectBtn = document.createElement('button');
+        reconnectBtn.type = 'button';
+        reconnectBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+        reconnectBtn.textContent = '重新连接';
+        reconnectBtn.addEventListener('click', () => {
+          closeSheet();
+          void connectToComputer(comp);
+        });
+        const homeBtn = document.createElement('button');
+        homeBtn.type = 'button';
+        homeBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+        homeBtn.textContent = '回主页';
+        homeBtn.addEventListener('click', () => {
+          closeSheet();
+          exitChatOverlay();
+          selectTab('home');
+        });
+        quickRow.append(reconnectBtn, homeBtn);
+        container.appendChild(quickRow);
+      }
+
+      const listHead = document.createElement('div');
+      listHead.className = 'section-header-row';
+      const h = document.createElement('h3');
+      h.className = 'section-overline';
+      h.textContent = '切换电脑';
+      const refBtn = document.createElement('button');
+      refBtn.type = 'button';
+      refBtn.className = 'text-action-btn';
+      refBtn.textContent = '刷新在线状态';
+      refBtn.addEventListener('click', async () => {
+        await refreshDirectory();
+        closeSheet();
+        openComputerSwitcherSheet({ fromIsland });
+      });
+      listHead.append(h, refBtn);
+
+      const card = document.createElement('div');
+      card.className = 'grouped-card';
+      if (!state.computers.length) {
+        const empty = document.createElement('div');
+        empty.className = 'quiet-card-body muted-copy';
+        empty.textContent = '当前账号下还没有绑定电脑。';
+        card.appendChild(empty);
+      } else {
+        state.computers.forEach((c, idx) => {
+          const isActive = state.activeComputer?.instanceId === c.instanceId && state.connStatus === 'ready';
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'list-row-btn';
+          const dot = document.createElement('span');
+          dot.className = `status-dot ${isActive ? 'ready' : c.online ? 'online' : 'idle'}`;
+          const copy = document.createElement('span');
+          copy.className = 'row-copy';
+          const t = document.createElement('span');
+          t.className = 'row-title';
+          t.textContent = c.alias || c.instanceId;
+          const s = document.createElement('span');
+          s.className = 'row-subtitle';
+          s.textContent = `${c.online ? '在线' : '离线'} · ${formatRelativeTime(c.lastSeenAt)}`;
+          copy.append(t, s);
+          const trail = document.createElement('span');
+          trail.className = 'row-trailing';
+          if (isActive) {
+            const b = document.createElement('span');
+            b.className = 'mini-badge brand';
+            b.textContent = '当前';
+            trail.appendChild(b);
+          } else {
+            trail.appendChild(createIconSvg('chevron-right', 17));
+          }
+          row.append(dot, copy, trail);
+          row.addEventListener('click', () => {
+            closeSheet();
+            if (isActive) openChatOverlay();
+            else void connectToComputer(c, { openChatAfter: true });
+          });
+          card.appendChild(row);
+          if (idx < state.computers.length - 1) {
+            const d = document.createElement('div');
+            d.className = 'row-divider full';
+            card.appendChild(d);
+          }
+        });
+      }
+      container.append(listHead, card);
+    },
+  });
+}
+
+function openChatQuickActionsSheet() {
+  openSheet({
+    title: '快捷操作',
+    subtitle: state.activeComputer?.alias || '',
+    renderBody(container) {
+      const card = document.createElement('div');
+      card.className = 'grouped-card';
+      const actions = [
+        { icon: 'new-chat', label: '新建对话', run: () => { closeSheet(); openChatOverlay({ startNew: true }); } },
+        { icon: 'home', label: '返回主页', run: () => { closeSheet(); exitChatOverlay(); selectTab('home'); } },
+        { icon: 'monitor', label: '切换电脑 / 连接状态', run: () => { closeSheet(); openComputerSwitcherSheet({ fromIsland: true }); } },
+        { icon: 'usage', label: '查看用量统计', run: () => { closeSheet(); exitChatOverlay(); openSettingsSubpage('usage'); } },
+        { icon: 'settings', label: '应用与外观设置', run: () => { closeSheet(); exitChatOverlay(); selectTab('settings'); } },
+      ];
+      actions.forEach((a, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'list-row-btn';
+        const badge = document.createElement('span');
+        badge.className = 'row-icon-badge';
+        badge.appendChild(createIconSvg(a.icon, 18));
+        const copy = document.createElement('span');
+        copy.className = 'row-copy';
+        const t = document.createElement('span');
+        t.className = 'row-title';
+        t.textContent = a.label;
+        copy.appendChild(t);
+        row.append(badge, copy);
+        row.addEventListener('click', a.run);
+        card.appendChild(row);
+        if (idx < actions.length - 1) {
+          const d = document.createElement('div');
+          d.className = 'row-divider';
+          card.appendChild(d);
+        }
+      });
+      container.appendChild(card);
+    },
+  });
+}
+
+// ---- Desktop Command Palette (Ctrl/Cmd + K) ----
+function openCommandPalette() {
+  els.cmdPaletteInput.value = '';
+  els.cmdPaletteOverlay.hidden = false;
+  state.cmdOpen = true;
+  renderCommandPalette('');
+  pushHistoryLayer('cmd');
+  requestAnimationFrame(() => els.cmdPaletteInput.focus());
+}
+
+function closeCommandPalette() {
+  if (!state.cmdOpen) return;
+  els.cmdPaletteOverlay.hidden = true;
+  state.cmdOpen = false;
+}
+
+function renderCommandPalette(rawQuery) {
+  const q = rawQuery.trim().toLowerCase();
+  els.cmdPaletteResults.replaceChildren();
+  const entries = [];
+
+  // Quick commands
+  entries.push(
+    { icon: 'new-chat', title: '新建对话', sub: '在当前电脑开始新任务', run: () => openChatOverlay({ startNew: true }) },
+    { icon: 'home', title: '前往主页', sub: '待关注、电脑与最近项目', run: () => selectTab('home') },
+    { icon: 'usage', title: '查看用量统计', sub: '180 天热力图与 24 小时分析', run: () => openSettingsSubpage('usage') },
+    { icon: 'palette', title: '切换外观主题', sub: `当前：${getThemeLabel(state.theme)}`, run: () => openSettingsSubpage('theme') },
+  );
+
+  for (const c of state.computers) {
+    entries.push({
+      icon: 'monitor',
+      title: `切换电脑：${c.alias || c.instanceId}`,
+      sub: c.online ? '在线 · 点击连接' : '离线',
+      run: () => { void connectToComputer(c, { openChatAfter: true }); },
+    });
+  }
+  for (const p of state.projects) {
+    entries.push({
+      icon: 'folder',
+      title: p.name,
+      sub: `项目 · ${p.folder || ''}`,
+      run: () => { state.selectedProjectId = p.id; selectTab('sessions'); },
+    });
+  }
+  for (const s of state.sessions.slice(0, 30)) {
+    entries.push({
+      icon: 'chat',
+      title: s.title,
+      sub: `对话 · ${formatRelativeTime(s.updatedMs)}`,
+      run: () => openChatOverlay({ sessionId: s.id, sessionTitle: s.title }),
+    });
+  }
+
+  const filtered = q
+    ? entries.filter((e) => e.title.toLowerCase().includes(q) || e.sub.toLowerCase().includes(q))
+    : entries.slice(0, 12);
+
+  if (!filtered.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted-copy';
+    empty.style.padding = '16px';
+    empty.textContent = '无匹配项';
+    els.cmdPaletteResults.appendChild(empty);
+    return;
+  }
+
+  for (const item of filtered.slice(0, 16)) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'list-row-btn';
+    row.style.borderRadius = '12px';
+    const badge = document.createElement('span');
+    badge.className = 'row-icon-badge';
+    badge.appendChild(createIconSvg(item.icon, 17));
+    const copy = document.createElement('span');
+    copy.className = 'row-copy';
+    const t = document.createElement('span');
+    t.className = 'row-title';
+    t.textContent = item.title;
+    const s = document.createElement('span');
+    s.className = 'row-subtitle';
+    s.textContent = item.sub;
+    copy.append(t, s);
+    row.append(badge, copy);
+    row.addEventListener('click', () => {
+      closeCommandPalette();
+      item.run();
+    });
+    els.cmdPaletteResults.appendChild(row);
+  }
+}
+
+// ---- Google Sign-In Resilient Loader & Auth Views ----
 function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
   if (window.google?.accounts?.id) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -141,7 +2708,6 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
       if (timeoutTimer) clearTimeout(timeoutTimer);
       fn(value);
     };
-
     const checkReady = () => {
       if (window.google?.accounts?.id) {
         finish(resolve);
@@ -149,7 +2715,6 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
       }
       return false;
     };
-
     const attachScript = (forceFresh = false) => {
       let script = document.getElementById('ragent-gsi-script');
       if (forceFresh && script) {
@@ -166,9 +2731,8 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
       }
       script.addEventListener('load', () => {
         if (!checkReady()) {
-          // Give GSI a brief tick after onload to expose window.google.accounts.id.
           setTimeout(() => {
-            if (!checkReady()) finish(reject, new Error('google.accounts.id unavailable after load'));
+            if (!checkReady()) finish(reject, new Error('google.accounts.id unavailable'));
           }, 500);
         }
       }, { once: true });
@@ -180,230 +2744,325 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
         finish(reject, new Error('gsi/client network or CSP blocked'));
       }, { once: true });
     };
-
     pollTimer = setInterval(checkReady, 80);
     timeoutTimer = setTimeout(() => {
       if (!checkReady()) finish(reject, new Error('gsi/client load timed out'));
     }, timeoutMs);
-
     attachScript(false);
     checkReady();
   });
 }
 
+function showTopLevelScreen(screen) {
+  els.loadingView.hidden = screen !== 'loading';
+  els.loginView.hidden = screen !== 'login';
+  els.appShell.hidden = screen !== 'app';
+}
+
 async function showLoginView(errorMessage = '') {
-  showView('login');
+  showTopLevelScreen('login');
+  els.horizonAura.dataset.phase = 'idle';
   els.loginError.textContent = errorMessage;
   els.googleButtonWrap.replaceChildren();
+  els.togglePasswordLoginBtn.hidden = true;
   els.passwordDivider.hidden = true;
   els.passwordLoginForm.hidden = true;
+
   try {
     await ensureTransport();
-    currentChallenge = await cloudAuth.beginLoginChallenge();
-    if (currentChallenge.googleEnabled && currentChallenge.googleClientId) {
+    state.currentChallenge = await cloudAuth.beginLoginChallenge();
+    const hasGoogle = Boolean(state.currentChallenge.googleEnabled && state.currentChallenge.googleClientId);
+    let googleLoaded = false;
+
+    if (hasGoogle) {
       try {
         await loadGoogleScriptOnce();
         window.google.accounts.id.initialize({
-          client_id: currentChallenge.googleClientId,
-          nonce: currentChallenge.nonce,
+          client_id: state.currentChallenge.googleClientId,
+          nonce: state.currentChallenge.nonce,
           auto_select: false,
           callback: async (response) => {
             if (!response?.credential) return;
             els.loginError.textContent = '';
             try {
               await cloudAuth.loginWithGoogle({
-                challengeId: currentChallenge.challengeId,
-                nonce: currentChallenge.nonce,
-                csrfToken: currentChallenge.csrfToken,
+                challengeId: state.currentChallenge.challengeId,
+                nonce: state.currentChallenge.nonce,
+                csrfToken: state.currentChallenge.csrfToken,
                 idToken: response.credential,
-                deviceIdentity,
+                deviceIdentity: state.deviceIdentity,
               });
-              await showPickerView();
+              await enterSignedInApp({ autoConnectLast: true });
             } catch (err) {
               els.loginError.textContent = err?.message || 'Google 登录失败';
-              currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
+              state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
             }
           },
         });
         window.google.accounts.id.renderButton(els.googleButtonWrap, {
-          theme: 'outline',
+          theme: document.documentElement.dataset.resolvedScheme === 'dark' ? 'filled_black' : 'outline',
           size: 'large',
+          shape: 'pill',
           text: 'continue_with',
-          width: 320,
+          width: 300,
         });
+        googleLoaded = true;
       } catch (gsiError) {
         console.error('[ragent-web-remote] Google Sign-In init failed:', gsiError);
         const detail = gsiError?.message ? `（${gsiError.message}）` : '';
-        els.loginError.textContent = `无法加载 Google 登录组件${detail}，请检查浏览器扩展/网络后刷新，或使用 Ragent 账号登录。`;
+        els.loginError.textContent = `无法加载 Google 登录组件${detail}，请检查网络或使用 Ragent 账号登录。`;
       }
     }
-    if (currentChallenge.passwordEnabled) {
-      els.passwordDivider.hidden = !currentChallenge.googleEnabled;
-      els.passwordLoginForm.hidden = false;
+
+    if (state.currentChallenge.passwordEnabled) {
+      if (googleLoaded) {
+        els.togglePasswordLoginBtn.hidden = false;
+      } else {
+        els.passwordLoginForm.hidden = false;
+      }
     }
   } catch (error) {
     els.loginError.textContent = error?.message || '无法连接账号服务，请稍后重试。';
   }
 }
 
-function renderComputerList(computers) {
-  els.computerList.replaceChildren();
-  if (!computers.length) {
-    const empty = document.createElement('p');
-    empty.className = 'subtitle';
-    empty.textContent = '当前账号下还没有绑定电脑。请先在目标电脑安装并登录 Ragent。';
-    els.computerList.appendChild(empty);
-    return;
-  }
-  const sorted = [...computers].sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
-  for (const computer of sorted) {
-    const row = document.createElement('div');
-    row.className = 'computer-item';
+async function enterSignedInApp({ autoConnectLast = true } = {}) {
+  showTopLevelScreen('app');
+  selectTab('home', { pushHistory: false });
+  await refreshDirectory({ silent: false });
 
-    const meta = document.createElement('div');
-    meta.className = 'computer-meta';
-
-    const title = document.createElement('div');
-    title.className = 'computer-name';
-    const dot = document.createElement('span');
-    dot.className = `dot${computer.online ? ' online' : ''}`;
-    const nameSpan = document.createElement('span');
-    nameSpan.textContent = computer.alias || computer.instanceId;
-    title.append(dot, nameSpan);
-
-    const sub = document.createElement('div');
-    sub.className = 'computer-sub';
-    const stateText = computer.online ? '在线（可连接）' : '离线';
-    const sharedText = computer.accessKind === 'workspace' ? ' · 共享实例' : '';
-    sub.textContent = `${stateText}${sharedText} · ${formatLastSeen(computer.lastSeenAt)}`;
-
-    meta.append(title, sub);
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `btn ${computer.online ? 'btn-primary' : ''}`;
-    btn.textContent = computer.online ? '连接' : '尝试连接';
-    btn.addEventListener('click', () => { void connectToComputer(computer); });
-
-    row.append(meta, btn);
-    els.computerList.appendChild(row);
-  }
-}
-
-async function showPickerView({ autoConnectLast = false } = {}) {
-  showView('picker');
-  els.pickerError.textContent = '';
-  const session = cloudAuth.session;
-  const label = session?.account?.email || session?.account?.displayName || session?.account?.accountId || '';
-  els.accountSummary.textContent = `${label}${deviceIdentity?.persistent ? '' : '（当前为无痕临时浏览器密钥）'}`;
-  try {
-    const directory = await cloudAuth.listDevices();
-    const computers = (directory?.devices || []).filter((d) => d.deviceKind === 'computer' && !d.unboundAt);
-    computersCache = computers;
-    renderComputerList(computers);
-    if (autoConnectLast) {
-      let lastId = '';
-      try { lastId = sessionStorage.getItem(LAST_INSTANCE_KEY) || ''; } catch {}
-      const match = computers.find((c) => c.instanceId === lastId && c.online);
-      if (match) {
-        await connectToComputer(match);
-      }
+  if (autoConnectLast && state.computers.length > 0) {
+    const launchIntent = new URLSearchParams(window.location.search).get('intent') || '';
+    const wantsNewChat = launchIntent === 'new-session';
+    let lastId = '';
+    try { lastId = sessionStorage.getItem(LAST_INSTANCE_KEY) || ''; } catch {}
+    const match = state.computers.find((c) => c.instanceId === lastId && c.online)
+      || (state.computers.filter((c) => c.online).length === 1 ? state.computers.find((c) => c.online) : null)
+      || (wantsNewChat ? state.computers.find((c) => c.online) : null);
+    if (match) {
+      void connectToComputer(match, { silent: !wantsNewChat, openChatAfter: wantsNewChat }).then(() => {
+        if (wantsNewChat && state.connStatus === 'ready') {
+          openChatOverlay({ startNew: true });
+        }
+      });
     }
-  } catch (error) {
-    if (error?.status === 401) {
-      await showLoginView('登录已过期，请重新登录。');
-      return;
-    }
-    els.pickerError.textContent = error?.message || '拉取电脑列表失败';
-  }
-}
-
-async function connectToComputer(computer) {
-  await ensureTransport();
-  connectAbort?.abort();
-  connectAbort = new AbortController();
-
-  showView('connecting');
-  els.connectingTitle.textContent = `正在连接 ${computer.alias || computer.instanceId}…`;
-  els.connectError.textContent = '';
-  updateConnectStage('creating_rendezvous');
-
-  try {
-    const { pathInfo } = await transport.connectInstance(computer, {
-      signal: connectAbort.signal,
-      onStage: (stage) => updateConnectStage(stage),
-    });
-    try { sessionStorage.setItem(LAST_INSTANCE_KEY, computer.instanceId); } catch {}
-    els.activeComputerName.textContent = computer.alias || computer.instanceId;
-    updateTopbarConnectionState({ status: 'ready', pathInfo });
-    showView('workbench');
-    // Mount fresh workbench iframe; workbench.html inherits window.parent.RagentTransport at boot.
-    els.workbenchFrame.src = `${workbenchUrl}?instance=${encodeURIComponent(computer.instanceId)}&t=${Date.now()}`;
-  } catch (error) {
-    if (error?.name === 'AbortError') {
-      await showPickerView();
-      return;
-    }
-    els.connectError.textContent = error?.message || '连接失败，请确认目标电脑已开机且 Ragent 正在运行。';
   }
 }
 
 async function handleLogout() {
-  connectAbort?.abort();
-  transport?.disconnect?.({ releaseTurn: true });
+  state.connectAbort?.abort();
+  state.transport?.disconnect?.({ releaseTurn: true });
   els.workbenchFrame.src = 'about:blank';
+  state.workbenchMountedInstanceId = '';
+  state.workbenchReady = false;
+  state.activeComputer = null;
+  state.connStatus = 'disconnected';
+  state.projects = [];
+  state.sessions = [];
+  state.chatOpen = false;
+  state.settingsPage = null;
   try { sessionStorage.removeItem(LAST_INSTANCE_KEY); } catch {}
   await cloudAuth.logout().catch(() => {});
   await showLoginView();
 }
 
-els.passwordLoginForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (!currentChallenge) return;
-  els.passwordLoginBtn.disabled = true;
-  els.loginError.textContent = '';
-  try {
-    await cloudAuth.loginWithPassword({
-      challengeId: currentChallenge.challengeId,
-      nonce: currentChallenge.nonce,
-      csrfToken: currentChallenge.csrfToken,
-      username: els.loginUsername.value.trim(),
-      password: els.loginPassword.value,
-      deviceIdentity,
+// ---- Event Wiring ----
+function wireEvents() {
+  hydrateIcons(document);
+
+  // Floating Mobile Glass Lens Dock
+  dockController = createFloatingDockController({
+    hostEl: els.bottomDockHost,
+    navEl: els.bottomDockNav,
+    lensEl: els.dockLens,
+    fabBtn: els.dockContextActionBtn,
+    fabIconEl: els.dockContextActionIcon,
+    onSelectTab: (tab) => selectTab(tab),
+    onContextAction: () => {
+      if (state.selectedProjectId) {
+        openChatOverlay({ startNew: true, projectId: state.selectedProjectId });
+      } else {
+        openCreateProjectSheet();
+      }
+    },
+  });
+
+  // Desktop Rail Navigation
+  for (const btn of els.desktopRail.querySelectorAll('.rail-item')) {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.navTarget;
+      if (target) selectTab(target);
     });
-    els.loginPassword.value = '';
-    await showPickerView();
-  } catch (error) {
-    els.loginError.textContent = error?.message || '账号或密码错误';
-    currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
-  } finally {
-    els.passwordLoginBtn.disabled = false;
   }
-});
+  els.railSearchBtn.addEventListener('click', () => openCommandPalette());
+  els.railUsageBtn.addEventListener('click', () => openSettingsSubpage('usage'));
+  els.railComputerBtn.addEventListener('click', () => openComputerSwitcherSheet());
 
-els.refreshComputersBtn.addEventListener('click', () => { void showPickerView(); });
-els.pickerLogoutBtn.addEventListener('click', () => { void handleLogout(); });
-els.topbarLogoutBtn.addEventListener('click', () => { void handleLogout(); });
-els.cancelConnectBtn.addEventListener('click', () => {
-  connectAbort?.abort();
-  transport?.disconnect?.({ releaseTurn: true });
-  void showPickerView();
-});
-els.switchComputerBtn.addEventListener('click', () => {
-  transport?.disconnect?.({ releaseTurn: true });
-  els.workbenchFrame.src = 'about:blank';
-  void showPickerView();
-});
+  // Login Form
+  els.togglePasswordLoginBtn.addEventListener('click', () => {
+    const show = els.passwordLoginForm.hidden;
+    els.passwordDivider.hidden = !show;
+    els.passwordLoginForm.hidden = !show;
+    els.togglePasswordLoginBtn.textContent = show ? '收起账号密码登录' : '使用 Ragent 账号密码登录';
+    if (show) requestAnimationFrame(() => els.loginUsername.focus());
+  });
 
+  els.passwordLoginForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state.currentChallenge) return;
+    els.passwordLoginBtn.disabled = true;
+    els.loginError.textContent = '';
+    try {
+      await cloudAuth.loginWithPassword({
+        challengeId: state.currentChallenge.challengeId,
+        nonce: state.currentChallenge.nonce,
+        csrfToken: state.currentChallenge.csrfToken,
+        username: els.loginUsername.value.trim(),
+        password: els.loginPassword.value,
+        deviceIdentity: state.deviceIdentity,
+      });
+      els.loginPassword.value = '';
+      await enterSignedInApp({ autoConnectLast: true });
+    } catch (error) {
+      els.loginError.textContent = error?.message || '账号或密码错误';
+      state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
+    } finally {
+      els.passwordLoginBtn.disabled = false;
+    }
+  });
+
+  // Home Controls + One UI Scroll Collapsing Header + Pull-to-Refresh
+  els.homeScrollArea.addEventListener('scroll', () => {
+    const collapsed = els.homeScrollArea.scrollTop > 54;
+    els.homeCollapsedBar.classList.toggle('visible', collapsed);
+    els.homeCollapsedBar.setAttribute('aria-hidden', collapsed ? 'false' : 'true');
+  }, { passive: true });
+
+  const refreshHomeAll = async () => {
+    await refreshDirectory({ silent: true });
+    await refreshRemoteCatalog({ silent: true });
+    showToast('已刷新');
+  };
+  bindPullToRefresh(els.homeScrollArea, els.homePullIndicator, refreshHomeAll);
+  els.homeRefreshBtn.addEventListener('click', () => { void refreshHomeAll(); });
+  els.homeConnPill.addEventListener('click', () => openComputerSwitcherSheet());
+  els.homeCollapsedConnPill.addEventListener('click', () => openComputerSwitcherSheet());
+  els.homeUsageBtn.addEventListener('click', () => openSettingsSubpage('usage'));
+  els.homeCollapsedUsageBtn.addEventListener('click', () => openSettingsSubpage('usage'));
+
+  // Sessions Controls + Pull-to-Refresh
+  bindPullToRefresh(els.sessionsScrollArea, els.sessionsPullIndicator, () => refreshRemoteCatalog({ silent: true }));
+  els.sessionsComputerPill.addEventListener('click', () => openComputerSwitcherSheet());
+  els.desktopNewChatBtn.addEventListener('click', () => openChatOverlay({ startNew: true }));
+  els.projectBackBtn.addEventListener('click', () => {
+    state.selectedProjectId = null;
+    renderSessionsSurface();
+  });
+  els.projectSettingsBtn.addEventListener('click', () => {
+    openChatOverlay({ startNew: true, projectId: state.selectedProjectId || '' });
+  });
+  els.sessionsSearchInput.addEventListener('input', () => {
+    state.searchQuery = els.sessionsSearchInput.value;
+    renderSessionsSurface();
+  });
+  els.sessionsSearchClearBtn.addEventListener('click', () => {
+    state.searchQuery = '';
+    els.sessionsSearchInput.value = '';
+    renderSessionsSurface();
+    els.sessionsSearchInput.focus();
+  });
+
+  // Chat Overlay & RunDetailsIsland
+  els.chatBackBtn.addEventListener('click', () => exitChatOverlay());
+  els.runIslandPill.addEventListener('click', () => openComputerSwitcherSheet({ fromIsland: true }));
+  els.chatQuickActionsBtn.addEventListener('click', () => openChatQuickActionsSheet());
+  els.chatEmptyPrimaryBtn.addEventListener('click', () => {
+    const first = state.computers.find((c) => c.online);
+    if (first) void connectToComputer(first, { openChatAfter: true });
+  });
+  els.chatEmptySecondaryBtn.addEventListener('click', () => openComputerSwitcherSheet());
+
+  // Settings Subpage Back
+  els.settingsSubpageBackBtn.addEventListener('click', () => {
+    state.settingsPage = null;
+    renderSettingsSurface();
+    syncAppShellAttributes();
+  });
+
+  // Sheets & Connecting Overlay
+  els.sheetBackdrop.addEventListener('click', () => closeSheet());
+  els.sheetCloseBtn.addEventListener('click', () => closeSheet());
+  els.cancelConnectBtn.addEventListener('click', () => {
+    state.connectAbort?.abort();
+    els.connectingOverlay.hidden = true;
+    state.connStatus = 'disconnected';
+    updateConnectionIndicators();
+    updateHorizonAura();
+  });
+
+  // Command Palette
+  els.cmdPaletteBackdrop.addEventListener('click', () => closeCommandPalette());
+  els.cmdPaletteInput.addEventListener('input', () => renderCommandPalette(els.cmdPaletteInput.value));
+
+  // Global Keyboard Shortcuts (Desktop productivity)
+  window.addEventListener('keydown', (e) => {
+    if (els.appShell.hidden) return;
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (state.cmdOpen) closeCommandPalette();
+      else openCommandPalette();
+    } else if (mod && e.key.toLowerCase() === 'n' && state.connStatus === 'ready') {
+      e.preventDefault();
+      openChatOverlay({ startNew: true });
+    } else if (e.key === 'Escape') {
+      if (state.cmdOpen) closeCommandPalette();
+      else if (state.sheetOpen) closeSheet();
+    }
+  });
+
+  // Cross-tab / Workbench storage sync
+  window.addEventListener('storage', (event) => {
+    if (event.key === THEME_STORAGE_KEY) {
+      state.theme = applyShellTheme(event.newValue || 'system', { persist: false });
+      if (state.tab === 'settings') renderSettingsSurface();
+    } else if (event.key === LANGUAGE_STORAGE_KEY) {
+      state.language = applyShellLanguage(event.newValue || 'auto', { persist: false });
+      if (state.tab === 'settings') renderSettingsSurface();
+    }
+  });
+
+  // System color-scheme changes & Responsive breakpoint transitions
+  window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
+    if (state.theme === 'system') applyShellTheme('system', { persist: false });
+  });
+  let wasDesktop = isDesktop();
+  window.addEventListener('resize', () => {
+    const nowDesktop = isDesktop();
+    if (nowDesktop !== wasDesktop) {
+      wasDesktop = nowDesktop;
+      sendToWorkbench({ type: 'ragent:set-viewport-mode', desktop: nowDesktop });
+      if (nowDesktop && state.tab === 'settings' && !state.settingsPage) {
+        state.settingsPage = 'account';
+      }
+      renderCurrentTab();
+      syncAppShellAttributes();
+    }
+  });
+}
+
+// ---- Bootstrap ----
 async function bootstrap() {
-  showView('loading');
+  applyShellTheme(state.theme, { persist: false });
+  wireEvents();
+  showTopLevelScreen('loading');
   await ensureTransport();
   const session = await cloudAuth.getSession().catch(() => null);
   if (!session?.authenticated) {
     await showLoginView();
     return;
   }
-  await showPickerView({ autoConnectLast: true });
+  await enterSignedInApp({ autoConnectLast: true });
 }
 
 void bootstrap();

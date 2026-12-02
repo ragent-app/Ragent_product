@@ -38,11 +38,12 @@ async function listFilesRecursive(dir) {
 }
 
 function buildStaticWorkbenchHtml(template, assetVersion) {
-  // Inject parent-inherited RagentTransport bridge before any chat script executes.
+  // Inject parent-inherited RagentTransport bridge and Android-parity stylesheet into workbench.html only.
   const bridgeTag = `<script src="web-remote-workbench-bridge.js?v=${assetVersion}"></script>`;
+  const parityCssTag = `<link rel="stylesheet" href="android-workbench-parity.css?v=${assetVersion}">`;
   const replacements = {
     BUILD_TITLE: `Ragent Cloud Web (${assetVersion})`,
-    PAGE_HEAD_TAGS: '',
+    PAGE_HEAD_TAGS: parityCssTag,
     PRODUCT_BASE_HREF: './',
     ASSET_VERSION: assetVersion,
     PAGE_TITLE: 'Ragent Workbench',
@@ -73,6 +74,133 @@ const WORKBENCH_BRIDGE_JS = `"use strict";
   } catch (err) {
     console.error("[ragent-web-remote] failed to inherit parent RagentTransport", err);
   }
+
+  function postParent(payload) {
+    try {
+      if (win.parent && win.parent !== win) {
+        win.parent.postMessage(payload, win.location.origin);
+      }
+    } catch {}
+  }
+
+  function applyViewportMode(isDesktop) {
+    if (!win.document || !win.document.body) return;
+    win.document.body.classList.toggle("ragent-remote-desktop", Boolean(isDesktop));
+    win.document.body.classList.toggle("ragent-remote-mobile", !isDesktop);
+  }
+
+  function detectInitialViewport() {
+    var width = win.parent && win.parent.innerWidth ? win.parent.innerWidth : win.innerWidth;
+    applyViewportMode(width >= 1140);
+  }
+
+  function reportHeaderState() {
+    var titleEl = win.document.getElementById("headerTitle");
+    var liveBar = win.document.getElementById("liveBar");
+    var title = titleEl ? String(titleEl.textContent || "").trim() : "";
+    var liveText = liveBar && !liveBar.hidden ? String(liveBar.textContent || "").toLowerCase() : "";
+    var runStatus = "idle";
+    if (liveText.indexOf("approval") >= 0 || liveText.indexOf("审批") >= 0 || liveText.indexOf("等待") >= 0) {
+      runStatus = "waiting";
+    } else if (liveBar && !liveBar.hidden && liveText.length > 0) {
+      runStatus = "running";
+    }
+    var params = new URLSearchParams(win.location.search || "");
+    postParent({
+      type: "ragent:workbench-session-changed",
+      sessionId: params.get("session") || "",
+      title: title,
+      runStatus: runStatus,
+    });
+  }
+
+  win.addEventListener("message", function onShellMessage(event) {
+    if (event.origin !== win.location.origin) return;
+    var msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+
+    if (msg.type === "ragent:set-theme" && msg.theme) {
+      if (typeof win.ragentSetThemePreference === "function") {
+        win.ragentSetThemePreference(msg.theme);
+      }
+    } else if (msg.type === "ragent:set-language" && msg.language) {
+      if (typeof win.ragentSetUiLanguagePreference === "function") {
+        win.ragentSetUiLanguagePreference(msg.language);
+      }
+    } else if (msg.type === "ragent:set-viewport-mode") {
+      applyViewportMode(Boolean(msg.desktop));
+    } else if (msg.type === "ragent:open-session" && msg.sessionId) {
+      win.document.body.classList.remove("ragent-remote-show-sidebar");
+      if (typeof win.applyNavigationState === "function") {
+        win.applyNavigationState({ sessionId: msg.sessionId, tab: "sessions" });
+      }
+    } else if (msg.type === "ragent:new-session") {
+      win.document.body.classList.remove("ragent-remote-show-sidebar");
+      if (typeof win.createNewSessionShortcut === "function") {
+        win.createNewSessionShortcut({
+          closeSidebar: true,
+          forceComposerFocus: true,
+          projectId: msg.projectId || null,
+        });
+      }
+    } else if (msg.type === "ragent:open-run-sheet") {
+      var btn = win.document.getElementById("runSheetBtn") || win.document.getElementById("headerOverflowRunSheetBtn");
+      if (btn) btn.click();
+    } else if (msg.type === "ragent:open-workbench-panel") {
+      var panel = msg.panel === "agents" ? "agents" : "settings";
+      win.document.body.classList.add("ragent-remote-show-sidebar");
+      if (typeof win.switchTab === "function") win.switchTab(panel);
+      if (typeof win.openSidebar === "function") win.openSidebar();
+    }
+  });
+
+  win.addEventListener("ragent:themechange", function onThemeChanged(event) {
+    var pref = event && event.detail && event.detail.preference;
+    if (pref) postParent({ type: "ragent:workbench-theme-changed", theme: pref });
+  });
+
+  win.addEventListener("ragent:localechange", function onLocaleChanged() {
+    if (typeof win.ragentGetUiLanguagePreference === "function") {
+      postParent({ type: "ragent:workbench-language-changed", language: win.ragentGetUiLanguagePreference() });
+    }
+  });
+
+  win.addEventListener("DOMContentLoaded", function onReady() {
+    detectInitialViewport();
+    var titleEl = win.document.getElementById("headerTitle");
+    var liveBar = win.document.getElementById("liveBar");
+    if (typeof MutationObserver === "function") {
+      var obs = new MutationObserver(reportHeaderState);
+      if (titleEl) obs.observe(titleEl, { childList: true, characterData: true, subtree: true });
+      if (liveBar) obs.observe(liveBar, { childList: true, characterData: true, subtree: true, attributes: true });
+    }
+
+    // Close sidebar back cleanly on desktop when user clicks the sidebar close button
+    var closeBtn = win.document.getElementById("closeSidebar");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", function () {
+        win.document.body.classList.remove("ragent-remote-show-sidebar");
+      });
+    }
+
+    // Report soft keyboard focus transitions on mobile to outer shell
+    win.document.addEventListener("focusin", function (e) {
+      var t = e.target;
+      if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT" || t.isContentEditable)) {
+        postParent({ type: "ragent:workbench-keyboard", open: true });
+      }
+    });
+    win.document.addEventListener("focusout", function () {
+      setTimeout(function () {
+        var active = win.document.activeElement;
+        var editing = active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT" || active.isContentEditable);
+        postParent({ type: "ragent:workbench-keyboard", open: Boolean(editing) });
+      }, 120);
+    });
+
+    postParent({ type: "ragent:workbench-ready" });
+    setTimeout(reportHeaderState, 400);
+  }, { once: true });
 })(window);
 `;
 
