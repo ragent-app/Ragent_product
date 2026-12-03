@@ -25,6 +25,7 @@ import {
 } from './theme.js';
 import { bindPullToRefresh, createFloatingDockController } from './dock.js';
 import { renderUsageStatsPage } from './usage-view.js';
+import { renderHarnessesPage, renderModelProvidersPage } from './runtime-settings-view.js';
 import { createNativeChatController } from './chat-view.js';
 import { mountHorizonAura } from './horizon-aura.js';
 import { applyStaticI18n, setLocale, t } from './i18n.js';
@@ -2247,14 +2248,12 @@ function renderSettingsOverview() {
       icon: 'sparkle',
       title: t('settings.models_row'),
       subtitle: t('settings.models_sub'),
-      onClick: () => openNativeTaskSettingsFromMenu(),
     },
     {
       id: 'harnesses',
       icon: 'terminal',
       title: t('settings.harnesses_row'),
       subtitle: t('settings.harnesses_sub'),
-      onClick: () => openSettingsSubpage('workspace'),
     },
   ]);
 
@@ -3027,13 +3026,18 @@ function renderSettingsDetail(pageId) {
       taskBtn.type = 'button';
       taskBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
       taskBtn.textContent = t('settings.models_row');
-      taskBtn.addEventListener('click', () => openNativeTaskSettingsFromMenu());
+      taskBtn.addEventListener('click', () => openSettingsSubpage('providers'));
+      const harnBtn = document.createElement('button');
+      harnBtn.type = 'button';
+      harnBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      harnBtn.textContent = t('settings.harnesses_row');
+      harnBtn.addEventListener('click', () => openSettingsSubpage('harnesses'));
       const newProjBtn = document.createElement('button');
       newProjBtn.type = 'button';
-      newProjBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      newProjBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
       newProjBtn.textContent = t('home.new_project');
       newProjBtn.addEventListener('click', () => openCreateProjectSheet());
-      actions.append(newProjBtn, taskBtn);
+      actions.append(taskBtn, harnBtn, newProjBtn);
       card.append(info, actions);
       if (cap.version) {
         const ver = document.createElement('p');
@@ -3043,6 +3047,42 @@ function renderSettingsDetail(pageId) {
       }
     }
     mount.appendChild(card);
+    return;
+  }
+
+  if (pageId === 'providers') {
+    els.settingsSubpageTitle.textContent = t('settings.models_row');
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
+    renderModelProvidersPage({
+      mount,
+      actionsEl: els.settingsSubpageActions,
+      transport: state.transport,
+      connected: state.connStatus === 'ready',
+      onConnectComputer: () => openComputerSwitcherSheet(),
+      openSheet,
+      closeSheet,
+      showToast,
+      onOpenHarnesses: () => openSettingsSubpage('harnesses'),
+      onRuntimeChanged: () => { void chatController?.refreshRuntimeCatalog?.(); },
+    });
+    return;
+  }
+
+  if (pageId === 'harnesses') {
+    els.settingsSubpageTitle.textContent = t('settings.harnesses_row');
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
+    renderHarnessesPage({
+      mount,
+      actionsEl: els.settingsSubpageActions,
+      transport: state.transport,
+      connected: state.connStatus === 'ready',
+      onConnectComputer: () => openComputerSwitcherSheet(),
+      openSheet,
+      closeSheet,
+      showToast,
+      onOpenProviders: () => openSettingsSubpage('providers'),
+      onRuntimeChanged: () => { void chatController?.refreshRuntimeCatalog?.(); },
+    });
     return;
   }
 

@@ -442,10 +442,13 @@ function formatFileSize(bytes) {
   return n > 0 ? `${n} B` : '';
 }
 
-function normalizeEffortLevels(modelMeta) {
+function normalizeEffortLevels(modelMeta, toolEffortLevels = null) {
+  const capLevels = Array.isArray(modelMeta?.capabilities?.effort?.levels) && modelMeta.capabilities.effort.levels.length
+    ? modelMeta.capabilities.effort.levels
+    : null;
   const raw = Array.isArray(modelMeta?.effortLevels) && modelMeta.effortLevels.length
     ? modelMeta.effortLevels
-    : null;
+    : capLevels || (Array.isArray(toolEffortLevels) && toolEffortLevels.length ? toolEffortLevels : null);
   if (!raw) {
     return DEFAULT_EFFORT_KEYS.map((id) => ({ id, label: t(`chat.effort.${id}`) }));
   }
@@ -456,6 +459,60 @@ function normalizeEffortLevels(modelMeta) {
     const lbl = mapped ? t(`chat.effort.${mapped}`) : (typeof item === 'string' ? id : (item?.label || id));
     return { id, label: lbl };
   });
+}
+
+function normalizeModelEntry(entry) {
+  if (!entry) return null;
+  if (typeof entry === 'string') {
+    const id = entry.trim();
+    return id ? { id, label: id, effortLevels: null, supportsFast: false } : null;
+  }
+  const id = String(entry.id || entry.model || '').trim();
+  if (!id) return null;
+  const label = String(entry.label || entry.displayName || entry.name || id).trim() || id;
+  const effortLevels = Array.isArray(entry.effortLevels) && entry.effortLevels.length
+    ? entry.effortLevels
+    : (Array.isArray(entry.capabilities?.effort?.levels) && entry.capabilities.effort.levels.length
+      ? entry.capabilities.effort.levels
+      : null);
+  const supportsFast = Boolean(
+    entry.supportsFast
+    || entry.fastModeSupported
+    || entry.supportsFastResponses
+    || entry.capabilities?.serviceTier?.supportsFast
+    || (Array.isArray(entry.capabilities?.serviceTier?.values) && entry.capabilities.serviceTier.values.includes('fast'))
+  );
+  return {
+    ...entry,
+    id,
+    label,
+    effortLevels,
+    supportsFast,
+  };
+}
+
+function extractModelsFromApiResponse(data) {
+  const seen = new Set();
+  const models = [];
+  const pushList = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const raw of arr) {
+      const norm = normalizeModelEntry(raw);
+      if (!norm || seen.has(norm.id)) continue;
+      seen.add(norm.id);
+      models.push(norm);
+    }
+  };
+  pushList(data?.models);
+  pushList(data?.catalog?.models);
+  if (Array.isArray(data?.catalogs)) {
+    for (const cat of data.catalogs) pushList(cat?.models);
+  }
+  const defaultModel = String(data?.defaultModel || data?.catalog?.defaultModel || models[0]?.id || '').trim();
+  const effortLevels = Array.isArray(data?.effortLevels) && data.effortLevels.length
+    ? data.effortLevels
+    : null;
+  return { models, defaultModel, effortLevels, reasoning: data?.reasoning || null };
 }
 
 function resolveSpeechLang(locale) {
@@ -524,6 +581,7 @@ export function createNativeChatController({
     voiceBaseDraft: '',
     popoverMode: null, // null | 'effort' | 'tools' | 'models'
     toolsCatalog: [],
+    modelsByTool: new Map(), // toolId -> { models, defaultModel, effortLevels, reasoning, loading, loaded, error }
     selectedTool: '',
     selectedModel: '',
     selectedEffort: 'medium',
@@ -1124,20 +1182,116 @@ export function createNativeChatController({
     });
   }
 
-  // ---- Runtime / Tools Catalog ----
-  async function loadToolsCatalog() {
+  // ---- Runtime / Tools & Models Catalog ----
+  function getModelsEntryForTool(toolId) {
+    const id = String(toolId || '').trim();
+    if (!id) return null;
+    return ctx.modelsByTool.get(id) || null;
+  }
+
+  function getModelsForTool(toolId) {
+    const id = String(toolId || '').trim();
+    const cached = getModelsEntryForTool(id);
+    if (cached && Array.isArray(cached.models) && cached.models.length) {
+      return cached.models;
+    }
+    const tool = ctx.toolsCatalog.find((tl) => tl.id === id);
+    if (Array.isArray(tool?.models) && tool.models.length) {
+      return tool.models.map(normalizeModelEntry).filter(Boolean);
+    }
+    return [];
+  }
+
+  async function loadModelsForTool(toolId, { refresh = false } = {}) {
+    const id = String(toolId || '').trim();
+    const transport = getTransport?.();
+    if (!id || !transport?.isRealtimeConnected?.()) return [];
+    const existing = ctx.modelsByTool.get(id);
+    if (!refresh && existing?.loading) return existing.models || [];
+    if (!refresh && existing?.loaded && existing.models.length > 0) return existing.models;
+
+    ctx.modelsByTool.set(id, {
+      models: existing?.models || [],
+      defaultModel: existing?.defaultModel || '',
+      effortLevels: existing?.effortLevels || null,
+      reasoning: existing?.reasoning || null,
+      loading: true,
+      loaded: Boolean(existing?.loaded),
+      error: '',
+    });
+    if (ctx.popoverMode === 'models' || ctx.popoverMode === 'effort') renderPopover();
+
+    try {
+      const query = `/api/models?tool=${encodeURIComponent(id)}${refresh ? '&refresh=1' : ''}`;
+      const res = await transport.fetch(query, { method: 'GET', lane: 'bg' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      const parsed = extractModelsFromApiResponse(data);
+      ctx.modelsByTool.set(id, {
+        ...parsed,
+        loading: false,
+        loaded: true,
+        error: '',
+      });
+
+      // Keep selectedModel aligned with the active tool's real catalog
+      const activeToolId = ctx.selectedTool || ctx.sessionMeta?.tool || ctx.toolsCatalog[0]?.id || '';
+      if (id === activeToolId && parsed.models.length > 0) {
+        const hasCurrent = ctx.selectedModel && parsed.models.some((m) => m.id === ctx.selectedModel);
+        if (!hasCurrent) {
+          const sessionMatch = ctx.sessionMeta?.model && parsed.models.some((m) => m.id === ctx.sessionMeta.model)
+            ? ctx.sessionMeta.model
+            : '';
+          ctx.selectedModel = sessionMatch || parsed.defaultModel || parsed.models[0].id;
+        }
+      }
+      renderComposerControls();
+      if (ctx.popoverMode) renderPopover();
+      return parsed.models;
+    } catch (err) {
+      const prev = ctx.modelsByTool.get(id);
+      ctx.modelsByTool.set(id, {
+        models: prev?.models || [],
+        defaultModel: prev?.defaultModel || '',
+        effortLevels: prev?.effortLevels || null,
+        reasoning: prev?.reasoning || null,
+        loading: false,
+        loaded: true,
+        error: err?.message || '',
+      });
+      if (ctx.popoverMode) renderPopover();
+      return prev?.models || [];
+    }
+  }
+
+  async function loadToolsCatalog({ refresh = false } = {}) {
     const transport = getTransport?.();
     if (!transport?.isRealtimeConnected?.()) return;
+    if (refresh) ctx.modelsByTool.clear();
     try {
       const res = await transport.fetch('/api/tools', { method: 'GET', lane: 'bg' });
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));
-      const list = Array.isArray(data?.tools) ? data.tools : [];
+      const rawList = Array.isArray(data?.tools) ? data.tools : [];
+      const list = rawList
+        .map((tl) => ({
+          ...tl,
+          id: String(tl?.id || '').trim(),
+          label: String(tl?.label || tl?.name || tl?.id || '').trim(),
+          models: Array.isArray(tl?.models) ? tl.models.map(normalizeModelEntry).filter(Boolean) : [],
+        }))
+        .filter((tl) => tl.id);
       if (list.length) {
         ctx.toolsCatalog = list;
-        if (!ctx.selectedTool) ctx.selectedTool = ctx.sessionMeta?.tool || list[0].id || 'codex';
+        if (!ctx.selectedTool || !list.some((tl) => tl.id === ctx.selectedTool)) {
+          const fromSession = ctx.sessionMeta?.tool && list.some((tl) => tl.id === ctx.sessionMeta.tool)
+            ? ctx.sessionMeta.tool
+            : '';
+          ctx.selectedTool = fromSession || list[0].id || 'codex';
+        }
         renderComposerControls();
         if (ctx.popoverMode) renderPopover();
+        void loadModelsForTool(ctx.selectedTool, { refresh });
       }
     } catch {}
   }
@@ -1148,13 +1302,16 @@ export function createNativeChatController({
 
   function getSelectedModelMeta() {
     const tool = getSelectedToolMeta();
-    const models = Array.isArray(tool?.models) ? tool.models : [];
+    const toolId = tool?.id || ctx.selectedTool || ctx.sessionMeta?.tool || '';
+    const models = getModelsForTool(toolId);
     const targetId = ctx.selectedModel || ctx.sessionMeta?.model;
     return models.find((m) => m.id === targetId) || models[0] || null;
   }
 
   function getEffortFraction() {
-    const levels = normalizeEffortLevels(getSelectedModelMeta());
+    const tool = getSelectedToolMeta();
+    const entry = getModelsEntryForTool(tool?.id || ctx.selectedTool);
+    const levels = normalizeEffortLevels(getSelectedModelMeta(), entry?.effortLevels);
     if (levels.length <= 1) return 0.5;
     const idx = levels.findIndex((l) => l.id.toLowerCase() === String(ctx.selectedEffort || 'medium').toLowerCase());
     const resolved = idx >= 0 ? idx : Math.min(1, levels.length - 1);
@@ -1232,7 +1389,14 @@ export function createNativeChatController({
     popoverBackdrop.hidden = false;
     popoverEl.hidden = false;
     composerHost.classList.add('has-popover');
-    if (!ctx.toolsCatalog.length) void loadToolsCatalog();
+    if (!ctx.toolsCatalog.length) {
+      void loadToolsCatalog();
+    } else {
+      const activeToolId = ctx.selectedTool || ctx.sessionMeta?.tool || ctx.toolsCatalog[0]?.id || '';
+      if (activeToolId && !getModelsEntryForTool(activeToolId)?.loaded) {
+        void loadModelsForTool(activeToolId);
+      }
+    }
     renderComposerControls();
     renderPopover();
   }
@@ -1364,8 +1528,10 @@ export function createNativeChatController({
     if (!ctx.popoverMode) return;
 
     const toolMeta = getSelectedToolMeta();
+    const activeToolId = toolMeta?.id || ctx.selectedTool || ctx.sessionMeta?.tool || '';
+    const modelsEntry = getModelsEntryForTool(activeToolId);
     const modelMeta = getSelectedModelMeta();
-    const effortLevels = normalizeEffortLevels(modelMeta);
+    const effortLevels = normalizeEffortLevels(modelMeta, modelsEntry?.effortLevels);
 
     if (ctx.popoverMode === 'effort') {
       const curIdx = Math.max(0, effortLevels.findIndex((l) => l.id.toLowerCase() === String(ctx.selectedEffort || 'medium').toLowerCase()));
@@ -1434,6 +1600,9 @@ export function createNativeChatController({
       mPill.append(mName, createIconSvg('chevron-down', 12));
       mPill.addEventListener('click', () => {
         ctx.popoverMode = 'models';
+        if (activeToolId && !getModelsEntryForTool(activeToolId)?.loaded) {
+          void loadModelsForTool(activeToolId);
+        }
         renderPopover();
       });
       modelRow.append(mLbl, mPill);
@@ -1482,11 +1651,26 @@ export function createNativeChatController({
       backBtn.style.display = 'inline-flex';
       backBtn.style.alignItems = 'center';
       backBtn.style.gap = '4px';
-      backBtn.append(createIconSvg('chevron-left', 14), document.createTextNode(toolMeta?.label || t('chat.choose_model')));
+      backBtn.append(createIconSvg('chevron-left', 14), document.createTextNode(toolMeta?.label || activeToolId || t('chat.choose_model')));
       backBtn.addEventListener('click', () => {
         ctx.popoverMode = ctx.toolsCatalog.length > 1 ? 'tools' : 'effort';
         renderPopover();
       });
+      const headActions = document.createElement('div');
+      headActions.style.display = 'inline-flex';
+      headActions.style.alignItems = 'center';
+      headActions.style.gap = '10px';
+      if (activeToolId) {
+        const refBtn = document.createElement('button');
+        refBtn.type = 'button';
+        refBtn.className = 'text-action-btn';
+        refBtn.textContent = t('nav.refresh');
+        refBtn.disabled = Boolean(modelsEntry?.loading);
+        refBtn.addEventListener('click', () => {
+          void loadModelsForTool(activeToolId, { refresh: true });
+        });
+        headActions.appendChild(refBtn);
+      }
       const doneBtn = document.createElement('button');
       doneBtn.type = 'button';
       doneBtn.className = 'text-action-btn';
@@ -1495,13 +1679,20 @@ export function createNativeChatController({
         ctx.popoverMode = 'effort';
         renderPopover();
       });
-      head.append(backBtn, doneBtn);
+      headActions.appendChild(doneBtn);
+      head.append(backBtn, headActions);
       popoverEl.appendChild(head);
 
       const list = document.createElement('div');
       list.className = 'picker-list';
-      const models = Array.isArray(toolMeta?.models) ? toolMeta.models : [];
-      if (!models.length) {
+      const models = getModelsForTool(activeToolId);
+      if (modelsEntry?.loading && !models.length) {
+        const loadingEl = document.createElement('div');
+        loadingEl.className = 'popover-supporting';
+        loadingEl.style.padding = '10px 4px';
+        loadingEl.textContent = t('chat.loading_models');
+        list.appendChild(loadingEl);
+      } else if (!models.length) {
         const empty = document.createElement('div');
         empty.className = 'popover-supporting';
         empty.style.padding = '8px 4px';
@@ -1524,7 +1715,10 @@ export function createNativeChatController({
           }
           opt.addEventListener('click', () => {
             ctx.selectedModel = m.id;
-            void persistSessionRuntime({ model: m.id });
+            void persistSessionRuntime({
+              ...(activeToolId ? { tool: activeToolId } : {}),
+              model: m.id,
+            });
             ctx.popoverMode = 'effort';
             renderComposerControls();
             renderPopover();
@@ -1568,11 +1762,25 @@ export function createNativeChatController({
         }
         opt.addEventListener('click', () => {
           ctx.selectedTool = tl.id;
-          const firstModel = tl.models?.[0]?.id || '';
+          const cached = getModelsEntryForTool(tl.id);
+          const firstModel = cached?.defaultModel || cached?.models?.[0]?.id || tl.models?.[0]?.id || '';
           ctx.selectedModel = firstModel;
           ctx.popoverMode = 'models';
+          void persistSessionRuntime({
+            tool: tl.id,
+            ...(firstModel ? { model: firstModel } : {}),
+          });
           renderComposerControls();
           renderPopover();
+          void loadModelsForTool(tl.id).then((loadedModels) => {
+            if (ctx.selectedTool === tl.id && !ctx.selectedModel && loadedModels.length > 0) {
+              const chosen = getModelsEntryForTool(tl.id)?.defaultModel || loadedModels[0].id;
+              ctx.selectedModel = chosen;
+              void persistSessionRuntime({ tool: tl.id, model: chosen });
+              renderComposerControls();
+              if (ctx.popoverMode) renderPopover();
+            }
+          });
         });
         list.appendChild(opt);
       }
@@ -1729,7 +1937,12 @@ export function createNativeChatController({
       ctx.streamingText = '';
     }
 
-    if (ctx.sessionMeta?.tool) ctx.selectedTool = ctx.sessionMeta.tool;
+    if (ctx.sessionMeta?.tool) {
+      ctx.selectedTool = ctx.sessionMeta.tool;
+      if (!getModelsEntryForTool(ctx.selectedTool)?.loaded) {
+        void loadModelsForTool(ctx.selectedTool);
+      }
+    }
     if (ctx.sessionMeta?.model) ctx.selectedModel = ctx.sessionMeta.model;
     if (ctx.sessionMeta?.effort) ctx.selectedEffort = ctx.sessionMeta.effort;
     if (ctx.sessionMeta?.riskMode || ctx.sessionMeta?.permissionMode) {
@@ -2806,6 +3019,7 @@ export function createNativeChatController({
       renderTimeline();
     },
     refresh() { return fetchDelta(); },
+    refreshRuntimeCatalog() { return loadToolsCatalog({ refresh: true }); },
     cancelRun: cancelCurrentRun,
     compactSession: compactCurrentSession,
     handleRealtimeEvent,
