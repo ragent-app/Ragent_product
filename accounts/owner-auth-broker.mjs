@@ -3,6 +3,7 @@
 // 再把 opaque grant 回跳给实例。本模块不接触 Google client secret 或 refresh token。
 import { createHash, randomBytes } from 'node:crypto';
 import { createRendezvousInboxWait } from './rendezvous-inbox-wait.mjs';
+import { generateEmailVerificationCode } from './ragent-password-store.mjs';
 import {
   buildAccountJoinIntentProofMessage,
   buildInstanceProofMessage,
@@ -980,6 +981,10 @@ export function createOwnerAuthBroker({
   verifyGoogleCredential,
   verifyNativeGoogleCredential = verifyGoogleCredential,
   demoAccountAuth = null,
+  ragentPasswordStore = null,
+  emailSender = null,
+  registrationEnabled = true,
+  ragentPasswordLoginEnabled = true,
   resolveEntitlement = resolveAccountEntitlement,
   resolveAccount: resolveAccountImpl,
   signAssertion,
@@ -1343,11 +1348,44 @@ export function createOwnerAuthBroker({
     return completePhoneCredential(input, { demoIdentity });
   }
 
+  async function assertPhoneTransactionReady({ transactionId, phoneState }) {
+    const txId = trimString(transactionId);
+    const normalizedPhoneState = trimString(phoneState);
+    await store.mutate(async (draft) => {
+      const record = pruneTransactions(draft, clock()).find((item) => item.id === txId);
+      if (!record?.phoneStartedAt || hashSecret(normalizedPhoneState) !== record.phoneStateHash) {
+        throw createError('owner_auth_phone_state_invalid', 'Invalid or expired phone sign-in state.', 410);
+      }
+      if (record.completedAt || record.redeemedAt) {
+        throw createError('owner_auth_transaction_replayed', 'Owner auth transaction was already completed.', 409);
+      }
+    });
+  }
+
+  async function completePhoneRagentCredential({ transactionId, phoneState, email, password }) {
+    if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
+      throw createError('ragent_auth_unavailable', 'Ragent account sign-in is unavailable.', 403);
+    }
+    await assertPhoneTransactionReady({ transactionId, phoneState });
+    const ragentIdentity = await ragentPasswordStore.verifyPasswordLogin({ email, password });
+    return completePhoneCredential({ transactionId, phoneState }, { ragentIdentity });
+  }
+
+  async function registerPhoneRagentCredential({ transactionId, phoneState, email, code, password, displayName = '' }) {
+    if (!ragentPasswordStore || !registrationEnabled || !emailSender?.configured) {
+      throw createError('ragent_auth_registration_unavailable', 'Ragent account registration is unavailable.', 403);
+    }
+    await assertPhoneTransactionReady({ transactionId, phoneState });
+    const ragentIdentity = await ragentPasswordStore.registerAccount({ email, code, password, displayName });
+    audit({ event: 'ragent_account.registered', accountId: ragentIdentity.accountId, channel: 'phone' });
+    return completePhoneCredential({ transactionId, phoneState }, { ragentIdentity });
+  }
+
   async function completePhoneGoogleCredential(input) {
     return completePhoneCredential(input);
   }
 
-  async function completePhoneCredential({ transactionId, idToken, phoneState }, { demoIdentity = null } = {}) {
+  async function completePhoneCredential({ transactionId, idToken, phoneState }, { demoIdentity = null, ragentIdentity = null } = {}) {
     const txId = trimString(transactionId);
     const normalizedPhoneState = trimString(phoneState);
     const result = await authorityMutation(async (draft) => {
@@ -1366,6 +1404,12 @@ export function createOwnerAuthBroker({
           draft.accounts.push({ accountId, provider: 'demo', providerSubject: demoIdentity.username, createdAt: nowIso(clock) });
         }
         demoAccountAuth.assertAccount(draft, accountId);
+      } else if (ragentIdentity) {
+        accountId = ragentIdentity.accountId;
+        if (!Array.isArray(draft.accounts) || !draft.accounts.some((account) => account.accountId === accountId)) {
+          throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
+        }
+        assertAccountNotDeleting(draft, accountId);
       } else {
         const googleIdentity = await verifyGoogleCredential({ idToken: trimString(idToken), nonce: record.nonce });
         const account = await resolveAccount({ draft, googleIdentity });
@@ -1886,7 +1930,82 @@ export function createOwnerAuthBroker({
       signature: input?.signature }, { demoIdentity });
   }
 
-  async function completeAccountSession(input, { desktopAuthorization = false, demoIdentity = null, transaction = store.mutate.bind(store) } = {}) {
+  async function verifyNativeSessionChallengeInput(input) {
+    const transactionId = trimString(input?.transactionId);
+    const requestId = trimString(input?.requestId);
+    if (!isProtocolField(transactionId, { min: 16, max: 128 })
+      || !isProtocolField(requestId, { min: 16, max: 128 })
+      || !trimString(input?.signature)) {
+      throw createError('owner_auth_account_session_invalid', 'Invalid account session completion.', 400);
+    }
+    const challenge = await findAccountSessionChallenge(transactionId);
+    const expiresMs = Date.parse(challenge?.expiresAt || '');
+    if (!challenge || !Number.isFinite(expiresMs) || expiresMs <= clock()) {
+      throw createError('owner_auth_account_session_expired', 'Account session challenge is expired or unknown.', 410);
+    }
+    if (challenge.requestId !== requestId) {
+      throw createError('owner_auth_account_session_replay', 'Account session completion request does not match its challenge.', 409);
+    }
+    const normalizedKey = normalizeDevicePublicKey(challenge.publicKey);
+    if (!normalizedKey || createDevicePublicKeyFingerprint(normalizedKey.publicKey) !== challenge.publicKeyFingerprint
+      || !verifyDeviceAuthSignature({
+        publicKey: normalizedKey.publicKey,
+        algorithm: normalizedKey.algorithm,
+        message: buildAccountSessionMessage({
+          transactionId, requestId, deviceId: challenge.deviceId,
+          publicKeyFingerprint: challenge.publicKeyFingerprint, nonce: challenge.nonce,
+        }),
+        signature: input.signature,
+      })) {
+      throw createError('owner_auth_account_session_signature_invalid', 'Invalid account session device signature.', 401);
+    }
+    if (challenge.consumedAt) {
+      throw createError('owner_auth_account_session_consumed', 'Account session challenge was already completed.', 409);
+    }
+    if (challenge.deviceId.startsWith('adev_demo_')) {
+      throw createError('owner_auth_account_device_namespace_mismatch', 'Demo device ID cannot be used for a Ragent account.', 409);
+    }
+    return challenge;
+  }
+
+  async function registerNativeRagentAccountSession(input) {
+    if (!ragentPasswordStore || !registrationEnabled || !emailSender?.configured) {
+      throw createError('ragent_auth_registration_unavailable', 'Ragent account registration is unavailable.', 403);
+    }
+    if (input?.idToken || input?.desktopProof) throw createError('owner_auth_account_session_invalid', 'Mixed sign-in methods.', 400);
+    await verifyNativeSessionChallengeInput(input);
+    const ragentIdentity = await ragentPasswordStore.registerAccount({
+      email: input?.email,
+      code: input?.code,
+      password: input?.password,
+      displayName: input?.displayName,
+    });
+    audit({ event: 'ragent_account.registered', accountId: ragentIdentity.accountId, channel: 'native' });
+    return completeAccountSession({
+      transactionId: input?.transactionId,
+      requestId: input?.requestId,
+      signature: input?.signature,
+    }, { ragentIdentity });
+  }
+
+  async function completeNativeRagentAccountSession(input) {
+    if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
+      throw createError('ragent_auth_unavailable', 'Ragent account sign-in is unavailable.', 403);
+    }
+    if (input?.idToken || input?.desktopProof) throw createError('owner_auth_account_session_invalid', 'Mixed sign-in methods.', 400);
+    await verifyNativeSessionChallengeInput(input);
+    const ragentIdentity = await ragentPasswordStore.verifyPasswordLogin({
+      email: input?.email,
+      password: input?.password,
+    });
+    return completeAccountSession({
+      transactionId: input?.transactionId,
+      requestId: input?.requestId,
+      signature: input?.signature,
+    }, { ragentIdentity });
+  }
+
+  async function completeAccountSession(input, { desktopAuthorization = false, demoIdentity = null, ragentIdentity = null, transaction = store.mutate.bind(store) } = {}) {
     const transactionId = trimString(input?.transactionId);
     const requestId = trimString(input?.requestId);
     const idToken = trimString(input?.idToken);
@@ -1943,6 +2062,15 @@ export function createOwnerAuthBroker({
           draft.accounts.push({ accountId, provider: 'demo', providerSubject: demoIdentity.username, createdAt: nowIso(clock) });
         }
         demoAccountAuth.assertAccount(draft, accountId);
+      } else if (ragentIdentity) {
+        accountId = ragentIdentity.accountId;
+        if (!Array.isArray(draft.accounts) || !draft.accounts.some((account) => account.accountId === accountId)) {
+          throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
+        }
+        if (challenge.deviceId.startsWith('adev_demo_')) {
+          throw createError('owner_auth_account_device_namespace_mismatch', 'Demo device ID cannot be used for a Ragent account.', 409);
+        }
+        assertAccountNotDeleting(draft, accountId);
       } else if (desktopAuthorization) {
         const proof = input.desktopProof;
         const instanceId = trimString(proof?.instanceId);
@@ -2039,7 +2167,7 @@ export function createOwnerAuthBroker({
       accountSessionBrowserVerified.delete(transactionId);
       return {
         rawCredential, credential, accountId, deviceId: challenge.deviceId, keyFingerprint: key.fingerprint,
-        email: trimString(googleIdentity?.email || ''),
+        email: trimString(ragentIdentity?.email || googleIdentity?.email || ''),
         recoveryExpiresAt: Math.min(expiresMs, clock() + 120_000),
       };
     });
@@ -4766,8 +4894,81 @@ export function createOwnerAuthBroker({
     });
   }
 
-  async function completeWebPasswordSession({ challengeId, browserState, username, password, device, signature }) {
+  async function sendRagentEmailCode({ email, purpose, locale = '', requestIp = '' } = {}) {
+    if (!ragentPasswordStore || !emailSender?.configured) {
+      throw createError('ragent_auth_email_unavailable', 'Email verification service is unavailable.', 503);
+    }
+    if (purpose === 'register' && !registrationEnabled) {
+      throw createError('ragent_auth_registration_unavailable', 'Ragent account registration is disabled.', 403);
+    }
+    if (purpose === 'reset_password' && !ragentPasswordLoginEnabled) {
+      throw createError('ragent_auth_unavailable', 'Ragent password sign-in is disabled.', 403);
+    }
+    const code = generateEmailVerificationCode();
+    const requestIpHash = requestIp ? hashSecret(requestIp) : '';
+    const issued = await ragentPasswordStore.issueEmailCode({ email, purpose, code, requestIpHash });
+    if (issued.shouldSend) {
+      await emailSender.sendVerificationCode({
+        to: issued.email,
+        code,
+        purpose,
+        locale,
+        expiresMinutes: 10,
+      });
+    }
+    audit({ event: 'ragent_account.email_code_requested', purpose, delivered: Boolean(issued.shouldSend) });
+    return {
+      sent: true,
+      expiresAt: issued.expiresAt,
+      cooldownSeconds: 60,
+    };
+  }
+
+  async function resetRagentPassword({ email, code, newPassword } = {}) {
+    if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
+      throw createError('ragent_auth_unavailable', 'Ragent password reset is unavailable.', 403);
+    }
+    const result = await ragentPasswordStore.resetPassword({ email, code, newPassword });
+    audit({ event: 'ragent_account.password_reset', accountId: result.accountId });
+    return { reset: true };
+  }
+
+  async function registerRagentWebSession({ challengeId, browserState, email, code, password, displayName = '', device, signature }) {
+    if (!ragentPasswordStore || !registrationEnabled || !emailSender?.configured) {
+      throw createError('ragent_auth_registration_unavailable', 'Ragent account registration is unavailable.', 403);
+    }
+    return finalizeWebSession({
+      challengeId,
+      browserState,
+      device,
+      signature,
+      resolveVerifiedIdentity: async () => {
+        const created = await ragentPasswordStore.registerAccount({ email, code, password, displayName });
+        audit({ event: 'ragent_account.registered', accountId: created.accountId, channel: 'web' });
+        return created;
+      },
+    });
+  }
+
+  async function completeWebPasswordSession({ challengeId, browserState, username, email, password, device, signature }) {
+    const identifier = trimString(email) || trimString(username);
+    const looksLikeEmail = identifier.includes('@');
+    if (looksLikeEmail) {
+      if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
+        throw createError('ragent_auth_unavailable', 'Ragent password login is unavailable.', 403);
+      }
+      return finalizeWebSession({
+        challengeId,
+        browserState,
+        device,
+        signature,
+        resolveVerifiedIdentity: async () => ragentPasswordStore.verifyPasswordLogin({ email: identifier, password }),
+      });
+    }
     if (!demoAccountAuth || demoAccountAuth.instanceAccess !== 'account') {
+      if (ragentPasswordStore && ragentPasswordLoginEnabled) {
+        throw createError('ragent_auth_credentials_invalid', 'Please sign in with your registered email address and password.', 401);
+      }
       throw createError('owner_auth_demo_unavailable', 'Ragent password login is unavailable.', 403);
     }
     return finalizeWebSession({
@@ -4776,7 +4977,7 @@ export function createOwnerAuthBroker({
       device,
       signature,
       resolveVerifiedIdentity: async () => {
-        const verified = await demoAccountAuth.verify({ username, password });
+        const verified = await demoAccountAuth.verify({ username: identifier, password });
         return {
           accountId: verified.accountId,
           provider: 'demo',
@@ -4817,6 +5018,9 @@ export function createOwnerAuthBroker({
 
   return {
     canSignInDemoInstances: demoAccountAuth?.instanceAccess === 'account',
+    canSignInRagentAccounts: Boolean(ragentPasswordStore && ragentPasswordLoginEnabled),
+    canRegisterRagentAccounts: Boolean(ragentPasswordStore && registrationEnabled && emailSender?.configured),
+    canSignInPasswordAccounts: Boolean((ragentPasswordStore && ragentPasswordLoginEnabled) || demoAccountAuth?.instanceAccess === 'account'),
     // This reports policy availability, not the health of any target instance.
     demoSignInStatus: !demoAccountAuth ? 'unconfigured'
       : demoAccountAuth.instanceAccess === 'account' ? 'configured' : 'unavailable',
@@ -4829,6 +5033,8 @@ export function createOwnerAuthBroker({
     completeGoogleCredential,
     completePhoneGoogleCredential,
     completePhoneDemoCredential,
+    completePhoneRagentCredential,
+    registerPhoneRagentCredential,
     getDesktopStatus,
     redeem,
     instanceRedeem,
@@ -4838,6 +5044,10 @@ export function createOwnerAuthBroker({
     markAccountSessionBrowserVerified,
     completeAccountSession,
     completeDemoAccountSession,
+    registerNativeRagentAccountSession,
+    completeNativeRagentAccountSession,
+    sendRagentEmailCode,
+    resetRagentPassword,
     completeDelegatedAccountSession: (input) => completeAccountSession(input, { desktopAuthorization: true }),
     completeDelegatedAccountSessionInTransaction: (input, draft) => completeAccountSession(input,
       { desktopAuthorization: true, transaction: (fn) => fn(draft) }),
@@ -4846,6 +5056,7 @@ export function createOwnerAuthBroker({
     peekWebLoginCsrfToken,
     completeWebGoogleSession,
     completeWebPasswordSession,
+    registerRagentWebSession,
     getWebSessionInfo,
     getInstancePresence,
     createAccountJoinIntent,

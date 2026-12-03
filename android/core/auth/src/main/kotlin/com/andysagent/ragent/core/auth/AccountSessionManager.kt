@@ -101,6 +101,21 @@ data class AccountSessionEstablishment(
     val email: String?,
 )
 
+@Serializable
+data class RagentEmailCodeResult(
+    val sent: Boolean = true,
+    val expiresAt: String = "",
+    val cooldownSeconds: Int = 60,
+)
+
+@Serializable
+data class RagentAuthCapabilities(
+    val passwordLoginEnabled: Boolean = false,
+    val registrationEnabled: Boolean = false,
+    val demoEnabled: Boolean = false,
+    val googleEnabled: Boolean = true,
+)
+
 data class AccountJoinAuthorizationProof(
     val requestId: String,
     val nonce: String,
@@ -371,6 +386,168 @@ class AccountSessionManager(
     private suspend fun demoAccountDeviceId(): String = "adev_demo_" + java.security.MessageDigest.getInstance("SHA-256")
         .digest(metadataStore.getOrCreateAccountDeviceId().toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }.take(48)
+
+    suspend fun fetchRagentAuthCapabilities(): RagentAuthCapabilities {
+        val body = executeAnonymous(ApiRequest(method = "GET", path = "/v1/owner-auth/ragent/capabilities"))
+        return decode(body)
+    }
+
+    suspend fun sendRagentEmailCode(email: String, purpose: String, locale: String = ""): RagentEmailCodeResult {
+        val trimmedEmail = email.trim()
+        if (!trimmedEmail.contains("@") || trimmedEmail.length > 254) {
+            throw AccountSessionException(400, "ragent_auth_email_invalid", "Please enter a valid email address.")
+        }
+        val body = executeAnonymous(
+            ApiRequest(
+                method = "POST",
+                path = "/v1/owner-auth/ragent/email/send-code",
+                body = buildJsonObject {
+                    put("email", trimmedEmail)
+                    put("purpose", purpose)
+                    if (locale.isNotBlank()) put("locale", locale.trim())
+                }.toString(),
+            ),
+        )
+        return decode(body)
+    }
+
+    suspend fun resetRagentPassword(email: String, code: String, newPassword: String) {
+        val trimmedEmail = email.trim()
+        val trimmedCode = code.trim()
+        if (!trimmedEmail.contains("@") || trimmedEmail.length > 254) {
+            throw AccountSessionException(400, "ragent_auth_email_invalid", "Please enter a valid email address.")
+        }
+        if (!Regex("^\\d{6}$").matches(trimmedCode)) {
+            throw AccountSessionException(400, "ragent_auth_code_invalid", "Verification code must be 6 digits.")
+        }
+        if (newPassword.length !in 10..256 || newPassword.isBlank()) {
+            throw AccountSessionException(400, "ragent_auth_password_invalid", "Password must be 10–256 characters.")
+        }
+        executeAnonymous(
+            ApiRequest(
+                method = "POST",
+                path = "/v1/owner-auth/ragent/password/reset",
+                body = buildJsonObject {
+                    put("email", trimmedEmail)
+                    put("code", trimmedCode)
+                    put("newPassword", newPassword)
+                }.toString(),
+            ),
+        )
+    }
+
+    suspend fun registerRagentAccount(
+        email: String,
+        code: String,
+        password: String,
+        displayName: String = "",
+        alias: String,
+    ): AccountSessionEstablishment = pairingMutex.withLock {
+        if (metadataStore.accountSession.first() != null) {
+            throw AccountSessionException(409, "account_session_already_signed_in", "Sign out before registering a new account.")
+        }
+        val trimmedEmail = email.trim()
+        val trimmedCode = code.trim()
+        if (!trimmedEmail.contains("@") || trimmedEmail.length > 254) {
+            throw AccountSessionException(400, "ragent_auth_email_invalid", "Please enter a valid email address.")
+        }
+        if (!Regex("^\\d{6}$").matches(trimmedCode)) {
+            throw AccountSessionException(400, "ragent_auth_code_invalid", "Verification code must be 6 digits.")
+        }
+        if (password.length !in 10..256 || password.isBlank()) {
+            throw AccountSessionException(400, "ragent_auth_password_invalid", "Password must be 10–256 characters.")
+        }
+        val challenge = createSessionChallenge(alias, "android", metadataStore.getOrCreateAccountDeviceId())
+        completeRagentPasswordSession(
+            challenge = challenge,
+            path = "/v1/owner-auth/native/session/register",
+            extraFields = buildJsonObject {
+                put("email", trimmedEmail)
+                put("code", trimmedCode)
+                put("password", password)
+                if (displayName.isNotBlank()) put("displayName", displayName.trim().take(80))
+            },
+        )
+    }
+
+    suspend fun signInRagentPasswordAccount(
+        email: String,
+        password: String,
+        alias: String,
+    ): AccountSessionEstablishment = pairingMutex.withLock {
+        if (metadataStore.accountSession.first() != null) {
+            throw AccountSessionException(409, "account_session_already_signed_in", "Sign out before signing in.")
+        }
+        val trimmedEmail = email.trim()
+        if (!trimmedEmail.contains("@") || trimmedEmail.length > 254 || password.length !in 10..256) {
+            throw AccountSessionException(400, "ragent_auth_credentials_invalid", "Check your email and password.")
+        }
+        val challenge = createSessionChallenge(alias, "android", metadataStore.getOrCreateAccountDeviceId())
+        completeRagentPasswordSession(
+            challenge = challenge,
+            path = "/v1/owner-auth/native/session/password",
+            extraFields = buildJsonObject {
+                put("email", trimmedEmail)
+                put("password", password)
+            },
+        )
+    }
+
+    private suspend fun completeRagentPasswordSession(
+        challenge: AccountSessionChallenge,
+        path: String,
+        extraFields: kotlinx.serialization.json.JsonObject,
+    ): AccountSessionEstablishment {
+        validateCanonicalField("transactionId", challenge.transactionId)
+        validateCanonicalField("requestId", challenge.requestId)
+        validateAccountDeviceId(challenge.deviceId)
+        validateCanonicalField("publicKeyFingerprint", challenge.publicKeyFingerprint)
+        validateCanonicalField("nonce", challenge.nonce)
+        validateFutureExpiry(challenge.expiresAt, "Account session challenge")
+        val signature = identity.sign(
+            buildAccountSessionCompleteMessage(
+                transactionId = challenge.transactionId,
+                requestId = challenge.requestId,
+                deviceId = challenge.deviceId,
+                publicKeyFingerprint = challenge.publicKeyFingerprint,
+                nonce = challenge.nonce,
+            ),
+        )
+        val payload = buildJsonObject {
+            put("transactionId", challenge.transactionId)
+            put("requestId", challenge.requestId)
+            put("signature", signature)
+            for ((k, v) in extraFields) put(k, v)
+        }.toString()
+        val response = executeAccountSessionCompletion(
+            ApiRequest(
+                method = "POST",
+                path = path,
+                body = payload,
+                requestId = challenge.requestId,
+                idempotencyKey = challenge.requestId,
+            ),
+            challenge,
+        ).let { body -> decode<CompleteAccountSessionResponse>(body) }
+        requireV2(response.contractVersion)
+        if (response.deviceId != challenge.deviceId) {
+            throw AccountSessionException(401, "account_session_device_mismatch", "Accounts returned a different phone device id.")
+        }
+        if (!Regex("^acct_ragent_[a-f0-9]{48}$").matches(response.accountId)) {
+            throw AccountSessionException(401, "ragent_auth_identity_invalid", "Accounts returned an invalid Ragent account identity.")
+        }
+        val credential = persistCredential(
+            accountId = response.accountId,
+            deviceId = response.deviceId,
+            credential = response.credential,
+            demoAccessMode = null,
+        )
+        return AccountSessionEstablishment(
+            credential = credential,
+            accountId = response.accountId,
+            email = response.email?.takeIf { it.isNotBlank() },
+        )
+    }
 
     private suspend fun completeAccountSession(
         challenge: AccountSessionChallenge,

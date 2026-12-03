@@ -23,7 +23,9 @@ import {
   getOwnerAccountBinding,
   getOwnerAccountBindingHistory,
   getOwnerAccountBrokerStatus,
+  getDemoSignInDetails,
   getDemoSignInStatus,
+  getRagentAuthCapabilities,
   getOwnerAccountNativePending,
   getOwnerAccountTransactionStatus,
   recoverOwnerAccountNativePending,
@@ -113,7 +115,21 @@ export async function handleGoogleOwnerAuthRoutes({ req, res, pathname, authSess
       writeJson(res, 403, { error: 'Owner access required' });
       return true;
     }
-    writeJson(res, 200, { status: await getDemoSignInStatus() });
+    const details = await getDemoSignInDetails();
+    writeJson(res, 200, {
+      status: details.status,
+      ...(details.ragentPasswordEnabled ? { ragentPasswordEnabled: true } : {}),
+      ...(details.registrationEnabled ? { registrationEnabled: true } : {}),
+    });
+    return true;
+  }
+
+  if (path === '/api/auth/ragent/status' && req.method === 'GET') {
+    if (authSession?.role !== 'owner') {
+      writeJson(res, 403, { error: 'Owner access required' });
+      return true;
+    }
+    writeJson(res, 200, await getRagentAuthCapabilities());
     return true;
   }
 
@@ -222,7 +238,10 @@ export async function handleGoogleOwnerAuthRoutes({ req, res, pathname, authSess
       });
       // Accounts owns credential entry; the hint contains no credentials.
       const destination = new URL(started.authUrl);
-      if (query.get('flow') === 'demo') destination.searchParams.set('flow', 'demo');
+      const requestedFlow = trimString(query.get('flow'));
+      if (['demo', 'ragent', 'register'].includes(requestedFlow)) {
+        destination.searchParams.set('flow', requestedFlow);
+      }
       if (started.deliveryMode === 'instance_poll') {
         attachOwnerAuthPoller(started.transactionId);
         res.writeHead(302, {

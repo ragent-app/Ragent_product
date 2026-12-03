@@ -1447,6 +1447,53 @@ class AndroidRuntimeGraph internal constructor(
         }
     }
 
+    suspend fun sendRagentEmailCode(email: String, purpose: String): com.andysagent.ragent.core.auth.RagentEmailCodeResult =
+        accountSessions.sendRagentEmailCode(email = email, purpose = purpose, locale = java.util.Locale.getDefault().toLanguageTag())
+
+    suspend fun resetRagentPassword(email: String, code: String, newPassword: String) {
+        accountSessions.resetRagentPassword(email = email, code = code, newPassword = newPassword)
+    }
+
+    suspend fun registerRagentAccount(
+        email: String,
+        code: String,
+        password: String,
+        displayName: String,
+    ): GoogleAccountProfile {
+        val establishment = accountSessions.registerRagentAccount(
+            email = email,
+            code = code,
+            password = password,
+            displayName = displayName,
+            alias = accountDeviceAlias,
+        )
+        val resolvedEmail = establishment.email ?: email.trim().lowercase()
+        val resolvedName = displayName.trim().takeIf { it.isNotBlank() } ?: resolvedEmail.substringBefore('@')
+        return GoogleAccountProfile(displayName = resolvedName, email = resolvedEmail, photoUrl = null).also {
+            accountIdentityStore.save(it)
+        }
+    }
+
+    suspend fun signInRagentAccount(identifier: String, password: String): GoogleAccountProfile {
+        val trimmed = identifier.trim()
+        if (!trimmed.contains("@")) {
+            return signInDemoAccount(trimmed, password)
+        }
+        val establishment = accountSessions.signInRagentPasswordAccount(
+            email = trimmed,
+            password = password,
+            alias = accountDeviceAlias,
+        )
+        val resolvedEmail = establishment.email ?: trimmed.lowercase()
+        return GoogleAccountProfile(
+            displayName = resolvedEmail.substringBefore('@'),
+            email = resolvedEmail,
+            photoUrl = null,
+        ).also {
+            accountIdentityStore.save(it)
+        }
+    }
+
     suspend fun logoutAccountSession(): Boolean {
         fencePushRegistration()
         PushRegistrationSchedule.request(application)

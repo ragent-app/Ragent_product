@@ -3,4 +3,29 @@
     <string name="ragent_login_username">Ragent帳號</string><string name="ragent_login_password">密碼</string>
     <string name="ragent_login_credentials_error">請檢查帳號和密碼後重試。</string><string name="ragent_login_unavailable_error">Ragent登入暫時無法使用，請稍後重試。</string>
     <string name="ragent_login_failed_error">登入未完成，請重試。</string><string name="ragent_login_connections_error">請先中斷目前的連線，再重試。</string>
+    <string name="ragent_login_email_or_username">電子郵件或 Ragent 帳號</string>
+    <string name="ragent_auth_tab_signin">登入</string>
+    <string name="ragent_auth_tab_register">註冊</string>
+    <string name="ragent_auth_tab_reset">重設密碼</string>
+    <string name="ragent_register_title">註冊 Ragent 帳號</string>
+    <string name="ragent_register_description">使用電子郵件與驗證碼註冊新的 Ragent 帳號。</string>
+    <string name="ragent_register_submit">註冊並登入</string>
+    <string name="ragent_reset_title">重設密碼</string>
+    <string name="ragent_reset_description">輸入註冊電子郵件與驗證碼以設定新密碼。</string>
+    <string name="ragent_reset_submit">確認重設</string>
+    <string name="ragent_reset_done">密碼已重設，請使用新密碼登入。</string>
+    <string name="ragent_auth_email">電子郵件</string>
+    <string name="ragent_auth_code">驗證碼</string>
+    <string name="ragent_auth_send_code">發送驗證碼</string>
+    <string name="ragent_auth_code_sent">驗證碼已寄出，請檢查您的信箱。</string>
+    <string name="ragent_auth_new_password">密碼（至少 10 位）</string>
+    <string name="ragent_auth_display_name">顯示名稱（選填）</string>
+    <string name="ragent_auth_email_taken_error">此電子郵件已註冊，請直接登入。</string>
+    <string name="ragent_auth_invalid_email_error">請輸入有效的電子郵件地址。</string>
+    <string name="ragent_auth_invalid_password_error">密碼長度至少需要 10 個字元。</string>
+    <string name="ragent_auth_invalid_code_error">驗證碼不正確，請重新輸入。</string>
+    <string name="ragent_auth_expired_code_error">驗證碼已過期，請重新發送。</string>
+    <string name="ragent_auth_code_cooldown_error">發送過於頻繁，請稍後再試。</string>
+    <string name="ragent_auth_account_locked_error">嘗試次數過多，請稍後再試或重設密碼。</string>
+    <string name="ragent_auth_email_unavailable_error">電子郵件驗證服務目前無法使用。</string>
 </resources>

@@ -53,7 +53,7 @@ const CLEANUP = [
     'account_connection_leases', 'native_owner_auth_requests', 'account_join_intents', 'owner_auth_transactions',
     'instance_authority_completions', 'account_credentials', 'account_device_keys', 'account_devices',
     'devices', 'instance_bindings', 'account_asr_requests', 'account_asr_usage', 'account_file_uploads',
-    'account_entitlements', 'binding_history', 'accounts'].map(table => [table, 'q.account_id=$1']),
+    'account_entitlements', 'binding_history', 'ragent_password_credentials', 'accounts'].map(table => [table, 'q.account_id=$1']),
 ];
 
 export function buildAccountDeletionAcknowledgment({ jobId, instanceId, issuedAt, localCopies }) {
@@ -124,7 +124,7 @@ export function createAccountDeletionRepository({ pool, schema = 'public', verif
       }
       const account = (await client.query('select account_id,provider,provider_subject from accounts where account_id=$1 for update', [claims.accountId])).rows[0];
       if (!account) fail('account_deletion_account_unavailable', 404);
-      if (account.provider !== 'google') fail('account_deletion_managed_account', 403);
+      if (!['google', 'ragent'].includes(account.provider)) fail('account_deletion_managed_account', 403);
       if (claims.providerSubject !== account.provider_subject) fail('account_deletion_confirmation_invalid', 401);
       if ((await client.query('select 1 from account_deletion_fences where account_id=$1', [claims.accountId])).rowCount) {
         fail('account_deletion_already_requested', 409);

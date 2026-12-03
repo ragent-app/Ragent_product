@@ -1,6 +1,6 @@
 const PREFIX = '/v1/account-deletion/';
 const METHODS = Object.freeze({ challenges: 'createChallenge', confirmations: 'verifyGoogle',
-  requests: 'submit', 'receipts/lookup': 'getReceipt' });
+  'confirmations/password': 'verifyPassword', requests: 'submit', 'receipts/lookup': 'getReceipt' });
 export const ACCOUNT_DELETION_BODY_LIMIT = 24 * 1024;
 
 // Receipt and confirmation capabilities belong in JSON bodies, never URLs,

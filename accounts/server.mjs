@@ -31,6 +31,11 @@ import { handleTemporaryControlRoutes } from './temporary-control-routes.mjs';
 import { createAccountPairingBroker } from './account-pairing-broker.mjs';
 import { handleAccountPairingRoutes } from './account-pairing-routes.mjs';
 import { createPostgresStoreFromUrl } from './store/postgres.mjs';
+import { createAccountsEmailSender } from './email-sender.mjs';
+import {
+  createPostgresRagentPasswordStore,
+  createStoreBackedRagentPasswordStore,
+} from './ragent-password-store.mjs';
 import { ACCOUNT_ASR_MAX_AUDIO_BYTES } from './asr-audio.mjs';
 import { ACCOUNT_ASR_MODEL } from './asr-policy.mjs';
 import { createAttachmentRelay } from './attachment-relay.mjs';
@@ -209,12 +214,40 @@ export async function createAccountsServer({
   accountDeletionWorkerIntervalMs = 1000,
   webRemoteEnabled: webRemoteEnabledOverride,
   allowedWebOrigins: allowedWebOriginsOverride,
+  emailSender: injectedEmailSender,
+  ragentPasswordStore: injectedRagentPasswordStore,
+  registrationEnabled: registrationEnabledOverride,
+  ragentPasswordLoginEnabled: ragentPasswordLoginEnabledOverride,
 } = {}) {
   const keyRing = await loadOrCreateSigningKeyRing(signingKeyFile, { clock });
   const turnKeyFile = turnBrokerSigningKeyFile
     || join(dirname(signingKeyFile || dataFile || '.'), 'turn-broker-signing-key.json');
   const turnBrokerKeyRing = await loadOrCreateSigningKeyRing(turnKeyFile, { clock });
   const stateStore = store || createFileStore(dataFile);
+  const emailSender = injectedEmailSender || createAccountsEmailSender({ fetchImpl });
+  const ragentPasswordLoginEnabled = ragentPasswordLoginEnabledOverride
+    ?? (process.env.RAGENT_ACCOUNTS_PASSWORD_LOGIN_ENABLED !== '0');
+  const registrationEnabledFlag = registrationEnabledOverride
+    ?? (process.env.RAGENT_ACCOUNTS_REGISTRATION_ENABLED !== '0');
+  let ragentPasswordStore = injectedRagentPasswordStore || null;
+  let ragentAuthStatus = 'disabled';
+  if (!ragentPasswordStore && (ragentPasswordLoginEnabled || registrationEnabledFlag)) {
+    ragentPasswordStore = typeof stateStore.ragentPasswordContext === 'function'
+      ? createPostgresRagentPasswordStore({ ...stateStore.ragentPasswordContext(), clock })
+      : createStoreBackedRagentPasswordStore({ store: stateStore, clock });
+  }
+  if (ragentPasswordStore) {
+    try {
+      await ragentPasswordStore.checkReady?.();
+      ragentAuthStatus = emailSender.configured ? 'ready' : 'login_only';
+    } catch {
+      ragentPasswordStore = null;
+      ragentAuthStatus = 'unavailable';
+      audit({ event: 'ragent_account.store_unavailable', code: 'ragent_auth_store_unavailable' });
+    }
+  }
+  const registrationEnabled = Boolean(registrationEnabledFlag && ragentPasswordStore && emailSender.configured);
+
   let accountDeletion = null;
   let accountDeletionStatus = 'disabled';
   if (accountDeletionEnabled) {
@@ -228,7 +261,7 @@ export async function createAccountsServer({
       const context = stateStore.accountDeletionContext?.();
       if (!context) throw new Error('PostgreSQL deletion context required');
       const candidate = createAccountDeletionService({ ...context, googleWebClientId,
-        nativeGoogleClientIds: googleNativeClientIds, fetchImpl, clock,
+        nativeGoogleClientIds: googleNativeClientIds, ragentPasswordStore, fetchImpl, clock,
         workerIntervalMs: accountDeletionWorkerIntervalMs, audit });
       await candidate.checkReady();
       accountDeletion = candidate;
@@ -280,7 +313,12 @@ export async function createAccountsServer({
     });
   };
   const broker = createOwnerAuthBroker({
-    demoAccountAuth, resolveEntitlement,
+    demoAccountAuth,
+    ragentPasswordStore,
+    emailSender,
+    registrationEnabled,
+    ragentPasswordLoginEnabled,
+    resolveEntitlement,
     store: stateStore,
     issuer: accountsOrigin,
     verifyGoogleCredential: verifier,
@@ -452,6 +490,7 @@ export async function createAccountsServer({
     contentReportStatus,
     accountDeletion,
     accountDeletionStatus,
+    ragentAuthStatus,
     asrService,
     asrStatus,
     keyRecord: keyRing,
@@ -609,6 +648,7 @@ export async function startAccountsServer(options = {}) {
         turnBrokerSigningKey: Boolean(app.turnBrokerKeyRecord),
         contentReporting: app.contentReportStatus,
         accountDeletion: app.accountDeletionStatus,
+        ragentAuth: app.ragentAuthStatus,
         speechRecognition: app.asrStatus,
         push: app.pushEnabled ? 'ready' : 'disabled',
         ...(app.accountDeletion ? { accountDeletionWorker: app.accountDeletion.workerStatus() } : {}),

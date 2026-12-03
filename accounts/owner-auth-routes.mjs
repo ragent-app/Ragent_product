@@ -185,24 +185,38 @@ function authPageHeaders(page, cookies = []) {
   };
 }
 
-function renderGoogleIdentityPage({ nonce, phoneState, googleWebClientId, credentialEndpoint, completionUrl, styles, demoEnabled = false }) {
+function renderGoogleIdentityPage({
+  nonce,
+  phoneState,
+  googleWebClientId,
+  credentialEndpoint,
+  completionUrl,
+  styles,
+  demoEnabled = false,
+  ragentLoginEnabled = false,
+  ragentRegistrationEnabled = false,
+}) {
   const cspNonce = randomBytes(18).toString('base64');
   const safeNonce = scriptValue(nonce);
   const safePhoneState = scriptValue(phoneState);
   const safeClientId = scriptValue(googleWebClientId);
   const safeEndpoint = scriptValue(credentialEndpoint);
   const safeCompletionUrl = scriptValue(completionUrl);
+  const showRagentAuth = Boolean(demoEnabled || ragentLoginEnabled || ragentRegistrationEnabled);
+  const canUseEmailReset = Boolean(ragentLoginEnabled && ragentRegistrationEnabled);
   return {
     cspNonce,
     body: `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#faf8ff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#121318" media="(prefers-color-scheme: dark)"><title>登录 Ragent</title><style>${styles.pageStyles}\n${styles.qrStyles}\n.ragent-login-choice{display:inline-flex;align-items:center;justify-content:center;gap:10px;width:280px;max-width:100%;min-height:40px;margin-top:12px;border:1px solid #747775;border-radius:4px;background:#fff;color:#1f1f1f;font:500 14px Arial,sans-serif;cursor:pointer}.ragent-login-choice svg{width:22px;height:22px;flex:none}#demo-login{margin-top:18px}#demo-login[hidden]{display:none}</style></head>
-<body class="qr-login-page"><main class="qr-login-shell card"><header class="qr-login-header"><h1>登录 Ragent</h1><p>选择账号登录。Google 登录不会请求 Calendar、Drive 或 Gmail 权限。</p></header><section class="qr-login-body"><div id="google-button"></div>${demoEnabled ? '<button type="button" id="ragent-login-choice" class="ragent-login-choice" aria-expanded="false" aria-controls="demo-login"><svg viewBox="34 25 46 50" aria-hidden="true"><rect x="34" y="25" width="46" height="50" fill="#fff"/><path d="M40.9327 37.6602H67.0673V50.7504H60.568V44.2053H47.4778V70.3398H40.9327Z" fill="#0b0f17"/><path d="M68.3565 29.7956h6.5754v6.5754h-6.5754z" fill="#8ea8ff"/></svg><span>Ragent登录</span></button><form id="demo-login" hidden><h2>Ragent登录</h2><label>账号 <input id="demo-username" name="username" autocomplete="username" required maxlength="80"></label><label>密码 <input id="demo-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button type="submit">登录</button></form>' : ''}<p id="error" class="qr-login-status" role="status" aria-live="polite"></p></section></main>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#faf8ff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#121318" media="(prefers-color-scheme: dark)"><title>登录 Ragent</title><style>${styles.pageStyles}\n${styles.qrStyles}\n.ragent-login-choice{display:inline-flex;align-items:center;justify-content:center;gap:10px;width:280px;max-width:100%;min-height:40px;margin-top:12px;border:1px solid #747775;border-radius:4px;background:#fff;color:#1f1f1f;font:500 14px Arial,sans-serif;cursor:pointer}.ragent-login-choice svg{width:22px;height:22px;flex:none}#ragent-auth-panel{margin-top:18px;text-align:left}#ragent-auth-panel[hidden],#demo-login[hidden],#ragent-register[hidden],#ragent-reset[hidden]{display:none}.ragent-auth-tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}.ragent-auth-tab{flex:1;min-width:84px;padding:8px 10px;border-radius:8px;border:1px solid rgba(120,120,140,.35);background:transparent;color:inherit;cursor:pointer;font-size:13px;font-weight:600}.ragent-auth-tab[aria-selected="true"]{background:#4f6df5;border-color:#4f6df5;color:#fff}.ragent-code-row{display:flex;gap:8px;align-items:flex-end}.ragent-code-row label{flex:1}.ragent-code-btn{min-height:40px;padding:0 12px;white-space:nowrap}.ragent-auth-hint{font-size:12px;opacity:.78;margin:6px 0 0}</style></head>
+<body class="qr-login-page"><main class="qr-login-shell card"><header class="qr-login-header"><h1>登录 Ragent</h1><p>选择账号登录或注册。Google 登录不会请求 Calendar、Drive 或 Gmail 权限。</p></header><section class="qr-login-body"><div id="google-button"></div>${showRagentAuth ? `<button type="button" id="ragent-login-choice" class="ragent-login-choice" aria-expanded="false" aria-controls="ragent-auth-panel"><svg viewBox="34 25 46 50" aria-hidden="true"><rect x="34" y="25" width="46" height="50" fill="#fff"/><path d="M40.9327 37.6602H67.0673V50.7504H60.568V44.2053H47.4778V70.3398H40.9327Z" fill="#0b0f17"/><path d="M68.3565 29.7956h6.5754v6.5754h-6.5754z" fill="#8ea8ff"/></svg><span>Ragent登录 / 注册</span></button><div id="ragent-auth-panel" hidden><div class="ragent-auth-tabs" role="tablist"><button type="button" class="ragent-auth-tab" data-ragent-tab="login" role="tab" aria-selected="true">登录</button>${ragentRegistrationEnabled ? '<button type="button" class="ragent-auth-tab" data-ragent-tab="register" role="tab" aria-selected="false">注册账号</button>' : ''}${canUseEmailReset ? '<button type="button" class="ragent-auth-tab" data-ragent-tab="reset" role="tab" aria-selected="false">忘记密码</button>' : ''}</div><form id="demo-login"><h2>Ragent登录</h2><label>${ragentLoginEnabled ? '邮箱或账号' : '账号'} <input id="demo-username" name="username" autocomplete="username" required maxlength="254"></label><label>密码 <input id="demo-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></label><button type="submit">登录</button></form>${ragentRegistrationEnabled ? '<form id="ragent-register" hidden><h2>注册 Ragent 账号</h2><label>邮箱 <input id="ragent-reg-email" name="email" type="email" autocomplete="email" required maxlength="254"></label><div class="ragent-code-row"><label>邮箱验证码 <input id="ragent-reg-code" name="code" inputmode="numeric" pattern="[0-9]{6}" required maxlength="6" placeholder="6位验证码"></label><button type="button" id="ragent-reg-send" class="ragent-code-btn">发送验证码</button></div><label>设置密码（10位以上） <input id="ragent-reg-password" name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="256"></label><label>昵称（可选） <input id="ragent-reg-name" name="displayName" maxlength="80"></label><button type="submit">注册并登录</button><p class="ragent-auth-hint">新账号需通过邮箱验证码验证。</p></form>' : ''}${canUseEmailReset ? '<form id="ragent-reset" hidden><h2>重置密码</h2><label>注册邮箱 <input id="ragent-reset-email" name="email" type="email" autocomplete="email" required maxlength="254"></label><div class="ragent-code-row"><label>邮箱验证码 <input id="ragent-reset-code" name="code" inputmode="numeric" pattern="[0-9]{6}" required maxlength="6" placeholder="6位验证码"></label><button type="button" id="ragent-reset-send" class="ragent-code-btn">发送验证码</button></div><label>新密码（10位以上） <input id="ragent-reset-password" name="newPassword" type="password" autocomplete="new-password" required minlength="10" maxlength="256"></label><button type="submit">确认重置密码</button></form>' : ''}</div>` : ''}<p id="error" class="qr-login-status" role="status" aria-live="polite"></p></section></main>
 <script id="google-gsi-client" src="https://accounts.google.com/gsi/client" async></script>
 <script nonce="${cspNonce}">
 (function () {
   const endpoint = ${safeEndpoint};
   const csrf = ${safePhoneState};
   const completionUrl = ${safeCompletionUrl};
+  const demoEnabled = ${demoEnabled ? 'true' : 'false'};
+  const ragentLoginEnabled = ${ragentLoginEnabled ? 'true' : 'false'};
   const error = document.getElementById('error');
   function credentialErrorMessage(data) {
     const code = data && typeof data.code === 'string' ? data.code.trim() : '';
@@ -212,8 +226,18 @@ function renderGoogleIdentityPage({ nonce, phoneState, googleWebClientId, creden
       owner_auth_phone_state_invalid: '手机授权状态已过期，请重新打开安全链接。',
       owner_auth_phone_replayed: '这次授权已经使用过，请重新开始。',
       owner_auth_transaction_invalid: '授权事务已过期，请重新开始。',
+      ragent_auth_email_taken: '该邮箱已注册，请直接登录或找回密码。',
+      ragent_auth_email_invalid: '请输入有效的邮箱地址。',
+      ragent_auth_password_invalid: '密码长度需在 10 到 256 个字符之间。',
+      ragent_auth_code_invalid: '邮箱验证码不正确，请重新检查。',
+      ragent_auth_code_expired: '验证码已过期，请重新发送。',
+      ragent_auth_code_cooldown: '发送过于频繁，请 60 秒后再试。',
+      ragent_auth_code_locked: '验证码错误次数过多，请重新发送验证码。',
+      ragent_auth_credentials_invalid: '邮箱或密码错误。',
+      ragent_auth_account_locked: '连续输错密码次数过多，请稍后再试或重置密码。',
     };
     if (code && messages[code]) return messages[code] + ' [' + code + ']';
+    if (data && typeof data.error === 'string' && data.error.trim()) return data.error.trim();
     if (code) return '认证未完成，请重试。 [' + code + ']';
     return '认证未完成，请重试。';
   }
@@ -225,28 +249,133 @@ function renderGoogleIdentityPage({ nonce, phoneState, googleWebClientId, creden
       location.assign(completionUrl || data.completeUrl);
     } catch (err) { error.textContent = err.message || '认证未完成，请重试。'; }
   }
+  const authPanel = document.getElementById('ragent-auth-panel');
   const demoForm = document.getElementById('demo-login');
+  const regForm = document.getElementById('ragent-register');
+  const resetForm = document.getElementById('ragent-reset');
   const ragentChoice = document.getElementById('ragent-login-choice');
-  if (ragentChoice && demoForm) {
-    const showRagentLogin = () => { demoForm.hidden = false; ragentChoice.setAttribute('aria-expanded', 'true'); };
-    ragentChoice.addEventListener('click', showRagentLogin);
-    if (location.hash === '#demo-login') showRagentLogin();
+  const tabs = Array.from(document.querySelectorAll('[data-ragent-tab]'));
+  function selectTab(tabName) {
+    error.textContent = '';
+    tabs.forEach((btn) => btn.setAttribute('aria-selected', btn.dataset.ragentTab === tabName ? 'true' : 'false'));
+    if (demoForm) demoForm.hidden = tabName !== 'login';
+    if (regForm) regForm.hidden = tabName !== 'register';
+    if (resetForm) resetForm.hidden = tabName !== 'reset';
+  }
+  tabs.forEach((btn) => btn.addEventListener('click', () => selectTab(btn.dataset.ragentTab)));
+  if (ragentChoice && authPanel) {
+    const showPanel = (tabName) => {
+      authPanel.hidden = false;
+      ragentChoice.setAttribute('aria-expanded', 'true');
+      if (tabName) selectTab(tabName);
+    };
+    ragentChoice.addEventListener('click', () => showPanel('login'));
+    if (location.hash === '#demo-login' || location.hash === '#ragent-login') showPanel('login');
+    if (location.hash === '#ragent-register' && regForm) showPanel('register');
   }
   if (demoForm) demoForm.addEventListener('submit', async function (event) {
     event.preventDefault();
-    const button = demoForm.querySelector('button');
+    const button = demoForm.querySelector('button[type="submit"]');
     if (button.disabled) return;
     button.disabled = true;
-    const password = document.getElementById('demo-password');
-    const body = JSON.stringify({username: document.getElementById('demo-username').value, password: password.value});
-    password.value = '';
+    error.textContent = '';
+    const identifier = document.getElementById('demo-username').value.trim();
+    const passwordEl = document.getElementById('demo-password');
+    const password = passwordEl.value;
+    passwordEl.value = '';
+    const useEmailRagent = ragentLoginEnabled && (identifier.includes('@') || !demoEnabled);
+    const target = endpoint.replace('/phone-google-credential', useEmailRagent ? '/phone-ragent-password' : '/phone-demo-credential');
+    const body = JSON.stringify(useEmailRagent ? { email: identifier, password } : { username: identifier, password });
     try {
-      const result = await fetch(endpoint.replace('/phone-google-credential', '/phone-demo-credential'), {
-        method: 'POST', credentials: 'same-origin', headers: {'Content-Type':'application/json','X-Ragent-CSRF': csrf}, body});
+      const result = await fetch(target, {
+        method: 'POST', credentials: 'same-origin', headers: {'Content-Type':'application/json','X-Ragent-CSRF': csrf}, body });
       const data = await result.json();
       if (!result.ok || !data.completeUrl) throw new Error(credentialErrorMessage(data));
       location.assign(completionUrl || data.completeUrl);
     } catch (err) { error.textContent = err.message || 'Sign-in failed. Retry.'; }
+    finally { button.disabled = false; }
+  });
+  function wireCodeSender(buttonId, emailInputId, purpose) {
+    const btn = document.getElementById(buttonId);
+    const input = document.getElementById(emailInputId);
+    if (!btn || !input) return;
+    btn.addEventListener('click', async function () {
+      if (btn.disabled) return;
+      error.textContent = '';
+      const email = input.value.trim();
+      if (!email) { error.textContent = '请先输入邮箱地址。'; return; }
+      btn.disabled = true;
+      try {
+        const result = await fetch(endpoint.replace('/phone-google-credential', '/phone-ragent-send-code'), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', 'X-Ragent-CSRF': csrf },
+          body: JSON.stringify({ email, purpose }),
+        });
+        const data = await result.json();
+        if (!result.ok) throw new Error(credentialErrorMessage(data));
+        let left = Number(data.cooldownSeconds || 60);
+        btn.textContent = left + 's';
+        const timer = setInterval(() => {
+          left -= 1;
+          if (left <= 0) { clearInterval(timer); btn.disabled = false; btn.textContent = '重新发送'; }
+          else { btn.textContent = left + 's'; }
+        }, 1000);
+        error.textContent = '验证码已发送到您的邮箱，请查收。';
+      } catch (err) {
+        btn.disabled = false;
+        error.textContent = err.message || '发送失败，请重试。';
+      }
+    });
+  }
+  wireCodeSender('ragent-reg-send', 'ragent-reg-email', 'register');
+  wireCodeSender('ragent-reset-send', 'ragent-reset-email', 'reset_password');
+  if (regForm) regForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const button = regForm.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    error.textContent = '';
+    const passwordEl = document.getElementById('ragent-reg-password');
+    const body = JSON.stringify({
+      email: document.getElementById('ragent-reg-email').value.trim(),
+      code: document.getElementById('ragent-reg-code').value.trim(),
+      password: passwordEl.value,
+      displayName: document.getElementById('ragent-reg-name').value.trim(),
+    });
+    passwordEl.value = '';
+    try {
+      const result = await fetch(endpoint.replace('/phone-google-credential', '/phone-ragent-register'), {
+        method: 'POST', credentials: 'same-origin', headers: {'Content-Type':'application/json','X-Ragent-CSRF': csrf}, body });
+      const data = await result.json();
+      if (!result.ok || !data.completeUrl) throw new Error(credentialErrorMessage(data));
+      location.assign(completionUrl || data.completeUrl);
+    } catch (err) { error.textContent = err.message || '注册未完成，请重试。'; }
+    finally { button.disabled = false; }
+  });
+  if (resetForm) resetForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    const button = resetForm.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    button.disabled = true;
+    error.textContent = '';
+    const passwordEl = document.getElementById('ragent-reset-password');
+    const resetEmail = document.getElementById('ragent-reset-email').value.trim();
+    const body = JSON.stringify({
+      email: resetEmail,
+      code: document.getElementById('ragent-reset-code').value.trim(),
+      newPassword: passwordEl.value,
+    });
+    passwordEl.value = '';
+    try {
+      const result = await fetch(endpoint.replace('/phone-google-credential', '/phone-ragent-reset'), {
+        method: 'POST', credentials: 'same-origin', headers: {'Content-Type':'application/json','X-Ragent-CSRF': csrf}, body });
+      const data = await result.json();
+      if (!result.ok || !data.reset) throw new Error(credentialErrorMessage(data));
+      selectTab('login');
+      document.getElementById('demo-username').value = resetEmail;
+      error.textContent = '密码已重置，请使用新密码登录。';
+    } catch (err) { error.textContent = err.message || '重置密码失败，请重试。'; }
     finally { button.disabled = false; }
   });
   let initialized = false;
@@ -254,6 +383,7 @@ function renderGoogleIdentityPage({ nonce, phoneState, googleWebClientId, creden
     if (!window.google || !google.accounts || !google.accounts.id) return;
     if (initialized) return;
     initialized = true;
+    if (!${safeClientId}) return;
     google.accounts.id.initialize({ client_id: ${safeClientId}, nonce: ${safeNonce}, callback: credential, auto_select: false });
     google.accounts.id.renderButton(document.getElementById('google-button'), { theme: 'outline', size: 'large', text: 'continue_with', width: 280 });
   }
@@ -534,6 +664,7 @@ export async function handleOwnerAuthRoutes({
   const query = new URLSearchParams(qIndex >= 0 ? pathname.slice(qIndex + 1) : '');
   if (!path) return false;
   const isNativeApi = path.startsWith('/v1/owner-auth/native/');
+  const isRagentAuthApi = ['/v1/owner-auth/ragent/capabilities', '/v1/owner-auth/ragent/email/send-code', '/v1/owner-auth/ragent/password/reset'].includes(path);
   const isDemoStatusApi = path === '/v1/owner-auth/demo-status';
   const isDiscoveryApi = path === '/v1/owner-auth/discovery';
   const isBindingAuthorityApi = path === '/v1/owner-auth/instances/authority';
@@ -552,11 +683,47 @@ export async function handleOwnerAuthRoutes({
     '/v1/owner-auth/account/turn/connections/release'].includes(path)
     || /^\/v1\/owner-auth\/account\/devices\/[^/]+\/(rename|revoke)$/.test(path);
   const isAccountFileUploadQuotaApi = /^\/v1\/owner-auth\/instances\/uploads\/(policy|reserve|complete|release)$/.test(path);
-  if (!trimString(googleWebClientId) && !isNativeApi && !isDemoStatusApi && !isDiscoveryApi && !isBindingAuthorityApi && !isWorkspaceAuthorityApi && !isInstanceAccessGrantApi && !isTurnConnectionApi && !isAccountJoinApi && !isAccountRendezvousApi && !isProviderSyncApi && !isAccountSyncCatalogApi && !isAccountDirectoryApi && !isAccountFileUploadQuotaApi) return false;
+  const isRagentAuthFlow = (path.startsWith('/owner/google') || path.startsWith('/v1/owner-auth/transactions'))
+    && (broker.canSignInPasswordAccounts === true || broker.canRegisterRagentAccounts === true);
+  if (!trimString(googleWebClientId) && !isNativeApi && !isRagentAuthApi && !isRagentAuthFlow && !isDemoStatusApi && !isDiscoveryApi && !isBindingAuthorityApi && !isWorkspaceAuthorityApi && !isInstanceAccessGrantApi && !isTurnConnectionApi && !isAccountJoinApi && !isAccountRendezvousApi && !isProviderSyncApi && !isAccountSyncCatalogApi && !isAccountDirectoryApi && !isAccountFileUploadQuotaApi) return false;
 
   try {
     if (isDemoStatusApi && req.method === 'GET') {
-      jsonResponse(res, 200, { status: broker.demoSignInStatus || 'unavailable' });
+      jsonResponse(res, 200, {
+        status: broker.demoSignInStatus || 'unavailable',
+        ragentPasswordEnabled: broker.canSignInRagentAccounts === true,
+        registrationEnabled: broker.canRegisterRagentAccounts === true,
+      });
+      return true;
+    }
+    if (path === '/v1/owner-auth/ragent/capabilities' && req.method === 'GET') {
+      jsonResponse(res, 200, {
+        passwordLoginEnabled: broker.canSignInRagentAccounts === true,
+        registrationEnabled: broker.canRegisterRagentAccounts === true,
+        demoEnabled: broker.canSignInDemoInstances === true,
+        googleEnabled: Boolean(trimString(googleWebClientId)),
+      });
+      return true;
+    }
+    if (path === '/v1/owner-auth/ragent/email/send-code' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await broker.sendRagentEmailCode({
+        email: body?.email,
+        purpose: body?.purpose,
+        locale: trimString(body?.locale || req?.headers?.['accept-language']),
+        requestIp: trimString(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress),
+      });
+      jsonResponse(res, 200, result);
+      return true;
+    }
+    if (path === '/v1/owner-auth/ragent/password/reset' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = await broker.resetRagentPassword({
+        email: body?.email,
+        code: body?.code,
+        newPassword: body?.newPassword,
+      });
+      jsonResponse(res, 200, result);
       return true;
     }
     if (isBindingAuthorityApi && req.method === 'POST') {
@@ -608,8 +775,11 @@ export async function handleOwnerAuthRoutes({
       phoneUrl.searchParams.set('ticket', desktop.phoneTicket);
       // Browser-callback mode needs its waiting page to retain the delivery
       // grant; only instance-poll mode can safely skip directly to the form.
-      if (query.get('flow') === 'demo' && broker.canSignInDemoInstances === true && !desktop.deliveryGrant) {
-        phoneUrl.hash = 'demo-login';
+      const requestedFlow = query.get('flow');
+      const allowDirectFlow = (requestedFlow === 'demo' && broker.canSignInDemoInstances === true)
+        || (['ragent', 'register'].includes(requestedFlow) && (broker.canSignInRagentAccounts === true || broker.canRegisterRagentAccounts === true));
+      if (allowDirectFlow && !desktop.deliveryGrant) {
+        phoneUrl.hash = requestedFlow === 'register' ? 'ragent-register' : 'demo-login';
         res.writeHead(302, {
           Location: phoneUrl.toString(),
           'Cache-Control': 'no-store',
@@ -661,6 +831,8 @@ export async function handleOwnerAuthRoutes({
         phoneState,
         googleWebClientId,
         demoEnabled: broker.canSignInDemoInstances === true,
+        ragentLoginEnabled: broker.canSignInRagentAccounts === true,
+        ragentRegistrationEnabled: broker.canRegisterRagentAccounts === true,
         credentialEndpoint: `${base}/v1/owner-auth/transactions/${encodeURIComponent(transactionId)}/phone-google-credential`,
         completionUrl: completionUrl.toString(),
         styles: await loadAccountPageAssets(),
@@ -679,6 +851,60 @@ export async function handleOwnerAuthRoutes({
       });
       res.writeHead(200, authPageHeaders(page));
       res.end(page.body);
+      return true;
+    }
+
+    const phoneRagentAction = /^\/v1\/owner-auth\/transactions\/([^/]+)\/phone-ragent-(send-code|register|password|reset)$/.exec(path);
+    if (phoneRagentAction && req.method === 'POST') {
+      const transactionId = decodeURIComponent(phoneRagentAction[1]);
+      const phoneState = phoneStateFromCookie(req, transactionId);
+      if (!hasValidPhoneCsrf(req, phoneState, base, transactionId)) {
+        const error = new Error('Invalid browser CSRF state');
+        error.code = 'owner_auth_csrf_invalid';
+        error.statusCode = 403;
+        throw error;
+      }
+      const body = await readJsonBody(req);
+      const action = phoneRagentAction[2];
+      if (action === 'send-code') {
+        const result = await broker.sendRagentEmailCode({
+          email: body.email,
+          purpose: body.purpose,
+          locale: trimString(body.locale || req?.headers?.['accept-language']),
+          requestIp: trimString(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress),
+        });
+        jsonResponse(res, 200, result);
+        return true;
+      }
+      if (action === 'reset') {
+        const result = await broker.resetRagentPassword({
+          email: body.email,
+          code: body.code,
+          newPassword: body.newPassword,
+        });
+        jsonResponse(res, 200, result);
+        return true;
+      }
+      if (action === 'register') {
+        await broker.registerPhoneRagentCredential({
+          transactionId,
+          phoneState,
+          email: body.email,
+          code: body.code,
+          password: body.password,
+          displayName: body.displayName,
+        });
+      } else {
+        await broker.completePhoneRagentCredential({
+          transactionId,
+          phoneState,
+          email: body.email,
+          password: body.password,
+        });
+      }
+      const completeUrl = new URL(`${base}/owner/google/phone-complete`);
+      completeUrl.searchParams.set('tx', transactionId);
+      jsonResponse(res, 200, { completeUrl: completeUrl.toString() }, { 'Set-Cookie': clearPhoneCookies(transactionId) });
       return true;
     }
 
@@ -786,6 +1012,18 @@ export async function handleOwnerAuthRoutes({
 
     if (path === '/v1/owner-auth/native/session/demo' && req.method === 'POST') {
       const result = await broker.completeDemoAccountSession(await readJsonBody(req));
+      jsonResponse(res, 200, result, { 'Cache-Control': 'no-store' });
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/native/session/register' && req.method === 'POST') {
+      const result = await broker.registerNativeRagentAccountSession(await readJsonBody(req));
+      jsonResponse(res, 201, result, { 'Cache-Control': 'no-store' });
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/native/session/password' && req.method === 'POST') {
+      const result = await broker.completeNativeRagentAccountSession(await readJsonBody(req));
       jsonResponse(res, 200, result, { 'Cache-Control': 'no-store' });
       return true;
     }

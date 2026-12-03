@@ -678,7 +678,7 @@
     const actions = make("div", "cross-device-actions desktop-manager-sign-in-actions");
     const openSignIn = (flow) => {
       const bindUrl = new URL(productPath("/api/auth/google/bind/redirect"), root.location.href);
-      if (flow === "demo") bindUrl.searchParams.set("flow", "demo");
+      if (flow === "demo" || flow === "ragent" || flow === "register") bindUrl.searchParams.set("flow", flow);
       root.open(bindUrl.toString(), "_blank", "noopener");
     };
     const googleAction = action(fallback("crossDevice.claim.google", "Sign in with Google"), () => openSignIn("google"));
@@ -699,13 +699,19 @@
     demoAction.disabled = true;
     actions.appendChild(demoAction);
     body.appendChild(actions);
+    const registerAction = action(ragentLoginCopy("Create Ragent account", "注册 Ragent 账号"), () => openSignIn("register"));
+    registerAction.hidden = true;
+    body.appendChild(registerAction);
     const demoStatus = make("p", "cross-device-helper", ragentLoginCopy("Checking Ragent sign-in availability…", "正在检查Ragent登录状态…"));
     body.appendChild(demoStatus);
     void (async () => {
       try {
         const result = await api("/api/auth/demo/status");
         if (!card.isConnected) return;
-        if (result?.status === "configured") {
+        const canPassword = result?.status === "configured" || result?.ragentPasswordEnabled === true;
+        const canRegister = result?.registrationEnabled === true;
+        if (canRegister) registerAction.hidden = false;
+        if (canPassword || canRegister) {
           demoAction.disabled = false;
           demoStatus.textContent = "";
         } else {

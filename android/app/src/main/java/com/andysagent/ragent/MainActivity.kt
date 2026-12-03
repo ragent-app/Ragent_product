@@ -764,9 +764,16 @@ class MainActivity : ComponentActivity() {
                         initializer { com.andysagent.ragent.feature.workbench.ContentReportViewModel(app.runtime.contentReports) }
                     },
                 )
-                val demoSignIn: com.andysagent.ragent.feature.workbench.accounts.DemoSignInViewModel = viewModel(
+                val demoSignIn: com.andysagent.ragent.feature.workbench.accounts.RagentAccountAuthViewModel = viewModel(
                     factory = androidx.lifecycle.viewmodel.viewModelFactory {
-                        initializer { com.andysagent.ragent.feature.workbench.accounts.DemoSignInViewModel(app.runtime::signInDemoAccount) }
+                        initializer {
+                            com.andysagent.ragent.feature.workbench.accounts.RagentAccountAuthViewModel(
+                                signIn = app.runtime::signInRagentAccount,
+                                sendCode = { email, purpose -> app.runtime.sendRagentEmailCode(email, purpose).cooldownSeconds },
+                                register = app.runtime::registerRagentAccount,
+                                resetPassword = app.runtime::resetRagentPassword,
+                            )
+                        }
                     },
                 )
                 val demoSignInState by demoSignIn.state.collectAsStateWithLifecycle()
@@ -2313,10 +2320,15 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 com.andysagent.ragent.feature.workbench.ContentReportHost(contentReports)
-                com.andysagent.ragent.feature.workbench.accounts.DemoSignInDialog(
+                com.andysagent.ragent.feature.workbench.accounts.RagentAccountAuthDialog(
                     state = demoSignInState,
-                    onUsernameChanged = demoSignIn::usernameChanged,
+                    onSelectMode = demoSignIn::selectMode,
+                    onIdentifierChanged = demoSignIn::identifierChanged,
+                    onEmailChanged = demoSignIn::emailChanged,
+                    onCodeChanged = demoSignIn::codeChanged,
                     onPasswordChanged = demoSignIn::passwordChanged,
+                    onDisplayNameChanged = demoSignIn::displayNameChanged,
+                    onSendCode = demoSignIn::requestEmailCode,
                     onSubmit = demoSignIn::submit,
                     onDismiss = {
                         signInVoiceConsentPending = false

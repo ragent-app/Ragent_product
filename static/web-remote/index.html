@@ -65,17 +65,67 @@
         </button>
 
         <div id="passwordDivider" class="divider" data-i18n="login.or" hidden>或</div>
-        <form id="passwordLoginForm" class="login-form" hidden>
-          <label class="field-group">
-            <span data-i18n="login.username">用户名</span>
-            <input id="loginUsername" name="username" autocomplete="username" data-i18n-placeholder="login.username" placeholder="用户名" required maxlength="80">
-          </label>
-          <label class="field-group">
-            <span data-i18n="login.password">密码</span>
-            <input id="loginPassword" name="password" type="password" autocomplete="current-password" data-i18n-placeholder="login.password" placeholder="密码" required maxlength="256">
-          </label>
-          <button type="submit" id="passwordLoginBtn" class="pill-btn pill-btn-primary full-width" data-i18n="login.submit">登录</button>
-        </form>
+        <div id="ragentAuthPanel" class="ragent-auth-panel" hidden>
+          <div id="ragentAuthTabs" class="auth-mode-tabs" role="tablist" hidden>
+            <button type="button" class="auth-mode-tab active" data-auth-tab="login" role="tab" aria-selected="true" data-i18n="login.tab_signin">登录</button>
+            <button type="button" id="registerModeTab" class="auth-mode-tab" data-auth-tab="register" role="tab" aria-selected="false" data-i18n="login.tab_register" hidden>注册</button>
+            <button type="button" id="resetModeTab" class="auth-mode-tab" data-auth-tab="reset" role="tab" aria-selected="false" data-i18n="login.tab_reset" hidden>重置密码</button>
+          </div>
+
+          <form id="passwordLoginForm" class="login-form" hidden>
+            <label class="field-group">
+              <span data-i18n="login.username">邮箱或账号</span>
+              <input id="loginUsername" name="username" autocomplete="username" data-i18n-placeholder="login.username_placeholder" placeholder="邮箱或账号" required maxlength="254">
+            </label>
+            <label class="field-group">
+              <span data-i18n="login.password">密码</span>
+              <input id="loginPassword" name="password" type="password" autocomplete="current-password" data-i18n-placeholder="login.password" placeholder="密码" required maxlength="256">
+            </label>
+            <button type="submit" id="passwordLoginBtn" class="pill-btn pill-btn-primary full-width" data-i18n="login.submit">登录</button>
+          </form>
+
+          <form id="registerForm" class="login-form" hidden>
+            <label class="field-group">
+              <span data-i18n="login.email">邮箱</span>
+              <input id="registerEmail" name="email" type="email" autocomplete="email" placeholder="name@example.com" required maxlength="254">
+            </label>
+            <div class="code-input-row">
+              <label class="field-group">
+                <span data-i18n="login.code">邮箱验证码</span>
+                <input id="registerCode" name="code" inputmode="numeric" pattern="[0-9]{6}" data-i18n-placeholder="login.code_placeholder" placeholder="6位验证码" required maxlength="6">
+              </label>
+              <button type="button" id="sendRegisterCodeBtn" class="pill-btn pill-btn-secondary code-send-btn" data-i18n="login.send_code">发送验证码</button>
+            </div>
+            <label class="field-group">
+              <span data-i18n="login.new_password">设置密码（至少 10 位）</span>
+              <input id="registerPassword" name="password" type="password" autocomplete="new-password" data-i18n-placeholder="login.password" placeholder="密码" required minlength="10" maxlength="256">
+            </label>
+            <label class="field-group">
+              <span data-i18n="login.display_name">昵称（可选）</span>
+              <input id="registerDisplayName" name="displayName" data-i18n-placeholder="login.display_name_placeholder" placeholder="如何称呼你" maxlength="80">
+            </label>
+            <button type="submit" id="registerSubmitBtn" class="pill-btn pill-btn-primary full-width" data-i18n="login.register_submit">注册并登录</button>
+          </form>
+
+          <form id="resetPasswordForm" class="login-form" hidden>
+            <label class="field-group">
+              <span data-i18n="login.email">邮箱</span>
+              <input id="resetEmail" name="email" type="email" autocomplete="email" placeholder="name@example.com" required maxlength="254">
+            </label>
+            <div class="code-input-row">
+              <label class="field-group">
+                <span data-i18n="login.code">邮箱验证码</span>
+                <input id="resetCode" name="code" inputmode="numeric" pattern="[0-9]{6}" data-i18n-placeholder="login.code_placeholder" placeholder="6位验证码" required maxlength="6">
+              </label>
+              <button type="button" id="sendResetCodeBtn" class="pill-btn pill-btn-secondary code-send-btn" data-i18n="login.send_code">发送验证码</button>
+            </div>
+            <label class="field-group">
+              <span data-i18n="login.new_password">新密码（至少 10 位）</span>
+              <input id="resetNewPassword" name="newPassword" type="password" autocomplete="new-password" data-i18n-placeholder="login.password" placeholder="新密码" required minlength="10" maxlength="256">
+            </label>
+            <button type="submit" id="resetPasswordSubmitBtn" class="pill-btn pill-btn-primary full-width" data-i18n="login.reset_submit">确认重置密码</button>
+          </form>
+        </div>
 
         <p id="loginError" class="status-banner" role="status" aria-live="polite"></p>
       </div>

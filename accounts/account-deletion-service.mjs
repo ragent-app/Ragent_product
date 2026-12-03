@@ -30,7 +30,7 @@ function boundedJwksFetch(fetchImpl){return async(url,options)=>{
 };}
 
 export function createAccountDeletionService({pool,schema='public',googleWebClientId='',nativeGoogleClientIds=[],
-  fetchImpl=globalThis.fetch,clock=Date.now,maxConfirmations=1024,workerIntervalMs=1000,audit=()=>{}}={}){
+  ragentPasswordStore=null,fetchImpl=globalThis.fetch,clock=Date.now,maxConfirmations=1024,workerIntervalMs=1000,audit=()=>{}}={}){
   if(!pool?.connect||!/^[a-z_][a-z0-9_]{0,62}$/.test(schema))throw TypeError('Deletion requires the store’s exact PostgreSQL context');
   if(!Number.isInteger(maxConfirmations)||maxConfirmations<1||maxConfirmations>10_000)throw TypeError('Invalid confirmation capacity');
   if(!Number.isInteger(workerIntervalMs)||workerIntervalMs<10||workerIntervalMs>60_000)throw TypeError('Invalid worker interval');
@@ -77,7 +77,7 @@ export function createAccountDeletionService({pool,schema='public',googleWebClie
         from account_deletion_confirmations c join accounts a on a.account_id=c.account_id
         where c.request_id=$1 for share of c`,[requestId])).rows[0];
       check(row,{confirmationId:body.confirmationId,confirmationHash,requestId,receiptHash:receiptSecretHash},at);
-      if(!row.verified_at||row.provider!=='google'||!same(row.verified_subject_hash,hash(row.provider_subject)))fail('account_deletion_confirmation_invalid',401);
+      if(!row.verified_at||!['google','ragent'].includes(row.provider)||!same(row.verified_subject_hash,hash(row.provider_subject)))fail('account_deletion_confirmation_invalid',401);
       if(row.deletion_requested_at)fail('account_deletion_pending',410);
       return{accountId:row.account_id,providerSubject:row.provider_subject,confirmationId:row.confirmation_id,requestId,
         receiptSecretHash:row.receipt_secret_hash,issuedAt:stamp(row.verified_at),expiresAt:stamp(row.expires_at),
@@ -149,6 +149,35 @@ export function createAccountDeletionService({pool,schema='public',googleWebClie
     });
   }
 
+  async function verifyPassword(input){
+    shape(input,['requestId','confirmationId','confirmationSecret','email','password']);
+    const requestId=id(input.requestId),confirmationId=id(input.confirmationId),confirmationHash=secret(input.confirmationSecret);
+    if(!ragentPasswordStore)fail('account_deletion_unavailable',503);
+    const before=await transaction(async client=>(await client.query('select * from account_deletion_confirmations where request_id=$1',[requestId])).rows[0],{readOnly:true});
+    check(before,{confirmationId,confirmationHash,requestId},now());
+    let verified;
+    try{
+      verified=await ragentPasswordStore.verifyAccountPassword({email:input.email,password:input.password});
+    }catch(e){
+      if(e?.code==='account_deletion_pending')fail('account_deletion_pending',410);
+      if(e?.code==='ragent_auth_account_locked')fail('account_deletion_rate_limited',429);
+      fail('account_deletion_password_invalid',401);
+    }
+    return transaction(async client=>{
+      const at=await authNow(client),row=(await client.query('select * from account_deletion_confirmations where request_id=$1 for update',[requestId])).rows[0];
+      check(row,{confirmationId,confirmationHash,requestId},at);
+      const account=(await client.query("select * from accounts where account_id=$1 and provider='ragent' for update",[verified.accountId])).rows[0];
+      if(!account)fail('account_deletion_account_unavailable',404);
+      if(row.expected_account_hash&&!same(row.expected_account_hash,hash(account.account_id)))fail('account_deletion_different_account',409);
+      if(account.deletion_requested_at)fail('account_deletion_pending',410);
+      if(row.verified_at&&(row.account_id!==account.account_id||!same(row.verified_subject_hash,hash(account.provider_subject))))fail('account_deletion_confirmation_conflict',409);
+      const updated=row.verified_at?row:(await client.query(`update account_deletion_confirmations set verified_at=$2,account_id=$3,
+        verified_subject_hash=$4 where request_id=$1 returning *`,[requestId,new Date(at).toISOString(),account.account_id,hash(account.provider_subject)])).rows[0];
+      return{schemaVersion:1,phase:'confirmed',requestId,confirmationId,expiresAt:new Date(updated.expires_at).toISOString(),
+        account:{accountId:account.account_id,email:String(account.email||'').slice(0,320),displayName:String(account.name||'').slice(0,128)}};
+    });
+  }
+
   async function submit(input){
     shape(input,['requestId','receiptSecret','confirmationId','confirmationSecret','confirmation']);
     id(input.requestId);id(input.confirmationId);secret(input.receiptSecret);secret(input.confirmationSecret);
@@ -190,7 +219,7 @@ export function createAccountDeletionService({pool,schema='public',googleWebClie
     finally{active=null;schedule(Math.min(60_000,workerIntervalMs*2**Math.min(failures,6)));}
   }
   function emitAudit(fields){try{audit(fields);}catch{/* An audit sink cannot reverse committed revocation. */}}
-  return Object.freeze({createChallenge,verifyGoogle,submit,getReceipt:lookup,checkReady,runWorkerBatch,
+  return Object.freeze({createChallenge,verifyGoogle,verifyPassword,submit,getReceipt:lookup,checkReady,runWorkerBatch,
     acknowledgeTarget:core.acknowledgeTarget,
     startWorker(){if(stopped){stopped=false;schedule(0);}},
     async close(){stopped=true;clearTimeout(timer);if(active)await active.catch(()=>{});},

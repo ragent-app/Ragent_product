@@ -51,10 +51,27 @@ const els = {
   googleButtonWrap: document.getElementById('googleButtonWrap'),
   togglePasswordLoginBtn: document.getElementById('togglePasswordLoginBtn'),
   passwordDivider: document.getElementById('passwordDivider'),
+  ragentAuthPanel: document.getElementById('ragentAuthPanel'),
+  ragentAuthTabs: document.getElementById('ragentAuthTabs'),
+  registerModeTab: document.getElementById('registerModeTab'),
+  resetModeTab: document.getElementById('resetModeTab'),
   passwordLoginForm: document.getElementById('passwordLoginForm'),
   loginUsername: document.getElementById('loginUsername'),
   loginPassword: document.getElementById('loginPassword'),
   passwordLoginBtn: document.getElementById('passwordLoginBtn'),
+  registerForm: document.getElementById('registerForm'),
+  registerEmail: document.getElementById('registerEmail'),
+  registerCode: document.getElementById('registerCode'),
+  sendRegisterCodeBtn: document.getElementById('sendRegisterCodeBtn'),
+  registerPassword: document.getElementById('registerPassword'),
+  registerDisplayName: document.getElementById('registerDisplayName'),
+  registerSubmitBtn: document.getElementById('registerSubmitBtn'),
+  resetPasswordForm: document.getElementById('resetPasswordForm'),
+  resetEmail: document.getElementById('resetEmail'),
+  resetCode: document.getElementById('resetCode'),
+  sendResetCodeBtn: document.getElementById('sendResetCodeBtn'),
+  resetNewPassword: document.getElementById('resetNewPassword'),
+  resetPasswordSubmitBtn: document.getElementById('resetPasswordSubmitBtn'),
   loginError: document.getElementById('loginError'),
 
   appShell: document.getElementById('appShell'),
@@ -3633,6 +3650,21 @@ function showTopLevelScreen(screen) {
   els.appShell.hidden = screen !== 'app';
 }
 
+function selectRagentAuthMode(mode = 'login') {
+  els.loginError.textContent = '';
+  const hasRegister = Boolean(state.currentChallenge?.registrationEnabled);
+  const hasReset = Boolean(state.currentChallenge?.ragentPasswordEnabled && state.currentChallenge?.registrationEnabled);
+  const resolvedMode = (mode === 'register' && hasRegister) || (mode === 'reset' && hasReset) ? mode : 'login';
+  for (const btn of els.ragentAuthTabs.querySelectorAll('.auth-mode-tab')) {
+    const active = btn.dataset.authTab === resolvedMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  }
+  els.passwordLoginForm.hidden = resolvedMode !== 'login';
+  els.registerForm.hidden = resolvedMode !== 'register';
+  els.resetPasswordForm.hidden = resolvedMode !== 'reset';
+}
+
 async function showLoginView(errorMessage = '') {
   showTopLevelScreen('login');
   els.horizonAura.dataset.phase = 'idle';
@@ -3640,7 +3672,13 @@ async function showLoginView(errorMessage = '') {
   els.googleButtonWrap.replaceChildren();
   els.togglePasswordLoginBtn.hidden = true;
   els.passwordDivider.hidden = true;
+  els.ragentAuthPanel.hidden = true;
+  els.ragentAuthTabs.hidden = true;
+  els.registerModeTab.hidden = true;
+  els.resetModeTab.hidden = true;
   els.passwordLoginForm.hidden = true;
+  els.registerForm.hidden = true;
+  els.resetPasswordForm.hidden = true;
 
   try {
     await ensureTransport();
@@ -3688,11 +3726,19 @@ async function showLoginView(errorMessage = '') {
       }
     }
 
-    if (state.currentChallenge.passwordEnabled) {
+    const hasRagentAuth = Boolean(state.currentChallenge.passwordEnabled || state.currentChallenge.registrationEnabled);
+    if (hasRagentAuth) {
+      const hasRegister = Boolean(state.currentChallenge.registrationEnabled);
+      const hasReset = Boolean(state.currentChallenge.ragentPasswordEnabled && state.currentChallenge.registrationEnabled);
+      els.registerModeTab.hidden = !hasRegister;
+      els.resetModeTab.hidden = !hasReset;
+      els.ragentAuthTabs.hidden = !hasRegister && !hasReset;
+      selectRagentAuthMode('login');
       if (googleLoaded) {
         els.togglePasswordLoginBtn.hidden = false;
+        els.togglePasswordLoginBtn.textContent = t('login.use_password');
       } else {
-        els.passwordLoginForm.hidden = false;
+        els.ragentAuthPanel.hidden = false;
       }
     }
   } catch (error) {
@@ -3778,12 +3824,65 @@ function wireEvents() {
 
   // Login Form
   els.togglePasswordLoginBtn.addEventListener('click', () => {
-    const show = els.passwordLoginForm.hidden;
+    const show = els.ragentAuthPanel.hidden;
     els.passwordDivider.hidden = !show;
-    els.passwordLoginForm.hidden = !show;
+    els.ragentAuthPanel.hidden = !show;
     els.togglePasswordLoginBtn.textContent = show ? t('login.hide_password') : t('login.use_password');
-    if (show) requestAnimationFrame(() => els.loginUsername.focus());
+    if (show) {
+      selectRagentAuthMode('login');
+      requestAnimationFrame(() => els.loginUsername.focus());
+    }
   });
+
+  for (const btn of els.ragentAuthTabs.querySelectorAll('.auth-mode-tab')) {
+    btn.addEventListener('click', () => {
+      selectRagentAuthMode(btn.dataset.authTab || 'login');
+    });
+  }
+
+  function wireWebCodeButton(buttonEl, emailInputEl, sendFn) {
+    let cooldownTimer = null;
+    buttonEl.addEventListener('click', async () => {
+      if (!state.currentChallenge || buttonEl.disabled) return;
+      const email = emailInputEl.value.trim();
+      if (!email) {
+        els.loginError.textContent = t('login.email_required');
+        emailInputEl.focus();
+        return;
+      }
+      els.loginError.textContent = '';
+      buttonEl.disabled = true;
+      try {
+        const res = await sendFn({
+          challengeId: state.currentChallenge.challengeId,
+          csrfToken: state.currentChallenge.csrfToken,
+          email,
+          locale: document.documentElement.lang || '',
+        });
+        els.loginError.textContent = t('login.code_sent');
+        let secondsLeft = Number(res?.cooldownSeconds || 60);
+        buttonEl.textContent = `${secondsLeft}s`;
+        if (cooldownTimer) clearInterval(cooldownTimer);
+        cooldownTimer = setInterval(() => {
+          secondsLeft -= 1;
+          if (secondsLeft <= 0) {
+            clearInterval(cooldownTimer);
+            cooldownTimer = null;
+            buttonEl.disabled = false;
+            buttonEl.textContent = t('login.resend_code');
+          } else {
+            buttonEl.textContent = `${secondsLeft}s`;
+          }
+        }, 1000);
+      } catch (error) {
+        buttonEl.disabled = false;
+        els.loginError.textContent = error?.message || t('login.service_unavailable');
+      }
+    });
+  }
+
+  wireWebCodeButton(els.sendRegisterCodeBtn, els.registerEmail, (args) => cloudAuth.sendRegisterCode(args));
+  wireWebCodeButton(els.sendResetCodeBtn, els.resetEmail, (args) => cloudAuth.sendPasswordResetCode(args));
 
   els.passwordLoginForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -3806,6 +3905,59 @@ function wireEvents() {
       state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
     } finally {
       els.passwordLoginBtn.disabled = false;
+    }
+  });
+
+  els.registerForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state.currentChallenge) return;
+    els.registerSubmitBtn.disabled = true;
+    els.loginError.textContent = '';
+    try {
+      await cloudAuth.registerWithEmail({
+        challengeId: state.currentChallenge.challengeId,
+        nonce: state.currentChallenge.nonce,
+        csrfToken: state.currentChallenge.csrfToken,
+        email: els.registerEmail.value.trim(),
+        code: els.registerCode.value.trim(),
+        password: els.registerPassword.value,
+        displayName: els.registerDisplayName.value.trim(),
+        deviceIdentity: state.deviceIdentity,
+      });
+      els.registerPassword.value = '';
+      await enterSignedInApp({ autoConnectLast: true });
+    } catch (error) {
+      els.loginError.textContent = error?.message || t('login.register_failed');
+      state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
+    } finally {
+      els.registerSubmitBtn.disabled = false;
+    }
+  });
+
+  els.resetPasswordForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!state.currentChallenge) return;
+    els.resetPasswordSubmitBtn.disabled = true;
+    els.loginError.textContent = '';
+    const resetEmail = els.resetEmail.value.trim();
+    try {
+      await cloudAuth.resetPasswordWithCode({
+        challengeId: state.currentChallenge.challengeId,
+        csrfToken: state.currentChallenge.csrfToken,
+        email: resetEmail,
+        code: els.resetCode.value.trim(),
+        newPassword: els.resetNewPassword.value,
+      });
+      els.resetNewPassword.value = '';
+      els.resetCode.value = '';
+      selectRagentAuthMode('login');
+      els.loginUsername.value = resetEmail;
+      els.loginError.textContent = t('login.reset_done');
+      state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
+    } catch (error) {
+      els.loginError.textContent = error?.message || t('login.reset_failed');
+    } finally {
+      els.resetPasswordSubmitBtn.disabled = false;
     }
   });
 

@@ -97,7 +97,9 @@ export async function handleWebSessionRoutes({
           csrfToken,
           googleClientId: trimString(googleWebClientId) || null,
           googleEnabled: Boolean(trimString(googleWebClientId)),
-          passwordEnabled: broker.canSignInDemoInstances === true,
+          passwordEnabled: broker.canSignInPasswordAccounts === true,
+          ragentPasswordEnabled: broker.canSignInRagentAccounts === true,
+          registrationEnabled: broker.canRegisterRagentAccounts === true,
         },
         {
           'Set-Cookie': buildWebLoginCookies({
@@ -174,6 +176,7 @@ export async function handleWebSessionRoutes({
         challengeId,
         browserState,
         username: body?.username,
+        email: body?.email,
         password: body?.password,
         device: body?.device,
         signature: body?.signature,
@@ -215,6 +218,109 @@ export async function handleWebSessionRoutes({
           ],
         },
       );
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/web/register/send-code' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const challengeId = trimString(body?.challengeId);
+      const browserState = readWebLoginStateCookie(req, challengeId);
+      const expectedCsrf = broker.peekWebLoginCsrfToken(challengeId, browserState);
+      assertWebLoginCsrf(req, publicBaseUrl, expectedCsrf, { allowedWebOrigins });
+      const result = await broker.sendRagentEmailCode({
+        email: body?.email,
+        purpose: 'register',
+        locale: trimString(body?.locale || req?.headers?.['accept-language']),
+        requestIp: trimString(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress),
+      });
+      jsonResponse(res, 200, result);
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/web/register/complete' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const challengeId = trimString(body?.challengeId);
+      const browserState = readWebLoginStateCookie(req, challengeId);
+      const expectedCsrf = broker.peekWebLoginCsrfToken(challengeId, browserState);
+      assertWebLoginCsrf(req, publicBaseUrl, expectedCsrf, { allowedWebOrigins });
+      const completed = await broker.registerRagentWebSession({
+        challengeId,
+        browserState,
+        email: body?.email,
+        code: body?.code,
+        password: body?.password,
+        displayName: body?.displayName,
+        device: body?.device,
+        signature: body?.signature,
+      });
+      const csrfToken = computeWebCsrfToken(webCsrfSecret, completed.rawCredential);
+      const maxAgeSeconds = Math.max(60, Math.floor((Date.parse(completed.expiresAt) - Date.now()) / 1000));
+      jsonResponse(
+        res,
+        201,
+        {
+          authenticated: true,
+          csrfToken,
+          account: {
+            accountId: completed.accountId,
+            email: completed.email,
+            displayName: completed.displayName,
+            plan: completed.plan,
+          },
+          device: {
+            deviceId: completed.deviceId,
+            keyFingerprint: completed.keyFingerprint,
+            alias: completed.alias,
+            platform: 'web',
+          },
+          credential: {
+            credentialId: completed.credentialId,
+            expiresAt: completed.expiresAt,
+          },
+        },
+        {
+          'Set-Cookie': [
+            ...buildClearWebLoginCookies({ secure: secureCookie }),
+            ...buildWebSessionCookies({
+              rawCredential: completed.rawCredential,
+              csrfToken,
+              secure: secureCookie,
+              maxAgeSeconds,
+            }),
+          ],
+        },
+      );
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/web/password/reset/send-code' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const challengeId = trimString(body?.challengeId);
+      const browserState = readWebLoginStateCookie(req, challengeId);
+      const expectedCsrf = broker.peekWebLoginCsrfToken(challengeId, browserState);
+      assertWebLoginCsrf(req, publicBaseUrl, expectedCsrf, { allowedWebOrigins });
+      const result = await broker.sendRagentEmailCode({
+        email: body?.email,
+        purpose: 'reset_password',
+        locale: trimString(body?.locale || req?.headers?.['accept-language']),
+        requestIp: trimString(req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress),
+      });
+      jsonResponse(res, 200, result);
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/web/password/reset/confirm' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const challengeId = trimString(body?.challengeId);
+      const browserState = readWebLoginStateCookie(req, challengeId);
+      const expectedCsrf = broker.peekWebLoginCsrfToken(challengeId, browserState);
+      assertWebLoginCsrf(req, publicBaseUrl, expectedCsrf, { allowedWebOrigins });
+      const result = await broker.resetRagentPassword({
+        email: body?.email,
+        code: body?.code,
+        newPassword: body?.newPassword,
+      });
+      jsonResponse(res, 200, result);
       return true;
     }
 

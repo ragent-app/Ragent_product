@@ -114,7 +114,7 @@ export class RagentCloudAuthClient {
     return data;
   }
 
-  async loginWithPassword({ challengeId, nonce, csrfToken, username, password, deviceIdentity }) {
+  async loginWithPassword({ challengeId, nonce, csrfToken, username, email, password, deviceIdentity }) {
     const message = buildWebSessionBindMessage({
       challengeId,
       deviceId: deviceIdentity.deviceId,
@@ -127,7 +127,8 @@ export class RagentCloudAuthClient {
       csrf: csrfToken,
       body: {
         challengeId,
-        username,
+        ...(email ? { email } : {}),
+        ...(username ? { username } : {}),
         password,
         signature,
         device: {
@@ -140,6 +141,60 @@ export class RagentCloudAuthClient {
     });
     this.session = data;
     return data;
+  }
+
+  async sendRegisterCode({ challengeId, csrfToken, email, locale = '' }) {
+    return this._json('/v1/owner-auth/web/register/send-code', {
+      method: 'POST',
+      csrf: csrfToken,
+      body: { challengeId, email, locale },
+    });
+  }
+
+  async registerWithEmail({ challengeId, nonce, csrfToken, email, code, password, displayName = '', deviceIdentity }) {
+    const message = buildWebSessionBindMessage({
+      challengeId,
+      deviceId: deviceIdentity.deviceId,
+      publicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
+      nonce,
+    });
+    const signature = await deviceIdentity.signDerBase64(message);
+    const data = await this._json('/v1/owner-auth/web/register/complete', {
+      method: 'POST',
+      csrf: csrfToken,
+      body: {
+        challengeId,
+        email,
+        code,
+        password,
+        displayName,
+        signature,
+        device: {
+          deviceId: deviceIdentity.deviceId,
+          publicKey: deviceIdentity.publicKeyPem,
+          alias: deviceIdentity.alias,
+          platform: 'web',
+        },
+      },
+    });
+    this.session = data;
+    return data;
+  }
+
+  async sendPasswordResetCode({ challengeId, csrfToken, email, locale = '' }) {
+    return this._json('/v1/owner-auth/web/password/reset/send-code', {
+      method: 'POST',
+      csrf: csrfToken,
+      body: { challengeId, email, locale },
+    });
+  }
+
+  async resetPasswordWithCode({ challengeId, csrfToken, email, code, newPassword }) {
+    return this._json('/v1/owner-auth/web/password/reset/confirm', {
+      method: 'POST',
+      csrf: csrfToken,
+      body: { challengeId, email, code, newPassword },
+    });
   }
 
   async refreshSession({ deviceIdentity }) {

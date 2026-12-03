@@ -1368,6 +1368,8 @@ export function createPostgresStore({
     accountDeletionContext() { return Object.freeze({ pool, schema }); },
     // Account ASR has its own request/usage tables and never enters the global snapshot writer.
     accountAsrContext() { return Object.freeze({ pool, schema }); },
+    // Self-service Ragent email/password credentials and OTP verifications live in dedicated tables.
+    ragentPasswordContext() { return Object.freeze({ pool, schema }); },
     /** A single MVCC view for an exact member grant and its owner revision. */
     async readWorkspaceAuthority({ instanceId, accountId, grantId }) {
       if (![instanceId, accountId].every(value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,160}$/.test(value))
