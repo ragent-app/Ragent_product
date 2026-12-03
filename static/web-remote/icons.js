@@ -58,6 +58,7 @@ const ICON_PATHS = {
   file: '<path d="M14 3.5H7.5A2 2 0 0 0 5.5 5.5v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8.5L14 3.5z"/><path d="M14 3.5V8.5h4.5"/><path d="M9 13h6M9 16.5h4"/>',
   'target-arrow': '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
   report: '<path d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
 };
 
 export function createIconSvg(name, size = 20) {

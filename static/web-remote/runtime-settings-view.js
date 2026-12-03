@@ -101,6 +101,81 @@ function createFormField(labelText, inputEl) {
 // =========================================================================
 // 1. Native Model Providers Page (/api/native-providers + OAuth jobs)
 // =========================================================================
+function parseProviderQuota(rawQuota) {
+  if (!rawQuota || typeof rawQuota !== 'object') return null;
+  const windows = (Array.isArray(rawQuota.windows) ? rawQuota.windows : [])
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const rem = typeof item.remainingPercent === 'number' && Number.isFinite(item.remainingPercent)
+        ? item.remainingPercent
+        : (typeof item.usedPercent === 'number' && Number.isFinite(item.usedPercent)
+          ? 100 - item.usedPercent
+          : null);
+      if (rem === null || rem < 0 || rem > 100) return null;
+      return {
+        id: String(item.id || ''),
+        label: String(item.label || item.group || item.id || '').trim(),
+        remainingPercent: Math.round(rem),
+        resetsAt: String(item.resetsAt || '').trim(),
+      };
+    })
+    .filter(Boolean);
+  const rawBalances = Array.isArray(rawQuota.balances)
+    ? rawQuota.balances
+    : (rawQuota.balance && typeof rawQuota.balance === 'object' ? [rawQuota.balance] : []);
+  const balances = rawBalances
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const rem = Number(item.remaining);
+      if (!Number.isFinite(rem)) return null;
+      return { remaining: rem, currency: String(item.currency || item.unit || '').trim() };
+    })
+    .filter(Boolean);
+  const planName = String(rawQuota.planName || '').trim();
+  const status = String(rawQuota.status || '').trim();
+  if (!planName && !windows.length && !balances.length && !status) return null;
+  return { status, planName, windows, balances };
+}
+
+function renderQuotaBox(quotaRaw) {
+  const parsed = parseProviderQuota(quotaRaw);
+  if (!parsed) return null;
+  const box = document.createElement('div');
+  box.className = 'provider-quota-box';
+  if (parsed.planName) {
+    const plan = document.createElement('span');
+    plan.className = 'provider-quota-plan';
+    plan.textContent = parsed.planName;
+    box.appendChild(plan);
+  }
+  for (const w of parsed.windows.slice(0, 4)) {
+    const row = document.createElement('div');
+    row.className = 'provider-quota-row';
+    const meta = document.createElement('div');
+    meta.className = 'provider-quota-meta';
+    const lbl = document.createElement('span');
+    lbl.textContent = w.label || t('providers.quota.window');
+    const pct = document.createElement('span');
+    pct.textContent = t('providers.quota.remaining', { pct: w.remainingPercent });
+    meta.append(lbl, pct);
+    const bar = document.createElement('div');
+    bar.className = 'provider-quota-track';
+    const fill = document.createElement('div');
+    fill.className = `provider-quota-fill${w.remainingPercent <= 15 ? ' is-low' : ''}`;
+    fill.style.width = `${Math.max(0, Math.min(100, w.remainingPercent))}%`;
+    bar.appendChild(fill);
+    row.append(meta, bar);
+    box.appendChild(row);
+  }
+  for (const b of parsed.balances.slice(0, 2)) {
+    const bal = document.createElement('span');
+    bal.className = 'provider-quota-balance';
+    bal.textContent = `${t('providers.quota.balance')}: ${b.currency ? `${b.currency} ` : ''}${b.remaining.toFixed(2)}`;
+    box.appendChild(bal);
+  }
+  return box.childElementCount ? box : null;
+}
+
 export function renderModelProvidersPage({
   mount,
   actionsEl,
@@ -123,6 +198,8 @@ export function renderModelProvidersPage({
 
   let providers = [];
   let harnesses = [];
+  const quotaById = new Map();
+  const refreshingQuotaIds = new Set();
   let renderSeq = 0;
 
   const addBtn = document.createElement('button');
@@ -646,8 +723,39 @@ export function renderModelProvidersPage({
 
         copy.append(titleEl, subEl, statePill);
 
+        const quotaNode = renderQuotaBox(quotaById.get(provider.id) ?? provider.quota);
+        if (quotaNode) copy.appendChild(quotaNode);
+
         const btnWrap = document.createElement('div');
         btnWrap.className = 'runtime-card-actions';
+
+        if (provider.credentialOk) {
+          const qBtn = document.createElement('button');
+          qBtn.type = 'button';
+          qBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+          qBtn.disabled = refreshingQuotaIds.has(provider.id);
+          qBtn.textContent = refreshingQuotaIds.has(provider.id) ? t('providers.quota.refreshing') : t('providers.quota.refresh');
+          qBtn.addEventListener('click', async () => {
+            if (refreshingQuotaIds.has(provider.id)) return;
+            refreshingQuotaIds.add(provider.id);
+            renderList();
+            try {
+              const qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(provider.id)}/quota/refresh`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+              });
+              if (qRes?.quota) quotaById.set(provider.id, qRes.quota);
+              showToast(t('providers.quota.updated'));
+            } catch (err) {
+              showToast(err?.message || t('providers.action_failed'));
+            } finally {
+              refreshingQuotaIds.delete(provider.id);
+              renderList();
+            }
+          });
+          btnWrap.appendChild(qBtn);
+        }
 
         if (provider.agentType === 'agy') {
           const rebindBtn = document.createElement('button');
@@ -719,7 +827,25 @@ export function renderModelProvidersPage({
       if (seq !== renderSeq) return;
       providers = Array.isArray(provRes?.providers) ? provRes.providers : [];
       harnesses = Array.isArray(harnRes?.harnesses) ? harnRes.harnesses : [];
+      for (const p of providers) {
+        if (p?.id && p?.quota && typeof p.quota === 'object') {
+          quotaById.set(p.id, p.quota);
+        }
+      }
       renderList();
+
+      // Hydrate cached quotas asynchronously in background matching Android WebParityViewModel.kt:893
+      const needQuota = providers.filter((p) => p?.id && p?.credentialOk && !quotaById.has(p.id));
+      if (needQuota.length) {
+        void Promise.all(needQuota.map(async (p) => {
+          try {
+            const qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(p.id)}/quota`, { method: 'GET' });
+            if (qRes?.quota) quotaById.set(p.id, qRes.quota);
+          } catch {}
+        })).then(() => {
+          if (seq === renderSeq) renderList();
+        });
+      }
     } catch (err) {
       if (seq !== renderSeq) return;
       mount.replaceChildren();

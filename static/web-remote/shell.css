@@ -4585,3 +4585,202 @@ button {
   min-height: 76px;
   resize: vertical;
 }
+
+.runtime-textarea {
+  min-height: 84px;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.45;
+}
+
+/* Folder Roots Chip Bar */
+.folder-roots-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Provider Quota Display */
+.provider-quota-box {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-2, rgba(142, 142, 147, 0.08));
+}
+
+.provider-quota-plan {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.provider-quota-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.provider-quota-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.provider-quota-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(142, 142, 147, 0.22);
+  overflow: hidden;
+}
+
+.provider-quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--brand-accent);
+  transition: width 220ms ease;
+}
+
+.provider-quota-fill.is-low {
+  background: var(--status-attention);
+}
+
+.provider-quota-balance {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* Workspace Files & Preview */
+.workspace-scope-bar {
+  margin-bottom: 8px;
+}
+
+.workspace-path-bar {
+  padding: 4px 4px 10px;
+  word-break: break-all;
+}
+
+.workspace-file-preview {
+  margin: 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-2, rgba(142, 142, 147, 0.08));
+  border: 0.5px solid var(--hairline);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 60vh;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Async Questions & Multi-Question Approval UI */
+.async-q-answered-card {
+  margin: 6px 0;
+  border-radius: 14px;
+  background: var(--surface-1);
+  border: 0.5px solid var(--hairline);
+  overflow: hidden;
+}
+
+.async-q-answered-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.async-q-check-icon {
+  color: var(--status-active);
+  display: inline-flex;
+  flex: none;
+}
+
+.async-q-answered-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.async-q-answered-detail {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 0.5px solid var(--hairline);
+  padding-top: 8px;
+}
+
+.async-q-answered-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.question-item-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 0.5px solid var(--hairline);
+}
+
+.question-item-header {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-tertiary);
+}
+
+.question-item-prompt {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+.question-options-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.question-option-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.question-option-chip.is-selected {
+  background: rgba(86, 109, 208, 0.16);
+  border-color: var(--brand-accent);
+  color: var(--brand-accent);
+  font-weight: 600;
+}
+
+.question-custom-input {
+  width: 100%;
+}

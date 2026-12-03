@@ -528,6 +528,126 @@ function resolveSpeechLang(locale) {
   return map[locale] || 'en-US';
 }
 
+function bytesToHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+async function computeFileSha256Hex(file) {
+  const buf = await file.arrayBuffer();
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buf);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function normalizeApprovalEntry(raw, fallbackRunId = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const approvalId = String(raw.approvalId || raw.id || '').trim();
+  if (!approvalId) return null;
+  const status = String(raw.status || raw.state || '').trim().toLowerCase();
+  if (['approved', 'denied', 'declined', 'cancelled', 'canceled', 'responded', 'resolved'].includes(status)) {
+    return null;
+  }
+  return {
+    ...raw,
+    approvalId,
+    runId: String(raw.runId || fallbackRunId || '').trim(),
+  };
+}
+
+function extractPendingApprovalsFromSnapshot(data, activeRun, events) {
+  const resolvedIds = new Set();
+  for (const ev of (Array.isArray(events) ? events : [])) {
+    if (ev?.type === 'approval_response') {
+      const id = String(ev.approvalId || '').trim();
+      if (id) resolvedIds.add(id);
+    }
+  }
+  const fallbackRunId = String(
+    activeRun?.id
+    || activeRun?.runId
+    || data?.runActivity?.runId
+    || data?.session?.activity?.run?.id
+    || '',
+  ).trim();
+  const byId = new Map();
+  const push = (raw) => {
+    const norm = normalizeApprovalEntry(raw, fallbackRunId);
+    if (!norm || resolvedIds.has(norm.approvalId)) return;
+    byId.set(norm.approvalId, norm);
+  };
+  if (Array.isArray(data?.pendingApprovals)) data.pendingApprovals.forEach(push);
+  else if (data?.pendingApproval) push(data.pendingApproval);
+  if (Array.isArray(activeRun?.pendingApprovals)) activeRun.pendingApprovals.forEach(push);
+  if (Array.isArray(activeRun?.appServerPendingApprovals)) activeRun.appServerPendingApprovals.forEach(push);
+  if (Array.isArray(data?.runActivity?.pendingApprovals)) data.runActivity.pendingApprovals.forEach(push);
+  for (const ev of (Array.isArray(events) ? events : [])) {
+    if (ev?.type === 'approval_request') push(ev);
+  }
+  return [...byId.values()];
+}
+
+function extractAsyncQuestionsFromEvents(events) {
+  const answeredMap = new Map();
+  const list = Array.isArray(events) ? events : [];
+  for (const ev of list) {
+    if (Array.isArray(ev?.asyncQuestionReplies)) {
+      for (const rep of ev.asyncQuestionReplies) {
+        const qid = String(rep?.questionItemId || rep?.id || '').trim();
+        const ans = String(rep?.answer ?? rep?.value ?? rep?.text ?? '').trim();
+        if (qid && ans) answeredMap.set(qid, ans);
+      }
+    }
+    if (Array.isArray(ev?.answeredQuestionItemIds)) {
+      for (const qid of ev.answeredQuestionItemIds) {
+        const key = String(qid || '').trim();
+        if (key && !answeredMap.has(key)) answeredMap.set(key, '');
+      }
+    }
+  }
+  const groups = [];
+  for (const ev of list) {
+    const rawItems = Array.isArray(ev?.asyncQuestions)
+      ? ev.asyncQuestions
+      : (ev?.type === 'async_question' || ev?.type === 'request_user_input_async')
+        ? (Array.isArray(ev.questions) ? ev.questions : [ev])
+        : null;
+    if (!rawItems || !rawItems.length) continue;
+    const msgId = String(ev?.id || ev?.messageId || ev?.requestId || eventSeq(ev) || groups.length);
+    const items = rawItems.map((q, idx) => {
+      const id = String(q?.questionItemId || q?.id || JSON.stringify(['request_user_input_async', msgId, idx]));
+      const promptText = String(q?.question || q?.prompt || q?.title || q?.header || '').trim();
+      const options = Array.isArray(q?.options)
+        ? q.options.map((opt) => (typeof opt === 'string'
+          ? { label: opt, value: opt, description: '' }
+          : {
+            label: String(opt?.label || opt?.value || opt?.text || '').trim(),
+            value: String(opt?.value || opt?.label || opt?.text || '').trim(),
+            description: String(opt?.description || '').trim(),
+          })).filter((o) => o.label)
+        : [];
+      const answered = Boolean(q?.answered || q?.isAnswered || answeredMap.has(id));
+      const answeredText = String(q?.answeredText || q?.answer || answeredMap.get(id) || '').trim();
+      return {
+        id,
+        header: String(q?.header || '').trim(),
+        promptText: promptText || String(q?.header || 'Question'),
+        options,
+        multiSelect: Boolean(q?.multiSelect || q?.allowMultiple),
+        isSecret: Boolean(q?.isSecret || q?.secret),
+        answered,
+        answeredText,
+      };
+    }).filter((q) => q.promptText);
+    if (items.length) {
+      groups.push({ key: `aq-${msgId}`, items });
+    }
+  }
+  return groups;
+}
+
 export function createNativeChatController({
   mountEl,
   getTransport,
@@ -540,6 +660,8 @@ export function createNativeChatController({
   onOpenSheet,
   onCloseSheet,
   onOpenWorkspacePage,
+  onOpenAgentsPage,
+  onOpenConnectorsPage,
   onVoiceListeningChange,
   onOpenSessionId,
 }) {
@@ -562,6 +684,9 @@ export function createNativeChatController({
     totalTokens: 0,
     streamingText: '',
     pendingApprovals: [],
+    asyncQuestionGroups: [],
+    submittingAsyncQuestionKeys: new Set(),
+    expandedAnsweredQuestions: new Set(),
     stepTraces: [],
     changedFiles: [],
     optimisticTurns: [],
@@ -1061,6 +1186,7 @@ export function createNativeChatController({
         group1.appendChild(makeToggleRow('edit', t('chat.actions.plan_mode'), ctx.planMode, (next) => {
           ctx.planMode = next;
           if (next) ctx.composerExpanded = true;
+          void persistSessionRuntime({ interactionMode: next ? 'plan' : 'agent' });
           renderComposerControls();
         }));
         const d1 = document.createElement('div');
@@ -1068,7 +1194,7 @@ export function createNativeChatController({
         group1.appendChild(d1);
         group1.appendChild(makeToggleRow('target-arrow', t('chat.actions.session_goal'), ctx.sessionGoalMode, (next) => {
           ctx.sessionGoalMode = next;
-          void persistSessionRuntime({ sessionGoalMode: next });
+          void persistSessionRuntime({ goal: { enabled: next } });
         }));
         container.appendChild(group1);
 
@@ -1098,14 +1224,16 @@ export function createNativeChatController({
         };
 
         group2.appendChild(makeNavRow('sparkle', t('chat.actions.agents'), () => {
-          if (onOpenWorkspacePage) onOpenWorkspacePage();
+          if (onOpenAgentsPage) onOpenAgentsPage();
+          else if (onOpenWorkspacePage) onOpenWorkspacePage();
           else insertDraftPrefix('/');
         }));
         const d2 = document.createElement('div');
         d2.className = 'composer-action-divider';
         group2.appendChild(d2);
         group2.appendChild(makeNavRow('share', t('chat.actions.connectors'), () => {
-          if (onOpenWorkspacePage) onOpenWorkspacePage();
+          if (onOpenConnectorsPage) onOpenConnectorsPage();
+          else if (onOpenWorkspacePage) onOpenWorkspacePage();
           else openPopover('tools');
         }));
         container.appendChild(group2);
@@ -1577,7 +1705,7 @@ export function createNativeChatController({
         fLbl.textContent = t('chat.fast_responses');
         const fSwitch = createAgentoSwitch(ctx.fastResponses, (next) => {
           ctx.fastResponses = next;
-          void persistSessionRuntime({ fastMode: next });
+          void persistSessionRuntime({ serviceTier: next ? 'fast' : '' });
         }, t('chat.fast_responses'));
         fastRow.append(fLbl, fSwitch);
         popoverEl.appendChild(fastRow);
@@ -1841,9 +1969,10 @@ export function createNativeChatController({
     renderComposerControls();
   }
 
-  async function uploadAttachments(sessionId) {
+  async function uploadAttachments(sessionId, quotaBatchId = '') {
     const transport = getTransport?.();
     if (!transport || !ctx.attachments.length) return [];
+    const batchId = quotaBatchId || (globalThis.crypto?.randomUUID?.() || `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
     const uploaded = [];
     for (const att of ctx.attachments) {
       if (att.assetId) {
@@ -1857,43 +1986,73 @@ export function createNativeChatController({
       }
       att.uploading = true;
       renderAttachmentDrafts();
-      const intentRes = await transport.fetch('/api/assets/upload-intents', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId,
+      try {
+        const sha256 = att.sha256 || await computeFileSha256Hex(att.file);
+        att.sha256 = sha256;
+        const uploadRequestId = att.uploadRequestId || (globalThis.crypto?.randomUUID?.() || `upl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+        att.uploadRequestId = uploadRequestId;
+
+        const intentRes = await transport.fetch('/api/assets/upload-intents', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId,
+            originalName: att.originalName,
+            mimeType: att.mimeType || 'application/octet-stream',
+            sizeBytes: att.sizeBytes,
+            requestId: uploadRequestId,
+            quotaBatchId: batchId,
+            sha256,
+          }),
+        });
+        if (!intentRes.ok) {
+          const errBody = await intentRes.json().catch(() => ({}));
+          throw new Error(errBody?.error || `Upload intent failed (${intentRes.status})`);
+        }
+        const intent = await intentRes.json();
+        const assetId = intent?.asset?.id || intent?.assetId;
+        if (!assetId) throw new Error('Invalid upload response');
+
+        const alreadyReady = intent?.asset?.status === 'ready' || !intent?.upload;
+        if (!alreadyReady) {
+          const uploadUrl = intent?.upload?.url || intent?.uploadUrl;
+          if (!uploadUrl) throw new Error('Invalid upload response');
+          const uploadHeaders = {
+            ...(intent?.upload?.headers && typeof intent.upload.headers === 'object' ? intent.upload.headers : {}),
+            'Content-Type': att.mimeType || 'application/octet-stream',
+          };
+          const putRes = await transport.fetch(uploadUrl, {
+            method: intent?.upload?.method || 'POST',
+            headers: uploadHeaders,
+            body: att.file,
+          });
+          if (!putRes.ok) {
+            const errBody = await putRes.json().catch(() => ({}));
+            throw new Error(errBody?.error || `Upload failed (${putRes.status})`);
+          }
+
+          const finRes = await transport.fetch(`/api/assets/${encodeURIComponent(assetId)}/finalize`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sizeBytes: att.sizeBytes }),
+          });
+          if (!finRes.ok) {
+            const errBody = await finRes.json().catch(() => ({}));
+            throw new Error(errBody?.error || `Upload finalize failed (${finRes.status})`);
+          }
+        }
+
+        att.assetId = assetId;
+        uploaded.push({
+          assetId,
           originalName: att.originalName,
           mimeType: att.mimeType,
           sizeBytes: att.sizeBytes,
-        }),
-      });
-      if (!intentRes.ok) throw new Error(`Upload intent failed (${intentRes.status})`);
-      const intent = await intentRes.json();
-      const uploadUrl = intent?.upload?.url || intent?.uploadUrl;
-      const assetId = intent?.asset?.id || intent?.assetId;
-      if (!uploadUrl || !assetId) throw new Error('Invalid upload response');
-
-      const putRes = await transport.fetch(uploadUrl, {
-        method: intent?.upload?.method || 'PUT',
-        headers: { 'Content-Type': att.mimeType || 'application/octet-stream' },
-        body: att.file,
-      });
-      if (!putRes.ok) throw new Error(`Upload failed (${putRes.status})`);
-
-      const finRes = await transport.fetch(`/api/assets/${encodeURIComponent(assetId)}/finalize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId }),
-      });
-      if (!finRes.ok) throw new Error(`Upload finalize failed (${finRes.status})`);
-      att.assetId = assetId;
-      att.uploading = false;
-      uploaded.push({
-        assetId,
-        originalName: att.originalName,
-        mimeType: att.mimeType,
-        sizeBytes: att.sizeBytes,
-      });
+        });
+      } finally {
+        att.uploading = false;
+        renderAttachmentDrafts();
+      }
     }
     return uploaded;
   }
@@ -1910,27 +2069,44 @@ export function createNativeChatController({
     }
     ctx.hasOlder = Boolean(data?.hasOlder || data?.hasMoreBefore || data?.pagination?.hasOlder || data?.pagination?.hasMoreBefore);
 
-    const activeRun = data?.activeRun || data?.run || null;
-    ctx.activeRunId = activeRun?.id || activeRun?.runId || '';
-    ctx.runStartedAt = activeRun?.startedAt ? Date.parse(activeRun.startedAt) || 0 : 0;
-    ctx.runEndedAt = activeRun?.completedAt || activeRun?.endedAt ? Date.parse(activeRun.completedAt || activeRun.endedAt) || 0 : 0;
+    const runActivity = data?.runActivity || data?.session?.activity || null;
+    const activeRun = data?.session?.activity?.run || data?.activeRun || data?.run || null;
+    ctx.activeRunId = String(activeRun?.id || activeRun?.runId || runActivity?.runId || '').trim();
+    const rawStarted = activeRun?.startedAt || activeRun?.createdAt || runActivity?.since || 0;
+    ctx.runStartedAt = typeof rawStarted === 'number'
+      ? (rawStarted > 0 ? rawStarted : 0)
+      : (rawStarted ? Date.parse(rawStarted) || 0 : 0);
+    const rawEnded = activeRun?.completedAt || activeRun?.endedAt || 0;
+    ctx.runEndedAt = typeof rawEnded === 'number'
+      ? (rawEnded > 0 ? rawEnded : 0)
+      : (rawEnded ? Date.parse(rawEnded) || 0 : 0);
 
     const usageObj = activeRun?.usage || data?.usage || data?.session?.usage || null;
     if (usageObj) {
       ctx.totalTokens = Number(usageObj.totalTokens || ((Number(usageObj.inputTokens) || 0) + (Number(usageObj.outputTokens) || 0))) || 0;
     }
 
-    const approvals = [];
-    if (Array.isArray(data?.pendingApprovals)) approvals.push(...data.pendingApprovals);
-    else if (data?.pendingApproval) approvals.push(data.pendingApproval);
-    ctx.pendingApprovals = approvals.filter(Boolean);
+    ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx.events);
+    ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events);
 
-    const statusRaw = String(activeRun?.status || data?.session?.status || 'idle').toLowerCase();
-    if (ctx.pendingApprovals.length > 0 || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
+    const statusCandidates = [
+      runActivity?.state,
+      activeRun?.state,
+      activeRun?.status,
+      data?.session?.activity?.state,
+      data?.session?.status,
+    ].map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+    const hasWaiting = ctx.pendingApprovals.length > 0
+      || runActivity?.actionRequired === true
+      || statusCandidates.some((s) => s.includes('approval') || s === 'waiting' || s === 'waiting_user' || s === 'awaiting_approval');
+    const hasRunning = statusCandidates.some((s) => ['running', 'working', 'streaming', 'active', 'queued', 'starting', 'preparing'].includes(s));
+    const hasFailed = statusCandidates.some((s) => s === 'failed' || s === 'error');
+
+    if (hasWaiting) {
       ctx.runStatus = 'waiting';
-    } else if (statusRaw === 'running' || statusRaw === 'working' || statusRaw === 'streaming' || statusRaw === 'active' || statusRaw === 'queued') {
+    } else if (hasRunning) {
       ctx.runStatus = 'running';
-    } else if (statusRaw === 'failed' || statusRaw === 'error') {
+    } else if (hasFailed) {
       ctx.runStatus = 'failed';
     } else {
       ctx.runStatus = 'idle';
@@ -1947,6 +2123,15 @@ export function createNativeChatController({
     if (ctx.sessionMeta?.effort) ctx.selectedEffort = ctx.sessionMeta.effort;
     if (ctx.sessionMeta?.riskMode || ctx.sessionMeta?.permissionMode) {
       ctx.selectedRiskMode = ctx.sessionMeta.riskMode || ctx.sessionMeta.permissionMode;
+    }
+    if (typeof ctx.sessionMeta?.serviceTier === 'string') {
+      ctx.fastResponses = ctx.sessionMeta.serviceTier.trim().toLowerCase() === 'fast';
+    }
+    if (typeof ctx.sessionMeta?.interactionMode === 'string') {
+      ctx.planMode = ctx.sessionMeta.interactionMode.trim().toLowerCase() === 'plan';
+    }
+    if (ctx.sessionMeta?.goal && typeof ctx.sessionMeta.goal === 'object') {
+      ctx.sessionGoalMode = ctx.sessionMeta.goal.enabled === true;
     }
 
     deriveRunArtifactsFromEvents();
@@ -2012,6 +2197,7 @@ export function createNativeChatController({
     ctx.loadError = '';
     ctx.streamingText = '';
     ctx.pendingApprovals = [];
+    ctx.asyncQuestionGroups = [];
     ctx.optimisticTurns = [];
     ctx.editingRequestId = '';
     ctx.runStatus = 'idle';
@@ -2233,15 +2419,30 @@ export function createNativeChatController({
     if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) return;
     try {
       const seq = eventSeq(ev);
-      const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/fork`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...(seq > 0 ? { upToSeq: seq, seq } : {}),
-          ...(ev?.requestId ? { requestId: ev.requestId } : {}),
-        }),
-      });
-      if (!res.ok) throw new Error(`${t('chat.branch_failed')} (${res.status})`);
+      const idempotencyKey = globalThis.crypto?.randomUUID?.() || `fork_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let res = null;
+      if (seq > 0) {
+        res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/fork-at`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            anchorSeq: seq,
+            mode: 'inclusive',
+            idempotencyKey,
+          }),
+        });
+      }
+      if (!res || res.status === 404) {
+        res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/fork`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || `${t('chat.branch_failed')} (${res.status})`);
+      }
       const data = await res.json().catch(() => ({}));
       const newSess = data?.session || data;
       const newId = newSess?.id || data?.sessionId || '';
@@ -2255,6 +2456,103 @@ export function createNativeChatController({
       }
     } catch (err) {
       onToast?.(err?.message || t('chat.branch_failed'));
+    }
+  }
+
+  async function regenerateTurn(lastUserTurn) {
+    const transport = getTransport?.();
+    if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) {
+      onToast?.(t('chat.connect_first'));
+      return;
+    }
+    if (ctx.sending) return;
+    const parentRequestId = String(lastUserTurn?.requestId || '').trim();
+    if (!parentRequestId) {
+      await sendCurrentMessage({ overrideText: lastUserTurn?.text || '' });
+      return;
+    }
+    ctx.sending = true;
+    ctx.runStatus = 'running';
+    ctx.runStartedAt = Date.now();
+    ctx.runEndedAt = 0;
+    ctx.followTail = true;
+    notifyOuterState();
+    renderComposerControls();
+    renderTimeline();
+    try {
+      const newRequestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/regenerate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': newRequestId },
+        body: JSON.stringify({
+          requestId: parentRequestId,
+          newRequestId,
+          uiLanguage: getLocale(),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || `${t('chat.send_failed')} (${res.status})`);
+      }
+      const respData = await res.json().catch(() => ({}));
+      if (respData?.run?.id) ctx.activeRunId = respData.run.id;
+      updatePolling();
+      setTimeout(() => { void fetchDelta(); }, 450);
+      onCatalogDirty?.();
+    } catch (err) {
+      ctx.runStatus = 'idle';
+      onToast?.(err?.message || t('chat.send_failed'));
+      notifyOuterState();
+      renderTimeline();
+    } finally {
+      ctx.sending = false;
+      renderComposerControls();
+    }
+  }
+
+  async function submitAsyncQuestionReplies(groupKey, replies, summaryText = '') {
+    const transport = getTransport?.();
+    if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) {
+      onToast?.(t('chat.connect_first'));
+      return;
+    }
+    if (!Array.isArray(replies) || !replies.length) return;
+    if (ctx.submittingAsyncQuestionKeys.has(groupKey)) return;
+    ctx.submittingAsyncQuestionKeys.add(groupKey);
+    renderTimeline();
+    try {
+      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId },
+        body: JSON.stringify({
+          text: summaryText || '',
+          asyncQuestionReplies: replies,
+          requestId,
+          ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
+          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
+          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          uiLanguage: getLocale(),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || `${t('chat.send_failed')} (${res.status})`);
+      }
+      const respData = await res.json().catch(() => ({}));
+      if (respData?.run?.id) ctx.activeRunId = respData.run.id;
+      ctx.runStatus = 'running';
+      ctx.runStartedAt = Date.now();
+      notifyOuterState();
+      updatePolling();
+      void fetchDelta();
+      onCatalogDirty?.();
+    } catch (err) {
+      onToast?.(err?.message || t('chat.send_failed'));
+    } finally {
+      ctx.submittingAsyncQuestionKeys.delete(groupKey);
+      renderTimeline();
     }
   }
 
@@ -2295,12 +2593,11 @@ export function createNativeChatController({
         if (!ctx.sessionId) throw new Error(t('chat.send_failed'));
       }
 
-      const uploadedAttachments = hadAttachments ? await uploadAttachments(ctx.sessionId) : [];
       const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const uploadedAttachments = hadAttachments ? await uploadAttachments(ctx.sessionId, requestId) : [];
       const editTarget = overrideEditTarget || ctx.editingRequestId;
-      const sendText = ctx.planMode && overrideText === null && !text.startsWith('/plan')
-        ? `/plan ${text}`
-        : text;
+      const sendText = text || (uploadedAttachments.length ? uploadedAttachments.map((a) => a.originalName).join(', ') : '');
+      const activePlanMode = ctx.planMode;
 
       ctx.optimisticTurns.push({
         requestId,
@@ -2311,7 +2608,6 @@ export function createNativeChatController({
       if (overrideText === null) {
         ctx.draftText = '';
         ctx.editingRequestId = '';
-        ctx.planMode = false;
         textarea.value = '';
         for (const a of ctx.attachments) {
           if (a.previewUrl) try { URL.revokeObjectURL(a.previewUrl); } catch {}
@@ -2332,16 +2628,30 @@ export function createNativeChatController({
         ? `/api/sessions/${encodeURIComponent(ctx.sessionId)}/resend-edited`
         : `/api/sessions/${encodeURIComponent(ctx.sessionId)}/messages`;
 
-      const payload = {
-        text: sendText,
-        requestId,
-        ...(editTarget ? { targetRequestId: editTarget } : {}),
-        ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
-        ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-        ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
-        ...(ctx.fastResponses ? { fastMode: true } : {}),
-        ...(ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode, permissionMode: ctx.selectedRiskMode } : {}),
-      };
+      const payload = editTarget
+        ? {
+          requestId: editTarget,
+          prompt: sendText,
+          newRequestId: requestId,
+          ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
+          ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
+          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
+          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          uiLanguage: getLocale(),
+        }
+        : {
+          text: sendText,
+          requestId,
+          ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
+          ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
+          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
+          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          ...(activePlanMode ? { interactionMode: 'plan' } : {}),
+          ...(ctx.selectedRiskMode ? { permissionMode: ctx.selectedRiskMode } : {}),
+          uiLanguage: getLocale(),
+        };
 
       const sendRes = await transport.fetch(endpoint, {
         method: 'POST',
@@ -2369,7 +2679,7 @@ export function createNativeChatController({
     }
   }
 
-  async function submitApproval(approval, decision) {
+  async function submitApproval(approval, decision, extraPayload = {}) {
     const transport = getTransport?.();
     if (!transport?.isRealtimeConnected?.()) return;
     const runId = approval.runId || ctx.activeRunId;
@@ -2383,14 +2693,17 @@ export function createNativeChatController({
           body: JSON.stringify({
             decision,
             requestId: `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            ...extraPayload,
           }),
         },
       );
       if (!res.ok && res.status !== 404 && res.status !== 409) {
-        throw new Error(`${t('chat.approval_failed')} (${res.status})`);
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || `${t('chat.approval_failed')} (${res.status})`);
       }
       ctx.pendingApprovals = ctx.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId);
       onToast?.(decision === 'deny' ? t('chat.denied') : t('chat.approved'));
+      renderTimeline();
       void fetchDelta();
       onCatalogDirty?.();
     } catch (err) {
@@ -2712,6 +3025,10 @@ export function createNativeChatController({
       timelineInner.appendChild(live);
     }
 
+    for (const group of ctx.asyncQuestionGroups) {
+      timelineInner.appendChild(buildAsyncQuestionsCard(group));
+    }
+
     for (const apr of ctx.pendingApprovals) {
       timelineInner.appendChild(buildApprovalCard(apr));
     }
@@ -2841,10 +3158,7 @@ export function createNativeChatController({
 
       if (lastUserTurn?.text) {
         bar.appendChild(makeAction('refresh', t('chat.regenerate'), () => {
-          void sendCurrentMessage({
-            overrideText: lastUserTurn.text,
-            overrideEditTarget: lastUserTurn.requestId || '',
-          });
+          void regenerateTurn(lastUserTurn);
         }));
       }
 
@@ -2894,6 +3208,146 @@ export function createNativeChatController({
     return strip;
   }
 
+  function buildAsyncQuestionsCard(group) {
+    const items = Array.isArray(group?.items) ? group.items : [];
+    const allAnswered = items.length > 0 && items.every((q) => q.answered);
+    const expanded = ctx.expandedAnsweredQuestions.has(group.key);
+
+    if (allAnswered) {
+      const chip = document.createElement('div');
+      chip.className = 'async-q-answered-card';
+      const headBtn = document.createElement('button');
+      headBtn.type = 'button';
+      headBtn.className = 'async-q-answered-head';
+      const summary = items.map((q) => {
+        const ans = q.isSecret && q.answeredText ? '••••••' : q.answeredText;
+        return ans ? `${q.promptText}: ${ans}` : q.promptText;
+      }).join(' · ');
+      const checkWrap = document.createElement('span');
+      checkWrap.className = 'async-q-check-icon';
+      checkWrap.appendChild(createIconSvg('check', 15));
+      const lbl = document.createElement('span');
+      lbl.className = 'async-q-answered-summary';
+      lbl.textContent = `${t('chat.question.answered')} · ${summary}`;
+      headBtn.append(checkWrap, lbl, createIconSvg(expanded ? 'chevron-down' : 'chevron-right', 14));
+      headBtn.addEventListener('click', () => {
+        if (expanded) ctx.expandedAnsweredQuestions.delete(group.key);
+        else ctx.expandedAnsweredQuestions.add(group.key);
+        renderTimeline();
+      });
+      chip.appendChild(headBtn);
+      if (expanded) {
+        const detail = document.createElement('div');
+        detail.className = 'async-q-answered-detail';
+        for (const q of items) {
+          const row = document.createElement('div');
+          row.className = 'async-q-answered-row';
+          const qt = document.createElement('strong');
+          qt.textContent = q.promptText;
+          const at = document.createElement('span');
+          at.className = 'muted-copy';
+          at.textContent = q.isSecret && q.answeredText ? '••••••' : (q.answeredText || '—');
+          row.append(qt, at);
+          detail.appendChild(row);
+        }
+        chip.appendChild(detail);
+      }
+      return chip;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'approval-card async-question-card';
+    const head = document.createElement('div');
+    head.className = 'approval-card-head';
+    head.append(createIconSvg('chat', 18), document.createTextNode(t('chat.question.title')));
+    card.appendChild(head);
+
+    const stateByIdx = items.map(() => ({ selected: new Set(), custom: '' }));
+    const submitting = ctx.submittingAsyncQuestionKeys.has(group.key);
+
+    items.forEach((q, qIdx) => {
+      if (q.answered) return;
+      const block = document.createElement('div');
+      block.className = 'question-item-block';
+      if (q.header) {
+        const h = document.createElement('div');
+        h.className = 'question-item-header';
+        h.textContent = q.header;
+        block.appendChild(h);
+      }
+      const prompt = document.createElement('p');
+      prompt.className = 'question-item-prompt';
+      prompt.textContent = q.promptText;
+      block.appendChild(prompt);
+
+      if (q.options.length > 0) {
+        const chipWrap = document.createElement('div');
+        chipWrap.className = 'question-options-wrap';
+        q.options.forEach((opt) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'question-option-chip';
+          btn.textContent = opt.label;
+          if (opt.description) btn.title = opt.description;
+          btn.addEventListener('click', () => {
+            const st = stateByIdx[qIdx];
+            if (q.multiSelect) {
+              if (st.selected.has(opt.value)) st.selected.delete(opt.value);
+              else st.selected.add(opt.value);
+              btn.classList.toggle('is-selected', st.selected.has(opt.value));
+            } else {
+              st.selected.clear();
+              st.selected.add(opt.value);
+              for (const sibling of chipWrap.querySelectorAll('.question-option-chip')) {
+                sibling.classList.toggle('is-selected', sibling === btn);
+              }
+            }
+          });
+          chipWrap.appendChild(btn);
+        });
+        block.appendChild(chipWrap);
+      }
+
+      const input = document.createElement('input');
+      input.type = q.isSecret ? 'password' : 'text';
+      input.className = 'text-input question-custom-input';
+      input.placeholder = q.options.length > 0 ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
+      input.addEventListener('input', () => { stateByIdx[qIdx].custom = input.value; });
+      block.appendChild(input);
+      card.appendChild(block);
+    });
+
+    const actions = document.createElement('div');
+    actions.className = 'approval-card-actions';
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+    submitBtn.disabled = submitting;
+    submitBtn.textContent = submitting ? t('chat.question.submitting') : t('chat.question.submit');
+    submitBtn.addEventListener('click', () => {
+      const replies = [];
+      items.forEach((q, qIdx) => {
+        if (q.answered) return;
+        const st = stateByIdx[qIdx];
+        const parts = [...st.selected];
+        if (st.custom.trim()) parts.push(st.custom.trim());
+        const answer = parts.join(', ').trim();
+        if (answer) {
+          replies.push({ questionItemId: q.id, question: q.promptText, answer });
+        }
+      });
+      if (!replies.length) {
+        onToast?.(t('chat.question.answer_required'));
+        return;
+      }
+      const summaryText = replies.map((r) => `${r.question}: ${r.answer}`).join('\n');
+      void submitAsyncQuestionReplies(group.key, replies, summaryText);
+    });
+    actions.appendChild(submitBtn);
+    card.appendChild(actions);
+    return card;
+  }
+
   function buildApprovalCard(apr) {
     const card = document.createElement('div');
     card.className = 'approval-card';
@@ -2903,14 +3357,210 @@ export function createNativeChatController({
     head.append(createIconSvg('shield', 18), document.createTextNode(apr.title || t('chat.approval_title')));
     card.appendChild(head);
 
-    if (apr.summary || apr.description || apr.reason) {
+    if (apr.summary || apr.description || apr.reason || apr.message) {
       const p = document.createElement('p');
       p.className = 'muted-copy';
       p.style.margin = '0';
-      p.textContent = apr.summary || apr.description || apr.reason;
+      p.textContent = apr.summary || apr.description || apr.reason || apr.message;
       card.appendChild(p);
     }
 
+    // 1. Multi-question approval (e.g. ask_user_question / request_user_input)
+    const questions = Array.isArray(apr.questions) && apr.questions.length ? apr.questions : null;
+    if (questions) {
+      const answersState = questions.map(() => ({ selected: new Set(), custom: '' }));
+      let hasMultiSelect = false;
+      questions.forEach((q, qIdx) => {
+        const isMulti = Boolean(q?.multiSelect || q?.allowMultiple);
+        if (isMulti) hasMultiSelect = true;
+        const block = document.createElement('div');
+        block.className = 'question-item-block';
+        if (q?.header) {
+          const h = document.createElement('div');
+          h.className = 'question-item-header';
+          h.textContent = String(q.header);
+          block.appendChild(h);
+        }
+        const prompt = document.createElement('p');
+        prompt.className = 'question-item-prompt';
+        prompt.textContent = String(q?.question || q?.prompt || q?.title || '');
+        block.appendChild(prompt);
+
+        const opts = Array.isArray(q?.options) ? q.options : [];
+        if (opts.length) {
+          const chipWrap = document.createElement('div');
+          chipWrap.className = 'question-options-wrap';
+          opts.forEach((rawOpt) => {
+            const label = typeof rawOpt === 'string' ? rawOpt : String(rawOpt?.label || rawOpt?.value || '');
+            const value = typeof rawOpt === 'string' ? rawOpt : String(rawOpt?.value || rawOpt?.label || '');
+            if (!label) return;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'question-option-chip';
+            btn.textContent = label;
+            if (rawOpt?.description) btn.title = String(rawOpt.description);
+            btn.addEventListener('click', () => {
+              const st = answersState[qIdx];
+              if (isMulti) {
+                if (st.selected.has(value)) st.selected.delete(value);
+                else st.selected.add(value);
+                btn.classList.toggle('is-selected', st.selected.has(value));
+              } else {
+                st.selected.clear();
+                st.selected.add(value);
+                for (const s of chipWrap.querySelectorAll('.question-option-chip')) {
+                  s.classList.toggle('is-selected', s === btn);
+                }
+              }
+            });
+            chipWrap.appendChild(btn);
+          });
+          block.appendChild(chipWrap);
+        }
+
+        const input = document.createElement('input');
+        input.type = q?.isSecret ? 'password' : 'text';
+        input.className = 'text-input question-custom-input';
+        input.placeholder = opts.length ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
+        input.addEventListener('input', () => { answersState[qIdx].custom = input.value; });
+        block.appendChild(input);
+        card.appendChild(block);
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'approval-card-actions';
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'button';
+      submitBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      submitBtn.textContent = t('chat.question.submit');
+      submitBtn.addEventListener('click', () => {
+        const customAnswers = answersState.map((st) => st.custom.trim());
+        const multiChoices = answersState.map((st) => [...st.selected]);
+        const flatAnswers = answersState.map((st) => {
+          const parts = [...st.selected];
+          if (st.custom.trim()) parts.push(st.custom.trim());
+          return parts.join(', ');
+        });
+        if (!flatAnswers.some(Boolean)) {
+          onToast?.(t('chat.question.answer_required'));
+          return;
+        }
+        const answersMap = {};
+        questions.forEach((q, idx) => {
+          const key = String(q?.id || q?.question || `q${idx}`);
+          answersMap[key] = flatAnswers[idx] || '';
+        });
+        if (hasMultiSelect) {
+          void submitApproval(apr, 'approve_with_multi_choices', {
+            multiChoices,
+            customAnswers,
+            answers: answersMap,
+          });
+        } else {
+          const choices = multiChoices.map((arr) => arr[0] || '');
+          const hasCustom = customAnswers.some(Boolean);
+          void submitApproval(apr, hasCustom ? 'approve_with_answers' : 'approve', {
+            choices,
+            customAnswers: flatAnswers,
+            answers: answersMap,
+          });
+        }
+      });
+
+      const denyBtn = document.createElement('button');
+      denyBtn.type = 'button';
+      denyBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+      denyBtn.textContent = t('chat.deny');
+      denyBtn.addEventListener('click', () => { void submitApproval(apr, 'deny'); });
+
+      actions.append(submitBtn, denyBtn);
+      card.appendChild(actions);
+      return card;
+    }
+
+    // 2. MCP Elicitation form approval (requestedSchema)
+    const elicitationSchema = apr.requestedSchema || apr.elicitation?.requestedSchema || null;
+    if (elicitationSchema && typeof elicitationSchema === 'object' && elicitationSchema.properties) {
+      const values = {};
+      const props = elicitationSchema.properties || {};
+      const requiredFields = new Set(Array.isArray(elicitationSchema.required) ? elicitationSchema.required : []);
+      for (const [key, spec] of Object.entries(props)) {
+        const field = document.createElement('label');
+        field.className = 'field-group';
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = `${spec?.title || key}${requiredFields.has(key) ? ' *' : ''}`;
+        field.appendChild(labelSpan);
+
+        if (spec?.type === 'boolean') {
+          values[key] = Boolean(spec?.default);
+          const sw = createAgentoSwitch(values[key], (next) => { values[key] = next; }, key);
+          field.appendChild(sw);
+        } else if (Array.isArray(spec?.enum) && spec.enum.length) {
+          const sel = document.createElement('select');
+          sel.className = 'text-input';
+          values[key] = String(spec?.default ?? spec.enum[0] ?? '');
+          for (const optVal of spec.enum) {
+            const opt = document.createElement('option');
+            opt.value = String(optVal);
+            opt.textContent = String(optVal);
+            if (opt.value === values[key]) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.addEventListener('change', () => { values[key] = sel.value; });
+          field.appendChild(sel);
+        } else {
+          const inp = document.createElement('input');
+          inp.className = 'text-input';
+          inp.type = spec?.type === 'number' || spec?.type === 'integer' ? 'number' : 'text';
+          if (spec?.default !== undefined) {
+            inp.value = String(spec.default);
+            values[key] = spec.default;
+          }
+          if (spec?.description) inp.placeholder = String(spec.description);
+          inp.addEventListener('input', () => {
+            if (spec?.type === 'number' || spec?.type === 'integer') {
+              values[key] = inp.value === '' ? undefined : Number(inp.value);
+            } else {
+              values[key] = inp.value;
+            }
+          });
+          field.appendChild(inp);
+        }
+        card.appendChild(field);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'approval-card-actions';
+      const acceptBtn = document.createElement('button');
+      acceptBtn.type = 'button';
+      acceptBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      acceptBtn.textContent = t('chat.question.submit');
+      acceptBtn.addEventListener('click', () => {
+        for (const reqKey of requiredFields) {
+          if (values[reqKey] === undefined || values[reqKey] === '') {
+            onToast?.(t('chat.question.answer_required'));
+            return;
+          }
+        }
+        void submitApproval(apr, 'approve', {
+          elicitationResponse: { action: 'accept', content: values },
+        });
+      });
+      const declineBtn = document.createElement('button');
+      declineBtn.type = 'button';
+      declineBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+      declineBtn.textContent = t('chat.deny');
+      declineBtn.addEventListener('click', () => {
+        void submitApproval(apr, 'deny', {
+          elicitationResponse: { action: 'decline' },
+        });
+      });
+      actions.append(acceptBtn, declineBtn);
+      card.appendChild(actions);
+      return card;
+    }
+
+    // 3. Standard tool/command approval
     if (apr.command || apr.toolInput) {
       const cmd = document.createElement('pre');
       cmd.className = 'approval-card-cmd';

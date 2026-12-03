@@ -26,6 +26,12 @@ import {
 import { bindPullToRefresh, createFloatingDockController } from './dock.js';
 import { renderUsageStatsPage } from './usage-view.js';
 import { renderHarnessesPage, renderModelProvidersPage } from './runtime-settings-view.js';
+import {
+  renderAgentsPage,
+  renderConnectorsMcpPage,
+  renderTriggersPage,
+  renderWorkspaceFilesPage,
+} from './workspace-tools-view.js';
 import { createNativeChatController } from './chat-view.js';
 import { mountHorizonAura } from './horizon-aura.js';
 import { applyStaticI18n, setLocale, t } from './i18n.js';
@@ -285,13 +291,28 @@ function normalizeSession(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id || raw.sessionId || '').trim();
   if (!id) return null;
-  const statusRaw = String(raw.status || raw.runStatus || raw.state || 'idle').toLowerCase();
-  const hasApproval = Boolean(raw.pendingApproval || raw.pendingApprovals > 0 || statusRaw.includes('approval') || statusRaw === 'waiting_user' || statusRaw === 'waiting');
-  const isRunning = !hasApproval && (statusRaw === 'running' || statusRaw === 'working' || statusRaw === 'streaming' || statusRaw === 'active');
-  const isFailed = statusRaw === 'failed' || statusRaw === 'error';
-  const updatedMs = typeof raw.updatedAt === 'number'
-    ? raw.updatedAt
-    : (Date.parse(raw.updatedAt || raw.lastMessageAt || raw.createdAt || '') || 0);
+  const runState = String(raw.activity?.run?.state || raw.activity?.state || '').trim().toLowerCase();
+  const statusRaw = String(runState || raw.status || raw.runStatus || raw.state || 'idle').trim().toLowerCase();
+  const workflowState = String(raw.workflowState || '').trim().toLowerCase();
+  const attentionKind = String(raw.attentionKind || '').trim().toLowerCase();
+  const hasApproval = Boolean(
+    raw.pendingApproval
+    || Number(raw.pendingApprovals) > 0
+    || raw.waitingAction
+    || attentionKind === 'approval'
+    || attentionKind === 'question'
+    || attentionKind === 'waiting_user'
+    || workflowState === 'waiting_user'
+    || statusRaw.includes('approval')
+    || statusRaw === 'waiting_user'
+    || statusRaw === 'waiting',
+  );
+  const isRunning = !hasApproval && ['running', 'working', 'streaming', 'active', 'queued', 'starting', 'preparing'].includes(statusRaw);
+  const isFailed = statusRaw === 'failed' || statusRaw === 'error' || attentionKind === 'failed' || attentionKind === 'error';
+  const rawUpdated = raw.updatedAt || raw.lastActivityAt || raw.lastEventAt || raw.lastMessageAt || raw.createdAt || raw.created || '';
+  const updatedMs = typeof rawUpdated === 'number'
+    ? rawUpdated
+    : (Date.parse(rawUpdated) || 0);
   const reviewedMs = typeof raw.lastReviewedAt === 'number'
     ? raw.lastReviewedAt
     : (Date.parse(raw.lastReviewedAt || '') || 0);
@@ -299,7 +320,7 @@ function normalizeSession(raw) {
     id,
     title: String(raw.title || raw.name || t('chat.untitled')).trim() || t('chat.untitled'),
     projectId: String(raw.projectId || '').trim(),
-    folder: String(raw.folder || raw.cwd || '').trim(),
+    folder: String(raw.folder || raw.rootPath || raw.cwd || '').trim(),
     pinned: Boolean(raw.pinned),
     status: hasApproval ? 'waiting' : isRunning ? 'running' : isFailed ? 'failed' : 'completed',
     updatedMs,
@@ -314,11 +335,13 @@ function normalizeProject(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id || raw.projectId || '').trim();
   if (!id) return null;
+  const folder = String(raw.rootPath || raw.folder || raw.path || '').trim();
   return {
     id,
-    name: String(raw.name || raw.title || raw.folder || t('chat.default_workspace')).trim(),
-    folder: String(raw.folder || raw.path || '').trim(),
+    name: String(raw.name || raw.title || folder || t('chat.default_workspace')).trim(),
+    folder,
     archived: Boolean(raw.archived),
+    pinned: Boolean(raw.pinned),
   };
 }
 
@@ -390,6 +413,14 @@ function ensureChatController() {
     onOpenWorkspacePage: () => {
       exitChatOverlay();
       openSettingsSubpage('workspace');
+    },
+    onOpenAgentsPage: () => {
+      exitChatOverlay();
+      openSettingsSubpage('agents');
+    },
+    onOpenConnectorsPage: () => {
+      exitChatOverlay();
+      openSettingsSubpage('connectors');
     },
     onVoiceListeningChange: (listening) => {
       state.voiceListening = Boolean(listening);
@@ -1032,7 +1063,7 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
   try {
     const [projRes, sessRes] = await Promise.all([
       state.transport.fetch('/api/projects', { method: 'GET', lane: 'bulk' }).catch(() => null),
-      state.transport.fetch('/api/sessions?view=summary&limit=80', { method: 'GET', lane: 'bulk' }).catch(() => null),
+      state.transport.fetch('/api/sessions?limit=80', { method: 'GET', lane: 'bulk' }).catch(() => null),
     ]);
     if (projRes?.ok) {
       const data = await projRes.json().catch(() => ({}));
@@ -2008,7 +2039,7 @@ function openSessionActionsSheet(sess) {
 
 function openRenameSessionSheet(sess) {
   openSheet({
-    title: '重命名对话',
+    title: t('sessions.rename_title'),
     renderBody(container) {
       const form = document.createElement('form');
       form.className = 'login-form';
@@ -2020,26 +2051,32 @@ function openRenameSessionSheet(sess) {
       const btn = document.createElement('button');
       btn.type = 'submit';
       btn.className = 'pill-btn pill-btn-primary full-width';
-      btn.textContent = '保存名称';
+      btn.textContent = t('sessions.save_name');
       form.append(input, btn);
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const title = input.value.trim();
-        if (!title) return;
+        const name = input.value.trim();
+        if (!name) return;
         btn.disabled = true;
         try {
           const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sess.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title }),
+            body: JSON.stringify({ name }),
           });
-          if (!res.ok) throw new Error('保存失败');
-          if (state.activeSessionId === sess.id) state.activeSessionTitle = title;
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody?.error || `HTTP ${res.status}`);
+          }
+          if (state.activeSessionId === sess.id) {
+            state.activeSessionTitle = name;
+            updateConnectionIndicators();
+          }
           closeSheet();
-          showToast('已更新名称');
+          showToast(t('sessions.renamed'));
           void refreshRemoteCatalog({ silent: true });
         } catch (err) {
-          showToast(err?.message || '重命名失败');
+          showToast(err?.message || t('providers.action_failed'));
           btn.disabled = false;
         }
       });
@@ -2049,49 +2086,264 @@ function openRenameSessionSheet(sess) {
   });
 }
 
+function openProjectSettingsSheet(proj) {
+  if (!proj?.id) return;
+  openSheet({
+    title: proj.name,
+    subtitle: proj.folder || '',
+    renderBody(container) {
+      const card = document.createElement('div');
+      card.className = 'grouped-card';
+      const items = [
+        {
+          icon: 'new-chat',
+          label: t('sessions.start_in_project'),
+          action: () => {
+            closeSheet();
+            openChatOverlay({ startNew: true, projectId: proj.id });
+          },
+        },
+        ...(proj.folder ? [{
+          icon: 'file',
+          label: t('ws.files.title'),
+          action: () => {
+            closeSheet();
+            state.filesInitialWorkspace = proj.folder;
+            openSettingsSubpage('files');
+          },
+        }] : []),
+        {
+          icon: 'edit',
+          label: t('projects.action.rename'),
+          action: () => {
+            closeSheet();
+            openRenameProjectSheet(proj);
+          },
+        },
+        {
+          icon: 'folder',
+          label: t('projects.action.archive'),
+          action: async () => {
+            closeSheet();
+            try {
+              const res = await state.transport.fetch(`/api/projects/${encodeURIComponent(proj.id)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ archived: true }),
+              });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                throw new Error(err?.error || `HTTP ${res.status}`);
+              }
+              if (state.selectedProjectId === proj.id) state.selectedProjectId = null;
+              showToast(t('projects.archived'));
+              await refreshRemoteCatalog({ silent: true });
+            } catch (err) {
+              showToast(err?.message || t('providers.action_failed'));
+            }
+          },
+        },
+        {
+          icon: 'trash',
+          label: t('projects.action.delete'),
+          danger: true,
+          action: () => {
+            closeSheet();
+            confirmDeleteProjectSheet(proj);
+          },
+        },
+      ];
+      items.forEach((item, idx) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'list-row-btn';
+        const badge = document.createElement('span');
+        badge.className = 'row-icon-badge';
+        if (item.danger) badge.style.color = 'var(--destructive)';
+        badge.appendChild(createIconSvg(item.icon, 18));
+        const copy = document.createElement('span');
+        copy.className = 'row-copy';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'row-title';
+        if (item.danger) titleEl.style.color = 'var(--destructive)';
+        titleEl.textContent = item.label;
+        copy.appendChild(titleEl);
+        row.append(badge, copy);
+        row.addEventListener('click', () => { void item.action(); });
+        card.appendChild(row);
+        if (idx < items.length - 1) {
+          const div = document.createElement('div');
+          div.className = 'row-divider';
+          card.appendChild(div);
+        }
+      });
+      container.appendChild(card);
+    },
+  });
+}
+
+function openRenameProjectSheet(proj) {
+  openSheet({
+    title: t('projects.action.rename'),
+    subtitle: proj.folder || '',
+    renderBody(container) {
+      const form = document.createElement('form');
+      form.className = 'login-form';
+      const input = document.createElement('input');
+      input.className = 'text-input';
+      input.value = proj.name || '';
+      input.maxLength = 80;
+      input.required = true;
+      const btn = document.createElement('button');
+      btn.type = 'submit';
+      btn.className = 'pill-btn pill-btn-primary full-width';
+      btn.textContent = t('sessions.save_name');
+      form.append(input, btn);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = input.value.trim();
+        if (!name) return;
+        btn.disabled = true;
+        try {
+          const res = await state.transport.fetch(`/api/projects/${encodeURIComponent(proj.id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err?.error || `HTTP ${res.status}`);
+          }
+          closeSheet();
+          showToast(t('projects.renamed'));
+          await refreshRemoteCatalog({ silent: true });
+        } catch (err) {
+          showToast(err?.message || t('providers.action_failed'));
+          btn.disabled = false;
+        }
+      });
+      container.appendChild(form);
+      requestAnimationFrame(() => input.focus());
+    },
+  });
+}
+
+function confirmDeleteProjectSheet(proj) {
+  openSheet({
+    title: t('projects.delete_title'),
+    subtitle: proj.name,
+    renderBody(container) {
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = t('projects.delete_confirm', { name: proj.name });
+      const row = document.createElement('div');
+      row.className = 'sheet-actions-row';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'pill-btn pill-btn-ghost full-width';
+      cancelBtn.textContent = t('chat.cancel');
+      cancelBtn.addEventListener('click', closeSheet);
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'pill-btn pill-btn-danger full-width';
+      delBtn.textContent = t('projects.action.delete');
+      delBtn.addEventListener('click', async () => {
+        delBtn.disabled = true;
+        try {
+          const res = await state.transport.fetch(`/api/projects/${encodeURIComponent(proj.id)}`, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deleteSessions: false }),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err?.error || `HTTP ${res.status}`);
+          }
+          if (state.selectedProjectId === proj.id) state.selectedProjectId = null;
+          closeSheet();
+          showToast(t('projects.deleted'));
+          await refreshRemoteCatalog({ silent: true });
+        } catch (err) {
+          showToast(err?.message || t('providers.action_failed'));
+          delBtn.disabled = false;
+        }
+      });
+      row.append(cancelBtn, delBtn);
+      container.append(p, row);
+    },
+  });
+}
+
 function openCreateProjectSheet() {
   if (state.connStatus !== 'ready') {
-    showToast('请先连接一台电脑');
+    showToast(t('chat.connect_first'));
     return;
   }
   let currentPath = '';
   openSheet({
-    title: '新建项目',
-    subtitle: `在 ${state.activeComputer?.alias || '当前电脑'} 上选择目录`,
+    title: t('home.new_project'),
+    subtitle: state.activeComputer?.alias || '',
     renderBody(container) {
       const form = document.createElement('form');
       form.className = 'login-form';
 
       const nameField = document.createElement('label');
       nameField.className = 'field-group';
-      nameField.innerHTML = '<span>项目名称</span>';
+      const nameLbl = document.createElement('span');
+      nameLbl.textContent = t('projects.create.name');
       const nameInput = document.createElement('input');
-      nameInput.placeholder = '例如：My App';
+      nameInput.className = 'text-input';
+      nameInput.placeholder = 'My App';
       nameInput.maxLength = 80;
-      nameInput.required = true;
-      nameField.appendChild(nameInput);
+      nameField.append(nameLbl, nameInput);
 
       const pathField = document.createElement('label');
       pathField.className = 'field-group';
-      pathField.innerHTML = '<span>工作区目录路径</span>';
+      const pathLbl = document.createElement('span');
+      pathLbl.textContent = t('projects.create.path');
       const pathInput = document.createElement('input');
-      pathInput.placeholder = '正在加载远端目录…';
+      pathInput.className = 'text-input';
+      pathInput.placeholder = t('ws.loading');
       pathInput.required = true;
-      pathField.appendChild(pathInput);
+      pathField.append(pathLbl, pathInput);
+
+      const rootsRow = document.createElement('div');
+      rootsRow.className = 'folder-roots-row';
 
       const browserList = document.createElement('div');
       browserList.className = 'folder-browser-list';
 
+      async function loadRoots() {
+        try {
+          const res = await state.transport.fetch('/api/browse?roots=1', { method: 'GET' });
+          if (!res.ok) return;
+          const data = await res.json();
+          const roots = Array.isArray(data?.roots) ? data.roots : [];
+          if (!roots.length) return;
+          rootsRow.replaceChildren();
+          for (const rt of roots) {
+            const p = String(rt?.path || rt?.name || '').trim();
+            if (!p) continue;
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+            chip.textContent = rt.name || p;
+            chip.addEventListener('click', () => { void loadBrowse(p); });
+            rootsRow.appendChild(chip);
+          }
+        } catch {}
+      }
+
       async function loadBrowse(targetPath = '') {
         browserList.replaceChildren();
         const loading = document.createElement('div');
-        loading.className = 'quiet-card-body';
-        loading.textContent = '读取目录中…';
+        loading.className = 'quiet-card-body muted-copy';
+        loading.textContent = t('ws.loading');
         browserList.appendChild(loading);
         try {
           const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
           const res = await state.transport.fetch(`/api/browse${qs}`, { method: 'GET' });
-          if (!res.ok) throw new Error('目录浏览不可用');
+          if (!res.ok) throw new Error('Browse unavailable');
           const data = await res.json();
           currentPath = data.path || data.currentPath || targetPath;
           pathInput.value = currentPath;
@@ -2105,13 +2357,15 @@ function openCreateProjectSheet() {
             up.type = 'button';
             up.className = 'list-row-btn';
             up.style.minHeight = '44px';
-            up.append(createIconSvg('chevron-left', 16), document.createTextNode('返回上一级'));
+            up.append(createIconSvg('chevron-left', 16), document.createTextNode(t('ws.files.parent')));
             up.addEventListener('click', () => { void loadBrowse(data.parent); });
             browserList.appendChild(up);
           }
-          const dirs = (Array.isArray(data.entries) ? data.entries : (Array.isArray(data.dirs) ? data.dirs : []))
-            .filter((e) => e.isDirectory !== false && e.type !== 'file');
-          for (const d of dirs.slice(0, 60)) {
+          const rawList = Array.isArray(data.children)
+            ? data.children
+            : (Array.isArray(data.entries) ? data.entries : (Array.isArray(data.dirs) ? data.dirs : []));
+          const dirs = rawList.filter((e) => e && e.isDirectory !== false && e.type !== 'file');
+          for (const d of dirs.slice(0, 80)) {
             const row = document.createElement('button');
             row.type = 'button';
             row.className = 'list-row-btn';
@@ -2127,7 +2381,7 @@ function openCreateProjectSheet() {
           browserList.replaceChildren();
           const note = document.createElement('div');
           note.className = 'quiet-card-body muted-copy';
-          note.textContent = '请直接输入电脑端目标文件夹绝对路径。';
+          note.textContent = t('projects.create.manual_hint');
           browserList.appendChild(note);
         }
       }
@@ -2135,28 +2389,28 @@ function openCreateProjectSheet() {
       const submitBtn = document.createElement('button');
       submitBtn.type = 'submit';
       submitBtn.className = 'pill-btn pill-btn-primary full-width';
-      submitBtn.textContent = '创建项目';
+      submitBtn.textContent = t('projects.create.submit');
 
-      form.append(nameField, pathField, browserList, submitBtn);
+      form.append(nameField, pathField, rootsRow, browserList, submitBtn);
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const folder = pathInput.value.trim();
-        const name = nameInput.value.trim() || folder.split(/[\\/]/).filter(Boolean).pop() || 'New Project';
-        if (!folder) return;
+        const rootPath = pathInput.value.trim();
+        const name = nameInput.value.trim() || rootPath.split(/[\\/]/).filter(Boolean).pop() || 'New Project';
+        if (!rootPath) return;
         submitBtn.disabled = true;
         try {
           const res = await state.transport.fetch('/api/projects', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, folder }),
+            body: JSON.stringify({ name, rootPath }),
           });
           if (!res.ok) {
             const errData = await res.json().catch(() => ({}));
-            throw new Error(errData.error || `创建失败 (${res.status})`);
+            throw new Error(errData.error || `HTTP ${res.status}`);
           }
           const created = await res.json().catch(() => ({}));
           closeSheet();
-          showToast(`已创建项目「${name}」`);
+          showToast(t('projects.created', { name }));
           await refreshRemoteCatalog({ silent: true });
           const newId = created?.project?.id || created?.id;
           if (newId) {
@@ -2164,12 +2418,13 @@ function openCreateProjectSheet() {
             selectTab('sessions');
           }
         } catch (err) {
-          showToast(err?.message || '创建项目失败');
+          showToast(err?.message || t('providers.action_failed'));
           submitBtn.disabled = false;
         }
       });
 
       container.appendChild(form);
+      void loadRoots();
       void loadBrowse('');
     },
   });
@@ -3003,9 +3258,9 @@ function renderSettingsDetail(pageId) {
   if (pageId === 'workspace') {
     els.settingsSubpageTitle.textContent = t('settings.workspace');
     els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
-    const card = document.createElement('div');
-    card.className = 'grouped-card quiet-card-body';
     if (state.connStatus !== 'ready') {
+      const card = document.createElement('div');
+      card.className = 'grouped-card quiet-card-body';
       const p = document.createElement('p');
       p.className = 'muted-copy';
       p.textContent = t('sessions.connect_prompt');
@@ -3015,38 +3270,110 @@ function renderSettingsDetail(pageId) {
       btn.textContent = t('sessions.select_computer');
       btn.addEventListener('click', () => openComputerSwitcherSheet());
       card.append(p, btn);
-    } else {
-      const cap = state.capabilities || {};
-      const info = document.createElement('p');
-      info.className = 'muted-copy';
-      info.textContent = `${state.activeComputer?.alias || state.activeComputer?.instanceId} · ${t('sessions.projects_count', { n: state.projects.length })} · ${t('home.chat_count', { n: state.sessions.length })}`;
-      const actions = document.createElement('div');
-      actions.className = 'quiet-card-actions';
-      const taskBtn = document.createElement('button');
-      taskBtn.type = 'button';
-      taskBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      taskBtn.textContent = t('settings.models_row');
-      taskBtn.addEventListener('click', () => openSettingsSubpage('providers'));
-      const harnBtn = document.createElement('button');
-      harnBtn.type = 'button';
-      harnBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-      harnBtn.textContent = t('settings.harnesses_row');
-      harnBtn.addEventListener('click', () => openSettingsSubpage('harnesses'));
-      const newProjBtn = document.createElement('button');
-      newProjBtn.type = 'button';
-      newProjBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-      newProjBtn.textContent = t('home.new_project');
-      newProjBtn.addEventListener('click', () => openCreateProjectSheet());
-      actions.append(taskBtn, harnBtn, newProjBtn);
-      card.append(info, actions);
-      if (cap.version) {
-        const ver = document.createElement('p');
-        ver.className = 'row-subtitle';
-        ver.textContent = `Protocol ${cap.version}`;
-        card.appendChild(ver);
-      }
+      mount.appendChild(card);
+      return;
     }
-    mount.appendChild(card);
+
+    const summaryCard = document.createElement('div');
+    summaryCard.className = 'grouped-card quiet-card-body';
+    const info = document.createElement('p');
+    info.className = 'muted-copy';
+    info.textContent = `${state.activeComputer?.alias || state.activeComputer?.instanceId} · ${t('sessions.projects_count', { n: state.projects.length })} · ${t('home.chat_count', { n: state.sessions.length })}`;
+    const quickActions = document.createElement('div');
+    quickActions.className = 'quiet-card-actions';
+    const newProjBtn = document.createElement('button');
+    newProjBtn.type = 'button';
+    newProjBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+    newProjBtn.textContent = t('home.new_project');
+    newProjBtn.addEventListener('click', () => openCreateProjectSheet());
+    quickActions.appendChild(newProjBtn);
+    summaryCard.append(info, quickActions);
+    if (state.capabilities?.version) {
+      const ver = document.createElement('p');
+      ver.className = 'row-subtitle';
+      ver.textContent = `Protocol ${state.capabilities.version}`;
+      summaryCard.appendChild(ver);
+    }
+
+    const toolsGroup = createSettingsGroup(t('ws.section.integrations'), [
+      { id: 'connectors', icon: 'share', title: t('ws.connectors.title'), subtitle: t('ws.connectors.sub') },
+      { id: 'agents', icon: 'sparkle', title: t('ws.agents.title'), subtitle: t('ws.agents.subtitle') },
+    ]);
+    const opsGroup = createSettingsGroup(t('ws.section.operations'), [
+      { id: 'files', icon: 'folder', title: t('ws.files.title'), subtitle: t('ws.files.sub') },
+      { id: 'triggers', icon: 'clock', title: t('ws.triggers.title'), subtitle: t('ws.triggers.subtitle') },
+      { id: 'usage', icon: 'usage', title: t('settings.usage'), subtitle: t('settings.usage_sub') },
+    ]);
+    mount.append(summaryCard, toolsGroup, opsGroup);
+    return;
+  }
+
+  if (pageId === 'agents') {
+    els.settingsSubpageTitle.textContent = t('ws.agents.title');
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
+    renderAgentsPage({
+      mount,
+      actionsEl: els.settingsSubpageActions,
+      transport: state.transport,
+      connected: state.connStatus === 'ready',
+      onConnectComputer: () => openComputerSwitcherSheet(),
+      openSheet,
+      closeSheet,
+      showToast,
+    });
+    return;
+  }
+
+  if (pageId === 'connectors') {
+    els.settingsSubpageTitle.textContent = t('ws.connectors.title');
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
+    renderConnectorsMcpPage({
+      mount,
+      actionsEl: els.settingsSubpageActions,
+      transport: state.transport,
+      connected: state.connStatus === 'ready',
+      onConnectComputer: () => openComputerSwitcherSheet(),
+      openSheet,
+      closeSheet,
+      showToast,
+    });
+    return;
+  }
+
+  if (pageId === 'files') {
+    els.settingsSubpageTitle.textContent = t('ws.files.title');
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
+    const initialWorkspace = state.filesInitialWorkspace || '';
+    state.filesInitialWorkspace = '';
+    renderWorkspaceFilesPage({
+      mount,
+      actionsEl: els.settingsSubpageActions,
+      transport: state.transport,
+      connected: state.connStatus === 'ready',
+      projects: state.projects,
+      initialWorkspace,
+      onConnectComputer: () => openComputerSwitcherSheet(),
+      openSheet,
+      showToast,
+    });
+    return;
+  }
+
+  if (pageId === 'triggers') {
+    els.settingsSubpageTitle.textContent = t('ws.triggers.title');
+    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
+    renderTriggersPage({
+      mount,
+      actionsEl: els.settingsSubpageActions,
+      transport: state.transport,
+      connected: state.connStatus === 'ready',
+      sessions: state.sessions,
+      activeSessionId: state.activeSessionId,
+      onConnectComputer: () => openComputerSwitcherSheet(),
+      openSheet,
+      closeSheet,
+      showToast,
+    });
     return;
   }
 
@@ -4029,7 +4356,9 @@ function wireEvents() {
     renderSessionsSurface();
   });
   els.projectSettingsBtn.addEventListener('click', () => {
-    openChatOverlay({ startNew: true, projectId: state.selectedProjectId || '' });
+    const selectedProj = state.projects.find((p) => p.id === state.selectedProjectId);
+    if (selectedProj) openProjectSettingsSheet(selectedProj);
+    else openChatOverlay({ startNew: true, projectId: state.selectedProjectId || '' });
   });
   els.sessionsSearchInput.addEventListener('input', () => {
     state.searchQuery = els.sessionsSearchInput.value;
