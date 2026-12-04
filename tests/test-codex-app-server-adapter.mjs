@@ -308,7 +308,7 @@ const workspaceWriteTurnStart = buildCodexAppServerTurnStartMessage({
 });
 assert.deepEqual(workspaceWriteTurnStart.params.sandboxPolicy, {
   type: 'workspaceWrite',
-  networkAccess: false,
+  networkAccess: true,
   writableRoots: ['/tmp/project'],
 });
 assert.equal(workspaceWriteTurnStart.params.approvalPolicy, 'on-request');
@@ -317,7 +317,7 @@ for (const cwd of ['C:\\Users\\owner\\task', '/Users/owner/task']) {
     threadId: 'thread-123', cwd, permissionMode: 'never-workspace-write',
   });
   assert.deepEqual(scoped.params.sandboxPolicy.writableRoots, [cwd]);
-  assert.equal(scoped.params.sandboxPolicy.networkAccess, false);
+  assert.equal(scoped.params.sandboxPolicy.networkAccess, true);
   assert.equal(scoped.params.approvalPolicy, 'never');
 }
 for (const cwd of [undefined, '', 'relative-task']) {

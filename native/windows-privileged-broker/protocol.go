@@ -79,6 +79,14 @@ type ownerInstallIdentity struct {
 	OwnerSID   string `json:"ownerSid"`
 }
 
+type ownerSessionHostInfo struct {
+	PipeName  string `json:"pipeName"`
+	PID       uint32 `json:"pid"`
+	SessionID uint32 `json:"sessionId"`
+	OwnerSID  string `json:"ownerSid"`
+	AuthToken string `json:"authToken"`
+}
+
 type brokerResponse struct {
 	Version             int                        `json:"version"`
 	Type                string                     `json:"type"`
@@ -101,6 +109,7 @@ type brokerResponse struct {
 	AutoInstall         *autoInstallGrant          `json:"autoInstall,omitempty"`
 	OwnerInstall        *ownerInstallGrant         `json:"ownerInstall,omitempty"`
 	OwnerIdentity       *ownerInstallIdentity      `json:"ownerIdentity,omitempty"`
+	OwnerHost           *ownerSessionHostInfo      `json:"ownerHost,omitempty"`
 	CodexHistory        map[string]any             `json:"codexHistory,omitempty"`
 	SelectedInstaller   *selectedInstallerFacts    `json:"selectedInstaller,omitempty"`
 	ServiceFacts        *serviceInspectFacts       `json:"serviceFacts,omitempty"`
@@ -314,6 +323,10 @@ func validateRequest(request brokerRequest) error {
 			return errInvalidRequest
 		}
 	case "owner_install.identity":
+		if hasNonHealthFields(request) {
+			return errInvalidRequest
+		}
+	case "owner_session.ensure_host":
 		if hasNonHealthFields(request) {
 			return errInvalidRequest
 		}

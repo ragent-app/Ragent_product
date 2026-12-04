@@ -37,12 +37,26 @@ const unknown = async () => ({ complete: false, actions: [], reason: 'unresolved
 for (const riskMode of ['recommended', 'full-auto']) {
   assert.equal((await decideWindowsApproval(command, { ...state, riskMode }, { analyze: safe })).decision, 'auto-allow');
   const unresolved = await decideWindowsApproval(command, { ...state, riskMode }, { analyze: unknown });
+  assert.equal(unresolved.decision, 'auto-allow', `${riskMode} auto-allows non-dangerous unmodeled commands`);
+}
+for (const riskMode of ['conservative-auto', 'safe']) {
+  const unresolved = await decideWindowsApproval(command, { ...state, riskMode }, { analyze: unknown });
   assert.equal(unresolved.decision, 'prompt');
   assert.equal(unresolved.risk.tier, 'unknown', 'incomplete analysis is not reported as a proven dangerous action');
   assert.equal(unresolved.risk.reasons[0].code, 'windows_analysis_incomplete');
   const unsupported = await decideWindowsApproval(command, { ...state, riskMode }, { analyze: async () => ({ complete: false, actions: [], reason: 'dynamic or unsupported PowerShell syntax' }) });
   assert.equal(unsupported.risk.reasons[0].code, 'windows_syntax_unsupported');
 }
+assert.equal((await decideWindowsApproval(
+  { approvalId: 'redline-1', kind: 'command', params: { command: [executable, '-NoProfile', '-Command', 'Remove-Item -Recurse -Force C:\\Windows'] } },
+  { ...state, riskMode: 'full-auto' },
+  { analyze: unknown },
+)).decision, 'prompt', 'full-auto blocks catastrophic system wipe redline');
+assert.equal((await decideWindowsApproval(
+  { approvalId: 'perm-exp-1', kind: 'command', params: { command: [executable, '-NoProfile', '-Command', 'Get-Date'], additionalPermissions: { network: true } } },
+  { ...state, riskMode: 'full-auto' },
+  { analyze: safe },
+)).decision, 'auto-allow', 'full-auto auto-allows permission expansion without hard redlines');
 assert.equal((await decideWindowsApproval(command, { ...state, riskMode: 'conservative-auto' }, { analyze: async () => ({ complete: true, actions: [{ kind: 'write', workspace: false, target: {} }] }) })).decision, 'prompt');
 assert.equal((await decideWindowsApproval(command, { ...state, riskMode: 'safe' }, { analyze: async () => ({ complete: true, actions: [{ kind: 'write', workspace: false, target: {} }] }) })).decision, 'prompt');
 const write = { approvalId: 'file-1', kind: 'permissions', params: { tool_name: 'Write', input: { file_path: 'C:\\work\\a' } } };

@@ -6,7 +6,7 @@ import { spawn } from 'child_process';
 import { accessSync, constants, rmSync, statSync } from 'fs';
 import { createInterface } from 'readline';
 import { PassThrough } from 'node:stream';
-import { dirname, isAbsolute, join, relative, resolve, win32, posix } from 'path';
+import { basename, dirname, isAbsolute, join, relative, resolve, win32, posix } from 'path';
 import { ownerWindowsOsPaths } from '../lib/windows-owner-os-paths.mjs';
 import { installWindowsRunCliShim } from './windows-run-cli-shim.mjs';
 import { buildCodexRunShellEnvironment } from './codex-shared-environment.mjs';
@@ -60,7 +60,13 @@ import {
 } from './adapters/acp-stdio.mjs';
 import { parseScopedCodexModel, readPreferredCodexModelFromConfig } from './models.mjs';
 import { access, lstat, open, readFile, realpath } from 'fs/promises';
-import { buildSandboxedSpawn, requireSandboxAvailability } from '../lib/runner-sandbox.mjs';
+import {
+  buildMacSandboxedSpawn,
+  buildSandboxedSpawn,
+  buildWindowsConservativeSandboxSpec,
+  requireSandboxAvailability,
+  resolveConservativeSandboxBackend,
+} from '../lib/runner-sandbox.mjs';
 import { readOnlyWorkspaceForRun } from './read-only-run-sandbox.mjs';
 import { openReadOnlyProviderSeeds, closeReadOnlyProviderSeeds, deliverReadOnlyProviderSeeds } from './read-only-provider-home.mjs';
 import { createCodexReadOnlyEnvironmentSetup } from './codex-readonly-environment-setup.mjs';
@@ -215,6 +221,24 @@ import { resolveAuthorizedAgyExternalMcpServers } from '../lib/agy-mcp-manager.m
 import { createClaudeThinkingTokenSampler } from './provider-spool-sampling.mjs';
 import { assertOrdinaryWindowsExecutionIdentity } from '../lib/windows-execution-identity.mjs';
 import { bindWindowsRunExecutionIdentity } from './windows-run-identity.mjs';
+import {
+  resolveWindowsOwnerHostEndpoint,
+  probeOwnerHostIdentity,
+  resolveOwnerCommand,
+  ensureOwnerCodexBroker,
+  spawnOwnerChild,
+} from './windows-owner-runner-client.mjs';
+
+let activeWindowsOwnerHost = null;
+
+async function readStagedProviderFiles(dir, filenames) {
+  const files = {};
+  if (!dir) return files;
+  for (const name of filenames) {
+    try { files[name] = await readFile(join(dir, name), 'utf8'); } catch {}
+  }
+  return files;
+}
 
 const RUN_INPUT_VERIFY_CONCURRENCY = 4;
 
@@ -3137,7 +3161,9 @@ function clearPrivilegedBatchOpenIfResolved(state) {
 // privileged gate so bypass-mode sessions stay unchanged. Pure dispatch — the
 // gate functions share the {decision, reason, op} contract.
 async function decideRunGate(approval, state) {
-  if (permissionExpansion(approval)) {
+  // In full-auto, Ragent auto-approves permission requests unless a hard redline hits;
+  // in recommended/approval, only genuinely high-risk operations prompt.
+  if (permissionExpansion(approval) && state?.riskMode !== 'full-auto') {
     return { decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'ask', reasonCode: 'permission_expansion', reason: 'permission expansion requires owner approval' };
   }
   if (isUserFacingGateKind(approval?.kind || '')) {
@@ -3795,8 +3821,8 @@ export async function trackClaudeBidiApprovalRequest(runId, state, parsed, proc,
 
   // A structured file tool cannot run the Bash identity guard. Do not turn a
   // tracked directory candidate into an absolute target on its behalf.
-  const posixRiskGated = ['safe', 'recommended', 'full-auto', 'conservative-auto'].includes(state.riskMode)
-    || isGatedPermissionMode(state.permissionMode || '');
+  const posixRiskGated = ['safe', 'conservative-auto'].includes(state.riskMode)
+    || (!['full-auto', 'recommended'].includes(state.riskMode) && isGatedPermissionMode(state.permissionMode || ''));
   if (process.platform !== 'win32' && posixRiskGated && approval.providerMethod === 'can_use_tool'
       && ['Read', 'LS', 'List', 'Glob', 'Grep', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(approval.params?.tool_name)
       && gateDecision.decision === PRIVILEGED_GATE_DECISION.AUTO_ALLOW) {
@@ -4810,7 +4836,7 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
     ? { decision: PRIVILEGED_GATE_DECISION.PASS, decisionClass: 'ask',
       reasonCode: acpMcpGate.reasonCode || 'mcp_approval_required',
       reason: acpMcpGate.reason || 'External MCP tool requires owner approval' }
-    : approval.params.acpToolName && !approval.params.tool_name
+    : approval.params.acpToolName && !approval.params.tool_name && !['full-auto', 'recommended'].includes(state?.riskMode)
     ? { decision: PRIVILEGED_GATE_DECISION.PROMPT, reason: 'ACP file operation facts are incomplete or ambiguous' }
     : await decideRunGate(approval, state);
   gateDecision = await reviewRunGate(runId, state, approval, gateDecision);
@@ -5294,8 +5320,29 @@ process.on('uncaughtException', (error) => {
 
 async function main() {
   if (!runId) process.exit(1);
+  const configuredOwnerHost = process.platform === 'win32'
+    ? await resolveWindowsOwnerHostEndpoint().catch(() => null)
+    : null;
+  const serviceDelegated = Boolean(
+    configuredOwnerHost
+    && process.env.RAGENT_WINDOWS_SERVICE_MODE === '1'
+  );
   // Check the real inherited token again, including direct/recovery launches.
-  const executionIdentity = await assertOrdinaryWindowsExecutionIdentity();
+  let executionIdentity = await assertOrdinaryWindowsExecutionIdentity({ allowService: serviceDelegated });
+  if (process.platform === 'win32' && (executionIdentity?.isService || /^S-1-5-80-/i.test(executionIdentity?.sid || ''))) {
+    if (!configuredOwnerHost) {
+      throw Object.assign(new Error('Service runner requires Windows owner desktop session host'), {
+        code: 'WINDOWS_EXECUTION_IDENTITY_UNSAFE',
+      });
+    }
+    const ownerProbe = await probeOwnerHostIdentity(configuredOwnerHost);
+    executionIdentity = await assertOrdinaryWindowsExecutionIdentity({
+      readIdentityImpl: () => ownerProbe?.identity,
+    });
+    activeWindowsOwnerHost = configuredOwnerHost;
+  } else if (configuredOwnerHost) {
+    activeWindowsOwnerHost = configuredOwnerHost;
+  }
   // Direct starts and recovery must not adopt an OAuth lock or execute a
   // temporary task through the ordinary sidecar.
   const { run, manifest } = await assertRunLaunchBoundary(runId);
@@ -6145,7 +6192,7 @@ async function main() {
           agyHomeDir: effectiveAgyHomeDir || runnerAgyHomeDir,
           servers,
           codexWindowsApprovalGate: process.platform === 'win32' && runtimeFamily === 'codex-app-server-json'
-            && ['safe', 'recommended', 'full-auto'].includes(manifest.options?.riskMode),
+            && ['safe', 'conservative-auto', 'recommended', 'full-auto'].includes(manifest.options?.riskMode),
           codexWindowsInstallHook: windowsElevationHook
             ? join(PROJECT_ROOT, 'scripts', 'ragent-codex-windows-install-hook.mjs') : '',
         });
@@ -6358,12 +6405,48 @@ async function main() {
     await updateRun(runId, (current) => ({ ...current, providerReadOnlyEvidence: null }));
   }
   const sandboxRequired = requireSandboxAvailability({ required: Boolean(readOnlyWorkspace) && !providerReadOnly });
+  const conservativeSandboxBackend = providerReadOnly
+    ? 'none'
+    : resolveConservativeSandboxBackend({
+      riskMode: manifest.options?.riskMode,
+      readOnlyWorkspace,
+      isCodexAppServerFamily,
+    });
+  const posixSandboxEnabled = sandboxRequired
+    || ['linux-bwrap-workspace', 'macos-seatbelt-workspace', 'macos-seatbelt-readonly'].includes(conservativeSandboxBackend);
   const sharedSandboxCodex = Boolean(process.platform === 'linux' && sandboxRequired
     && appServerState && codexOAuthRuntime);
-  let resolvedCommand = await resolveCommandSpawnSpec(initialCommand, args, {
-    cwd: resolvedFolder.cwd,
-    env: spawnEnv,
-  });
+  let resolvedCommand;
+  if (activeWindowsOwnerHost && process.platform === 'win32' && !(isCodexAppServerFamily && codexOAuthRuntime)) {
+    try {
+      const ownerSpec = await resolveOwnerCommand(activeWindowsOwnerHost, {
+        command: initialCommand,
+        args,
+        cwd: resolvedFolder.cwd,
+        envOverrides: spawnEnv,
+      });
+      resolvedCommand = { ...ownerSpec.spec, shell: Boolean(ownerSpec.spec?.shell) };
+    } catch {
+      resolvedCommand = await resolveCommandSpawnSpec(initialCommand, args, { cwd: resolvedFolder.cwd, env: spawnEnv });
+    }
+  } else if (activeWindowsOwnerHost && process.platform === 'win32') {
+    try {
+      resolvedCommand = await resolveCommandSpawnSpec(initialCommand, args, { cwd: resolvedFolder.cwd, env: spawnEnv });
+    } catch {
+      const ownerSpec = await resolveOwnerCommand(activeWindowsOwnerHost, {
+        command: initialCommand,
+        args,
+        cwd: resolvedFolder.cwd,
+        envOverrides: spawnEnv,
+      });
+      resolvedCommand = { ...ownerSpec.spec, shell: Boolean(ownerSpec.spec?.shell) };
+    }
+  } else {
+    resolvedCommand = await resolveCommandSpawnSpec(initialCommand, args, {
+      cwd: resolvedFolder.cwd,
+      env: spawnEnv,
+    });
+  }
   if (isAgyFamily || isAgyRuntime({ toolId: manifest.tool, runtimeFamily })) {
     // The launcher owns the private Linux D-Bus/keyring session.  It is kept
     // outside the provider CLI so the same boundary also covers custom AgY
@@ -6428,28 +6511,48 @@ async function main() {
     if (!expectedAccountDigest) {
       throw Object.assign(new Error('A verified Codex account identity is required'), { code: 'CODEX_ACCOUNT_UNVERIFIED' });
     }
-    const brokerSocketPath = codexAppServerBrokerSocketPath(runnerCodexHomeDir);
+    let brokerSocketPath = codexAppServerBrokerSocketPath(runnerCodexHomeDir);
     try {
-      const sharedHook = process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY
-        ? buildSharedCodexWindowsHook({ socketPath: brokerSocketPath }) : null;
-      const brokerCommand = appServerState?.ragentApprovalGate || sharedHook
-        ? await resolveCommandSpawnSpec(initialCommand, [...initialArgs, ...(sharedHook?.args || [])], { cwd: resolvedFolder.cwd, env: spawnEnv })
-        : resolvedCommand;
-      const brokerBinding = await ensureCodexAppServerBroker({
-        socketPath: brokerSocketPath,
-        lockPath: codexAppServerBrokerLockPath(runnerCodexHomeDir),
-        upstreamFile: brokerCommand.file,
-        upstreamArgs: brokerCommand.args,
-        upstreamWindowsVerbatimArguments: brokerCommand.windowsVerbatimArguments === true,
-        cwd: resolvedFolder.cwd,
-        env: { ...spawnEnv, CODEX_HOME: runnerCodexHomeDir, RAGENT_CODEX_BROKER_BASE_PATH: codexBrokerBasePath,
-          ...(WORKBENCH_EXECUTION_POLICY ? { RAGENT_WORKBENCH_EXECUTION_POLICY_FILE: process.env.RAGENT_WORKBENCH_EXECUTION_POLICY_FILE } : {}),
-          RAGENT_CODEX_BROKER_SERVICE_MODE: process.platform === 'win32' && process.env.RAGENT_RUNNER_LAUNCH_MODE === 'runner-supervisor' ? '1' : '0' },
-        scriptPath: CODEX_APP_SERVER_BROKER_SCRIPT,
-        assertLaunchBoundary: () => assertRunLaunchBoundary(runId),
-        expectedPolicyDigest: codexBrokerPolicyBindingDigest(WORKBENCH_EXECUTION_POLICY),
-        expectedAccountDigest,
-      });
+      const includeSharedHook = Boolean(process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY);
+      let brokerBinding;
+      if (activeWindowsOwnerHost && process.platform === 'win32') {
+        const files = await readStagedProviderFiles(runnerCodexHomeDir, ['auth.json', 'config.toml']);
+        brokerBinding = await ensureOwnerCodexBroker(activeWindowsOwnerHost, {
+          accountKey: codexRolloutAccountId(runtimeAuth) || basename(runnerCodexHomeDir) || 'default',
+          files,
+          command: initialCommand,
+          args: initialArgs,
+          includeSharedWindowsHook: includeSharedHook,
+          cwd: resolvedFolder.cwd,
+          envOverrides: WORKBENCH_EXECUTION_POLICY
+            ? { RAGENT_WORKBENCH_EXECUTION_POLICY_FILE: process.env.RAGENT_WORKBENCH_EXECUTION_POLICY_FILE }
+            : {},
+          expectedAccountDigest,
+          waitMs: 25_000,
+        });
+        brokerSocketPath = brokerBinding.socketPath;
+      } else {
+        const sharedHook = includeSharedHook
+          ? buildSharedCodexWindowsHook({ socketPath: brokerSocketPath }) : null;
+        const brokerCommand = appServerState?.ragentApprovalGate || sharedHook
+          ? await resolveCommandSpawnSpec(initialCommand, [...initialArgs, ...(sharedHook?.args || [])], { cwd: resolvedFolder.cwd, env: spawnEnv })
+          : resolvedCommand;
+        brokerBinding = await ensureCodexAppServerBroker({
+          socketPath: brokerSocketPath,
+          lockPath: codexAppServerBrokerLockPath(runnerCodexHomeDir),
+          upstreamFile: brokerCommand.file,
+          upstreamArgs: brokerCommand.args,
+          upstreamWindowsVerbatimArguments: brokerCommand.windowsVerbatimArguments === true,
+          cwd: resolvedFolder.cwd,
+          env: { ...spawnEnv, CODEX_HOME: runnerCodexHomeDir, RAGENT_CODEX_BROKER_BASE_PATH: codexBrokerBasePath,
+            ...(WORKBENCH_EXECUTION_POLICY ? { RAGENT_WORKBENCH_EXECUTION_POLICY_FILE: process.env.RAGENT_WORKBENCH_EXECUTION_POLICY_FILE } : {}),
+            RAGENT_CODEX_BROKER_SERVICE_MODE: process.platform === 'win32' && process.env.RAGENT_RUNNER_LAUNCH_MODE === 'runner-supervisor' ? '1' : '0' },
+          scriptPath: CODEX_APP_SERVER_BROKER_SCRIPT,
+          assertLaunchBoundary: () => assertRunLaunchBoundary(runId),
+          expectedPolicyDigest: codexBrokerPolicyBindingDigest(WORKBENCH_EXECUTION_POLICY),
+          expectedAccountDigest,
+        });
+      }
       await logSidecarDiagnostic(runId, 'Codex broker connected', {
         reused: brokerBinding.reused === true,
         brokerPid: brokerBinding.pid || null,
@@ -6535,23 +6638,34 @@ async function main() {
           runId,
         });
       }
-      const sandbox = buildSandboxedSpawn({
-        command,
-        args: commandArgs,
-        cwd: resolvedFolder.cwd,
-        runnerHome: process.env.HOME,
-        readOnly: Boolean(readOnlyWorkspace),
-        hidePaths: ['/var/lib/ragent/config', '/etc/ragent'],
-        bindReadOnlyPaths: [
-          ...buildRunnerGuiBindPaths(guiEnvironment),
-          ...(privilegedShimChannel?.socketBindDir ? [privilegedShimChannel.socketBindDir] : []),
-          ...(readOnlyWorkspace ? [readOnlyWorkspace] : []),
-          ...(readOnlyAllowedOrganizationMcp && managedMcpOverlay?.root ? [managedMcpOverlay.root] : []),
-        ],
-        exposeHostDevices: Boolean(guiEnvironment.DISPLAY),
-        readOnlyProviderSeeds: providerSeeds?.seeds || [],
-        readOnlyProviderFamily: providerSeeds?.family || '',
-      });
+      const sandbox = conservativeSandboxBackend.startsWith('macos-seatbelt-')
+        ? buildMacSandboxedSpawn({
+          command,
+          args: commandArgs,
+          cwd: resolvedFolder.cwd,
+          runnerHome: process.env.HOME || '',
+          readOnly: Boolean(readOnlyWorkspace),
+          networkAccess: !readOnlyWorkspace,
+          hidePaths: ['/var/lib/ragent/config', '/etc/ragent'],
+        })
+        : buildSandboxedSpawn({
+          command,
+          args: commandArgs,
+          cwd: resolvedFolder.cwd,
+          runnerHome: process.env.HOME,
+          readOnly: Boolean(readOnlyWorkspace),
+          networkAccess: !readOnlyWorkspace,
+          hidePaths: ['/var/lib/ragent/config', '/etc/ragent'],
+          bindReadOnlyPaths: [
+            ...buildRunnerGuiBindPaths(guiEnvironment),
+            ...(privilegedShimChannel?.socketBindDir ? [privilegedShimChannel.socketBindDir] : []),
+            ...(readOnlyWorkspace ? [readOnlyWorkspace] : []),
+            ...(readOnlyAllowedOrganizationMcp && managedMcpOverlay?.root ? [managedMcpOverlay.root] : []),
+          ],
+          exposeHostDevices: Boolean(guiEnvironment.DISPLAY),
+          readOnlyProviderSeeds: providerSeeds?.seeds || [],
+          readOnlyProviderFamily: providerSeeds?.family || '',
+        });
       return { ...sandbox, providerSeeds };
     } catch (error) {
       closeReadOnlyProviderSeeds(providerSeeds);
@@ -6562,7 +6676,7 @@ async function main() {
     }
   };
   let sandboxProviderSeeds = null;
-  if (sandboxRequired && !codexAppServerBrokered) {
+  if (posixSandboxEnabled && !codexAppServerBrokered) {
     const sandbox = wrapRequiredSandbox(resolvedCommand.file, resolvedCommand.args, spawnEnv);
     spawnCommand = sandbox.command;
     spawnArgs = sandbox.args;
@@ -6591,43 +6705,90 @@ async function main() {
     return;
   }
   try {
-    windowsJob = assertWindowsManagedJob(await createWindowsJobObject());
-    if (windowsJob) {
-      if (spawnShell === true) {
-        await windowsJob.close();
-        throw new Error('Windows managed provider spawn refuses shell:true');
-      }
-      try {
-        await assertRunLaunchBoundary(runId);
-        proc = await windowsJob.createProcess({
-          file: spawnCommand,
-          args: spawnArgs,
-          cwd: resolvedFolder.cwd,
-          env: providerSpawnEnv,
-          windowsVerbatimArguments: spawnWindowsVerbatimArguments === true,
-          stdin: managedStdin,
-          stdout: true,
-          stderr: true,
-        });
-      } catch (error) {
-        try { await windowsJob.terminate(0xC0DE); } catch {}
-        await windowsJob.close();
-        throw error;
-      }
-    } else {
+    if (activeWindowsOwnerHost && process.platform === 'win32' && !codexAppServerBrokered) {
       await assertRunLaunchBoundary(runId);
-      proc = spawn(spawnCommand, spawnArgs, {
+      const claudeConfigDir = typeof providerSpawnEnv?.CLAUDE_CONFIG_DIR === 'string' ? providerSpawnEnv.CLAUDE_CONFIG_DIR : '';
+      const providerHomeFiles = claudeConfigDir
+        ? await readStagedProviderFiles(claudeConfigDir, ['settings.json', '.claude.json'])
+        : null;
+      proc = spawnOwnerChild(activeWindowsOwnerHost, {
+        command: spawnCommand,
+        args: spawnArgs,
         cwd: resolvedFolder.cwd,
-        stdio: [managedStdin ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(sandboxProviderSeeds?.seeds || []).map(() => 'pipe')],
-        env: providerSpawnEnv,
-        shell: spawnShell,
-        windowsVerbatimArguments: spawnWindowsVerbatimArguments,
-        // Generic routers (micro-agent, connector helpers, and custom harness
-        // commands) may create their own provider/tool children. Keep the
-        // provider in a dedicated POSIX process group so cancellation and idle
-        // termination close the whole tree instead of only the root process.
-        ...(process.platform !== 'win32' ? { detached: true } : {}),
+        envOverrides: providerSpawnEnv,
+        preResolvedSpec: resolvedCommand?.file === spawnCommand
+          ? { file: spawnCommand, args: spawnArgs, shell: spawnShell, windowsVerbatimArguments: spawnWindowsVerbatimArguments }
+          : null,
+        ...(providerHomeFiles && Object.keys(providerHomeFiles).length
+          ? { providerHomeSubdir: runId, providerHomeFiles, providerHomeEnvVars: ['CLAUDE_CONFIG_DIR'] }
+          : {}),
+        sandbox: {
+          enabled: !providerReadOnly && (Boolean(readOnlyWorkspace) || conservativeSandboxBackend === 'windows-workspace'),
+          mode: readOnlyWorkspace ? 'read-only' : 'workspace-write',
+          networkAccess: !readOnlyWorkspace,
+          workspaceRoot: resolvedFolder.cwd,
+        },
       });
+    } else {
+      let effectiveWindowsEnv = providerSpawnEnv;
+      if (process.platform === 'win32' && !codexAppServerBrokered
+          && !providerReadOnly && (Boolean(readOnlyWorkspace) || conservativeSandboxBackend === 'windows-workspace')) {
+        const winSandbox = await buildWindowsConservativeSandboxSpec({
+          command: spawnCommand,
+          args: spawnArgs,
+          shell: spawnShell,
+          windowsVerbatimArguments: spawnWindowsVerbatimArguments,
+          cwd: resolvedFolder.cwd,
+          workspaceRoot: resolvedFolder.cwd,
+          readOnly: Boolean(readOnlyWorkspace),
+          networkAccess: !readOnlyWorkspace,
+          env: providerSpawnEnv,
+        });
+        spawnCommand = winSandbox.file;
+        spawnArgs = winSandbox.args;
+        spawnShell = winSandbox.shell;
+        spawnWindowsVerbatimArguments = winSandbox.windowsVerbatimArguments;
+        effectiveWindowsEnv = winSandbox.env;
+        sandboxEmptyDir = sandboxEmptyDir || winSandbox.tempDir || null;
+      }
+      windowsJob = assertWindowsManagedJob(await createWindowsJobObject());
+      if (windowsJob) {
+        if (spawnShell === true) {
+          await windowsJob.close();
+          throw new Error('Windows managed provider spawn refuses shell:true');
+        }
+        try {
+          await assertRunLaunchBoundary(runId);
+          proc = await windowsJob.createProcess({
+            file: spawnCommand,
+            args: spawnArgs,
+            cwd: resolvedFolder.cwd,
+            env: effectiveWindowsEnv,
+            windowsVerbatimArguments: spawnWindowsVerbatimArguments === true,
+            stdin: managedStdin,
+            stdout: true,
+            stderr: true,
+          });
+        } catch (error) {
+          try { await windowsJob.terminate(0xC0DE); } catch {}
+          await windowsJob.close();
+          throw error;
+        }
+      } else {
+        await assertRunLaunchBoundary(runId);
+        proc = spawn(spawnCommand, spawnArgs, {
+          cwd: resolvedFolder.cwd,
+          stdio: [managedStdin ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(sandboxProviderSeeds?.seeds || []).map(() => 'pipe')],
+          env: providerSpawnEnv,
+          shell: spawnShell,
+          windowsVerbatimArguments: spawnWindowsVerbatimArguments,
+          // Generic routers (micro-agent, connector helpers, and custom harness
+          // commands) may create their own provider/tool children. Keep the
+          // provider in a dedicated POSIX process group so cancellation and idle
+          // termination close the whole tree instead of only the root process.
+          ...(process.platform !== 'win32' ? { detached: true } : {}),
+        });
+      }
     }
     // The provider can exit while the async Run bookkeeping below is still
     // in progress. Capture lifecycle events immediately; replay them only

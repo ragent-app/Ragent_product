@@ -928,7 +928,7 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
   return { complete: true, actions, parserVersion: ast.parserVersion, psVersion: ast.psVersion };
 }
 
-export function decideWindowsPowerShellActions(result, { safeOnly = false, conservative = false } = {}) {
+export function decideWindowsPowerShellActions(result, { safeOnly = false, conservative = false, allowNetworkCaution = false } = {}) {
   // `conservative` remains as a compatibility alias for existing callers.
   const requireWorkspaceOnly = safeOnly || conservative;
   const hard = (reason, action) => decideApprovalFacts([approvalFact({ tier: 'danger', reason, ...(action ? { action } : {}) })], { safeOnly: requireWorkspaceOnly });
@@ -946,7 +946,12 @@ export function decideWindowsPowerShellActions(result, { safeOnly = false, conse
       return hard('delete target or recursive delete needs verification', action);
     }
     if (requireWorkspaceOnly && action.target && !action.workspace) facts.push(approvalFact({ tier: 'caution', reason: 'outside safe workspace', action }));
-    if (action.caution) facts.push(approvalFact({ tier: 'caution', reason: action.reason || 'verified workspace developer task', action }));
+    if (action.caution) {
+      const networkOnlyCaution = allowNetworkCaution && !action.target && ['curl web request', 'ping'].includes(action.program);
+      if (!networkOnlyCaution) {
+        facts.push(approvalFact({ tier: 'caution', reason: action.reason || 'verified workspace developer task', action }));
+      }
+    }
   }
   if (!facts.length) facts.push(approvalFact({ tier: 'safe', reason: 'verified ordinary PowerShell operations' }));
   const verdict = decideApprovalFacts(facts, { riskMode: requireWorkspaceOnly ? 'safe' : 'recommended' });

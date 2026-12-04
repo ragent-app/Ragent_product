@@ -178,6 +178,43 @@ namespace Ragent.ServiceHost
         }
     }
 
+    internal static class OwnerHostPipeSecurity
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafePipeHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint serverProcessId);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool SetKernelObjectSecurity(SafePipeHandle handle, int securityInformation, byte[] securityDescriptor);
+
+        internal static int Run(string[] args)
+        {
+            int expectedPid;
+            if (args.Length != 3 || args[0] != "--owner-host-pipe-security"
+                || !Regex.IsMatch(args[1] ?? "", @"\Aragent-(?:owner-host|codex)-[a-f0-9]{32}\z", RegexOptions.IgnoreCase)
+                || !int.TryParse(args[2], out expectedPid) || expectedPid <= 0)
+            {
+                return 2;
+            }
+            string control = new NTAccount("NT SERVICE", "Ragent-ControlPlane").Translate(typeof(SecurityIdentifier)).Value;
+            string supervisor = new NTAccount("NT SERVICE", "Ragent-RunnerSupervisor").Translate(typeof(SecurityIdentifier)).Value;
+            string ownerSid = WindowsIdentity.GetCurrent().User.Value;
+            string sddl = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;" + ownerSid + ")(A;;0x0012019f;;;" + control + ")(A;;0x0012019f;;;" + supervisor + ")";
+            var sd = new RawSecurityDescriptor(sddl);
+            byte[] bytes = new byte[sd.BinaryLength];
+            sd.GetBinaryForm(bytes, 0);
+            using (var pipe = CreateFile(@"\\.\pipe\" + args[1].ToLowerInvariant(), 0x00040000u | 0x00020000u, 0, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                uint serverPid;
+                if (pipe.IsInvalid || !GetNamedPipeServerProcessId(pipe, out serverPid) || serverPid != (uint)expectedPid)
+                    return 3;
+                if (!SetKernelObjectSecurity(pipe, 4, bytes))
+                    return 4;
+            }
+            return 0;
+        }
+    }
+
     // The supervisor's public endpoint is owned by the SCM service process,
     // with a protected DACL for exactly the two service identities. Node uses
     // a randomly named private backend; its PID is checked before forwarding.
@@ -1338,6 +1375,9 @@ namespace Ragent.ServiceHost
         {
             if (args.Length > 0 && args[0] == "--codex-broker-pipe-security") {
                 Environment.ExitCode = CodexBrokerPipeSecurity.Run(args); return;
+            }
+            if (args.Length > 0 && args[0] == "--owner-host-pipe-security") {
+                Environment.ExitCode = OwnerHostPipeSecurity.Run(args); return;
             }
             if(args.Length>0&&args[0]=="--build-info") {
                 Environment.ExitCode=PrintBuildInfo(args);return;

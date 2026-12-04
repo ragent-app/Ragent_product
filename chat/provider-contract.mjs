@@ -17,7 +17,8 @@ const CODEX_SANDBOX_MODES = [
     label: 'workspace-write',
     sandboxPolicy: {
       type: 'workspaceWrite',
-      networkAccess: false,
+      // Only conservative-auto uses workspace-write, and it permits network access.
+      networkAccess: true,
       writableRoots: [],
     },
   },

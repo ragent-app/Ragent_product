@@ -27,6 +27,7 @@ import { resolveRunnerProxyEnvironment } from '../lib/network-proxy.mjs';
 import { serializeUserShellEnvSnapshot, userShellEnv } from '../lib/user-shell-env.mjs';
 import { ensureHarnessCompatible } from '../lib/harness-registry.mjs';
 import { assertRunLaunchBoundary, assertRunManifestExecutionBoundary } from './run-execution-boundary.mjs';
+import { resolveWindowsOwnerHostEndpoint } from './windows-owner-runner-client.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const runnerEntry = join(__dirname, 'runner-sidecar.mjs');
@@ -742,6 +743,7 @@ export async function launchDetachedRunnerViaSupervisor(runId, {
   connectImpl = connectSocket,
   timeoutMs = Number.parseInt(process.env.RAGENT_RUNNER_SUPERVISOR_TIMEOUT_MS || '30000', 10),
   prepareProviderImpl = prepareDetachedRunnerProvider,
+  resolveOwnerHostImpl = resolveWindowsOwnerHostEndpoint,
 } = {}) {
   const normalizedSocketPath = normalizeSupervisorSocketPath(socketPath);
   if (!normalizedSocketPath) {
@@ -772,14 +774,25 @@ export async function launchDetachedRunnerViaSupervisor(runId, {
 
   let oauthLockHandedOff = false;
   try {
+    const managedWindows = process.platform === 'win32' && process.env.RAGENT_WINDOWS_SERVICE_MODE === '1'
+      && process.env.RAGENT_WINDOWS_SERVICE_ROLE === 'control' && connectImpl === connectSocket;
+    let ownerHost = null;
+    if (managedWindows) {
+      ownerHost = await resolveOwnerHostImpl();
+      if (!ownerHost?.pipeName || !ownerHost?.authToken) {
+        const error = new Error('An active logged-in Windows owner desktop session is required to execute runs');
+        error.code = 'OWNER_SESSION_UNAVAILABLE';
+        error.launchDefinitelyNotSubmitted = true;
+        throw error;
+      }
+    }
     const request = {
       type: 'launch', runId,
       ...(providerHomesDir ? { providerHomesDir } : {}),
       ...(prepared?.codexRolloutSources?.length ? { codexRolloutSources: prepared.codexRolloutSources } : {}),
       ...(prepared?.oauthLock?.path && prepared?.oauthLock?.token ? { oauthLockPath: prepared.oauthLock.path, oauthLockToken: prepared.oauthLock.token } : {}),
+      ...(ownerHost ? { ownerHostPipe: ownerHost.pipeName, ownerHostToken: ownerHost.authToken } : {}),
     };
-    const managedWindows = process.platform === 'win32' && process.env.RAGENT_WINDOWS_SERVICE_MODE === '1'
-      && process.env.RAGENT_WINDOWS_SERVICE_ROLE === 'control' && connectImpl === connectSocket;
     let result;
     if (managedWindows) {
       if (normalizedSocketPath.toLowerCase() !== '\\\\.\\pipe\\ragent-runner-supervisor-owner') {

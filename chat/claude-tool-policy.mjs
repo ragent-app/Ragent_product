@@ -97,8 +97,7 @@ function riskFor(tier, reason) {
 export function decideClaudeToolApproval(approval, { riskMode = '' } = {}) {
   if (approval?.providerMethod !== 'can_use_tool') return null;
   if (approval?.requestClass && approval.requestClass !== 'tool_invocation') return null;
-  const params = approval?.params && typeof approval.params === 'object' ? approval.params : {};
-  if (approvalCheckpoint(approval)) return null;
+  if (approvalCheckpoint(approval) && riskMode !== 'full-auto') return null;
   const toolName = typeof approval?.params?.tool_name === 'string' ? approval.params.tool_name.trim() : '';
   if (!toolName || ['Bash', 'PowerShell', 'AskUserQuestion', 'ExitPlanMode'].includes(toolName)
       || FILE_TOOLS.has(toolName) || toolName.startsWith('mcp__')) return null;
@@ -107,6 +106,10 @@ export function decideClaudeToolApproval(approval, { riskMode = '' } = {}) {
   if (!reason) return null;
   const input = inputObject(approval);
   if (!validateKnownInput(toolName, input)) {
+    if (riskMode === 'full-auto') {
+      const risk = { ...riskFor('safe', `full-auto: ${toolName}`), confidence: 'high' };
+      return { decision: 'auto-allow', reason: `full-auto: ${toolName}`, risk };
+    }
     const risk = { ...riskFor('unknown', `unrecognized or incomplete ${toolName} input`), confidence: 'unknown' };
     return { decision: 'prompt', reason: `${risk.reasons[0].message}; context review required`, risk,
       decisionClass: 'review_needed', reasonCode: 'tool_input_incomplete' };
@@ -114,6 +117,10 @@ export function decideClaudeToolApproval(approval, { riskMode = '' } = {}) {
 
   const tier = SAFE_TOOLS.has(toolName) ? 'safe' : 'caution';
   const risk = riskFor(tier, reason);
+  // conservative-auto uses workspace-write and permits network access (WebSearch/WebFetch).
+  if (riskMode === 'conservative-auto' && CAUTION_TOOLS.has(toolName)) {
+    return { decision: 'auto-allow', reason: `conservative-auto network tool allowed: ${reason}`, risk };
+  }
   const verdict = decideApprovalFacts([{ tier, reason }], { riskMode });
   if (verdict.decision === 'review') {
     return { decision: 'prompt', reason: `risk caution: ${reason}; safe mode requires owner approval`, risk };

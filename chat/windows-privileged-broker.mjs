@@ -168,7 +168,7 @@ function validateRequest(request) {
         !DEVICE_ID_PATTERN.test(request.deviceId) || (request.cursor !== undefined && !validId(request.cursor))) throw brokerError('BROKER_REQUEST_INVALID');
     return;
   }
-  if (request.type === 'owner_install.identity') {
+  if (request.type === 'owner_install.identity' || request.type === 'owner_session.ensure_host') {
     if (!hasOnlyKeys(request, ['version', 'type'])) throw brokerError('BROKER_REQUEST_INVALID');
     return;
   }
@@ -476,6 +476,21 @@ export function createWindowsPrivilegedBrokerClient({
       if (response?.type !== 'owner_install_identity' || !hasOnlyKeys(identity, ['instanceId', 'ownerSid']) ||
           !/^inst_[a-f0-9]{32}$/.test(identity.instanceId || '') || !/^S-1-5-21-(?:\d+-){3}\d+$/.test(identity.ownerSid || '')) throw brokerError('BROKER_RESPONSE_INVALID');
       return identity;
+    },
+    ensureOwnerSessionHost: async () => {
+      const response = await rpc('request', { version: WINDOWS_BROKER_PROTOCOL_VERSION, type: 'owner_session.ensure_host' }, 30000);
+      if (response?.type === 'error') throw brokerError(response.code || 'OWNER_SESSION_UNAVAILABLE');
+      const host = response?.ownerHost;
+      if (response?.type !== 'owner_session_host'
+          || !hasOnlyKeys(host, ['pipeName', 'pid', 'sessionId', 'ownerSid', 'authToken'])
+          || !/^ragent-owner-host-[a-f0-9]{32}$/i.test(host.pipeName || '')
+          || !Number.isSafeInteger(host.pid) || host.pid <= 0
+          || !Number.isSafeInteger(host.sessionId) || host.sessionId <= 0
+          || !/^S-1-5-21-(?:\d+-){3}\d+$/.test(host.ownerSid || '')
+          || !/^[a-f0-9]{64}$/i.test(host.authToken || '')) {
+        throw brokerError('BROKER_RESPONSE_INVALID');
+      }
+      return host;
     },
     inspectAutoInstall: async ({ packageId, packageVersion }) => {
       const response = await rpc('request', { version: WINDOWS_BROKER_PROTOCOL_VERSION, type: 'auto_install.inspect', autoInspect: { packageId, packageVersion } }, 30000);

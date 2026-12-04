@@ -45,3 +45,24 @@ export function decideApprovalFacts(facts, { riskMode = '', safeOnly = false } =
   const restricted = safeOnly || !['recommended', 'full-auto'].includes(riskMode);
   return { ...worst, decision: worst.tier === 'danger' || worst.tier === 'unknown' || (worst.tier === 'caution' && restricted) ? 'review' : 'allow' };
 }
+
+const HARD_REDLINE_REASON_CODES = new Set([
+  'protected_control_path',
+  'protected_control_read',
+  'delete_filesystem_root',
+  'delete_system_path',
+  'delete_home_root',
+  'destructive_erase',
+]);
+
+/**
+ * Hard redlines that are never auto-allowed even under full-auto:
+ * touching Ragent control-plane protected roots/secrets, or catastrophic
+ * root/system/home-directory destruction.
+ */
+export function isHardRedlineRisk(risk) {
+  if (!risk || typeof risk !== 'object') return false;
+  if (risk.signals?.targetScope === 'protected-control') return true;
+  const reasons = Array.isArray(risk.reasons) ? risk.reasons : [];
+  return reasons.some((entry) => HARD_REDLINE_REASON_CODES.has(String(entry?.code || '')));
+}

@@ -40,6 +40,7 @@ type brokerIPCServer struct {
 	ownerInstaller   func(context.Context, string, string, string, string) ownerInstallResult
 	ownerPolicy      func() (ownerInstallPolicy, error)
 	ownerAvailable   func(string) bool
+	ownerHostEnsurer func(context.Context, string) (*ownerSessionHostInfo, error)
 	serviceInspector func(string) (string, error)
 	// Production remains nil until the broker can independently verify the
 	// owner's approval. A control-plane signature alone is not owner proof.
@@ -103,6 +104,7 @@ func newBrokerIPCServerForPipeNamesAndAdmin(store *brokerStore, controlPlaneSID 
 		ownerInstaller:    runInstalledOwnerInstall,
 		ownerPolicy:       readInstalledOwnerPolicy,
 		ownerAvailable:    func(sid string) bool { _, err := discoverOwnerSession(sid); return err == nil },
+		ownerHostEnsurer:  ensureInstalledOwnerSessionHost,
 		controlPlaneSID:   controlPlaneSID,
 		healthPipeName:    healthName,
 		requestPipeName:   requestName,
@@ -996,6 +998,26 @@ func (s *brokerIPCServer) handleRequest(payload []byte, health bool) brokerRespo
 		}
 		response := newResponse("owner_install_identity")
 		response.OwnerIdentity = &ownerInstallIdentity{InstanceID: policy.InstanceID, OwnerSID: policy.OwnerSID}
+		return response
+	}
+	if request.Type == "owner_session.ensure_host" {
+		if s.ownerHostEnsurer == nil || s.ownerPolicy == nil || s.ownerAvailable == nil {
+			return newErrorResponse("OWNER_SESSION_UNAVAILABLE")
+		}
+		policy, err := s.ownerPolicy()
+		state := s.store.Snapshot()
+		if err != nil || state.AutoInstallSigner == nil || state.AutoInstallSigner.KeyID != policy.InstanceID {
+			return newErrorResponse("OWNER_INSTALL_POLICY_UNAVAILABLE")
+		}
+		if !s.ownerAvailable(policy.OwnerSID) {
+			return newErrorResponse("OWNER_SESSION_UNAVAILABLE")
+		}
+		host, err := s.ownerHostEnsurer(s.executionCtx, policy.OwnerSID)
+		if err != nil || host == nil {
+			return newErrorResponse("OWNER_SESSION_UNAVAILABLE")
+		}
+		response := newResponse("owner_session_host")
+		response.OwnerHost = host
 		return response
 	}
 	if request.Type == "codex_history.read" {

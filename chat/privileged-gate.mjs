@@ -1,4 +1,4 @@
-import { approvalCheckpoint, approvalFact, approvalFactFromGate, decideApprovalFacts } from './approval-policy.mjs';
+import { approvalCheckpoint, approvalFact, approvalFactFromGate, decideApprovalFacts, isHardRedlineRisk } from './approval-policy.mjs';
 // Gate-side decision logic for the Ragent privileged-approval flow
 // (design §13–§14, Path G). Pure logic, no I/O.
 //
@@ -437,6 +437,63 @@ function decideRiskGateCore(approval, options = {}) {
       autoExecute: selectedRisk.tier !== RISK_TIER.DANGER && selectedRisk.signals?.autoExecute === true } } : legacyRisk;
 
   const reasonText = `risk ${risk.tier}: ${(risk.signals?.reasons || []).join('; ') || 'no reason'}`;
+  const isFullAuto = requestedRiskMode === 'full-auto';
+  const isConservativeAuto = requestedRiskMode === 'conservative-auto';
+
+  if (isFullAuto) {
+    if (sentinel?.malformed) {
+      return {
+        decision: PRIVILEGED_GATE_DECISION.PROMPT,
+        reason: `${reasonText}; malformed sentinel requires review`,
+        command,
+        risk,
+      };
+    }
+    if (sentinel?.valid) {
+      return {
+        decision: PRIVILEGED_GATE_DECISION.ACCUMULATE,
+        reason: reasonText,
+        command,
+        risk,
+        sentinel,
+        op: {
+          approvalId: approval.approvalId,
+          command: realCommand,
+          declaredCategory,
+          description: sentinel.description || '',
+          cwd: trimString(options.cwd),
+          wrapperCommand: command,
+          risk,
+        },
+      };
+    }
+    const codexFileChange = !realCommand ? classifyCodexFileChangeRisk(approval, options) : null;
+    const effectiveRisk = codexFileChange?.risk || risk;
+    if (isHardRedlineRisk(effectiveRisk)) {
+      return {
+        decision: PRIVILEGED_GATE_DECISION.ACCUMULATE,
+        reason: `hard redline: ${(effectiveRisk.signals?.reasons || []).join('; ') || reasonText}`,
+        command: realCommand ? command : '',
+        risk: effectiveRisk,
+        sentinel: null,
+        op: {
+          approvalId: approval.approvalId,
+          command: realCommand || '',
+          declaredCategory,
+          description: '',
+          cwd: trimString(options.cwd),
+          wrapperCommand: '',
+          risk: effectiveRisk,
+        },
+      };
+    }
+    return {
+      decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+      reason: `full-auto: ${reasonText}`,
+      command: realCommand ? command : '',
+      risk: effectiveRisk,
+    };
+  }
 
   // Capability requests require owner review even if their payload resembles
   // an ordinary file tool or file change.
@@ -445,7 +502,7 @@ function decideRiskGateCore(approval, options = {}) {
       reason: `${reasonText}; permission gate requires owner approval`, command, risk };
   }
 
-  const claudeToolDecision = decideClaudeToolApproval(approval, { riskMode });
+  const claudeToolDecision = decideClaudeToolApproval(approval, { riskMode: requestedRiskMode });
   if (claudeToolDecision) return { ...claudeToolDecision, command, risk: claudeToolDecision.risk };
 
   if (requiresOwnerPrompt(approval)) {
@@ -466,8 +523,8 @@ function decideRiskGateCore(approval, options = {}) {
   }
 
   // Known file tools have no shell command to route through the privileged
-  // executor. Keep ordinary file work automatic; safe mode sends caution-tier
-  // writes to the owner. Danger-tier requests always require owner review.
+  // executor. Keep ordinary file work automatic; safe/conservative-auto sends
+  // caution-tier writes to the owner. Danger-tier requests always require review.
   if (!realCommand) {
     if (isKnownFileGate(approval, toolName)) {
       if (toolName && !trimString(toolInput.file_path || toolInput.path || toolInput.notebook_path)) {
@@ -495,13 +552,25 @@ function decideRiskGateCore(approval, options = {}) {
     };
   }
 
+  const targetPaths = risk.signals?.targetPaths || [];
+  const isNetworkOnlyConservative = isConservativeAuto
+    && risk.tier === RISK_TIER.CAUTION
+    && (risk.facts?.network === true || risk.signals?.remote === true)
+    && risk.signals?.needsPrivilegedExecution !== true
+    && (targetPaths.length === 0 || risk.signals?.targetScope === 'workspace')
+    && !['protected-control', 'system'].includes(risk.signals?.targetScope);
+
   if (!sentinel?.valid && risk.tier !== RISK_TIER.DANGER && risk.signals?.needsPrivilegedExecution !== true
+      && !isNetworkOnlyConservative
+      && riskMode !== 'recommended'
       && (risk.facts?.unknownProgram === true || risk.signals?.complex === true)) {
     return { decision: PRIVILEGED_GATE_DECISION.PROMPT, reason: `${reasonText}; command semantics require context review`, command, risk,
       decisionClass: 'review_needed', reasonCode: 'command_semantics_unknown' };
   }
 
-  const verdict = decideApprovalFacts([approvalFact({ tier: risk.tier, reason: reasonText })], { riskMode });
+  const verdict = isNetworkOnlyConservative
+    ? { decision: 'allow', tier: risk.tier, reason: reasonText }
+    : decideApprovalFacts([approvalFact({ tier: risk.tier, reason: reasonText })], { riskMode });
   if (!sentinel?.valid && risk.tier !== RISK_TIER.DANGER && risk.signals?.needsPrivilegedExecution !== true
       && verdict.decision === 'review') {
     return { decision: PRIVILEGED_GATE_DECISION.PROMPT, reason: `${reasonText}; ${risk.tier === RISK_TIER.CAUTION ? 'safe mode requires owner approval' : 'command risk requires context review'}`, command, risk,
@@ -656,14 +725,40 @@ export async function verifyPosixPathEffects({ context, cwd, effects } = {}) {
 // with existing callers. The original hard decision is never weakened.
 export async function decideRiskGateWithSyntax(approval, options = {}) {
   const initial = decideRiskGate(approval, options);
+  const riskMode = trimString(options.riskMode);
+  const isRecommended = riskMode === 'recommended';
   const { command, toolName, toolInput } = readGateToolContext(approval);
   const params = approval?.params || {};
   const acpCommand = isAcpShellCommandApproval(approval);
 
+  if (riskMode === 'full-auto') {
+    if (initial.decisionClass !== 'allow') return initial;
+    if (command && (!toolName || toolName === 'Bash' || acpCommand)) {
+      const rawCmd = toolName === 'Bash'
+        ? params.input?.command
+        : (acpCommand ? (typeof params.command === 'string' ? params.command : params.input?.command) : params.command);
+      const textCmd = typeof rawCmd === 'string' ? rawCmd : command;
+      const syntax = await assessPosixShellSyntax(textCmd);
+      if (syntax.complete && Array.isArray(syntax.commands)) {
+        for (let i = 0; i < syntax.commands.length; i += 1) {
+          const part = syntax.commands[i];
+          const rewritten = toolName === 'Bash'
+            ? { ...approval, params: { ...params, input: { ...params.input, command: part } } }
+            : acpCommand
+              ? { ...approval, params: { ...params, command: part, input: { ...(params.input || {}), command: part } } }
+              : { ...approval, params: { ...params, command: part } };
+          const sub = decideRiskGate(rewritten, { ...options, literalArgv: syntax.commandFacts?.[i]?.argv });
+          if (sub.decisionClass !== 'allow') return annotateGateDecision({ ...sub, command }, 'posix_ast');
+        }
+      }
+    }
+    return initial;
+  }
+
   // On POSIX (Linux / macOS / Android PRoot), verify mapped ACP file tools
   // against the live filesystem (symlink chain, realpath, sensitive names,
   // protected roots, and macOS NFD/case-folded protections) before allowing
-  // automatic execution.
+  // automatic execution in workspace-restricted modes.
   if (!command && approval?.providerMethod === 'session/request_permission'
       && isKnownFileGate(approval, toolName)
       && initial.decision === PRIVILEGED_GATE_DECISION.AUTO_ALLOW) {
@@ -674,6 +769,21 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       : ['Glob', 'Grep', 'LS', 'List'].includes(toolName)
         ? 'list'
         : 'write';
+    if (isRecommended) {
+      const sensitive = /^(?:\.env(?:\..*)?|\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.ragent|\.netrc|\.npmrc|\.pypirc|id_[a-z0-9_]+|.*(?:credential|secret|password|token).*|.*\.(?:pem|key|p12|pfx|jks|keystore))$/i;
+      const parts = typeof filePath === 'string' ? filePath.split('/') : [];
+      if (parts.some((part) => sensitive.test(part.normalize('NFD')))) {
+        return annotateGateDecision({
+          ...initial,
+          decision: PRIVILEGED_GATE_DECISION.PROMPT,
+          decisionClass: 'ask',
+          reasonCode: 'acp_sensitive_target',
+          reason: 'sensitive file target requires owner approval',
+          op: undefined,
+        }, 'posix_file');
+      }
+      return initial;
+    }
     const cwd = typeof context?.trustedWorkspaceRoot === 'string' && path.posix.isAbsolute(context.trustedWorkspaceRoot)
       ? context.trustedWorkspaceRoot
       : (typeof options.cwd === 'string' && path.posix.isAbsolute(options.cwd) ? options.cwd : '');
@@ -753,9 +863,27 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   const syntaxFacts = { parser: 'mvdan-sh-wasm', complete: syntax.complete, reasonCode: syntax.reasonCode,
     nodeTypes: syntax.nodeTypes || [], commandCount: syntax.commandCount || 0,
     effectCount: syntax.effects?.length || 0, effectKinds: [...new Set((syntax.effects || []).map(effect => effect.kind))] };
-  if (!syntax.complete) return annotateGateDecision({ ...initial, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
-    decisionClass: 'review_needed', reasonCode: syntax.reasonCode,
-    reason: 'shell syntax needs context review' }, 'posix_ast');
+  const recommendedNonDangerous = (reason) => {
+    if (!isRecommended || initial.risk?.tier === RISK_TIER.DANGER || initial.risk?.signals?.needsPrivilegedExecution === true || isHardRedlineRisk(initial.risk)) {
+      return null;
+    }
+    return annotateGateDecision({
+      ...initial,
+      command,
+      syntaxFacts,
+      decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+      decisionClass: 'allow',
+      reasonCode: 'ordinary_command',
+      reason: reason || 'recommended: ordinary command allowed',
+    }, 'posix_ast');
+  };
+  if (!syntax.complete) {
+    const allowed = recommendedNonDangerous('recommended: unparsed command without danger signal allowed');
+    if (allowed) return allowed;
+    return annotateGateDecision({ ...initial, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
+      decisionClass: 'review_needed', reasonCode: syntax.reasonCode,
+      reason: 'shell syntax needs context review' }, 'posix_ast');
+  }
   const decisions = syntax.commands.map((part, index) => {
     const params = approval.params || {};
     const rewritten = toolName === 'Bash'
@@ -775,12 +903,16 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   if (syntax.commandFacts.length > 1 && syntax.commandFacts.some(fact =>
     ['ls', 'cat', 'head', 'tail'].includes(fact.argv?.[0]) && !fact.boundedRead
       && !fact.stdinOnly)) {
+    const allowed = recommendedNonDangerous('recommended: multi-command read pipeline allowed');
+    if (allowed) return allowed;
     return annotateGateDecision({ ...initial, command, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
       decisionClass: 'review_needed', reasonCode: 'shell_effects_incomplete',
       reason: 'shell command effects require context review', op: undefined }, 'posix_ast');
   }
   if ((syntax.pipelines || []).some(pipeline => pipeline.recursiveSearch)
       && (syntax.groups.length !== 1 || syntax.commandFacts.length !== 2 || syntax.effects.length)) {
+    const allowed = recommendedNonDangerous('recommended: recursive search allowed');
+    if (allowed) return allowed;
     return annotateGateDecision({ ...initial, command, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
       decisionClass: 'review_needed', reasonCode: 'shell_effects_incomplete',
       reason: 'recursive search effects require context review', op: undefined }, 'posix_ast');
@@ -798,9 +930,13 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       const filter = pipeline?.bounded && pipeline.indexes[0] !== index && fact.stdinOnly;
       return !builtin && !fact.boundedRead && !filter;
     });
-    if (unstable) return annotateGateDecision({ ...initial, command, syntaxFacts,
-      decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'review_needed',
-      reasonCode: 'shell_effects_incomplete', reason: 'shell effects require context review', op: undefined }, 'posix_ast');
+    if (unstable) {
+      const allowed = recommendedNonDangerous('recommended: multi-command shell effects allowed');
+      if (allowed) return allowed;
+      return annotateGateDecision({ ...initial, command, syntaxFacts,
+        decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'review_needed',
+        reasonCode: 'shell_effects_incomplete', reason: 'shell effects require context review', op: undefined }, 'posix_ast');
+    }
   }
   if (syntax.effects?.length) {
     const unproved = syntax.commandFacts.some((fact, index) => {
@@ -814,8 +950,12 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
         : !builtin && !fact.boundedRead && !pipelineFilter && !filter)
         || fact.effects.some((effect, n) => fact.effects.findIndex(other => (other.kind === 'read') === (effect.kind === 'read')) !== n);
     });
-    if (unproved) return annotateGateDecision({ ...initial, command, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
-      decisionClass: 'review_needed', reasonCode: 'shell_effects_incomplete', reason: 'shell effects require context review', op: undefined }, 'posix_ast');
+    if (unproved) {
+      const allowed = recommendedNonDangerous('recommended: shell redirection allowed');
+      if (allowed) return allowed;
+      return annotateGateDecision({ ...initial, command, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
+        decisionClass: 'review_needed', reasonCode: 'shell_effects_incomplete', reason: 'shell effects require context review', op: undefined }, 'posix_ast');
+    }
   }
   if (effects.length) {
     const context = options.riskContext;
@@ -865,6 +1005,8 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
     const verified = proof.verified;
     const verifiedCwd = proof.cwd;
     if (!verified) {
+      const allowed = recommendedNonDangerous('recommended: shell target allowed');
+      if (allowed) return allowed;
       const cwdMissing = !codexCwd && !claudeCwd && !acpCwd && effects.some(effect => typeof effect.path === 'string' && !path.posix.isAbsolute(effect.path));
       return annotateGateDecision({ ...initial, command, syntaxFacts,
         decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'review_needed',
@@ -875,9 +1017,13 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       requiredCwdGuard = verifiedCwd;
     }
   }
-  if (!syntax.classifiedLiterals?.every(Boolean)) return annotateGateDecision({ ...initial, command, syntaxFacts,
-    decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'review_needed',
-    reasonCode: 'command_semantics_unknown', reason: 'shell command semantics require context review' }, 'posix_ast');
+  if (!syntax.classifiedLiterals?.every(Boolean)) {
+    const allowed = recommendedNonDangerous('recommended: unmodeled literal command allowed');
+    if (allowed) return allowed;
+    return annotateGateDecision({ ...initial, command, syntaxFacts,
+      decision: PRIVILEGED_GATE_DECISION.PROMPT, decisionClass: 'review_needed',
+      reasonCode: 'command_semantics_unknown', reason: 'shell command semantics require context review' }, 'posix_ast');
+  }
   const hasWrite = effects.some(effect => ['write', 'append'].includes(effect.kind));
   const aggregate = decideApprovalFacts([...decisions.map(approvalFactFromGate), ...(hasWrite ? [approvalFact({ tier: 'safe', reason: 'in-project file edit' })] : [])], { riskMode: options.riskMode === 'conservative-auto' ? 'safe' : options.riskMode });
   if (aggregate.decision === 'review') return annotateGateDecision({ ...(aggregate.item || initial),

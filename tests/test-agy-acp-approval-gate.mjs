@@ -226,13 +226,22 @@ for (const platform of ['win32', 'linux', 'darwin']) {
   assert.equal(safeSyntax.decision, PRIVILEGED_GATE_DECISION.AUTO_ALLOW, 'POSIX AST must allow safe composite AgY command');
 
   const dangerSyntax = await decideRiskGateWithSyntax(makeAcpCmd('echo hi && rm -rf .git'), {
+    riskMode: 'recommended',
+    cwd: '/work/proj',
+    projectRoot: '/work/proj',
+    riskContext: posixContext,
+    localExecution: true,
+  });
+  assert.notEqual(dangerSyntax.decision, PRIVILEGED_GATE_DECISION.AUTO_ALLOW, 'POSIX AST must block dangerous composite AgY command in recommended');
+
+  const fullAutoRedline = await decideRiskGateWithSyntax(makeAcpCmd('echo hi && rm -rf /'), {
     riskMode: 'full-auto',
     cwd: '/work/proj',
     projectRoot: '/work/proj',
     riskContext: posixContext,
     localExecution: true,
   });
-  assert.notEqual(dangerSyntax.decision, PRIVILEGED_GATE_DECISION.AUTO_ALLOW, 'POSIX AST must block dangerous composite AgY command');
+  assert.notEqual(fullAutoRedline.decision, PRIVILEGED_GATE_DECISION.AUTO_ALLOW, 'full-auto must still block catastrophic root wipe');
 
   // POSIX file scope verification must fail closed for unverified/protected/outside-workspace paths on Linux & macOS.
   for (const platform of ['linux', 'darwin']) {

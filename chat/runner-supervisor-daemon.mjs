@@ -109,15 +109,22 @@ export async function spawnSupervisedRunner(runId, {
   codexRolloutSources = [],
   oauthLockPath = '',
   oauthLockToken = '',
+  ownerHostPipe = '',
+  ownerHostToken = '',
   platform = process.platform,
   assertExecutionIdentityImpl = assertOrdinaryWindowsExecutionIdentity,
   assertExecutionBoundaryImpl = assertRunLaunchBoundary,
   bindWindowsExecutionIdentityImpl = bindWindowsRunExecutionIdentity,
   resolveRunnerProxyEnvironmentImpl = resolveRunnerProxyEnvironment,
 } = {}) {
-  const identity = await assertExecutionIdentityImpl({ platform });
+  const hasOwnerHostDelegation = Boolean(ownerHostPipe && ownerHostToken);
+  const serviceDelegated = platform === 'win32'
+    && process.env.RAGENT_WINDOWS_SERVICE_MODE === '1'
+    && process.env.RAGENT_WINDOWS_SERVICE_ROLE === 'supervisor'
+    && hasOwnerHostDelegation;
+  const identity = await assertExecutionIdentityImpl({ platform, allowService: serviceDelegated });
   await assertExecutionBoundaryImpl(runId);
-  if (platform === 'win32' && identity?.sid) {
+  if (platform === 'win32' && identity?.sid && !identity?.isService) {
     // Missing identity binding disables user-scoped managed execution. Do not
     // break an otherwise valid chat run when this optional feature is absent.
     try { await bindWindowsExecutionIdentityImpl(runId, identity); }
@@ -142,6 +149,13 @@ export async function spawnSupervisedRunner(runId, {
     }
     env.RAGENT_NATIVE_OAUTH_LOCK_PATH = oauthLockPath;
     env.RAGENT_NATIVE_OAUTH_LOCK_TOKEN = oauthLockToken;
+  }
+  if (ownerHostPipe || ownerHostToken) {
+    if (!ownerHostPipe || !ownerHostToken) {
+      throw new Error('Windows owner host handoff is incomplete');
+    }
+    env.RAGENT_WINDOWS_OWNER_HOST_PIPE = ownerHostPipe;
+    env.RAGENT_WINDOWS_OWNER_HOST_TOKEN = ownerHostToken;
   }
   // Proxy discovery can wait beyond a temporary control grant. The sidecar
   // process must be admitted again at its actual creation boundary.
@@ -263,11 +277,22 @@ export async function createRunnerSupervisorServer({
             throw new Error('Native OAuth lock path does not match the scoped Provider home');
           }
         }
+        const requestedOwnerHostPipe = trimString(request?.ownerHostPipe);
+        const requestedOwnerHostToken = trimString(request?.ownerHostToken);
+        if (requestedOwnerHostPipe || requestedOwnerHostToken) {
+          if (!/^ragent-owner-host-[a-f0-9]{32}$/i.test(requestedOwnerHostPipe)
+              || !/^[a-f0-9]{64}$/i.test(requestedOwnerHostToken)) {
+            throw new Error('Invalid Windows owner session host handoff');
+          }
+        }
         const launched = await spawnRunner(runId, {
           providerHomesDir,
           ...(codexRolloutSources.length ? { codexRolloutSources } : {}),
           ...(requestedLockPath && requestedLockToken
             ? { oauthLockPath: requestedLockPath, oauthLockToken: requestedLockToken }
+            : {}),
+          ...(requestedOwnerHostPipe && requestedOwnerHostToken
+            ? { ownerHostPipe: requestedOwnerHostPipe, ownerHostToken: requestedOwnerHostToken }
             : {}),
         });
         sendResponse(socket, {

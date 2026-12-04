@@ -278,10 +278,10 @@ if (process.platform !== 'win32') {
   eq('full-auto caution => AUTO_ALLOW for caller policy', d.decision, PRIVILEGED_GATE_DECISION.AUTO_ALLOW);
 }
 
-// --- conservative-auto reuses safe's band, allowing the sidecar to deny caution without waiting ---
+// --- conservative-auto allows network-only operations (workspace-write + network) ---
 {
   const d = decideRiskGate(bidiApproval('curl https://example.com'), { riskMode: 'conservative-auto' });
-  eq('conservative-auto caution => PROMPT for caller denial', d.decision, PRIVILEGED_GATE_DECISION.PROMPT);
+  eq('conservative-auto network egress => AUTO_ALLOW', d.decision, PRIVILEGED_GATE_DECISION.AUTO_ALLOW);
 }
 
 // --- safe + caution => owner approval ---
@@ -379,7 +379,7 @@ if (process.platform !== 'win32') {
   const unknownTool = bidiApproval(undefined, { toolName: 'FutureProviderTool' });
   const d = decideRiskGate(unknownTool, { riskMode: 'recommended' });
   eq('unknown Claude tool => PROMPT', d.decision, PRIVILEGED_GATE_DECISION.PROMPT);
-  check('unknown tool prompt reason', /unknown non-command gate requires owner approval/.test(d.reason));
+  check('unknown tool prompt reason', /unknown non-command gate requires (?:owner approval|context review)/.test(d.reason));
   eq('unknown tool still carries classifier tier', d.risk.tier, 'safe');
 
   const unknownCodexPermission = {

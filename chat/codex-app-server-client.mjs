@@ -28,7 +28,9 @@ import {
 import { buildSharedCodexWindowsHook } from './codex-shared-windows-hook.mjs';
 import { WORKBENCH_EXECUTION_POLICY } from '../lib/workbench-execution-policy.mjs';
 import { CONFIG_DIR, CODEX_MANAGED_HOME_DIR } from '../lib/config.mjs';
-import { dirname } from 'node:path';
+import { dirname, basename, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { resolveWindowsOwnerHostEndpoint, ensureOwnerCodexBroker } from './windows-owner-runner-client.mjs';
 
 const CODEX_APP_SERVER_REQUEST_IDS = Object.freeze({
   fork: 10,
@@ -280,6 +282,79 @@ async function requestCodexModelListFromBroker(socketPath, {
   });
 }
 
+function isControlPlaneWindowsServiceMode() {
+  return process.platform === 'win32'
+    && process.env.RAGENT_WINDOWS_SERVICE_MODE === '1'
+    && process.env.RAGENT_WINDOWS_SERVICE_ROLE === 'control';
+}
+
+async function readStagedCodexHomeFiles(codexHomeDir) {
+  const files = {};
+  for (const name of ['auth.json', 'config.toml']) {
+    try {
+      files[name] = await readFile(join(codexHomeDir, name), 'utf8');
+    } catch {}
+  }
+  return files;
+}
+
+async function ensureCodexBrokerForClient({
+  codexHomeDir,
+  command,
+  args,
+  includeSharedWindowsHook = false,
+  cwd,
+  env,
+  expectedAccountId = '',
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  ensureBrokerImpl = ensureCodexAppServerBroker,
+} = {}) {
+  const expectedAccountDigest = codexBrokerAccountDigest(expectedAccountId);
+  if (isControlPlaneWindowsServiceMode() && ensureBrokerImpl === ensureCodexAppServerBroker) {
+    const endpoint = await resolveWindowsOwnerHostEndpoint();
+    if (!endpoint) {
+      throw Object.assign(new Error('Windows owner desktop session host is unavailable for Codex broker'), {
+        code: 'OWNER_SESSION_UNAVAILABLE',
+      });
+    }
+    const files = await readStagedCodexHomeFiles(codexHomeDir);
+    const accountKey = trimString(expectedAccountId) || trimString(expectedAccountDigest) || basename(codexHomeDir) || 'default';
+    const ensured = await ensureOwnerCodexBroker(endpoint, {
+      accountKey,
+      files,
+      command,
+      args,
+      includeSharedWindowsHook,
+      cwd: trimString(cwd) || process.cwd(),
+      envOverrides: env && typeof env === 'object' ? env : {},
+      expectedAccountDigest,
+      waitMs: Math.max(1_000, timeoutMs),
+    });
+    return ensured.socketPath;
+  }
+
+  const socketPath = codexAppServerBrokerSocketPath(codexHomeDir);
+  const fullArgs = includeSharedWindowsHook && process.platform === 'win32'
+    ? [...args, ...buildSharedCodexWindowsHook({ socketPath }).args]
+    : args;
+  const spawnSpec = buildPlatformSpawnSpec(command, fullArgs, {
+    cwd: trimString(cwd) || process.cwd(),
+    env: env || { ...process.env, CODEX_HOME: codexHomeDir },
+  });
+  await ensureBrokerImpl({
+    socketPath,
+    lockPath: codexAppServerBrokerLockPath(codexHomeDir),
+    upstreamFile: spawnSpec.file,
+    upstreamArgs: spawnSpec.args,
+    upstreamWindowsVerbatimArguments: spawnSpec.windowsVerbatimArguments === true,
+    cwd: trimString(cwd) || process.cwd(),
+    env: spawnSpec.env,
+    waitMs: Math.max(1_000, timeoutMs),
+    expectedAccountDigest,
+  });
+  return socketPath;
+}
+
 export async function listCodexAppServerModels({
   toolId = 'codex',
   codexHomeDir,
@@ -307,25 +382,19 @@ export async function listCodexAppServerModels({
     command = invocation.command;
     env = invocation.env;
   }
-  const socketPath = codexAppServerBrokerSocketPath(home);
+  let socketPath = codexAppServerBrokerSocketPath(home);
   if (!existingBrokerOnly) {
-    const args = Array.isArray(upstreamArgs) ? upstreamArgs : [
-      'app-server', '--stdio', ...(process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY ? buildSharedCodexWindowsHook({ socketPath }).args : []),
-    ];
-    const spawnSpec = buildPlatformSpawnSpec(command, args, {
+    const baseArgs = Array.isArray(upstreamArgs) ? upstreamArgs : ['app-server', '--stdio'];
+    socketPath = await ensureCodexBrokerForClient({
+      codexHomeDir: home,
+      command,
+      args: baseArgs,
+      includeSharedWindowsHook: !Array.isArray(upstreamArgs) && process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY,
       cwd: trimString(cwd) || process.cwd(),
       env: env || { ...process.env, CODEX_HOME: home },
-    });
-    await ensureBrokerImpl({
-      socketPath,
-      lockPath: codexAppServerBrokerLockPath(home),
-      upstreamFile: spawnSpec.file,
-      upstreamArgs: spawnSpec.args,
-      upstreamWindowsVerbatimArguments: spawnSpec.windowsVerbatimArguments === true,
-      cwd: trimString(cwd) || process.cwd(),
-      env: spawnSpec.env,
-      waitMs: Math.max(1_000, timeoutMs),
-      expectedAccountDigest: codexBrokerAccountDigest(expectedAccountId),
+      expectedAccountId,
+      timeoutMs,
+      ensureBrokerImpl,
     });
   }
   const remainingMs = Math.max(1_000, Math.max(1_000, timeoutMs) - (Date.now() - startedAt));
@@ -471,22 +540,19 @@ export async function listCodexAppServerCapabilities({
     command = invocation.command;
     env = invocation.env;
   }
-  const socketPath = codexAppServerBrokerSocketPath(home);
+  let socketPath = codexAppServerBrokerSocketPath(home);
   if (!existingBrokerOnly) {
-    const args = Array.isArray(upstreamArgs) ? upstreamArgs : [
-      'app-server', '--stdio', ...(process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY ? buildSharedCodexWindowsHook({ socketPath }).args : []),
-    ];
-    const spawnSpec = buildPlatformSpawnSpec(command, args, { cwd: workingDirectory, env: env || { ...process.env, CODEX_HOME: home } });
-    await ensureBrokerImpl({
-      socketPath,
-      lockPath: codexAppServerBrokerLockPath(home),
-      upstreamFile: spawnSpec.file,
-      upstreamArgs: spawnSpec.args,
-      upstreamWindowsVerbatimArguments: spawnSpec.windowsVerbatimArguments === true,
+    const baseArgs = Array.isArray(upstreamArgs) ? upstreamArgs : ['app-server', '--stdio'];
+    socketPath = await ensureCodexBrokerForClient({
+      codexHomeDir: home,
+      command,
+      args: baseArgs,
+      includeSharedWindowsHook: !Array.isArray(upstreamArgs) && process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY,
       cwd: workingDirectory,
-      env: spawnSpec.env,
-      waitMs: Math.max(1_000, timeoutMs),
-      expectedAccountDigest: codexBrokerAccountDigest(expectedAccountId),
+      env: env || { ...process.env, CODEX_HOME: home },
+      expectedAccountId,
+      timeoutMs,
+      ensureBrokerImpl,
     });
   }
   const entries = Object.entries(CODEX_CAPABILITY_METHODS);
@@ -583,15 +649,22 @@ async function runCodexAppServerForkRequest({
   if (!forkMessage) return null;
 
   if (codexHomeDir) {
-    const socketPath = codexAppServerBrokerSocketPath(codexHomeDir);
-    const args = ['app-server', '--stdio', ...(process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY
-      ? buildSharedCodexWindowsHook({ socketPath }).args : [])];
-    const spawnSpec = buildPlatformSpawnSpec(command, args, { cwd: trimString(cwd) || process.cwd(), env });
-    await ensureCodexAppServerBroker({ socketPath, lockPath: codexAppServerBrokerLockPath(codexHomeDir),
-      upstreamFile: spawnSpec.file, upstreamArgs: spawnSpec.args,
-      upstreamWindowsVerbatimArguments: spawnSpec.windowsVerbatimArguments === true,
-      cwd: trimString(cwd) || process.cwd(), env, waitMs: timeoutMs });
+    const socketPath = await ensureCodexBrokerForClient({
+      codexHomeDir,
+      command,
+      args: ['app-server', '--stdio'],
+      includeSharedWindowsHook: process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY,
+      cwd: trimString(cwd) || process.cwd(),
+      env,
+      expectedAccountId,
+      timeoutMs,
+    });
     return forkCodexThreadViaBroker(socketPath, forkMessage, { timeoutMs, expectedAccountId });
+  }
+  if (isControlPlaneWindowsServiceMode()) {
+    throw Object.assign(new Error('Windows control plane requires owner desktop session host to fork Codex thread'), {
+      code: 'OWNER_SESSION_UNAVAILABLE',
+    });
   }
 
   const args = ['app-server', '--stdio', ...(ragentApprovalGate && (permissionMode === 'untrusted' || String(permissionMode || '').startsWith('untrusted-')) ? buildCodexAppServerProjectTrustArgs(cwd) : [])];
