@@ -2,13 +2,18 @@ package com.andysagent.ragent.feature.workbench
 
 import com.andysagent.ragent.core.agentui.AgentRunStatus
 import com.andysagent.ragent.core.domain.RuntimeSelection
+import com.andysagent.ragent.core.protocol.SessionEventDto
 import com.andysagent.ragent.core.timeline.AttachmentItem
 import com.andysagent.ragent.core.timeline.FileChangeItem
+import com.andysagent.ragent.core.timeline.LiveTimelineProjector
 import com.andysagent.ragent.core.timeline.PlanStepItem
 import com.andysagent.ragent.core.timeline.TimelineItem
 import com.andysagent.ragent.core.timeline.TimelineOperationKind
 import com.andysagent.ragent.core.timeline.TimelineOperationStatus
+import com.andysagent.ragent.core.timeline.TimelineProjector
 import com.andysagent.ragent.core.timeline.TimelineRole
+import com.andysagent.ragent.core.timeline.settleLatestTurnMessages
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -800,5 +805,72 @@ class TurnTimelineWorkspaceTest {
         assertEquals(1, textReplies.size)
         assertEquals("msg-2", textReplies.single().id)
         assertEquals(listOf(deliveryMirror.id, "msg-2"), deduped.map { it.id })
+    }
+
+    @Test fun `empty final_answer or orphan message_start envelopes never fold visible reply into processEntries`() {
+        val visibleReply = TimelineItem.Message(
+            id = "reply-visible",
+            seq = 11,
+            role = TimelineRole.Agent,
+            text = "Today's news summary",
+            completed = true,
+            messagePhase = "commentary",
+        )
+        val controlOnlyFinal = TimelineItem.Message(
+            id = "reply-empty-final",
+            seq = 12,
+            role = TimelineRole.Agent,
+            text = "<ragent-session-labels>{\"title\":\"Digest\"}</ragent-session-labels>",
+            completed = true,
+            messagePhase = "final_answer",
+        )
+        val (processWithEmptyFinal, outsideWithEmptyFinal) = splitTurnEntries(
+            listOf(visibleReply, controlOnlyFinal),
+            allowTerminalFallback = true,
+        )
+        assertEquals(listOf(controlOnlyFinal), processWithEmptyFinal)
+        assertEquals(listOf(visibleReply), outsideWithEmptyFinal)
+
+        // Exact 1918ba21 live stream pattern: orphan message_start envelopes on higher block indices
+        // plus trailing reasoning blocks after block index 1's finalized reply.
+        val liveEvents = listOf(
+            SessionEventDto(seq = 1, type = "message", role = "user", runId = "run-news", content = JsonPrimitive("搜一下今天要闻")),
+            SessionEventDto(seq = 2, type = "operation", runId = "run-news", operationId = "op-search", state = "completed", title = "Searching"),
+            SessionEventDto(
+                seq = 3, firstSeq = 3, type = "message_start", role = "assistant", runId = "run-news",
+                canonicalMessageId = """m2:["run-news","assistant","msg-1",1]""",
+                messageState = "streaming", textMode = "snapshot",
+            ),
+            SessionEventDto(
+                seq = 4, firstSeq = 4, type = "message_start", role = "assistant", runId = "run-news",
+                canonicalMessageId = """m2:["run-news","assistant","msg-1",3]""",
+                messageState = "streaming", textMode = "snapshot",
+            ),
+            SessionEventDto(
+                seq = 5, firstSeq = 5, type = "message_start", role = "assistant", runId = "run-news",
+                canonicalMessageId = """m2:["run-news","assistant","msg-1",9]""",
+                messageState = "streaming", textMode = "snapshot",
+            ),
+            SessionEventDto(seq = 6, type = "reasoning", role = "assistant", runId = "run-news", state = "completed", providerMessageId = "msg-1", providerBlockId = "thinking:8"),
+            SessionEventDto(
+                seq = 7, firstSeq = 3, lastEventSeq = 7, type = "message", role = "assistant", runId = "run-news",
+                canonicalMessageId = """m2:["run-news","assistant","msg-1",1]""",
+                messageState = "completed", textMode = "snapshot",
+                content = JsonPrimitive("今天的要闻我帮你搜了一遍\n<ragent-session-labels>{\"title\":\"今日要闻速览\"}</ragent-session-labels>"),
+            ),
+            SessionEventDto(seq = 8, type = "run_terminal", runId = "run-news", state = "completed"),
+        )
+        val live = LiveTimelineProjector().apply(liveEvents)
+        val settled = settleLatestTurnMessages(TimelineProjector.project(emptyList(), live.events), terminal = true)
+        val turn = projector.project(settled).single()
+        val (process, outside) = splitTurnEntries(turn.entries, allowTerminalFallback = true)
+        assertTrue(
+            "Visible news reply must stay outside elapsed process",
+            outside.any { it is TimelineItem.Message && it.text.contains("今天的要闻我帮你搜了一遍") },
+        )
+        assertFalse(
+            "Visible news reply must not be folded into processEntries",
+            process.any { it is TimelineItem.Message && it.text.contains("今天的要闻我帮你搜了一遍") },
+        )
     }
 }

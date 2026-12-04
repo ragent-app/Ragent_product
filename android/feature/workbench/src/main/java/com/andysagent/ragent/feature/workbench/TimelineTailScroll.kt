@@ -6,8 +6,12 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.withFrameNanos
 
 /** Align real content above the dock without an unbounded item scroll offset. */
-internal suspend fun LazyListState.scrollToTimelineTail(index: Int, animate: Boolean) {
-    if (index < 0) return
+internal suspend fun LazyListState.scrollToTimelineTail(
+    index: Int,
+    animate: Boolean,
+    canScroll: () -> Boolean = { true },
+) {
+    if (index < 0 || !canScroll()) return
     if (layoutInfo.visibleItemsInfo.none { it.index == index }) {
         if (animate) animateScrollToItem(index) else scrollToItem(index)
     }
@@ -15,6 +19,7 @@ internal suspend fun LazyListState.scrollToTimelineTail(index: Int, animate: Boo
     // Re-read geometry, rather than carrying an old height through the scroll.
     repeat(3) {
         withFrameNanos { }
+        if (!canScroll()) return
         val layout = layoutInfo
         val tail = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return
         val remaining = timelineTailScrollDistance(

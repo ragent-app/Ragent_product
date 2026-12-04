@@ -200,27 +200,30 @@ internal fun TimelineItem.isProtectedAsyncEntry(): Boolean =
     this is TimelineItem.Message &&
         (asyncQuestions.isNotEmpty() || messageDelivery.equals("async", ignoreCase = true))
 
+internal fun TimelineItem.Message.hasVisibleReplyText(): Boolean =
+    role == TimelineRole.Agent && displayAgentMessageText(text).isNotBlank()
+
 /** Preserve explicit final phases; at terminal state, recover a missing final phase from the last completed reply. */
 internal fun splitTurnEntries(
     entries: List<TimelineItem>,
     allowTerminalFallback: Boolean = false,
 ): Pair<List<TimelineItem>, List<TimelineItem>> {
     val explicitIndex = entries.indexOfLast {
-        it is TimelineItem.Message && it.role == TimelineRole.Agent && it.messagePhase == "final_answer" &&
-            !it.isProtectedAsyncEntry()
+        it is TimelineItem.Message && it.completed && it.messagePhase == "final_answer" &&
+            it.hasVisibleReplyText() && !it.isProtectedAsyncEntry()
     }
     val finalIndex = if (explicitIndex >= 0) explicitIndex else if (allowTerminalFallback) {
         // Durable reasoning blocks can be emitted after a finalized assistant
         // snapshot even though they belong to its process. They must not hide
         // the actual reply when the turn is complete.
         val candidate = entries.indexOfLast { entry ->
-            entry is TimelineItem.Message && entry.role == TimelineRole.Agent && entry.completed &&
+            entry is TimelineItem.Message && entry.completed && entry.hasVisibleReplyText() &&
                 entry.messagePhase?.lowercase() in setOf(null, "commentary") &&
                 !entry.isProtectedAsyncEntry()
         }
         val trailingUnsettled = candidate >= 0 && entries.drop(candidate + 1).any { tail ->
             (tail is TimelineItem.Message && !tail.isProtectedAsyncEntry() &&
-                (tail.role == TimelineRole.User || !tail.completed)) ||
+                (tail.role == TimelineRole.User || (!tail.completed && tail.hasVisibleReplyText()))) ||
                 (tail is TimelineItem.Operation && !tail.isReasoning) ||
                 tail is TimelineItem.Plan
         }

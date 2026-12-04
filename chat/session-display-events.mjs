@@ -655,7 +655,12 @@ export function filterSessionDisplayPushEvents(events = []) {
       next.text = controlStream(key).push(next.text);
       if (!next.text) continue;
     } else if (next.type === 'message' && next.role === 'assistant' && typeof next.content === 'string') {
-      next.content = stripAssistantControlBlocks(next.content);
+      const visibleContent = stripAssistantControlBlocks(next.content);
+      if (visibleContent !== next.content && !visibleContent.trim()) {
+        // Keep the lifecycle update without replacing previously streamed text.
+        next.textMode = 'metadata';
+      }
+      next.content = visibleContent;
       const key = streamKey(next);
       if (key) activeControlStreams.delete(key);
     } else if (next.type === 'message' && next.role === 'user') {

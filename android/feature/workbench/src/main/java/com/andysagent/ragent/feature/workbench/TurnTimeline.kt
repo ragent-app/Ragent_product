@@ -180,6 +180,10 @@ fun TurnTimelineView(
                     allowTerminalFallback = !turn.isLive && (runDuration != null || turn.finalAnswer?.completed == true),
                 )
             }
+            val lastCompletedReplyId = outsideEntries.filterIsInstance<TimelineItem.Message>()
+                .lastOrNull { it.completed && it.hasVisibleReplyText() && !it.isProtectedAsyncEntry() }?.id
+                ?: timelineEntries.filterIsInstance<TimelineItem.Message>()
+                    .lastOrNull { it.completed && it.hasVisibleReplyText() && !it.isProtectedAsyncEntry() }?.id
             var expanded by rememberSaveable(turn.requestId ?: turn.id) { mutableStateOf(runActive) }
             var userToggled by rememberSaveable(turn.requestId ?: turn.id) { mutableStateOf(false) }
             LaunchedEffect(runActive) { if (!userToggled) expanded = runActive }
@@ -239,7 +243,7 @@ fun TurnTimelineView(
                                 )
                             }
                         } else ResultBlock(item,
-                            isLastTurn && item.id == turn.agentMessages.lastOrNull { it.completed }?.id,
+                            isLastTurn && item.id == lastCompletedReplyId,
                             onBranch?.takeIf { item.lastEventSeq > 0L }?.let { branch -> { branch(item.lastEventSeq, "assistant-continue") } },
                             item.requestId?.let { request -> onRestart?.let { restart -> { restart(request) } } },
                             onReport = onReport?.let { report -> { report(item.text) } },

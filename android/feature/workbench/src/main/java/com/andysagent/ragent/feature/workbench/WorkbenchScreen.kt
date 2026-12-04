@@ -164,6 +164,8 @@ import kotlinx.coroutines.Job
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
@@ -1648,6 +1650,7 @@ private data class OlderTimelineAnchor(
 
 private data class LatestViewportRequest(
     val sessionId: String,
+    val userScrollGeneration: Long,
     val animate: Boolean = false,
 )
 
@@ -1988,7 +1991,6 @@ private fun ChatSurface(
     var turnDockDetached by remember { mutableStateOf(false) }
     var programmaticDockScroll by remember { mutableStateOf(false) }
     val dockFlight = remember { TurnFlightState() }
-    val latestTurnDock = rememberUpdatedState(turnDock)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var initiallyPositionedSessionId by remember(state.sessionId) { mutableStateOf<String?>(null) }
@@ -1997,11 +1999,13 @@ private fun ChatSurface(
     var deleteDialogOpen by remember { mutableStateOf(false) }
     var approvalCollapsed by rememberSaveable(state.sessionId) { mutableStateOf(false) }
     var renameText by remember(state.sessionId, state.sessionTitle) { mutableStateOf(state.sessionTitle) }
-    var scrollMode by remember { mutableStateOf(ChatScrollMode.Following) }
+    var scrollMode by remember(listState) { mutableStateOf(ChatScrollMode.Following) }
     var olderTimelineAnchor by remember(state.sessionId) { mutableStateOf<OlderTimelineAnchor?>(null) }
     var userScrollGeneration by remember(state.sessionId) { mutableLongStateOf(0L) }
     val readerDragging by listState.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(readerDragging) { if (readerDragging) userScrollGeneration++ }
+    var readerFlingGeneration by remember(listState) { mutableStateOf<Long?>(null) }
+    var readerReachedTail by remember(listState) { mutableStateOf(false) }
+    var automaticViewportJob by remember(listState) { mutableStateOf<Job?>(null) }
     val currentAttachments = rememberUpdatedState(attachments)
 
     fun appendClipboardImages(uris: List<Uri>) {
@@ -2131,12 +2135,15 @@ private fun ChatSurface(
         }
     }
     val latestSessionId = rememberUpdatedState(state.sessionId)
+    val latestTimelineSessionId = rememberUpdatedState(state.timelineSessionId)
     val latestChatOpen = rememberUpdatedState(state.chatOpen)
     val latestHistoryLoading = rememberUpdatedState(state.historyLoading)
     val latestEntryReady = rememberUpdatedState(turnGroups.isEmpty() || initiallyPositionedSessionId == state.sessionId)
 
     fun requestLatestViewport(sessionId: String, animate: Boolean = false) {
-        latestViewportRequests.tryEmit(LatestViewportRequest(sessionId, animate))
+        if (scrollMode == ChatScrollMode.Following) {
+            latestViewportRequests.tryEmit(LatestViewportRequest(sessionId, userScrollGeneration, animate))
+        }
     }
 
     // There are several legitimate reasons to follow the tail (entry, IME,
@@ -2145,18 +2152,28 @@ private fun ChatSurface(
     // scroll transactions in the same layout window.
     LaunchedEffect(latestViewportRequests, listState) {
         latestViewportRequests.collectLatest { request ->
-            withFrameNanos { }
-            if (!latestChatOpen.value || latestHistoryLoading.value || latestSessionId.value != request.sessionId) return@collectLatest
-            if (!latestEntryReady.value) return@collectLatest
-            // 停靠期间视口由停靠执行器全权接管，其余触发不得抢滚动。
-            if (latestTurnDock.value != null) return@collectLatest
-            val lastContentIndex = latestContentItemCount.value - 1
-            if (lastContentIndex < 0) return@collectLatest
-            programmaticDockScroll = true
+            fun canFollow(): Boolean =
+                latestChatOpen.value && !latestHistoryLoading.value && latestEntryReady.value &&
+                    latestSessionId.value == request.sessionId && turnDock == null &&
+                    (latestTimelineSessionId.value == null || latestTimelineSessionId.value == request.sessionId) &&
+                    olderTimelineAnchor == null &&
+                    scrollMode == ChatScrollMode.Following && request.userScrollGeneration == userScrollGeneration &&
+                    !readerDragging
+
+            automaticViewportJob = currentCoroutineContext()[Job]
             try {
-                listState.scrollToTimelineTail(lastContentIndex, animate = request.animate)
+                withFrameNanos { }
+                if (!canFollow()) return@collectLatest
+                val lastContentIndex = latestContentItemCount.value - 1
+                if (lastContentIndex < 0) return@collectLatest
+                programmaticDockScroll = true
+                try {
+                    listState.scrollToTimelineTail(lastContentIndex, animate = request.animate, canScroll = ::canFollow)
+                } finally {
+                    programmaticDockScroll = false
+                }
             } finally {
-                programmaticDockScroll = false
+                automaticViewportJob = null
             }
         }
     }
@@ -2192,11 +2209,12 @@ private fun ChatSurface(
     LaunchedEffect(state.chatOpen, state.sessionId, state.historyLoading, state.timelineSessionId, turnGroups.size, lastAgentEntryIndex, initialLocalTimeline) {
         val sessionId = state.sessionId
         if (state.chatOpen && sessionId != null && !state.historyLoading &&
-            timelineBelongsToCurrentSession && (turnGroups.isEmpty() || initialLocalTimeline)) {
+            timelineBelongsToCurrentSession && initiallyPositionedSessionId != sessionId &&
+            (turnGroups.isEmpty() || initialLocalTimeline)) {
             // An empty chat is ready for a new turn, not restored reading.
             // Mark it before the first streamed message can trigger restoration.
             initiallyPositionedSessionId = sessionId
-            scrollMode = ChatScrollMode.Following
+            if (userScrollGeneration == 0L) scrollMode = ChatScrollMode.Following
             return@LaunchedEffect
         }
         if (
@@ -2318,7 +2336,7 @@ private fun ChatSurface(
                 // padded content start; visible.offset uses viewport coordinates.
                 offset = listState.layoutInfo.beforeContentPadding - visible.offset,
                 keepAtBottom = contentUnderfillsViewport,
-                userScrollGeneration = userScrollGeneration - if (readerDragging) 1 else 0,
+                userScrollGeneration = userScrollGeneration,
             )
             onEvent(WorkbenchEvent.LoadOlderTimeline)
         }
@@ -2332,18 +2350,25 @@ private fun ChatSurface(
         val anchor = olderTimelineAnchor ?: return@LaunchedEffect
         if (state.loadingOlder) return@LaunchedEffect
         val restoredIndex = turnGroups.indexOfFirst { it.id == anchor.itemId }
-        if (anchor.userScrollGeneration != userScrollGeneration || readerDragging) {
-            olderTimelineAnchor = null
-            scrollMode = ChatScrollMode.Detached
-            return@LaunchedEffect
+        fun canRestore(): Boolean = anchor.userScrollGeneration == userScrollGeneration && !readerDragging &&
+            scrollMode != ChatScrollMode.Returning &&
+            !(scrollMode == ChatScrollMode.Detached && listState.isScrollInProgress)
+
+        try {
+            if (canRestore()) {
+                if (anchor.keepAtBottom && scrollMode == ChatScrollMode.Following) {
+                    listState.scrollToTimelineTail(latestContentItemCount.value - 1, animate = false) {
+                        canRestore() && scrollMode == ChatScrollMode.Following
+                    }
+                } else if (restoredIndex >= 0) {
+                    scrollMode = ChatScrollMode.Detached
+                    automaticViewportJob?.cancel()
+                    listState.scrollToItem(restoredIndex, anchor.offset)
+                }
+            }
+        } finally {
+            if (olderTimelineAnchor == anchor) olderTimelineAnchor = null
         }
-        if (anchor.keepAtBottom && turnGroups.isNotEmpty()) {
-            listState.scrollToTimelineTail(latestContentItemCount.value - 1, animate = false)
-        } else if (restoredIndex >= 0) {
-            listState.scrollToItem(restoredIndex, anchor.offset)
-        }
-        olderTimelineAnchor = null
-        scrollMode = if (anchor.keepAtBottom) ChatScrollMode.Following else ChatScrollMode.Detached
     }
 
     LaunchedEffect(state.approval?.id) {
@@ -2373,39 +2398,15 @@ private fun ChatSurface(
     }
 
     var imeSettling by remember { mutableStateOf(false) }
-    var readerScrollInProgress by remember(state.sessionId) { mutableStateOf(false) }
 
-    LaunchedEffect(readerDragging, isAtBottom, listState.isScrollInProgress, imeSettling, programmaticDockScroll, turnDock, turnDockDetached) {
-        if (readerDragging) readerScrollInProgress = true
-        // IME resize/padding changes also drive LazyColumn scrolling. Do not treat
-        // that system animation as the user detaching from the conversation tail.
-        if (imeSettling) {
-            if (!readerDragging && !listState.isScrollInProgress) readerScrollInProgress = false
-            return@LaunchedEffect
-        }
-        if (programmaticDockScroll) return@LaunchedEffect
-        if (turnDock != null) {
-            // 停靠期间滚动只可能是用户发起（程序性滚动已被上面吞掉）。滚走 =
-            // 暂时脱离而非销毁停靠：锚点与 spacer 保留，回到尾部（isAtBottom 且
-            // 手停）自动恢复吸附，执行器随后按停靠/满屏两种稳态归位。
-            if (readerDragging && !isAtBottom) {
-                turnDockDetached = true
-            } else if (!listState.isScrollInProgress && isAtBottom && turnDockDetached) {
+    // A layout change can expose the tail, but only reader motion resumes following.
+    LaunchedEffect(readerReachedTail, readerDragging, listState.isScrollInProgress, isAtBottom) {
+        if (readerReachedTail && !readerDragging && !listState.isScrollInProgress) {
+            readerReachedTail = false
+            if (isAtBottom && scrollMode == ChatScrollMode.Detached) {
+                scrollMode = ChatScrollMode.Following
                 turnDockDetached = false
             }
-            if (!readerDragging && !listState.isScrollInProgress) readerScrollInProgress = false
-            return@LaunchedEffect
-        }
-        if (readerDragging) {
-            if (!isAtBottom) {
-                scrollMode = ChatScrollMode.Detached
-            }
-        } else {
-            if (isAtBottom && scrollMode != ChatScrollMode.Returning &&
-                (scrollMode != ChatScrollMode.Detached || readerScrollInProgress)) {
-                scrollMode = ChatScrollMode.Following
-            }
-            if (!listState.isScrollInProgress) readerScrollInProgress = false
         }
     }
 
@@ -2418,17 +2419,20 @@ private fun ChatSurface(
     // A streamed reply grows within one existing lazy item. Item count alone
     // cannot trigger tail following. Observe measured size, not scroll offset,
     // so our own scroll does not feed back into another request.
-    LaunchedEffect(state.sessionId, state.chatOpen, state.historyLoading, timelineBelongsToCurrentSession, scrollMode, turnDock, turnDockDetached) {
+    LaunchedEffect(
+        state.sessionId, state.chatOpen, state.historyLoading, timelineBelongsToCurrentSession,
+        scrollMode, turnDock, turnDockDetached, readerDragging, olderTimelineAnchor,
+    ) {
         val sessionId = state.sessionId ?: return@LaunchedEffect
-        if (scrollMode != ChatScrollMode.Following || turnDock != null || turnDockDetached) return@LaunchedEffect
+        if (scrollMode != ChatScrollMode.Following || turnDock != null || turnDockDetached ||
+            readerDragging || olderTimelineAnchor != null) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
             val tailIndex = latestContentItemCount.value - 1
-            layout.visibleItemsInfo.takeIf { it.isNotEmpty() }?.let { visible ->
-                Triple(tailIndex, visible.sumOf { it.size }, layout.viewportEndOffset - layout.viewportStartOffset)
-            }
+            val tail = layout.visibleItemsInfo.firstOrNull { it.index == tailIndex }
+            Triple(tailIndex, tail?.size, layout.viewportEndOffset - layout.viewportStartOffset)
         }.collect { geometry ->
-            if (geometry != null && state.chatOpen && !state.historyLoading && timelineBelongsToCurrentSession) {
+            if (geometry.first >= 0 && state.chatOpen && !state.historyLoading && timelineBelongsToCurrentSession) {
                 requestLatestViewport(sessionId)
             }
         }
@@ -2609,12 +2613,40 @@ private fun ChatSurface(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    userScrollGeneration++
+                    readerReachedTail = false
+                    readerFlingGeneration = null
                     returnToBottomJob?.cancel()
-                    scrollMode = ChatScrollMode.Detached
-                    if (turnDock != null) turnDockDetached = true
+                    automaticViewportJob?.cancel()
                     jumpHint.userScrolled()
+                    if (available.y > 0f || scrollMode != ChatScrollMode.Following || listState.canScrollForward) {
+                        scrollMode = ChatScrollMode.Detached
+                        if (turnDock != null) turnDockDetached = true
+                    }
                 }
                 return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                val readerFling = source == NestedScrollSource.SideEffect && !programmaticDockScroll &&
+                    readerFlingGeneration == userScrollGeneration
+                if (scrollMode == ChatScrollMode.Detached && consumed.y != 0f &&
+                    (source == NestedScrollSource.UserInput || readerFling)) {
+                    readerReachedTail = consumed.y < 0f && isAtBottom
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                readerFlingGeneration = userScrollGeneration.takeIf {
+                    scrollMode == ChatScrollMode.Detached && available.y != 0f
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                readerFlingGeneration = null
+                return Velocity.Zero
             }
         }
     }
@@ -2715,7 +2747,7 @@ private fun ChatSurface(
             val contentHeightPx = signal.viewportHeightPx - topInsetPx - bottomInsetPx
             if (contentHeightPx <= 0) return@collect
 
-            if (signal.detached) {
+            if (signal.detached || turnDockDetached || scrollMode != ChatScrollMode.Following) {
                 // 用户滚走后的暂时脱离：只维护 spacer 余量、不碰滚动位置；
                 // 满屏也不交还 Following——交还即立刻滚到底，等于抢滚动。
                 // 回到尾部恢复吸附后，走下面的正常稳态（重停靠或满屏交接）。
@@ -4261,6 +4293,7 @@ private fun ChatSurface(
                 onClick = {
                     jumpHint.startReturn()
                     returnToBottomJob?.cancel()
+                    automaticViewportJob?.cancel()
                     returnToBottomJob = scope.launch {
                         scrollMode = ChatScrollMode.Returning
                         try {
