@@ -34,6 +34,10 @@ test('service listener validates v2 while requiring separated reduced service to
  const f=fixture(),{ownerSid,ownerSessionId,...base}=f.observed;const e={...base,ownerSessionId:0,serviceFacts:f.peer,observedAtUnixMs:now},context={instanceRoot:'C:/ProgramData/Ragent/instances/owner',instanceId:f.installation.instanceId,host:'127.0.0.1',port:7690};
  assert.equal(validateOwnerActivationServiceEvidence(e,context,{clock:()=>now}).binding.ownerSessionId,0);
  for(const patch of [{aclVerified:false},{observedAtUnixMs:now-30000},{serviceFacts:{...f.peer,sid:'S-1-5-18'}},{serviceFacts:{...f.peer,elevated:true}}])assert.throws(()=>validateOwnerActivationServiceEvidence({...e,...patch},context,{clock:()=>now}));
+ assert.throws(()=>validateOwnerActivationServiceEvidence({...e,observedAtUnixMs:now-30000},context,{clock:()=>now}),{code:'OSV_OBSERVATION_STALE',trustReason:'observation-expired'});
+ assert.throws(()=>validateOwnerActivationServiceEvidence({...e,observedAtUnixMs:now+1},context,{clock:()=>now}),{code:'OSV_OBSERVATION_FUTURE',trustReason:'observed-in-future'});
+ assert.throws(()=>validateOwnerActivationServiceEvidence({...e,aclVerified:false},context,{clock:()=>now}),{code:'OSV_INSTALL_TRUST_FAILED',trustReason:'trust-facts-invalid'});
+ assert.throws(()=>validateOwnerActivationServiceEvidence({...e,extra:true},context,{clock:()=>now}),{code:'OSV_INSTALL_TRUST_FAILED',trustReason:'schema-mismatch'});
 });
 test('v2 descriptor publication/discovery binds actual generations, live owner/session and fixed helper',()=>{
  const f=fixture(),descriptor=ownerDiscoveryDescriptor({releaseJson:f.observed.releaseJson,installationJson:f.observed.installationJson,policy:f.policy,peer:f.peer},{clock:()=>now});

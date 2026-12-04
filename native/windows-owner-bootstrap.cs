@@ -231,7 +231,7 @@ partial class WindowsOwnerBootstrap {
           ProveQueryOnly(pid,peer.Handle);actual["queryOnlyAuthorityVerified"]=true;Emit(new{kind="peer-identity",facts=actual,serviceFacts=self});return 0;
         }
       }
-      if(args[0].StartsWith("activation-"))return Activation(args[0]=="activation-server",self,watchdog);
+      if(args[0].StartsWith("activation-"))return Activation(args[0]=="activation-server",self,watchdog,ref stage);
       bool server=args[0]=="server";stage="private-policy";var policy=Parse(ParentLine());Policy(policy,server,self);
       watchdog.Change(Num(policy,"expiresAtUnixMs")-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Timeout.Infinite);
       PermitPeerQuery(Str(policy,server?"ownerSid":"controlSid"));Emit(new{kind="identity",facts=self});
@@ -305,15 +305,15 @@ partial class WindowsOwnerBootstrap {
       return Pin(pipe,server,expected,out facts);
     }
   }
-  static int Activation(bool server,Dictionary<string,object> self,Timer watchdog){
-    var policy=Parse(ParentLine());ActivationPolicy(policy,server,self);
+  static int Activation(bool server,Dictionary<string,object> self,Timer watchdog,ref string stage){
+    stage="private-policy";var policy=Parse(ParentLine());ActivationPolicy(policy,server,self);
     // Idle listener lifetime is not an authorization deadline. After connect,
     // each authenticated request has its own immutable maximum 30s deadline.
     watchdog.Change(65000,Timeout.Infinite);
     PermitPeerQuery(Str(policy,server?"ownerSid":"controlSid"));Emit(new{kind="identity",facts=self});
     string name="ragent-owner-activation-"+Str(policy,"instanceId");
-    if(server){using(var pipe=Server(name,Str(policy,"controlSid"),Str(policy,"ownerSid"))){
-      Emit(new{kind="ready"});var connect=pipe.BeginWaitForConnection(null,null);
+    if(server){stage="pipe-create";using(var pipe=Server(name,Str(policy,"controlSid"),Str(policy,"ownerSid"))){
+      Emit(new{kind="ready"});stage="connect";var connect=pipe.BeginWaitForConnection(null,null);
       bool completed=connect.AsyncWaitHandle.WaitOne(30000);
       try{
         // On timeout Dispose cancels the pipe, but the framework callback may
@@ -323,28 +323,28 @@ partial class WindowsOwnerBootstrap {
         pipe.EndWaitForConnection(connect);
       }finally{if(completed)connect.AsyncWaitHandle.Close();}
       Dictionary<string,object> facts;using(var peer=ActivationPin(pipe,true,policy,out facts)){
-        var seed=new Dictionary<string,object>{{"instanceId",Str(policy,"instanceId")},{"requestId",Guid.NewGuid().ToString("N")},{"expiresAtUnixMs",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000}};
+        stage="challenge";var seed=new Dictionary<string,object>{{"instanceId",Str(policy,"instanceId")},{"requestId",Guid.NewGuid().ToString("N")},{"expiresAtUnixMs",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000}};
         var challenge=Challenge(seed);challenge["version"]=1;challenge["operation"]="owner.activation.challenge";
         watchdog.Change(30000,Timeout.Infinite);WriteFrame(pipe,Json.Serialize(challenge));
-        var request=Parse(ReadFrame(pipe));ActivationFrame(request,policy,"request",challenge);Emit(new{kind="request",facts=facts,frame=request});
+        var request=Parse(ReadFrame(pipe));ActivationFrame(request,policy,"request",challenge);stage="issue";Emit(new{kind="request",facts=facts,frame=request});
         var result=Parse(ParentLine());ActivationFrame(result,policy,"ready",request);WriteFrame(pipe,Json.Serialize(result));
-        ActivationFrame(Parse(ReadFrame(pipe)),policy,"receipt",request);
+        stage="receipt";ActivationFrame(Parse(ReadFrame(pipe)),policy,"receipt",request);
         Emit(new{kind="receipt"});
         var committed=Parse(ParentLine());ActivationFrame(committed,policy,"committed",request);WriteFrame(pipe,Json.Serialize(committed));
       }
-    }}else{NamedPipeClientStream connected=null;
+    }}else{stage="connect";NamedPipeClientStream connected=null;
       for(int attempt=0;connected==null;attempt++){
         try{connected=Client(name);}catch(Win32Exception error){if(attempt>=12||(error.NativeErrorCode!=2&&error.NativeErrorCode!=231))throw;Thread.Sleep(250);}
       }
       using(var pipe=connected){
       Dictionary<string,object> facts;using(var peer=ActivationPin(pipe,false,policy,out facts)){
-        var challenge=Parse(ReadFrame(pipe));ActivationFrame(challenge,policy,"challenge");
+        stage="challenge";var challenge=Parse(ReadFrame(pipe));ActivationFrame(challenge,policy,"challenge");
         watchdog.Change(Num(challenge,"expiresAtUnixMs")-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Timeout.Infinite);
         var request=new Dictionary<string,object>(challenge);request["operation"]="owner.activation.request";
         var bytes=new byte[32];using(var random=RandomNumberGenerator.Create())random.GetBytes(bytes);
         request["launchNonce"]=BitConverter.ToString(bytes).Replace("-","").ToLowerInvariant();WriteFrame(pipe,Json.Serialize(request));
-        var result=Parse(ReadFrame(pipe));ActivationFrame(result,policy,"ready",request);
-        var receipt=new Dictionary<string,object>(request);receipt["operation"]="owner.activation.receipt";WriteFrame(pipe,Json.Serialize(receipt));
+        stage="result";var result=Parse(ReadFrame(pipe));ActivationFrame(result,policy,"ready",request);
+        stage="receipt";var receipt=new Dictionary<string,object>(request);receipt["operation"]="owner.activation.receipt";WriteFrame(pipe,Json.Serialize(receipt));
         ActivationFrame(Parse(ReadFrame(pipe)),policy,"committed",request);
         Emit(new{kind="result",facts=facts});
       }

@@ -46,8 +46,10 @@ try{
       $identity=$output|ConvertFrom-Json
       if($identity.kind -cne $(if($ActivationListener){'identity'}else{'peer-identity'})){throw 'OSV_SERVICE_IDENTITY_DENIED'}
     }finally{$process.Dispose()}
-    if(-not ('RagentOwnerSessions' -as [type])){
-      Add-Type -TypeDefinition @'
+    # Retain WTS helper source for external QA extraction without compiling it during service trust checks.
+    if($false){
+      if(-not ('RagentOwnerSessions' -as [type])){
+        Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -76,6 +78,7 @@ public static class RagentOwnerSessions {
  }
 }
 '@
+      }
     }
     # Authority is bound to the still-live native pipe Owner, re-queried by PID,
     # creation time/token/session with query-only rights. No cross-user WTS ACL.

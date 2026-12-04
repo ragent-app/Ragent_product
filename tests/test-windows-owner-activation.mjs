@@ -61,3 +61,23 @@ test('stop during listener inspection prevents late native publication',async()=
   const d=deferred();let signal,served=0;const service=createOwnerActivationService({lifecycle:{activate(){},assertRecoverySafe(){}},inspect:async(c,o)=>{signal=o.signal;return d.promise;},serve:()=>{served++;}});
   service.start({});await settle();const stopping=service.stop();assert.equal(signal.aborted,true);d.resolve({});await stopping;assert.equal(served,0);assert.equal(service.snapshot().state,'stopped');
 });
+test('transient inspection timing errors recover via safety barrier and backoff without issuing authority',async()=>{
+  for(const code of ['OSV_INSPECTION_TIMEOUT','OSV_OBSERVATION_STALE','OSV_OBSERVATION_FUTURE']){
+    const f=fixture();f.inspectError=code;
+    f.service.start({});await settle();
+    assert.equal(f.inspects,1);assert.equal(f.safetyChecks,1);assert.deepEqual(f.service.snapshot(),{state:'backoff',code,ready:false});assert.equal(f.waits[0].ms,250);
+    f.inspectError=null;f.now+=250;f.waits[0].d.resolve();await settle();
+    assert.equal(f.inspects,2);assert.deepEqual(f.service.snapshot(),{state:'listening',code:null,ready:true});assert.equal(f.activates,0);
+    await f.service.stop();
+  }
+});
+test('permanent inspection trust errors and refused recovery barriers stay fail-closed without retry',async()=>{
+  for(const code of ['OSV_INSTALL_TRUST_FAILED','OSV_RELEASE_MISMATCH','OSV_SERVICE_IDENTITY_DENIED','OBD_RELEASE_NOT_INSTALLED']){
+    const f=fixture();f.inspectError=code;const task=f.service.start({});
+    await assert.rejects(task,{code});assert.equal(f.safetyChecks,0);assert.equal(f.waits.length,0);assert.equal(f.service.snapshot().state,'failed');
+    await f.service.stop();
+  }
+  const g=fixture();g.inspectError='OSV_OBSERVATION_STALE';g.safetyError='OSV_REVOCATION_UNCONFIRMED';
+  const task=g.service.start({});await assert.rejects(task,{code:'OSV_REVOCATION_UNCONFIRMED'});
+  assert.equal(g.inspects,1);assert.equal(g.waits.length,0);assert.equal(g.service.snapshot().state,'failed');await g.service.stop();
+});
