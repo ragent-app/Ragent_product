@@ -1406,6 +1406,10 @@ export function stripRunnerControlEnv(source = {}) {
   // Claude, MCP servers, or arbitrary provider subprocesses.
   delete env.RAGENT_NATIVE_OAUTH_LOCK_PATH;
   delete env.RAGENT_NATIVE_OAUTH_LOCK_TOKEN;
+  delete env.RAGENT_WINDOWS_OWNER_HOST_PIPE;
+  delete env.RAGENT_WINDOWS_OWNER_HOST_TOKEN;
+  delete env.RAGENT_WINDOWS_SERVICE_MODE;
+  delete env.RAGENT_WINDOWS_SERVICE_ROLE;
   for (const key of Object.keys(env)) {
     if (/^RAGENT_(?:ASSET|FILE_ASSET)_/i.test(key)) delete env[key];
   }

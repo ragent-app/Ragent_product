@@ -157,6 +157,9 @@ export async function spawnSupervisedRunner(runId, {
     env.RAGENT_WINDOWS_OWNER_HOST_PIPE = ownerHostPipe;
     env.RAGENT_WINDOWS_OWNER_HOST_TOKEN = ownerHostToken;
   }
+  if (serviceDelegated) {
+    env.RAGENT_WINDOWS_SERVICE_MODE = '1';
+  }
   // Proxy discovery can wait beyond a temporary control grant. The sidecar
   // process must be admitted again at its actual creation boundary.
   await assertExecutionBoundaryImpl(runId);

@@ -128,3 +128,79 @@ try {
   await server.close();
   await rm(tempRoot, { recursive: true, force: true });
 }
+
+// 3. Service supervisor -> sidecar Route B env handoff & token stripping checks.
+{
+  const savedServiceMode = process.env.RAGENT_WINDOWS_SERVICE_MODE;
+  const savedServiceRole = process.env.RAGENT_WINDOWS_SERVICE_ROLE;
+  process.env.RAGENT_WINDOWS_SERVICE_MODE = '1';
+  process.env.RAGENT_WINDOWS_SERVICE_ROLE = 'supervisor';
+  try {
+    const { spawnSupervisedRunner } = await import('../chat/runner-supervisor-daemon.mjs');
+    const { stripRunnerControlEnv } = await import('../chat/runner-sidecar.mjs');
+    const serviceIdentity = async () => ({
+      version: 1,
+      sid: 'S-1-5-80-123456-789012-345678-901234-567890',
+      isSystem: false,
+      isService: true,
+      isAdministrator: false,
+      integrityRid: 8192,
+    });
+
+    let capturedEnv = null;
+    const result = await spawnSupervisedRunner('run_route_b_handoff_test', {
+      ownerHostPipe: 'ragent-owner-host-' + 'a'.repeat(32),
+      ownerHostToken: 'b'.repeat(64),
+      assertExecutionIdentityImpl: ({ allowService }) => assertOrdinaryWindowsExecutionIdentity({
+        platform: 'win32',
+        allowService,
+        readIdentityImpl: serviceIdentity,
+      }),
+      assertExecutionBoundaryImpl: async () => ({}),
+      resolveRunnerProxyEnvironmentImpl: async () => ({}),
+      spawnImpl: (_file, _args, options) => {
+        capturedEnv = options.env;
+        return { pid: 4242, unref() {} };
+      },
+    });
+    assert.equal(result.pid, 4242);
+    assert.equal(capturedEnv.RAGENT_WINDOWS_SERVICE_MODE, '1');
+    assert.equal(capturedEnv.RAGENT_WINDOWS_OWNER_HOST_PIPE, 'ragent-owner-host-' + 'a'.repeat(32));
+    assert.equal(capturedEnv.RAGENT_WINDOWS_OWNER_HOST_TOKEN, 'b'.repeat(64));
+
+    let undelegatedSpawned = false;
+    await assert.rejects(
+      spawnSupervisedRunner('run_route_b_missing_host_test', {
+        assertExecutionIdentityImpl: ({ allowService }) => assertOrdinaryWindowsExecutionIdentity({
+          platform: 'win32',
+          allowService,
+          readIdentityImpl: serviceIdentity,
+        }),
+        assertExecutionBoundaryImpl: async () => ({}),
+        spawnImpl: () => {
+          undelegatedSpawned = true;
+          return { pid: 9999, unref() {} };
+        },
+      }),
+      { code: 'WINDOWS_EXECUTION_IDENTITY_UNSAFE' },
+    );
+    assert.equal(undelegatedSpawned, false);
+
+    const stripped = stripRunnerControlEnv({
+      ...capturedEnv,
+      RAGENT_WINDOWS_SERVICE_ROLE: 'supervisor',
+      KEEP_ME: 'ok',
+    });
+    assert.equal(stripped.RAGENT_WINDOWS_OWNER_HOST_PIPE, undefined);
+    assert.equal(stripped.RAGENT_WINDOWS_OWNER_HOST_TOKEN, undefined);
+    assert.equal(stripped.RAGENT_WINDOWS_SERVICE_MODE, undefined);
+    assert.equal(stripped.RAGENT_WINDOWS_SERVICE_ROLE, undefined);
+    assert.equal(stripped.KEEP_ME, 'ok');
+    console.log('windows-owner-runner-host: supervisor Route B handoff and stripRunnerControlEnv checks passed');
+  } finally {
+    if (savedServiceMode === undefined) delete process.env.RAGENT_WINDOWS_SERVICE_MODE;
+    else process.env.RAGENT_WINDOWS_SERVICE_MODE = savedServiceMode;
+    if (savedServiceRole === undefined) delete process.env.RAGENT_WINDOWS_SERVICE_ROLE;
+    else process.env.RAGENT_WINDOWS_SERVICE_ROLE = savedServiceRole;
+  }
+}
