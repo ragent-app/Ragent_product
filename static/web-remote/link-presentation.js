@@ -293,7 +293,7 @@ export function buildSourcesStripElement(sources = []) {
   const label = document.createElement('span');
   label.textContent = t('chat.sources_count', { n: list.length });
   const chevron = createIconSvg('chevron-down', 12);
-  chevron.className = 'md-sources-chevron';
+  chevron.classList.add('md-sources-chevron');
   toggle.append(stack, label, chevron);
 
   const rail = document.createElement('div');
