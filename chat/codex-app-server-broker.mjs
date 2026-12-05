@@ -356,7 +356,7 @@ export async function ensureCodexAppServerBroker({
       RAGENT_CODEX_BROKER_UPSTREAM_ARGS: JSON.stringify(upstreamArgs),
       RAGENT_CODEX_BROKER_UPSTREAM_WINDOWS_VERBATIM: upstreamWindowsVerbatimArguments === true ? '1' : '0',
       RAGENT_CODEX_BROKER_UPSTREAM_CWD: trimString(cwd) || process.cwd(),
-      ...(childEnv.RAGENT_CODEX_BROKER_OWNER_HOST_SCOPED === '1' ? { RAGENT_CODEX_BROKER_OWNER_HOST_SCOPED: '1' } : {}),
+      ...(env.RAGENT_CODEX_BROKER_OWNER_HOST_SCOPED === '1' ? { RAGENT_CODEX_BROKER_OWNER_HOST_SCOPED: '1' } : {}),
     };
     if (assertLaunchBoundary) await assertLaunchBoundary();
     brokerChild = spawnImpl(process.execPath, [scriptPath, '--broker'], {

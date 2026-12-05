@@ -39,4 +39,15 @@ assert.throws(
   /NUL in BAD_VALUE/,
 );
 
-console.log('test-windows-job-object: 7 passed, 0 failed');
+const proxyNormalized = normalizeWindowsEnvironment({
+  HTTP_PROXY: 'http://127.0.0.1:7890',
+  http_proxy: 'http://127.0.0.1:7890',
+  https_proxy: 'http://127.0.0.1:7890',
+  HTTPS_PROXY: 'http://127.0.0.1:8888',
+});
+assert.deepEqual(proxyNormalized, {
+  HTTP_PROXY: 'http://127.0.0.1:7890',
+  HTTPS_PROXY: 'http://127.0.0.1:8888',
+});
+
+console.log('test-windows-job-object: 8 passed, 0 failed');

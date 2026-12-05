@@ -370,6 +370,7 @@ try {
       if ([string]::IsNullOrWhiteSpace($line)) { continue }
       $request = $null
       $id = 0
+      if ($line -match '"id"\s*:\s*(\d+)') { $id = [int]$Matches[1] }
       try {
         $request = $line | ConvertFrom-Json
         if ($null -ne $request -and $null -ne $request.id) { $id = [int]$request.id }
