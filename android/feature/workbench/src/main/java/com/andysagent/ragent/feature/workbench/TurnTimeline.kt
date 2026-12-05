@@ -77,7 +77,12 @@ import com.andysagent.ragent.core.agentui.AgentMessageActionBar
 import com.andysagent.ragent.core.agentui.AgentStreamingMessage
 import com.andysagent.ragent.core.agentui.ClassicForkIcon
 import com.andysagent.ragent.core.agentui.FinalizedMarkdownMessage
+import com.andysagent.ragent.core.agentui.MessageSourcesStrip
+import com.andysagent.ragent.core.agentui.WebLinkMeta
 import com.andysagent.ragent.core.agentui.collapsedBubbleFadeMask
+import com.andysagent.ragent.core.agentui.extractPreviewCandidateUrls
+import com.andysagent.ragent.core.agentui.parseBlocksFast
+import com.andysagent.ragent.core.agentui.toWebLinkMetaMap
 import com.andysagent.ragent.core.agentui.R as AgentUiR
 import com.andysagent.ragent.core.designsystem.AgentoArtifactSurface
 import com.andysagent.ragent.core.designsystem.AgentoBreathingDot
@@ -451,6 +456,12 @@ fun UserPromptBlock(
                         }
                         val markdownBody = if (parsedEnvelope.hasEnvelope) parsedEnvelope.trailingText else prompt.text
                         if (markdownBody.isNotBlank()) {
+                            val linkMetadata = rememberResolvedMessageLinkMetadata(
+                                messageId = prompt.id,
+                                markdown = markdownBody,
+                                completed = !prompt.isPending,
+                                baseMetadata = emptyMap(),
+                            )
                             Box(
                                 modifier = Modifier
                                     .then(
@@ -463,6 +474,7 @@ fun UserPromptBlock(
                                 AgentMarkdown(
                                     markdown = markdownBody,
                                     isStreaming = false,
+                                    linkMetadata = linkMetadata,
                                     modifier = Modifier.onSizeChanged { size ->
                                         if (!isExpanded) isClipped = size.height >= collapsedHeightPx
                                     },
@@ -1039,16 +1051,37 @@ fun ResultBlock(
 ) {
     val displayText = displayAgentMessageText(message.text)
     if (displayText.isBlank() && message.attachments.isEmpty()) return
+    val baseLinkMetadata = remember(message.linkMetadata) { message.linkMetadata.toWebLinkMetaMap() }
+    val resolvedLinkMetadata = rememberResolvedMessageLinkMetadata(
+        messageId = message.id,
+        markdown = displayText,
+        completed = message.completed,
+        baseMetadata = baseLinkMetadata,
+    )
+    val toolSources = remember(baseLinkMetadata) {
+        baseLinkMetadata.values.filter { it.origin == null || it.origin == "tool" }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = 2.dp, bottom = 4.dp),
     ) {
         if (displayText.isNotBlank() && (message.completed || pauseStreaming || !allowStreaming)) {
-            AgentMarkdown(markdown = displayText, modifier = Modifier.testTag("agent-settled-text"))
+            AgentMarkdown(
+                markdown = displayText,
+                linkMetadata = resolvedLinkMetadata,
+                modifier = Modifier.testTag("agent-settled-text"),
+            )
         } else if (displayText.isNotBlank()) {
             AgentStreamingMessage(text = displayText, streaming = true, smoothCatchUp = message.lastEventSeq == 0L,
                 modifier = Modifier.testTag("agent-live-text"))
+        }
+
+        if (toolSources.isNotEmpty() && (message.completed || pauseStreaming || !allowStreaming)) {
+            MessageSourcesStrip(
+                sources = toolSources,
+                modifier = Modifier.padding(top = 6.dp),
+            )
         }
 
         if (message.attachments.isNotEmpty()) {
@@ -1106,6 +1139,34 @@ fun StreamingResultBlock(
     }
 }
 
+
+@Composable
+private fun rememberResolvedMessageLinkMetadata(
+    messageId: String,
+    markdown: String,
+    completed: Boolean,
+    baseMetadata: Map<String, WebLinkMeta>,
+): Map<String, WebLinkMeta> {
+    val controller = LocalTimelineLinkPreviewController.current
+    val candidates = remember(markdown, completed, baseMetadata) {
+        if (!completed || markdown.isBlank()) emptyList()
+        else extractPreviewCandidateUrls(parseBlocksFast(markdown)).filter { it !in baseMetadata }
+    }
+    var fetched by remember(messageId, candidates, controller?.enabled) {
+        mutableStateOf<Map<String, WebLinkMeta>>(emptyMap())
+    }
+    LaunchedEffect(messageId, candidates, controller?.enabled, controller?.fetchPreviews) {
+        if (controller == null || !controller.enabled || candidates.isEmpty()) {
+            fetched = emptyMap()
+            return@LaunchedEffect
+        }
+        val next = runCatching { controller.fetchPreviews(candidates) }.getOrDefault(emptyMap())
+        if (next.isNotEmpty()) fetched = next
+    }
+    return remember(baseMetadata, fetched) {
+        if (fetched.isEmpty()) baseMetadata else baseMetadata + fetched
+    }
+}
 
 @Composable
 private fun CollaborationActionRow(label: String, action: CollaborationActionPresentation, onOpen: (CollaborationActionPresentation) -> Unit) {

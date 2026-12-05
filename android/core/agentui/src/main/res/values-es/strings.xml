@@ -95,4 +95,5 @@
     <string name="agentui_risk_mode_safe">Estricto</string>
     <string name="agentui_risk_mode_conservative_auto">Prudente</string>
     <string name="agentui_risk_mode_full_auto">Auto</string>
+    <string name="agentui_sources_count">Fuentes (%1$d)</string>
 </resources>

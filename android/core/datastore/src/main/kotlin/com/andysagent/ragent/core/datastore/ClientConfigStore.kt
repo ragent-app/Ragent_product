@@ -174,6 +174,7 @@ class ClientConfigStore private constructor(private val context: Context, privat
         val chatRuntimeCache = stringPreferencesKey("chat_runtime_cache_v1")
         val appTheme = stringPreferencesKey("app_theme")
         val appLanguage = stringPreferencesKey("app_language")
+        val linkPreviewEnabled = booleanPreferencesKey("link_preview_enabled")
         val googleAccountDisplayName = stringPreferencesKey("google_account_display_name")
         val googleAccountEmail = stringPreferencesKey("google_account_email")
         val googleAccountPhotoUrl = stringPreferencesKey("google_account_photo_url")
@@ -241,6 +242,11 @@ class ClientConfigStore private constructor(private val context: Context, privat
     /** Configured app language preference. */
     val appLanguage: Flow<AppLanguage> = preferences.data.map { prefs ->
         AppLanguage.fromValue(prefs[Keys.appLanguage])
+    }
+
+    /** Whether Layer 3 host-proxied web link previews are enabled. */
+    val linkPreviewEnabled: Flow<Boolean> = preferences.data.map { prefs ->
+        prefs[Keys.linkPreviewEnabled] ?: true
     }
 
     /** Non-secret identity selected through Google on this phone. */
@@ -539,6 +545,12 @@ class ClientConfigStore private constructor(private val context: Context, privat
     suspend fun setAppLanguage(language: AppLanguage) {
         preferences.edit { prefs ->
             prefs[Keys.appLanguage] = language.value
+        }
+    }
+
+    suspend fun setLinkPreviewEnabled(enabled: Boolean) {
+        preferences.edit { prefs ->
+            prefs[Keys.linkPreviewEnabled] = enabled
         }
     }
 

@@ -6855,6 +6855,48 @@ private fun SettingsDetailSurface(
                                 }
                             }
                         }
+                        item(key = "link_preview_group") {
+                            SettingsGroup(
+                                modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
+                            ) {
+                                val themeColors = LocalRagentColors.current
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onEvent(WorkbenchEvent.SetLinkPreviewEnabled(!state.linkPreviewEnabled)) }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("settings-link-preview-row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AgentoWebIcon(
+                                        glyph = AgentoWebGlyph.Globe,
+                                        contentDescription = null,
+                                        tint = themeColors.accentPrimary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_link_preview),
+                                            color = themeColors.primaryContent,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.settings_link_preview_subtitle),
+                                            color = themeColors.secondaryContent,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    }
+                                    AgentoSwitch(
+                                        checked = state.linkPreviewEnabled,
+                                        onCheckedChange = { onEvent(WorkbenchEvent.SetLinkPreviewEnabled(it)) },
+                                    )
+                                }
+                            }
+                        }
                     }
                     SettingsPage.Language -> {
                         item(key = "language_group") {

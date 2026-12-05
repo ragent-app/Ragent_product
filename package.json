@@ -1,6 +1,6 @@
 {
   "name": "ragent",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "AI workbench for super-individuals: orchestrate agents and distribute agentic-native apps",
   "type": "module",
   "license": "Apache-2.0",

@@ -2,6 +2,7 @@ package com.andysagent.ragent.core.timeline
 
 import com.andysagent.ragent.core.model.AsyncQuestion
 import com.andysagent.ragent.core.model.AsyncQuestionReply
+import com.andysagent.ragent.core.model.LinkMetadataItem
 import com.andysagent.ragent.core.model.SessionStatus
 import com.andysagent.ragent.core.protocol.AsyncAnswerMatchSource
 import com.andysagent.ragent.core.protocol.MessageMetadataSnapshot
@@ -70,6 +71,7 @@ sealed interface TimelineItem {
         val asyncQuestionsState: String? = null,
         val asyncQuestionReplies: List<AsyncQuestionReply> = emptyList(),
         val answeredQuestionItemIds: List<String> = emptyList(),
+        val linkMetadata: List<LinkMetadataItem> = emptyList(),
     ) : TimelineItem
 
     data class Operation(
@@ -582,6 +584,7 @@ class TimelineEngine {
             asyncQuestionsState = metadata?.asyncQuestionsState,
             asyncQuestionReplies = metadata?.asyncQuestionReplies?.map { it.toDomain() }.orEmpty(),
             answeredQuestionItemIds = metadata?.answeredQuestionItemIds.orEmpty(),
+            linkMetadata = metadata?.linkMetadata?.map { it.toDomain() }.orEmpty(),
         )
     }
 
@@ -746,7 +749,8 @@ object TimelineProjector {
                         message.asyncQuestions.isNotEmpty() ||
                         message.asyncQuestionsState != null ||
                         message.asyncQuestionReplies.isNotEmpty() ||
-                        message.answeredQuestionItemIds.isNotEmpty()
+                        message.answeredQuestionItemIds.isNotEmpty() ||
+                        message.linkMetadata.isNotEmpty()
                     ) {
                         MessageMetadataSnapshot(
                             messageDelivery = message.messageDelivery,
@@ -755,6 +759,7 @@ object TimelineProjector {
                             asyncQuestionsState = message.asyncQuestionsState,
                             asyncQuestionReplies = message.asyncQuestionReplies.map { it.toDto() },
                             answeredQuestionItemIds = message.answeredQuestionItemIds,
+                            linkMetadata = message.linkMetadata.map { it.toDto() },
                         )
                     } else null,
                 ),
@@ -919,6 +924,11 @@ private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): T
         else -> incoming.asyncQuestions
     }
     val mergedAnsweredIds = (current.answeredQuestionItemIds + incoming.answeredQuestionItemIds).distinct()
+    val mergedLinks = (current.linkMetadata + incoming.linkMetadata)
+        .filter { it.url.isNotBlank() }
+        .associateBy { it.url }
+        .values
+        .toList()
     return newer.copy(
         id = current.id, seq = minOf(current.seq, incoming.seq),
         attachments = newer.attachments.ifEmpty { current.attachments.ifEmpty { incoming.attachments } },
@@ -932,6 +942,7 @@ private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): T
         asyncQuestionsState = newer.asyncQuestionsState ?: current.asyncQuestionsState ?: incoming.asyncQuestionsState,
         asyncQuestionReplies = newer.asyncQuestionReplies.ifEmpty { current.asyncQuestionReplies.ifEmpty { incoming.asyncQuestionReplies } },
         answeredQuestionItemIds = mergedAnsweredIds,
+        linkMetadata = mergedLinks,
     )
 }
 

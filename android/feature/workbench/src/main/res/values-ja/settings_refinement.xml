@@ -23,4 +23,6 @@
     <string name="settings_theme_black_hint">純黒の背景を使用。</string>
     <string name="settings_theme_amber_hint">暖かい琥珀色。</string>
     <string name="settings_theme_dynamic_hint">壁紙に合わせた配色。</string>
+    <string name="settings_link_preview">Web リンクプレビュー</string>
+    <string name="settings_link_preview_subtitle">コンピュータ経由でページタイトルとアイコンを取得します。</string>
 </resources>

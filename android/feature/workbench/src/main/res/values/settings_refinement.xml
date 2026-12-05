@@ -23,4 +23,6 @@
     <string name="settings_theme_black_hint">Uses a pure black background.</string>
     <string name="settings_theme_amber_hint">Warm amber colors.</string>
     <string name="settings_theme_dynamic_hint">Colors from your phone wallpaper.</string>
+    <string name="settings_link_preview">Web link previews</string>
+    <string name="settings_link_preview_subtitle">Fetch webpage title and site icon via your computer.</string>
 </resources>

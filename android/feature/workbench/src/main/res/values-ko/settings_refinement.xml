@@ -23,4 +23,6 @@
     <string name="settings_theme_black_hint">완전한 검정 배경을 사용합니다.</string>
     <string name="settings_theme_amber_hint">따뜻한 호박색을 사용합니다.</string>
     <string name="settings_theme_dynamic_hint">휴대전화 배경화면의 색상을 사용합니다.</string>
+    <string name="settings_link_preview">웹 링크 미리보기</string>
+    <string name="settings_link_preview_subtitle">컴퓨터를 통해 웹페이지 제목과 사이트 아이콘을 가져옵니다.</string>
 </resources>

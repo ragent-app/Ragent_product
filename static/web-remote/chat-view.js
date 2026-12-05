@@ -4,6 +4,15 @@
 
 import { createIconSvg } from './icons.js';
 import { getLocale, t } from './i18n.js';
+import {
+  applyLinkMetadataToRenderedDom,
+  buildSourcesStripElement,
+  enhanceRenderedLinks,
+  extractPreviewCandidateUrlsFromContainer,
+  normalizeWebHost,
+  parseWebUri,
+  resolveSiteIconKey,
+} from './link-presentation.js';
 
 const PAGE_LIMIT = 50;
 const FULLSCREEN_LINE_THRESHOLD = 4;
@@ -190,7 +199,7 @@ function sanitizeMarkdownHtml(rawHtml) {
   return doc.body;
 }
 
-function renderMarkdownInto(container, markdownText, onCopy) {
+function renderMarkdownInto(container, markdownText, onCopy, { linkMetadata = null, isStreaming = false } = {}) {
   container.replaceChildren();
   const text = String(markdownText || '');
   if (!text.trim()) return;
@@ -270,6 +279,8 @@ function renderMarkdownInto(container, markdownText, onCopy) {
         table.replaceWith(scroller);
         scroller.appendChild(table);
       }
+
+      enhanceRenderedLinks(container, { linkMetadata, isStreaming, onToast: onCopy });
       return;
     } catch {}
   }
@@ -654,6 +665,7 @@ export function createNativeChatController({
   getActiveComputer,
   getActiveProjectId,
   getProjects,
+  getLinkPreviewEnabled = () => true,
   onSessionStateChange,
   onCatalogDirty,
   onToast,
@@ -722,6 +734,82 @@ export function createNativeChatController({
     deltaInFlight: false,
     openGeneration: 0,
   };
+
+  const linkPreviewCache = new Map(); // `${instanceId}:${url}` -> meta | null
+  const linkPreviewInFlight = new Map(); // `${instanceId}:${url}` -> Promise
+
+  function linkCacheKey(url) {
+    const instanceId = getActiveComputer?.()?.instanceId || 'default';
+    return `${instanceId}:${url}`;
+  }
+
+  function scheduleContainerLinkPreviews(container, existingMetaMap = new Map()) {
+    if (!container || !getLinkPreviewEnabled?.()) return;
+    const candidates = extractPreviewCandidateUrlsFromContainer(container, 3)
+      .filter((url) => !existingMetaMap.has(url));
+    if (candidates.length === 0) return;
+
+    const cachedApply = new Map();
+    const pendingFetch = [];
+    for (const url of candidates) {
+      const key = linkCacheKey(url);
+      if (linkPreviewCache.has(key)) {
+        const hit = linkPreviewCache.get(key);
+        if (hit) cachedApply.set(url, hit);
+      } else {
+        pendingFetch.push(url);
+      }
+    }
+    if (cachedApply.size > 0) {
+      applyLinkMetadataToRenderedDom(container, cachedApply, (msg) => onToast?.(msg));
+    }
+    if (pendingFetch.length === 0) return;
+
+    const transport = getTransport?.();
+    if (!transport?.fetch) return;
+
+    const batchKey = pendingFetch.map((u) => linkCacheKey(u)).join('|');
+    let reqPromise = linkPreviewInFlight.get(batchKey);
+    if (!reqPromise) {
+      reqPromise = (async () => {
+        try {
+          const resp = await transport.fetch('/api/link-preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ urls: pendingFetch }),
+          });
+          if (!resp.ok) return new Map();
+          const data = await resp.json();
+          const items = data?.items && typeof data.items === 'object' ? data.items : {};
+          const resolved = new Map();
+          for (const url of pendingFetch) {
+            const entry = items[url];
+            const key = linkCacheKey(url);
+            if (entry && entry.status === 'ok') {
+              linkPreviewCache.set(key, entry);
+              resolved.set(url, entry);
+            } else {
+              linkPreviewCache.set(key, null);
+            }
+            while (linkPreviewCache.size > 200) {
+              linkPreviewCache.delete(linkPreviewCache.keys().next().value);
+            }
+          }
+          return resolved;
+        } catch {
+          return new Map();
+        } finally {
+          linkPreviewInFlight.delete(batchKey);
+        }
+      })();
+      linkPreviewInFlight.set(batchKey, reqPromise);
+    }
+    reqPromise.then((resolved) => {
+      if (resolved.size > 0 && container.isConnected) {
+        applyLinkMetadataToRenderedDom(container, resolved, (msg) => onToast?.(msg));
+      }
+    });
+  }
 
   void ensureMarkedLoaded();
 
@@ -2988,6 +3076,7 @@ export function createNativeChatController({
           text,
           attachments,
           event: ev,
+          isStreaming: Boolean(turn.isTurnActive && isLastOutside),
           showActionBar: showCopyBar,
           showBranch: showCopyBar && Boolean(ctx.sessionId),
           lastUserTurn: showRegenerate ? { text: turn.userText, requestId: turn.userRequestId } : null,
@@ -3011,7 +3100,7 @@ export function createNativeChatController({
     }
 
     if (ctx.streamingText) {
-      timelineInner.appendChild(buildAssistantBlock({ text: ctx.streamingText, showActionBar: false }));
+      timelineInner.appendChild(buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }));
     } else if (ctx.runStatus === 'running') {
       const live = document.createElement('div');
       live.className = 'live-thinking-row';
@@ -3050,7 +3139,8 @@ export function createNativeChatController({
       const body = document.createElement('div');
       body.className = 'turn-user-text';
       // Exact Android UserPromptBlock parity: render Markdown inside user bubble!
-      renderMarkdownInto(body, text, (msg) => onToast?.(msg));
+      renderMarkdownInto(body, text, (msg) => onToast?.(msg), { isStreaming: pending });
+      if (!pending) scheduleContainerLinkPreviews(body);
       const expanded = ctx.expandedUserMsgs.has(id);
       const isLong = text.length > 260 || text.split('\n').length > 6;
       if (isLong && !expanded) body.classList.add('is-clipped');
@@ -3101,18 +3191,36 @@ export function createNativeChatController({
     text,
     attachments = [],
     event = null,
+    isStreaming = false,
     showActionBar = false,
     showBranch = false,
     lastUserTurn = null,
   }) {
     const block = document.createElement('div');
     block.className = 'turn-assistant-block';
+    const rawLinkMetadata = Array.isArray(event?.linkMetadata)
+      ? event.linkMetadata
+      : (Array.isArray(event?.metadata?.linkMetadata) ? event.metadata.linkMetadata : []);
+    const linkMetaMap = new Map();
+    for (const item of rawLinkMetadata) {
+      if (item && item.url) linkMetaMap.set(item.url, item);
+    }
 
     if (text) {
       const prose = document.createElement('div');
       prose.className = 'turn-assistant-prose';
-      renderMarkdownInto(prose, text, (msg) => onToast?.(msg));
+      renderMarkdownInto(prose, text, (msg) => onToast?.(msg), {
+        linkMetadata: linkMetaMap,
+        isStreaming,
+      });
+      if (!isStreaming) scheduleContainerLinkPreviews(prose, linkMetaMap);
       block.appendChild(prose);
+    }
+
+    const toolSources = rawLinkMetadata.filter((item) => item && item.url && (!item.origin || item.origin === 'tool'));
+    if (toolSources.length > 0) {
+      const sourcesStrip = buildSourcesStripElement(toolSources);
+      if (sourcesStrip) block.appendChild(sourcesStrip);
     }
 
     if (attachments.length) {
@@ -3669,6 +3777,7 @@ export function createNativeChatController({
       renderTimeline();
     },
     refresh() { return fetchDelta(); },
+    refreshLinkPreviews() { renderTimeline(); },
     refreshRuntimeCatalog() { return loadToolsCatalog({ refresh: true }); },
     cancelRun: cancelCurrentRun,
     compactSession: compactCurrentSession,

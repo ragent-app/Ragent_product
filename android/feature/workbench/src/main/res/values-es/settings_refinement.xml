@@ -23,4 +23,6 @@
     <string name="settings_theme_black_hint">Usa un fondo negro puro.</string>
     <string name="settings_theme_amber_hint">Tonos ámbar cálidos.</string>
     <string name="settings_theme_dynamic_hint">Colores del fondo de pantalla.</string>
+    <string name="settings_link_preview">Vista previa de enlaces web</string>
+    <string name="settings_link_preview_subtitle">Obtiene el título y el icono del sitio mediante tu ordenador.</string>
 </resources>

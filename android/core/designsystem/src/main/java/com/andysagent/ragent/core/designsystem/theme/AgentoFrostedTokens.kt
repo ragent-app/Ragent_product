@@ -87,6 +87,8 @@ object AgentoFrostedTokens {
     val BrandAccentLight = Color(0xFF536AC2)
     val BrandAccentDark = Color(0xFF8EA8FF)
     val OnBrandAccentDark = Color(0xFF0B0F17)
+    val LinkLight = Color(0xFF445AB3)
+    val LinkDark = BrandAccentDark
     val BrandContainerLight = Color(0xFFEDF0FD)
     val BrandContainerDark = Color(0xFF232C48)
 

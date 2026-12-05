@@ -23,4 +23,6 @@
     <string name="settings_theme_black_hint">Utilise un fond noir pur.</string>
     <string name="settings_theme_amber_hint">Des tons ambrés chaleureux.</string>
     <string name="settings_theme_dynamic_hint">Couleurs du fond d’écran du téléphone.</string>
+    <string name="settings_link_preview">Aperçu des liens web</string>
+    <string name="settings_link_preview_subtitle">Récupère le titre et l’icône du site via votre ordinateur.</string>
 </resources>

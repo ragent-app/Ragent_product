@@ -238,6 +238,7 @@ data class WorkbenchUiState(
     val backgroundTargetSummaries: List<TargetSummary> = emptyList(),
     val appTheme: AppTheme = AppTheme.System,
     val appLanguage: AppLanguage = AppLanguage.System,
+    val linkPreviewEnabled: Boolean = true,
     val appVersion: String = "Unknown",
     val appBuild: String = "Unknown",
     val voice: VoiceUiState = VoiceUiState(),
@@ -278,6 +279,7 @@ sealed interface WorkbenchEvent {
     data class ReportAgentContent(val text: String? = null) : WorkbenchEvent
     data class SelectTheme(val theme: AppTheme) : WorkbenchEvent
     data class SelectLanguage(val language: AppLanguage) : WorkbenchEvent
+    data class SetLinkPreviewEnabled(val enabled: Boolean) : WorkbenchEvent
     data class SelectRemoteTarget(val instanceId: String) : WorkbenchEvent
     data class ConnectRemoteTarget(val instanceId: String) : WorkbenchEvent
     data class DisconnectRemoteTarget(val instanceId: String) : WorkbenchEvent
@@ -407,6 +409,7 @@ data class AppShellUiState(
     val projectOrigin: AgentoDestination? = null,
     val appTheme: AppTheme = AppTheme.System,
     val appLanguage: AppLanguage = AppLanguage.System,
+    val linkPreviewEnabled: Boolean = true,
 )
 
 sealed interface AppShellEvent {
@@ -419,6 +422,7 @@ sealed interface AppShellEvent {
     data object CloseSettingsPage : AppShellEvent
     data class SelectTheme(val theme: AppTheme) : AppShellEvent
     data class SelectLanguage(val language: AppLanguage) : AppShellEvent
+    data class SetLinkPreviewEnabled(val enabled: Boolean) : AppShellEvent
     data class OpenAgents(val keepChat: Boolean = false) : AppShellEvent
     data object CloseAgents : AppShellEvent
     data object OpenChat : AppShellEvent
@@ -516,6 +520,7 @@ class AppShellViewModel(private val repository: SessionRepository) : ViewModel()
             }
             is AppShellEvent.SelectTheme -> updateState { copy(appTheme = event.theme) }
             is AppShellEvent.SelectLanguage -> updateState { copy(appLanguage = event.language) }
+            is AppShellEvent.SetLinkPreviewEnabled -> updateState { copy(linkPreviewEnabled = event.enabled) }
             AppShellEvent.OpenChat -> updateState { copy(chatOpen = true) }
             AppShellEvent.CloseChat -> updateState { copy(chatOpen = false) }
             is AppShellEvent.OpenAgents -> updateState { copy(agentOpen = true, chatOpen = chatOpen && event.keepChat) }

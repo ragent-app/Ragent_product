@@ -61,6 +61,14 @@ enum class AgentoWebGlyph(@DrawableRes val resource: Int) {
     Microphone(R.drawable.agento_microphone),
     Trash(R.drawable.agento_trash),
     UsageStats(R.drawable.agento_usage_stats),
+    Globe(R.drawable.agento_globe),
+    ExternalLink(R.drawable.agento_external_link),
+    SiteGitHub(R.drawable.agento_site_github),
+    SitePackage(R.drawable.agento_site_package),
+    SiteCloud(R.drawable.agento_site_cloud),
+    SiteVideo(R.drawable.agento_site_video),
+    SiteDoc(R.drawable.agento_site_doc),
+    SiteSocial(R.drawable.agento_site_social),
 }
 
 @Composable

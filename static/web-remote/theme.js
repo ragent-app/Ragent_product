@@ -4,6 +4,7 @@
 
 export const THEME_STORAGE_KEY = 'ragent.theme';
 export const LANGUAGE_STORAGE_KEY = 'ragent.uiLanguage';
+export const LINK_PREVIEW_STORAGE_KEY = 'ragent.linkPreviewEnabled';
 
 export const THEME_PRESETS = [
   {
@@ -183,6 +184,22 @@ export function applyShellTheme(themeId, { persist = true, notifyFrame = null } 
     } catch {}
   }
   return normalized;
+}
+
+export function readLinkPreviewEnabled() {
+  try {
+    return localStorage.getItem(LINK_PREVIEW_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function writeLinkPreviewEnabled(enabled) {
+  const next = Boolean(enabled);
+  try {
+    localStorage.setItem(LINK_PREVIEW_STORAGE_KEY, next ? 'true' : 'false');
+  } catch {}
+  return next;
 }
 
 export function applyShellLanguage(langId, { persist = true, notifyFrame = null } = {}) {

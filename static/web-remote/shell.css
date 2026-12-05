@@ -64,6 +64,7 @@
   --brand-primary: #566DD0;
   --on-brand-primary: #FFFFFF;
   --brand-accent: #536AC2;
+  --link-color: #445AB3;
   --brand-container: #EDF0FD;
   --on-brand-container: #2D3F8F;
 
@@ -145,6 +146,7 @@
     --brand-primary: #566DD0;
     --on-brand-primary: #FFFFFF;
     --brand-accent: #8EA8FF;
+    --link-color: #8EA8FF;
     --brand-container: #232C48;
     --on-brand-container: #CFD9FF;
 
@@ -213,6 +215,7 @@
   --brand-primary: #566DD0;
   --on-brand-primary: #FFFFFF;
   --brand-accent: #8EA8FF;
+  --link-color: #8EA8FF;
   --brand-container: #232C48;
   --on-brand-container: #CFD9FF;
   --status-active: #30D158;
@@ -251,6 +254,7 @@
   --dock-lens: rgba(228, 212, 184, 0.86);
   --brand-primary: #B56E15;
   --brand-accent: #A5610F;
+  --link-color: #A5610F;
   --brand-container: #F6E6CA;
   --on-brand-container: #6E3E05;
   --aura-primary: rgba(212, 138, 36, 0.22);
@@ -3326,15 +3330,256 @@ button {
   margin: 16px 0;
 }
 
-.turn-assistant-prose a {
-  color: var(--brand-accent);
+.turn-assistant-prose a,
+.turn-user-text a {
+  color: var(--link-color);
   font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--link-color) 45%, transparent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+
+.turn-assistant-prose a:hover,
+.turn-user-text a:hover {
+  text-decoration-color: var(--link-color);
+}
+
+.turn-assistant-prose a.md-link-pill,
+.turn-user-text a.md-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--link-color) 11%, transparent);
+  text-decoration: none;
+  vertical-align: baseline;
+  max-width: 100%;
+  line-height: 21px;
+}
+
+.turn-assistant-prose a.md-link-pill:hover,
+.turn-user-text a.md-link-pill:hover {
+  background: color-mix(in srgb, var(--link-color) 18%, transparent);
+}
+
+.md-link-pill-icon {
+  flex: 0 0 auto;
+  display: inline-block;
+}
+
+.md-link-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-assistant-prose a.md-link-card,
+.turn-user-text a.md-link-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 4px 0 10px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+  color: var(--text-primary);
+  text-decoration: none;
+  transition: background-color 140ms var(--ease-press);
+}
+
+.turn-assistant-prose a.md-link-card:hover,
+.turn-user-text a.md-link-card:hover {
+  background: var(--surface-2);
   text-decoration: none;
 }
 
-.turn-assistant-prose a:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+.md-link-card-icon {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--link-color) 12%, transparent);
+  color: var(--link-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.md-link-card-icon.is-compact {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.md-link-card-favicon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.md-link-card-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.md-link-card-title {
+  font-size: 14px;
+  line-height: 19px;
+  font-weight: 550;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-link-card-sub {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-link-card-copy {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.md-link-card-copy:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.md-link-card-copy.is-copied {
+  color: var(--status-active);
+}
+
+.md-link-card-ext {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  color: var(--link-color);
+}
+
+.md-sources-wrap {
+  width: 100%;
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.md-sources-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.md-sources-toggle:hover {
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+.md-sources-stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.md-sources-stack-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--link-color) 14%, transparent);
+  color: var(--link-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: -4px;
+}
+
+.md-sources-stack-dot:first-child {
+  margin-left: 0;
+}
+
+.md-sources-chevron {
+  transition: transform 160ms var(--ease-press);
+}
+
+.md-sources-toggle[aria-expanded="true"] .md-sources-chevron {
+  transform: rotate(180deg);
+}
+
+.md-sources-rail {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.md-source-chip {
+  flex: 0 0 auto;
+  min-width: 148px;
+  max-width: 236px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+  text-decoration: none;
+}
+
+.md-source-chip:hover {
+  background: var(--surface-2);
+}
+
+.md-source-chip-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.md-source-chip-title {
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 550;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-source-chip-domain {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .turn-assistant-prose code {

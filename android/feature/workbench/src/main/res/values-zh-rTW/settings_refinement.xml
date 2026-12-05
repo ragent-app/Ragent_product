@@ -23,4 +23,6 @@
     <string name="settings_theme_black_hint">使用純黑背景。</string>
     <string name="settings_theme_amber_hint">使用溫暖的琥珀色調。</string>
     <string name="settings_theme_dynamic_hint">跟隨手機桌布配色。</string>
+    <string name="settings_link_preview">網頁連結預覽</string>
+    <string name="settings_link_preview_subtitle">透過你的電腦安全擷取網頁標題與網站圖示。</string>
 </resources>

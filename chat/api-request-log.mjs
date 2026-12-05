@@ -125,6 +125,7 @@ function classifyApiRoute(method, pathname) {
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') return 'GET /api/auth/me';
+  if (pathname === '/api/link-preview' && method === 'POST') return 'POST /api/link-preview';
   if (pathname === '/api/models' && method === 'GET') return 'GET /api/models';
   if (pathname === '/api/tools' && method === 'GET') return 'GET /api/tools';
   if (pathname === '/api/tools' && method === 'POST') return 'POST /api/tools';

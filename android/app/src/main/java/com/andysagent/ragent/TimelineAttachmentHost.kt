@@ -23,16 +23,29 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
+import com.andysagent.ragent.core.agentui.WebLinkMeta
+import com.andysagent.ragent.core.agentui.normalizeWebHost
+import com.andysagent.ragent.core.agentui.resolveSiteIconKey
 import com.andysagent.ragent.core.network.ApiException
+import com.andysagent.ragent.core.network.ApiRequest
 import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.core.network.downloadAsset
 import com.andysagent.ragent.core.network.getAssetMetadata
 import com.andysagent.ragent.feature.workbench.ComposerAttachment
 import com.andysagent.ragent.feature.workbench.LocalTimelineAttachmentOpen
 import com.andysagent.ragent.feature.workbench.LocalTimelineAttachmentThumbnail
+import com.andysagent.ragent.feature.workbench.LocalTimelineLinkPreviewController
 import com.andysagent.ragent.feature.workbench.LocalTimelineThumbnailCache
+import com.andysagent.ragent.feature.workbench.TimelineLinkPreviewController
 import com.andysagent.ragent.feature.workbench.TimelineThumbnailCache
 import com.andysagent.ragent.feature.workbench.LocalTimelineUriHandler
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.URI
 import java.util.UUID
@@ -103,7 +116,7 @@ private fun isMarkdown(attachment: ComposerAttachment): Boolean {
 @Composable
 internal fun TimelineAttachmentHost(
     targetId: String?, sessionId: String?, transport: RagentTransport?, endpoint: String?,
-    cacheScope: Any?, content: @Composable () -> Unit,
+    cacheScope: Any?, linkPreviewEnabled: Boolean = true, content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val outerUriHandler = LocalUriHandler.current
@@ -314,11 +327,80 @@ internal fun TimelineAttachmentHost(
     val attachmentOpen: (ComposerAttachment) -> Unit = remember(targetId, sessionId, transport, endpoint, outerUriHandler, scope) {
         { attachment -> openAttachment(attachment) }
     }
+    val linkPreviewCache = remember(targetId, cacheScope) { mutableMapOf<String, WebLinkMeta?>() }
+    val linkPreviewController = remember(targetId, transport, linkPreviewEnabled, cacheScope) {
+        TimelineLinkPreviewController(
+            enabled = linkPreviewEnabled && transport != null,
+            fetchPreviews = { urls ->
+                val activeTransport = transport ?: return@TimelineLinkPreviewController emptyMap()
+                if (!linkPreviewEnabled || urls.isEmpty()) return@TimelineLinkPreviewController emptyMap()
+                val resolved = linkedMapOf<String, WebLinkMeta>()
+                val uncached = mutableListOf<String>()
+                synchronized(linkPreviewCache) {
+                    for (url in urls.distinct().take(3)) {
+                        if (linkPreviewCache.containsKey(url)) {
+                            linkPreviewCache[url]?.let { resolved[url] = it }
+                        } else {
+                            uncached += url
+                        }
+                    }
+                }
+                if (uncached.isEmpty()) return@TimelineLinkPreviewController resolved
+                runCatching {
+                    val reqJson = buildJsonObject {
+                        put("urls", JsonArray(uncached.map { JsonPrimitive(it) }))
+                    }.toString()
+                    val resp = withContext(Dispatchers.IO) {
+                        activeTransport.execute(
+                            ApiRequest(
+                                method = "POST",
+                                path = "/api/link-preview",
+                                body = reqJson,
+                                contentType = "application/json",
+                            ),
+                        )
+                    }
+                    if (resp.statusCode in 200..299 && resp.body.isNotBlank()) {
+                        val root = Json.parseToJsonElement(resp.body).jsonObject
+                        val items = root["items"]?.jsonObject
+                        synchronized(linkPreviewCache) {
+                            for (url in uncached) {
+                                val entry = items?.get(url)?.jsonObject
+                                val status = entry?.get("status")?.jsonPrimitive?.contentOrNull
+                                if (status == "ok") {
+                                    val domain = entry["domain"]?.jsonPrimitive?.contentOrNull
+                                        ?.ifBlank { normalizeWebHost(runCatching { URI(url).host }.getOrNull()) }
+                                        ?: normalizeWebHost(runCatching { URI(url).host }.getOrNull())
+                                    val meta = WebLinkMeta(
+                                        url = url,
+                                        title = entry["title"]?.jsonPrimitive?.contentOrNull,
+                                        siteName = entry["siteName"]?.jsonPrimitive?.contentOrNull,
+                                        domain = domain,
+                                        iconKey = entry["iconKey"]?.jsonPrimitive?.contentOrNull
+                                            ?.ifBlank { resolveSiteIconKey(domain) }
+                                            ?: resolveSiteIconKey(domain),
+                                        iconDataUrl = entry["iconDataUrl"]?.jsonPrimitive?.contentOrNull,
+                                        origin = entry["origin"]?.jsonPrimitive?.contentOrNull ?: "preview",
+                                    )
+                                    linkPreviewCache[url] = meta
+                                    resolved[url] = meta
+                                } else {
+                                    linkPreviewCache[url] = null
+                                }
+                            }
+                        }
+                    }
+                }
+                resolved
+            },
+        )
+    }
     CompositionLocalProvider(
         LocalTimelineAttachmentOpen provides attachmentOpen,
         LocalTimelineAttachmentThumbnail provides thumbnail,
         LocalTimelineThumbnailCache provides thumbnailCache,
         LocalTimelineUriHandler provides uriHandler,
+        LocalTimelineLinkPreviewController provides linkPreviewController,
     ) { content() }
     current?.let { attachment ->
         val markdownFile = file?.takeIf { isMarkdown(attachment) }

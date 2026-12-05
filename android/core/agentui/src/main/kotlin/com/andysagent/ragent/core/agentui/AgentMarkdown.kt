@@ -325,6 +325,7 @@ fun AgentMarkdown(
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
     latestGraphemeColor: Color? = null,
+    linkMetadata: Map<String, WebLinkMeta> = emptyMap(),
 ) {
     // Match the Web renderer: ordinary live prose paints directly. Parsing the
     // entire growing document on every delta delays otherwise available text.
@@ -377,6 +378,7 @@ fun AgentMarkdown(
         blocks = blocks,
         isStreaming = isStreaming,
         latestGraphemeColor = latestGraphemeColor,
+        linkMetadata = linkMetadata,
         modifier = modifier,
     )
 }
@@ -626,7 +628,7 @@ private fun rememberAgentInlineSettings(
                 style = SpanStyle(
                     color = linkColor,
                     fontWeight = FontWeight.Medium,
-                    textDecoration = TextDecoration.None,
+                    textDecoration = TextDecoration.Underline,
                 ),
             ),
             codeSpanStyle = SpanStyle(
@@ -660,7 +662,7 @@ fun buildAgentInlineMarkdown(
             style = SpanStyle(
                 color = linkColor,
                 fontWeight = FontWeight.Medium,
-                textDecoration = TextDecoration.None,
+                textDecoration = TextDecoration.Underline,
             ),
         ),
         codeSpanStyle = SpanStyle(
@@ -815,19 +817,29 @@ fun AgentoMarkdownText(
     modifier: Modifier = Modifier,
     codeTextColor: Color? = null,
     latestGraphemeColor: Color? = null,
+    linkMetadata: Map<String, WebLinkMeta> = emptyMap(),
+    enhanceBareUrls: Boolean = true,
     onTextLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
     val resolvedCodeTextColor = codeTextColor ?: color
-    val annotated = remember(text, style, colors.running, inlineCodeBg, resolvedCodeTextColor) {
+    val annotated = remember(text, style, colors.linkContent, inlineCodeBg, resolvedCodeTextColor) {
         buildAgentInlineMarkdown(
             text = text,
             style = style,
-            linkColor = colors.running,
+            linkColor = colors.linkContent,
             codeBackground = inlineCodeBg,
             codeTextColor = resolvedCodeTextColor,
         )
     }
+    val displayAnnotated = remember(annotated, colors.linkContent, linkMetadata, enhanceBareUrls) {
+        if (enhanceBareUrls) {
+            enhanceBareWebLinksInAnnotated(annotated, colors.linkContent, linkMetadata)
+        } else {
+            annotated
+        }
+    }
+    val inlineContent = rememberSiteInlineContent(colors.linkContent)
 
     // The painter fragments one logical code span across wrapped lines. The
     // surface is intentionally fill-only: inline code has zero outline.
@@ -845,8 +857,8 @@ fun AgentoMarkdownText(
             ),
         )
     }
-    val streamingAnnotated = remember(annotated, latestGraphemeColor) {
-        latestGraphemeColor?.let { tintLatestGrapheme(annotated, it) } ?: annotated
+    val streamingAnnotated = remember(displayAnnotated, latestGraphemeColor) {
+        latestGraphemeColor?.let { tintLatestGrapheme(displayAnnotated, it) } ?: displayAnnotated
     }
     val extended = remember(streamingAnnotated, extendedSpans) { extendedSpans.extend(streamingAnnotated) }
 
@@ -854,6 +866,7 @@ fun AgentoMarkdownText(
         text = extended,
         style = markdownProseStyle(style),
         color = color,
+        inlineContent = inlineContent,
         onTextLayout = { result ->
             extendedSpans.onTextLayout(result, color)
             onTextLayout?.invoke(result)
@@ -883,6 +896,7 @@ fun MarkdownBlockRenderer(
     blocks: List<MarkdownBlock>,
     isStreaming: Boolean = false,
     latestGraphemeColor: Color? = null,
+    linkMetadata: Map<String, WebLinkMeta> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalRagentColors.current
@@ -906,21 +920,32 @@ fun MarkdownBlockRenderer(
                 Column(Modifier.fillMaxWidth()) {
                 when (block) {
                 is MarkdownBlock.Paragraph -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = bottomSpacing),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        AgentoMarkdownText(
-                            text = block.text,
-                            style = markdownBodyStyle(),
-                            color = colors.primaryContent,
-                            inlineCodeBg = inlineCodeBg,
-                            codeTextColor = inlineCodeText,
-                            latestGraphemeColor = latestGraphemeColor.takeIf { isFrontierBlock },
-                            modifier = Modifier.weight(1f, fill = false),
+                    val standaloneUrl = if (!isStreaming) extractStandaloneWebUrl(block.text) else null
+                    if (standaloneUrl != null) {
+                        StandaloneWebLinkCard(
+                            url = standaloneUrl,
+                            meta = linkMetadata[standaloneUrl],
+                            modifier = Modifier.padding(bottom = bottomSpacing),
                         )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = bottomSpacing),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            AgentoMarkdownText(
+                                text = block.text,
+                                style = markdownBodyStyle(),
+                                color = colors.primaryContent,
+                                inlineCodeBg = inlineCodeBg,
+                                codeTextColor = inlineCodeText,
+                                latestGraphemeColor = latestGraphemeColor.takeIf { isFrontierBlock },
+                                linkMetadata = linkMetadata,
+                                enhanceBareUrls = !isStreaming,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
                     }
                 }
 
@@ -1026,6 +1051,8 @@ fun MarkdownBlockRenderer(
                                     inlineCodeBg = inlineCodeBg,
                                     codeTextColor = inlineCodeText,
                                     latestGraphemeColor = latestGraphemeColor.takeIf { isFrontierBlock && item == block.items.lastOrNull() },
+                                    linkMetadata = linkMetadata,
+                                    enhanceBareUrls = !isStreaming,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -1035,7 +1062,7 @@ fun MarkdownBlockRenderer(
 
                 is MarkdownBlock.Quote -> {
                     val quoteBg = if (isDark) Color(0x0DFFFFFF) else Color(0x08000000)
-                    val accentColor = colors.running.copy(alpha = if (isDark) 0.45f else 0.38f)
+                    val accentColor = colors.accentPrimary.copy(alpha = if (isDark) 0.45f else 0.38f)
 
                     Row(
                         modifier = Modifier
@@ -1061,6 +1088,8 @@ fun MarkdownBlockRenderer(
                             inlineCodeBg = inlineCodeBg,
                             codeTextColor = inlineCodeText,
                             latestGraphemeColor = latestGraphemeColor.takeIf { isFrontierBlock },
+                            linkMetadata = linkMetadata,
+                            enhanceBareUrls = !isStreaming,
                             modifier = Modifier.weight(1f),
                         )
                     }

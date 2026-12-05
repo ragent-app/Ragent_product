@@ -703,6 +703,16 @@ data class AsyncQuestionReplyDto(
 )
 
 @Serializable
+data class LinkMetadataDto(
+    val url: String,
+    val title: String? = null,
+    val siteName: String? = null,
+    val domain: String = "",
+    val iconKey: String = "globe",
+    val origin: String? = null,
+)
+
+@Serializable
 data class ElicitationPayloadDto(
     val mode: String? = null,
     val serverName: String? = null,
@@ -912,6 +922,7 @@ data class SessionEventDto(
     val asyncQuestionsState: String? = null,
     val asyncQuestionReplies: List<AsyncQuestionReplyDto> = emptyList(),
     val answeredQuestionItemIds: List<String> = emptyList(),
+    val linkMetadata: List<LinkMetadataDto> = emptyList(),
     val parentRequestId: String? = null,
     val parentRunId: String? = null,
     val editResend: Boolean? = null,

@@ -103,4 +103,5 @@
     <string name="agentui_risk_mode_safe">Strict</string>
     <string name="agentui_risk_mode_conservative_auto">Guarded</string>
     <string name="agentui_risk_mode_full_auto">Auto</string>
+    <string name="agentui_sources_count">Sources (%1$d)</string>
 </resources>

@@ -245,6 +245,16 @@ data class AsyncQuestionReply(
     val answer: String = "",
 )
 
+/** Tool-derived or preview-derived metadata for a web link in a message. */
+data class LinkMetadataItem(
+    val url: String,
+    val title: String? = null,
+    val siteName: String? = null,
+    val domain: String = "",
+    val iconKey: String = "globe",
+    val origin: String? = null,
+)
+
 /** Parsed `<send_user_message_question_reply>` envelope from user message text. */
 data class ParsedQuestionReplyEnvelope(
     val replies: List<AsyncQuestionReply> = emptyList(),
@@ -411,6 +421,7 @@ data class Message(
     val asyncQuestionsState: String? = null,
     val asyncQuestionReplies: List<AsyncQuestionReply> = emptyList(),
     val answeredQuestionItemIds: List<String> = emptyList(),
+    val linkMetadata: List<LinkMetadataItem> = emptyList(),
 )
 
 data class Approval(

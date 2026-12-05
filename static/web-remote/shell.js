@@ -20,8 +20,10 @@ import {
   applyShellTheme,
   getLanguageLabel,
   getThemeLabel,
+  readLinkPreviewEnabled,
   readStoredLanguage,
   readStoredTheme,
+  writeLinkPreviewEnabled,
 } from './theme.js';
 import { bindPullToRefresh, createFloatingDockController } from './dock.js';
 import { renderUsageStatsPage } from './usage-view.js';
@@ -396,6 +398,7 @@ function ensureChatController() {
     getActiveComputer: () => state.activeComputer,
     getActiveProjectId: () => state.selectedProjectId || '',
     getProjects: () => state.projects,
+    getLinkPreviewEnabled: () => readLinkPreviewEnabled(),
     onSessionStateChange: (info) => {
       if (info.sessionId !== undefined) state.activeSessionId = info.sessionId;
       if (info.title) state.activeSessionTitle = info.title;
@@ -3456,6 +3459,50 @@ function renderSettingsDetail(pageId) {
       grid.appendChild(card);
     }
     mount.appendChild(grid);
+
+    const linkPreviewGroup = document.createElement('section');
+    linkPreviewGroup.className = 'settings-group';
+    linkPreviewGroup.style.marginTop = '18px';
+    const linkCard = document.createElement('div');
+    linkCard.className = 'grouped-card';
+    const linkRow = document.createElement('div');
+    linkRow.className = 'list-row-btn';
+    linkRow.style.cursor = 'pointer';
+    const badge = document.createElement('span');
+    badge.className = 'row-icon-badge';
+    badge.appendChild(createIconSvg('globe', 18));
+    const copy = document.createElement('span');
+    copy.className = 'row-copy';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'row-title';
+    titleEl.textContent = t('settings.link_preview');
+    const subEl = document.createElement('span');
+    subEl.className = 'row-subtitle';
+    subEl.textContent = t('settings.link_preview_sub');
+    copy.append(titleEl, subEl);
+    let enabled = readLinkPreviewEnabled();
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.role = 'switch';
+    toggleBtn.className = `agento-switch${enabled ? ' is-checked' : ''}`;
+    toggleBtn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+    toggleBtn.setAttribute('aria-label', t('settings.link_preview'));
+    const thumb = document.createElement('span');
+    thumb.className = 'agento-switch-thumb';
+    toggleBtn.appendChild(thumb);
+    const flip = (e) => {
+      e?.stopPropagation?.();
+      enabled = writeLinkPreviewEnabled(!enabled);
+      toggleBtn.classList.toggle('is-checked', enabled);
+      toggleBtn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+      chatController?.refreshLinkPreviews?.();
+    };
+    toggleBtn.addEventListener('click', flip);
+    linkRow.addEventListener('click', flip);
+    linkRow.append(badge, copy, toggleBtn);
+    linkCard.appendChild(linkRow);
+    linkPreviewGroup.appendChild(linkCard);
+    mount.appendChild(linkPreviewGroup);
     return;
   }
 

@@ -3,6 +3,7 @@ package com.andysagent.ragent.core.protocol
 import com.andysagent.ragent.core.model.Attachment
 import com.andysagent.ragent.core.model.AsyncQuestion
 import com.andysagent.ragent.core.model.AsyncQuestionReply
+import com.andysagent.ragent.core.model.LinkMetadataItem
 import com.andysagent.ragent.core.model.Message
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -16,6 +17,7 @@ data class MessageMetadataSnapshot(
     val asyncQuestionsState: String? = null,
     val asyncQuestionReplies: List<AsyncQuestionReplyDto> = emptyList(),
     val answeredQuestionItemIds: List<String> = emptyList(),
+    val linkMetadata: List<LinkMetadataDto> = emptyList(),
 )
 
 fun SessionEventDto.resolvedMessageDelivery(): String? =
@@ -26,8 +28,9 @@ fun SessionEventDto.toMessageMetadataSnapshot(): MessageMetadataSnapshot? {
     val hasQuestions = asyncQuestions.isNotEmpty()
     val hasReplies = asyncQuestionReplies.isNotEmpty()
     val hasAnsweredIds = answeredQuestionItemIds.isNotEmpty()
+    val hasLinks = linkMetadata.isNotEmpty()
     val attachments = allAttachments()
-    if (attachments.isEmpty() && resolvedDelivery == null && asyncQuestionMessageId == null && !hasQuestions && asyncQuestionsState == null && !hasReplies && !hasAnsweredIds) {
+    if (attachments.isEmpty() && resolvedDelivery == null && asyncQuestionMessageId == null && !hasQuestions && asyncQuestionsState == null && !hasReplies && !hasAnsweredIds && !hasLinks) {
         return null
     }
     return MessageMetadataSnapshot(
@@ -38,6 +41,7 @@ fun SessionEventDto.toMessageMetadataSnapshot(): MessageMetadataSnapshot? {
         asyncQuestionsState = asyncQuestionsState,
         asyncQuestionReplies = asyncQuestionReplies,
         answeredQuestionItemIds = answeredQuestionItemIds,
+        linkMetadata = linkMetadata,
     )
 }
 
@@ -58,7 +62,8 @@ fun encodeMessageMetadataSnapshot(snapshot: MessageMetadataSnapshot?): String? {
         snapshot.asyncQuestions.isEmpty() &&
         snapshot.asyncQuestionsState == null &&
         snapshot.asyncQuestionReplies.isEmpty() &&
-        snapshot.answeredQuestionItemIds.isEmpty()
+        snapshot.answeredQuestionItemIds.isEmpty() &&
+        snapshot.linkMetadata.isEmpty()
     ) {
         return null
     }
@@ -74,6 +79,7 @@ fun mergeMessageMetadataJson(existingJson: String?, incomingJson: String?): Stri
     val mergedQuestions = if (incoming.asyncQuestions.isNotEmpty()) incoming.asyncQuestions else existing.asyncQuestions
     val mergedReplies = if (incoming.asyncQuestionReplies.isNotEmpty()) incoming.asyncQuestionReplies else existing.asyncQuestionReplies
     val mergedAnsweredIds = (existing.answeredQuestionItemIds + incoming.answeredQuestionItemIds).distinct()
+    val mergedLinks = mergeLinkMetadataDtos(existing.linkMetadata, incoming.linkMetadata)
     val merged = MessageMetadataSnapshot(
         attachments = mergeMessageAttachments(existing.attachments, incoming.attachments),
         messageDelivery = incoming.messageDelivery ?: existing.messageDelivery,
@@ -82,8 +88,31 @@ fun mergeMessageMetadataJson(existingJson: String?, incomingJson: String?): Stri
         asyncQuestionsState = incoming.asyncQuestionsState ?: existing.asyncQuestionsState,
         asyncQuestionReplies = mergedReplies,
         answeredQuestionItemIds = mergedAnsweredIds,
+        linkMetadata = mergedLinks,
     )
     return encodeMessageMetadataSnapshot(merged)
+}
+
+private fun mergeLinkMetadataDtos(
+    existing: List<LinkMetadataDto>,
+    incoming: List<LinkMetadataDto>,
+): List<LinkMetadataDto> {
+    if (existing.isEmpty()) return incoming
+    if (incoming.isEmpty()) return existing
+    val byUrl = linkedMapOf<String, LinkMetadataDto>()
+    for (item in existing + incoming) {
+        val url = item.url.trim()
+        if (url.isEmpty()) continue
+        val prev = byUrl[url]
+        byUrl[url] = if (prev == null) item else item.copy(
+            title = item.title?.takeIf { it.isNotBlank() } ?: prev.title,
+            siteName = item.siteName?.takeIf { it.isNotBlank() } ?: prev.siteName,
+            domain = item.domain.ifBlank { prev.domain },
+            iconKey = item.iconKey.ifBlank { prev.iconKey },
+            origin = item.origin ?: prev.origin,
+        )
+    }
+    return byUrl.values.toList()
 }
 
 // Snapshots can carry different files for the same message. Preserve earlier
@@ -142,8 +171,27 @@ fun Message.withDecodedMetadata(metadataJson: String? = this.metadataJson): Mess
         asyncQuestionsState = asyncQuestionsState ?: snapshot.asyncQuestionsState,
         asyncQuestionReplies = if (asyncQuestionReplies.isNotEmpty()) asyncQuestionReplies else snapshot.asyncQuestionReplies.map { it.toDomain() },
         answeredQuestionItemIds = if (answeredQuestionItemIds.isNotEmpty()) answeredQuestionItemIds else snapshot.answeredQuestionItemIds,
+        linkMetadata = if (linkMetadata.isNotEmpty()) linkMetadata else snapshot.linkMetadata.map { it.toDomain() },
     )
 }
+
+fun LinkMetadataDto.toDomain(): LinkMetadataItem = LinkMetadataItem(
+    url = url,
+    title = title,
+    siteName = siteName,
+    domain = domain,
+    iconKey = iconKey,
+    origin = origin,
+)
+
+fun LinkMetadataItem.toDto(): LinkMetadataDto = LinkMetadataDto(
+    url = url,
+    title = title,
+    siteName = siteName,
+    domain = domain,
+    iconKey = iconKey,
+    origin = origin,
+)
 
 /**
  * Index of answered async question items collected from user turns, used by both

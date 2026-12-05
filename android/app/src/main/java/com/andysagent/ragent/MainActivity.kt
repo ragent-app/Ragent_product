@@ -452,6 +452,7 @@ class MainActivity : ComponentActivity() {
             }
             val storedAppTheme by app.runtime.configStore.appTheme.collectAsStateWithLifecycle(initialValue = null)
             val storedAppLanguage by app.runtime.configStore.appLanguage.collectAsStateWithLifecycle(initialValue = null)
+            val storedLinkPreviewEnabled by app.runtime.configStore.linkPreviewEnabled.collectAsStateWithLifecycle(initialValue = true)
             val appTheme = storedAppTheme ?: AppTheme.System
             val appLanguage = storedAppLanguage ?: AppLanguage.System
             val appLanguageLoaded = storedAppLanguage != null
@@ -1655,6 +1656,7 @@ class MainActivity : ComponentActivity() {
                         .sortedBy { it.targetId },
                     appTheme = appTheme,
                     appLanguage = appLanguage,
+                    linkPreviewEnabled = storedLinkPreviewEnabled,
                     appVersion = packageInfo.versionName ?: "Unknown",
                     appBuild = if (Build.VERSION.SDK_INT >= 28) {
                         packageInfo.longVersionCode.toString()
@@ -1734,7 +1736,7 @@ class MainActivity : ComponentActivity() {
                     organizationProfileAccount != null && computerDirectory.computers.any { it.instanceId == id }
                 }?.let(app.runtime::existingTargetTransport)
                 TimelineAttachmentHost(organizationTargetId, state.sessionId.takeIf { state.chatOpen }, organizationTargetId?.let(app.runtime::existingTargetTransport), organizationTargetId?.let(app.runtime::existingTargetEndpoint),
-                    cacheScope = listOf(organizationProfileAccount, state.connection, state.chatOpen)) {
+                    cacheScope = listOf(organizationProfileAccount, state.connection, state.chatOpen), linkPreviewEnabled = storedLinkPreviewEnabled) {
                 WorkbenchScreen(
                     organizationTransport = organizationTargetTransport ?: if (tabletDualPane) tabletChatBinding.transport else app.runtime.transport,
                     verifiedOrganizationTargetId = organizationTargetId.takeIf { organizationTargetTransport != null },
@@ -1945,6 +1947,10 @@ class MainActivity : ComponentActivity() {
                             is WorkbenchEvent.SelectLanguage -> {
                                 shell.onEvent(AppShellEvent.SelectLanguage(event.language))
                                 runtimeScope.launch { app.runtime.configStore.setAppLanguage(event.language) }
+                            }
+                            is WorkbenchEvent.SetLinkPreviewEnabled -> {
+                                shell.onEvent(AppShellEvent.SetLinkPreviewEnabled(event.enabled))
+                                runtimeScope.launch { app.runtime.configStore.setLinkPreviewEnabled(event.enabled) }
                             }
                             is WorkbenchEvent.SelectRemoteTarget -> {
                                 runtimeScope.launch {

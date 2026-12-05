@@ -8,6 +8,7 @@ import { listAgents, getAgent, createAgent, updateAgent, deleteAgent } from './a
 import { loadUiRuntimeSelection, saveUiRuntimeSelection } from '../lib/runtime-selection.mjs';
 import { getPublicAvailableToolsAsync, saveSimpleToolAsync } from '../lib/tools.mjs';
 import { readBody } from '../lib/utils.mjs';
+import { handleLinkPreviewRoute } from './link-preview-service.mjs';
 import { handleWindowsPrivilegedBrokerRoutes } from './windows-privileged-broker.mjs';
 import { getRun, getRunManifest, isTerminalRunState } from './runs.mjs';
 import {
@@ -673,6 +674,8 @@ export async function handleControlRoutes({
     },
     writeJson,
   })) return true;
+
+  if (await handleLinkPreviewRoute({ req, res, pathname, readBody, writeJson })) return true;
 
   if (/^\/api\/(?:local-voice-(?:settings|install|recognition)(?:\/[^/]+)?|sessions\/[^/]+\/local-voice-recognition)$/.test(pathname)) {
     req.resume?.();

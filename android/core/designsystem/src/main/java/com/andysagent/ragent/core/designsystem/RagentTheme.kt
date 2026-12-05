@@ -387,6 +387,7 @@ data class RagentColors(
     val iconSecondary: Color = secondaryContent,
     val accentPrimary: Color = actionPrimary,
     val onAccentPrimary: Color = actionPrimaryContent,
+    val linkContent: Color = if (canvas.red < 0.5f) AgentoFrostedTokens.LinkDark else AgentoFrostedTokens.LinkLight,
     val stateRunning: Color = running,
     val stateSuccess: Color = success,
     val stateWarning: Color = waiting,
@@ -447,6 +448,7 @@ private val LightRagentColors = RagentColors(
     iconSecondary = Color(0xFF6D6D72),
     accentPrimary = AgentoFrostedTokens.BrandAccentLight,
     onAccentPrimary = Color.White,
+    linkContent = AgentoFrostedTokens.LinkLight,
     stateRunning = AgentoFrostedTokens.AppleGreenLight,
     stateSuccess = AgentoFrostedTokens.AppleGreenLight,
     stateWarning = AgentoFrostedTokens.AppleOrangeLight,
@@ -485,6 +487,7 @@ private val DarkRagentColors = RagentColors(
     iconSecondary = Color.White.copy(alpha = 0.60f),
     accentPrimary = AgentoFrostedTokens.BrandAccentDark,
     onAccentPrimary = AgentoFrostedTokens.OnBrandAccentDark,
+    linkContent = AgentoFrostedTokens.LinkDark,
     stateRunning = AgentoFrostedTokens.AppleGreenDark,
     stateSuccess = AgentoFrostedTokens.AppleGreenDark,
     stateWarning = AgentoFrostedTokens.AppleOrangeDark,
@@ -538,6 +541,7 @@ private val AmberRagentColors = RagentColors(
     iconSecondary = Color(0xFFD4C7A8),
     accentPrimary = Color(0xFFF59E0B),
     onAccentPrimary = Color(0xFF0D0C0A),
+    linkContent = Color(0xFFFBBF24),
     stateRunning = Color(0xFFFBBF24),
     stateSuccess = Color(0xFF34D399),
     stateWarning = Color(0xFFF59E0B),
@@ -595,6 +599,7 @@ private fun dynamicRagentColors(
         iconSecondary = scheme.onSurfaceVariant,
         accentPrimary = scheme.secondary,
         onAccentPrimary = scheme.onSecondary,
+        linkContent = if (isDark) AgentoFrostedTokens.LinkDark else AgentoFrostedTokens.LinkLight,
     )
 }
 

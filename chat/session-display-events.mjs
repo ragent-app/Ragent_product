@@ -24,11 +24,18 @@ import {
   parseAsyncQuestionItemId,
   parseAsyncQuestionReplyEnvelope,
 } from './codex-async-question-reply.mjs';
+import {
+  annotateDisplayLinkMetadata,
+  extractLinkMetadataFromEvent,
+  mergeLinkMetadataLists,
+} from './link-metadata.mjs';
 
 const INTERNAL_TYPES = new Set(['manager_context']);
 const STREAM_LIMIT = 128;
 const MESSAGE_SCOPE_CANDIDATE_LIMIT = 64;
 const activeControlStreams = new Map();
+const liveRunLinkMetadata = new Map();
+const LIVE_LINK_METADATA_LIMIT = 128;
 
 function clone(value) {
   if (value === null || value === undefined) return value;
@@ -610,7 +617,8 @@ export function buildSessionDisplayEvents(history = [], { projectRoot = '', home
       thought.beforeAssistantAtSameSeq = true;
     }
   }
-  return projected.sort((left, right) => seqOf(left) - seqOf(right));
+  const annotated = annotateDisplayLinkMetadata(source, projected);
+  return annotated.sort((left, right) => seqOf(left) - seqOf(right));
 }
 
 export function buildEventBlockEvents(history = [], startSeq = 0, endSeq = 0) {
@@ -650,19 +658,39 @@ export function filterSessionDisplayPushEvents(events = []) {
   for (const event of Array.isArray(events) ? events : []) {
     if (!(event && typeof event === 'object') || isSuppressed(event)) continue;
     const next = withMessageTimelineIdentity(clone(event));
+    const liveScope = text(next.runId) || text(next.requestId);
+    const extractedLinks = extractLinkMetadataFromEvent(next);
+    if (extractedLinks.length > 0 && liveScope) {
+      liveRunLinkMetadata.set(
+        liveScope,
+        mergeLinkMetadataLists(liveRunLinkMetadata.get(liveScope), extractedLinks),
+      );
+      while (liveRunLinkMetadata.size > LIVE_LINK_METADATA_LIMIT) {
+        liveRunLinkMetadata.delete(liveRunLinkMetadata.keys().next().value);
+      }
+    }
     if (next.type === 'text_delta' && typeof next.text === 'string') {
       const key = streamKey(next) || 'anonymous';
       next.text = controlStream(key).push(next.text);
       if (!next.text) continue;
-    } else if (next.type === 'message' && next.role === 'assistant' && typeof next.content === 'string') {
-      const visibleContent = stripAssistantControlBlocks(next.content);
-      if (visibleContent !== next.content && !visibleContent.trim()) {
-        // Keep the lifecycle update without replacing previously streamed text.
-        next.textMode = 'metadata';
+    } else if (next.type === 'message' && next.role === 'assistant') {
+      if (typeof next.content === 'string') {
+        const visibleContent = stripAssistantControlBlocks(next.content);
+        if (visibleContent !== next.content && !visibleContent.trim()) {
+          // Keep the lifecycle update without replacing previously streamed text.
+          next.textMode = 'metadata';
+        }
+        next.content = visibleContent;
+        const key = streamKey(next);
+        if (key) activeControlStreams.delete(key);
       }
-      next.content = visibleContent;
-      const key = streamKey(next);
-      if (key) activeControlStreams.delete(key);
+      const mergedLinks = mergeLinkMetadataLists(
+        next.linkMetadata,
+        liveScope ? liveRunLinkMetadata.get(liveScope) : null,
+      );
+      if (mergedLinks.length > 0) {
+        next.linkMetadata = mergedLinks;
+      }
     } else if (next.type === 'message' && next.role === 'user') {
       const explicitIds = Array.isArray(next.answeredQuestionItemIds) ? next.answeredQuestionItemIds : [];
       const replyIds = extractAnsweredQuestionItemIds(normalizeAsyncQuestionReplies(next.asyncQuestionReplies));
