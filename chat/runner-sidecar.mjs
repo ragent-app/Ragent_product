@@ -6518,6 +6518,8 @@ async function main() {
     let brokerSocketPath = codexAppServerBrokerSocketPath(runnerCodexHomeDir);
     try {
       const includeSharedHook = Boolean(process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY);
+      let sharedHook = null;
+      let effectiveCodexConfigHome = runnerCodexHomeDir;
       let brokerBinding;
       if (activeWindowsOwnerHost && process.platform === 'win32') {
         const files = await readStagedProviderFiles(runnerCodexHomeDir, ['auth.json', 'config.toml']);
@@ -6535,8 +6537,13 @@ async function main() {
           waitMs: 25_000,
         });
         brokerSocketPath = brokerBinding.socketPath;
+        if (typeof brokerBinding?.codexHome === 'string' && brokerBinding.codexHome.trim()) {
+          effectiveCodexConfigHome = brokerBinding.codexHome.trim();
+        }
+        sharedHook = includeSharedHook
+          ? buildSharedCodexWindowsHook({ socketPath: brokerSocketPath }) : null;
       } else {
-        const sharedHook = includeSharedHook
+        sharedHook = includeSharedHook
           ? buildSharedCodexWindowsHook({ socketPath: brokerSocketPath }) : null;
         const brokerCommand = appServerState?.ragentApprovalGate || sharedHook
           ? await resolveCommandSpawnSpec(initialCommand, [...initialArgs, ...(sharedHook?.args || [])], { cwd: resolvedFolder.cwd, env: spawnEnv })
@@ -6575,7 +6582,7 @@ async function main() {
       spawnWindowsVerbatimArguments = false;
       codexAppServerBrokered = true;
       if (!WORKBENCH_EXECUTION_POLICY) appServerState.threadShellEnvironment = buildCodexRunShellEnvironment(spawnEnv);
-      if (sharedHook) appServerState.codexWindowsInstallHook = { ...sharedHook, configPath: join(runnerCodexHomeDir, 'config.toml') };
+      if (sharedHook) appServerState.codexWindowsInstallHook = { ...sharedHook, configPath: join(effectiveCodexConfigHome, 'config.toml') };
     } catch (error) {
       await logSidecarDiagnostic(runId, 'Machine-local Codex app-server broker unavailable', {
         error: normalizeErrorMessage(error),

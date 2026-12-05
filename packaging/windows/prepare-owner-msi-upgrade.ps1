@@ -102,7 +102,16 @@ function Apply-OwnerMetadataAclMigration($Journal){
   $expected=New-OwnerDataAcl $layoutRow.grants $layoutRow.traverseOnly;$expectedSddl=Get-OwnerDataAclSddl $expected ([Security.AccessControl.AccessControlSections]'Owner,Access')
   $actual=[IO.Directory]::GetAccessControl($path);$actualSddl=Get-OwnerDataAclSddl $actual ([Security.AccessControl.AccessControlSections]'Owner,Access');$originalSddl=([string]$row.originalSddl -creplace 'D:PAI(?=\()','D:P')
   if(-not $actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne 'S-1-5-32-544' -or ($actualSddl -cne $originalSddl -and $actualSddl -cne $expectedSddl)){throw 'OMU_DATA_ACL_MISMATCH'}
-  if($actualSddl -cne $expectedSddl){[IO.Directory]::SetAccessControl($path,$expected);$changed++}
+  if($actualSddl -cne $expectedSddl){
+   [IO.Directory]::SetAccessControl($path,$expected)
+   if(-not $layoutRow.traverseOnly){
+    Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop | ForEach-Object {
+     $null = & icacls.exe $_.FullName /reset /t /c /q 2>&1
+     if($LASTEXITCODE -ne 0){throw 'OMU_DATA_ACL_MIGRATION_FAILED'}
+    }
+   }
+   $changed++
+  }
   $confirmed=[IO.Directory]::GetAccessControl($path);if(-not $confirmed.AreAccessRulesProtected -or $confirmed.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne 'S-1-5-32-544' -or (Get-OwnerDataAclSddl $confirmed ([Security.AccessControl.AccessControlSections]'Owner,Access')) -cne $expectedSddl){throw 'OMU_DATA_ACL_MIGRATION_FAILED'}
  }
  return $changed
@@ -114,7 +123,16 @@ function Restore-OwnerMetadataAclMigration($Journal){
   $expected=Get-OwnerDataAclSddl (New-OwnerDataAcl $layoutRow.grants $layoutRow.traverseOnly) ([Security.AccessControl.AccessControlSections]'Owner,Access')
   $actual=[IO.Directory]::GetAccessControl($path);$actualSddl=Get-OwnerDataAclSddl $actual ([Security.AccessControl.AccessControlSections]'Owner,Access');$originalSddl=([string]$row.originalSddl -creplace 'D:PAI(?=\()','D:P')
   if(-not $actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne 'S-1-5-32-544' -or ($actualSddl -cne $originalSddl -and $actualSddl -cne $expected)){throw 'OMU_DATA_ACL_MISMATCH'}
-  if($actualSddl -cne $originalSddl){Set-OwnerMetadataAclFromSddl $path ([string]$row.originalSddl);$restored++}
+  if($actualSddl -cne $originalSddl){
+   Set-OwnerMetadataAclFromSddl $path ([string]$row.originalSddl)
+   if(-not $layoutRow.traverseOnly){
+    Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop | ForEach-Object {
+     $null = & icacls.exe $_.FullName /reset /t /c /q 2>&1
+     if($LASTEXITCODE -ne 0){throw 'OMU_DATA_ACL_RESTORE_FAILED'}
+    }
+   }
+   $restored++
+  }
   $confirmed=[IO.Directory]::GetAccessControl($path);if(-not $confirmed.AreAccessRulesProtected -or (Get-OwnerDataAclSddl $confirmed ([Security.AccessControl.AccessControlSections]'Owner,Access')) -cne $originalSddl){throw 'OMU_DATA_ACL_RESTORE_FAILED'}
  }
  return $restored
