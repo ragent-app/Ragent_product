@@ -127,10 +127,10 @@
     <string name="settings_cancel">Annuler</string>
     <string name="settings_google_account">Compte Google</string>
     <string name="settings_permission_mode">Autorisations d’exécution</string>
-    <string name="settings_permission_full_auto">Automatique</string>
-    <string name="settings_permission_approval">Demander une autorisation</string>
-    <string name="settings_permission_conservative_auto">Autonomie prudente</string>
-    <string name="settings_permission_support_note">S’applique aux nouvelles sessions. Les modes d’autorisation et d’autonomie prudente nécessitent un Harness compatible ; les exécutions non prises en charge sont refusées avant le démarrage.</string>
+    <string name="settings_permission_full_auto">Autonome</string>
+    <string name="settings_permission_approval">Sur risque</string>
+    <string name="settings_permission_conservative_auto">Confiné</string>
+    <string name="settings_permission_support_note">S’applique aux nouvelles sessions. Les modes Sur risque et Confiné nécessitent un Harness compatible ; les exécutions non prises en charge sont refusées avant le démarrage.</string>
     <string name="settings_permission_default">Par défaut</string>
     <string name="settings_retry_account_check">Vérifier à nouveau le compte</string>
     <string name="settings_app_version">Version de l’app</string>

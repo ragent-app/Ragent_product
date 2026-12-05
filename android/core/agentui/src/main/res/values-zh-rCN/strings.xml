@@ -99,9 +99,13 @@
     <string name="agentui_approval_mode">审批模式</string>
     <string name="agentui_approval_mode_next_message_hint">下一条生效</string>
     <string name="agentui_approval_mode_locked_hint">策略锁定</string>
-    <string name="agentui_risk_mode_recommended">智能</string>
-    <string name="agentui_risk_mode_safe">严格</string>
-    <string name="agentui_risk_mode_conservative_auto">审慎</string>
-    <string name="agentui_risk_mode_full_auto">自动</string>
+    <string name="agentui_risk_mode_recommended">高危审批</string>
+    <string name="agentui_risk_mode_safe">严格审批</string>
+    <string name="agentui_risk_mode_conservative_auto">沙箱自动</string>
+    <string name="agentui_risk_mode_full_auto">自主执行</string>
+    <string name="agentui_risk_mode_recommended_desc">常规开发自动放行；高危操作（如跨区删除、提权、敏感凭据等）弹窗请示你</string>
+    <string name="agentui_risk_mode_safe_desc">仅纯安全操作自动通过；谨慎、未确认动作及未放行插件均弹窗请示你</string>
+    <string name="agentui_risk_mode_conservative_auto_desc">锁定仅工作区内写入，允许联网；越界请求不弹窗、直接自动拒绝</string>
+    <string name="agentui_risk_mode_full_auto_desc">无工作区限制，常规与工具自动执行；仅拦截系统硬红线（不弹窗）</string>
     <string name="agentui_sources_count">参考来源 (%1$d)</string>
 </resources>

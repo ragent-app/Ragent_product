@@ -127,10 +127,10 @@
     <string name="settings_cancel">キャンセル</string>
     <string name="settings_google_account">Google アカウント</string>
     <string name="settings_permission_mode">アカウントの実行権限</string>
-    <string name="settings_permission_full_auto">完全自動</string>
-    <string name="settings_permission_approval">承認を求める</string>
-    <string name="settings_permission_conservative_auto">慎重な自動実行</string>
-    <string name="settings_permission_support_note">新しいセッションに適用されます。承認と慎重な自動実行には対応する Harness が必要です。非対応の実行は開始前に拒否されます。</string>
+    <string name="settings_permission_full_auto">自律実行</string>
+    <string name="settings_permission_approval">要承認</string>
+    <string name="settings_permission_conservative_auto">保護実行</string>
+    <string name="settings_permission_support_note">新しいセッションに適用されます。要承認と保護実行には対応する Harness が必要です。非対応の実行は開始前に拒否されます。</string>
     <string name="settings_permission_default">デフォルト</string>
     <string name="settings_retry_account_check">アカウントを再確認</string>
     <string name="settings_app_version">アプリのバージョン</string>

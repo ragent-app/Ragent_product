@@ -1284,6 +1284,18 @@ fun EffortSliderPopover(
                             }
                         }
                     }
+                    Text(
+                        text = stringResource(
+                            when (effectiveMode) {
+                                "safe" -> R.string.agentui_risk_mode_safe_desc
+                                "conservative-auto" -> R.string.agentui_risk_mode_conservative_auto_desc
+                                "full-auto" -> R.string.agentui_risk_mode_full_auto_desc
+                                else -> R.string.agentui_risk_mode_recommended_desc
+                            },
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = colors.secondaryContent,
+                    )
                 }
             }
         }

@@ -55,16 +55,16 @@
       mcpRulesRevoking: "撤销中…",
       mcpRulesRevokeFailed: "未能撤销工具规则，请重试。",
       values: {
-        "full-auto": ["自主执行（默认）", "自动处理操作；特权操作只执行预授权范围"],
-        approval: ["请求审批", "常规操作自动执行，需要确认时等待你的批准"],
-        "conservative-auto": ["审慎自主", "在受限范围内自动执行，无法确认时拒绝"],
-        "": ["自主执行（默认）", "自动处理操作；特权操作只执行预授权范围"],
+        "full-auto": ["自主执行（默认）", "无工作区限制，常规与工具自动执行；仅拦截系统硬红线（不弹窗）"],
+        approval: ["高危审批", "常规开发自动放行；高危操作（如跨区删除、提权、敏感凭据等）弹窗请示你"],
+        "conservative-auto": ["沙箱自动", "锁定仅工作区内写入，允许联网；越界请求不弹窗、直接自动拒绝"],
+        "": ["自主执行（默认）", "无工作区限制，常规与工具自动执行；仅拦截系统硬红线（不弹窗）"],
       },
     } : {
       group: "Account",
       title: "Permission mode",
       loading: "Loading account-wide setting",
-      scope: "Applies to new sessions on every computer in this account. Existing session choices stay unchanged. Approval and guarded modes require Harness support; unsupported runs are refused before launch.",
+      scope: "Applies to new sessions on every computer in this account. Existing session choices stay unchanged. Approval and sandbox modes require Harness support; unsupported runs are refused before launch.",
       ownerOnly: "Only the account owner can view or change this setting.",
       saveFailed: "Could not save permission mode. Try again.",
       applySession: "Apply to current conversation (next message)",
@@ -78,10 +78,10 @@
       mcpRulesRevoking: "Revoking…",
       mcpRulesRevokeFailed: "Could not revoke tool rule. Try again.",
       values: {
-        "full-auto": ["Autonomous (default)", "Run automatically; privileged actions require a prior delegation"],
-        approval: ["Ask for approval", "Run routine work automatically and ask when needed"],
-        "conservative-auto": ["Guarded autonomous", "Run within a restricted scope; deny unresolved requests"],
-        "": ["Autonomous (default)", "Run automatically; privileged actions require a prior delegation"],
+        "full-auto": ["Autonomous (default)", "Full access across workspace and tools; only blocks system redlines without asking"],
+        approval: ["Approval", "Routine work runs automatically; high-risk actions wait for your approval"],
+        "conservative-auto": ["Sandbox", "Workspace-only writes with network enabled; denies out-of-scope actions"],
+        "": ["Autonomous (default)", "Full access across workspace and tools; only blocks system redlines without asking"],
       },
     };
   }

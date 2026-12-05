@@ -148,9 +148,9 @@
     <string name="settings_google_account">Google 账号</string>
     <string name="settings_permission_mode">账号执行权限</string>
     <string name="settings_permission_full_auto">自主执行（默认）</string>
-    <string name="settings_permission_approval">请求审批</string>
-    <string name="settings_permission_conservative_auto">审慎自主</string>
-    <string name="settings_permission_support_note">对新会话生效。审批和审慎自主模式需要 Harness 支持；不支持的任务会在启动前被拒绝。</string>
+    <string name="settings_permission_approval">高危审批</string>
+    <string name="settings_permission_conservative_auto">沙箱自动</string>
+    <string name="settings_permission_support_note">对新会话生效。高危审批和沙箱自动模式需要 Harness 支持；不支持的任务会在启动前被拒绝。</string>
     <string name="settings_permission_default">默认</string>
     <string name="settings_retry_account_check">重新检查账号</string>
     <string name="settings_app_version">应用版本</string>

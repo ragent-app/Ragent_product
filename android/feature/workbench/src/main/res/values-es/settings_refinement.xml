@@ -14,9 +14,9 @@
     <string name="settings_config_offline">Conecta este ordenador para cambiar ajustes. Los datos anteriores pueden estar desactualizados.</string>
     <string name="settings_connect_computer">Conectar ordenador</string>
     <string name="settings_policy_scope">Se aplica a nuevas sesiones en todos los ordenadores de la cuenta. No cambia las sesiones existentes.</string>
-    <string name="settings_policy_auto_hint">Ejecución automática; las acciones privilegiadas requieren autorización previa.</string>
-    <string name="settings_policy_approval_hint">Ejecuta tareas rutinarias y solicita aprobación cuando es necesario.</string>
-    <string name="settings_policy_guarded_hint">Ejecuta dentro de límites y rechaza solicitudes que no se pueden resolver.</string>
+    <string name="settings_policy_auto_hint">Acceso completo sin límite de directorio; solo bloquea líneas rojas del sistema.</string>
+    <string name="settings_policy_approval_hint">Las tareas habituales se ejecutan; las acciones de riesgo piden tu aprobación.</string>
+    <string name="settings_policy_guarded_hint">Solo escribe en el área de trabajo (con red) y rechaza el resto sin preguntar.</string>
     <string name="settings_policy_save_error">No se pudo cambiar el modo. Se conserva el valor actual. Inténtalo de nuevo.</string>
     <string name="settings_account_checking">Verificando cuenta…</string>
     <string name="settings_account_unverified">No se pudo confirmar el estado de la cuenta.</string>

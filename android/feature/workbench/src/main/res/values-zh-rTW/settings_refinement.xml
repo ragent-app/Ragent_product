@@ -14,9 +14,9 @@
     <string name="settings_config_offline">連接這台電腦後可修改。先前載入的資訊可能不是最新狀態。</string>
     <string name="settings_connect_computer">連接電腦</string>
     <string name="settings_policy_scope">對此帳號下所有電腦的新對話生效，不變更現有對話。</string>
-    <string name="settings_policy_auto_hint">自動處理操作；特權操作僅在預先授權範圍內執行。</string>
-    <string name="settings_policy_approval_hint">一般操作自動執行，需要確認時等待你的批准。</string>
-    <string name="settings_policy_guarded_hint">在受限範圍內自動執行，無法確認時拒絕操作。</string>
+    <string name="settings_policy_auto_hint">無工作區限制，常規與工具自動執行；僅攔截系統硬紅線（不彈窗）。</string>
+    <string name="settings_policy_approval_hint">常規開發自動放行；高危操作（如跨區刪除、提權、敏感憑證等）彈窗請示你。</string>
+    <string name="settings_policy_guarded_hint">鎖定僅工作區內寫入，允許聯網；越界請求不彈窗、直接自動拒絕。</string>
     <string name="settings_policy_save_error">無法更新權限模式，目前值未變更，請重試。</string>
     <string name="settings_account_checking">正在確認帳號…</string>
     <string name="settings_account_unverified">暫時無法確認帳號狀態。</string>

@@ -1842,10 +1842,11 @@ export function createNativeChatController({
 
       const riskGrid = document.createElement('div');
       riskGrid.className = 'risk-mode-grid';
+      const activeRiskMode = ctx.selectedRiskMode || 'recommended';
       for (const modeId of RISK_MODE_IDS) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `risk-mode-btn${(ctx.selectedRiskMode || 'recommended') === modeId ? ' is-selected' : ''}`;
+        btn.className = `risk-mode-btn${activeRiskMode === modeId ? ' is-selected' : ''}`;
         btn.textContent = t(`chat.risk.${modeId}`);
         btn.addEventListener('click', () => {
           ctx.selectedRiskMode = modeId;
@@ -1855,6 +1856,11 @@ export function createNativeChatController({
         riskGrid.appendChild(btn);
       }
       popoverEl.appendChild(riskGrid);
+      const riskDesc = document.createElement('div');
+      riskDesc.className = 'popover-supporting';
+      riskDesc.style.marginTop = '8px';
+      riskDesc.textContent = t(`chat.risk.${activeRiskMode}.desc`);
+      popoverEl.appendChild(riskDesc);
       return;
     }
 

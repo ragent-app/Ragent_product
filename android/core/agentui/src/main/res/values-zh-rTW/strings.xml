@@ -91,9 +91,13 @@
     <string name="agentui_approval_mode">核准模式</string>
     <string name="agentui_approval_mode_next_message_hint">下一則生效</string>
     <string name="agentui_approval_mode_locked_hint">策略鎖定</string>
-    <string name="agentui_risk_mode_recommended">智慧</string>
-    <string name="agentui_risk_mode_safe">嚴格</string>
-    <string name="agentui_risk_mode_conservative_auto">審慎</string>
-    <string name="agentui_risk_mode_full_auto">自動</string>
+    <string name="agentui_risk_mode_recommended">高危核准</string>
+    <string name="agentui_risk_mode_safe">嚴格核准</string>
+    <string name="agentui_risk_mode_conservative_auto">沙盒自動</string>
+    <string name="agentui_risk_mode_full_auto">自主執行</string>
+    <string name="agentui_risk_mode_recommended_desc">常規開發自動放行；高危操作（如跨區刪除、提權、敏感憑證等）彈窗請示你</string>
+    <string name="agentui_risk_mode_safe_desc">僅純安全操作自動通過；謹慎、未確認動作及未放行外掛均彈窗請示你</string>
+    <string name="agentui_risk_mode_conservative_auto_desc">鎖定僅工作區內寫入，允許聯網；越界請求不彈窗、直接自動拒絕</string>
+    <string name="agentui_risk_mode_full_auto_desc">無工作區限制，常規與工具自動執行；僅攔截系統硬紅線（不彈窗）</string>
     <string name="agentui_sources_count">參考來源 (%1$d)</string>
 </resources>

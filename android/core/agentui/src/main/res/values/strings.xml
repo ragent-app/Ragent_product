@@ -99,9 +99,13 @@
     <string name="agentui_approval_mode">Approval mode</string>
     <string name="agentui_approval_mode_next_message_hint">Next message</string>
     <string name="agentui_approval_mode_locked_hint">Policy locked</string>
-    <string name="agentui_risk_mode_recommended">Smart</string>
-    <string name="agentui_risk_mode_safe">Strict</string>
-    <string name="agentui_risk_mode_conservative_auto">Guarded</string>
-    <string name="agentui_risk_mode_full_auto">Auto</string>
+    <string name="agentui_risk_mode_recommended">Approval</string>
+    <string name="agentui_risk_mode_safe">Strict ask</string>
+    <string name="agentui_risk_mode_conservative_auto">Sandbox</string>
+    <string name="agentui_risk_mode_full_auto">Autonomous</string>
+    <string name="agentui_risk_mode_recommended_desc">Routine work runs automatically; high-risk actions ask for your approval.</string>
+    <string name="agentui_risk_mode_safe_desc">Cautious, uncertain, or unapproved plugin actions ask for your approval.</string>
+    <string name="agentui_risk_mode_conservative_auto_desc">Workspace-only writes with network enabled; denies out-of-scope requests.</string>
+    <string name="agentui_risk_mode_full_auto_desc">Full access across workspace and tools; only blocks system redlines without asking.</string>
     <string name="agentui_sources_count">Sources (%1$d)</string>
 </resources>

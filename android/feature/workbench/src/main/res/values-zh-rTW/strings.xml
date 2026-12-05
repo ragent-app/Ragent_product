@@ -130,9 +130,9 @@
     <string name="settings_google_account">Google 帳戶</string>
     <string name="settings_permission_mode">帳號執行權限</string>
     <string name="settings_permission_full_auto">自主執行（預設）</string>
-    <string name="settings_permission_approval">要求核准</string>
-    <string name="settings_permission_conservative_auto">審慎自主</string>
-    <string name="settings_permission_support_note">對新工作階段生效。核准與審慎自主模式需要 Harness 支援；不支援的工作會在啟動前遭到拒絕。</string>
+    <string name="settings_permission_approval">高危核准</string>
+    <string name="settings_permission_conservative_auto">沙盒自動</string>
+    <string name="settings_permission_support_note">對新工作階段生效。高危核准與沙盒自動模式需要 Harness 支援；不支援的工作會在啟動前遭到拒絕。</string>
     <string name="settings_permission_default">預設</string>
     <string name="settings_retry_account_check">重新檢查帳戶</string>
     <string name="settings_app_version">App 版本</string>

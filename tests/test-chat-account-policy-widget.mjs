@@ -31,7 +31,7 @@ for (const marker of ['"full-auto"', '"approval"', '"conservative-auto"', 'permi
 // Label completeness for all three policy values in zh and en.
 const labelBlock = widget.match(/function copy\(\)[\s\S]*?\n  \}/);
 assert.ok(labelBlock, 'widget should define a copy table');
-for (const phrase of ['自主执行', '请求审批', '审慎自主', 'Autonomous', 'Ask for approval', 'Guarded autonomous']) {
+for (const phrase of ['自主执行', '高危审批', '沙箱自动', 'Autonomous', 'Approval', 'Sandbox']) {
   assert.ok(labelBlock[0].includes(phrase), `labels should include ${phrase}`);
 }
 

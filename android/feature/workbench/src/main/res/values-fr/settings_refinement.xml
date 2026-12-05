@@ -14,9 +14,9 @@
     <string name="settings_config_offline">Connectez cet ordinateur pour modifier les réglages. Les informations précédentes peuvent être anciennes.</string>
     <string name="settings_connect_computer">Connecter</string>
     <string name="settings_policy_scope">Concerne les nouvelles sessions sur tous les ordinateurs du compte. Les sessions existantes restent inchangées.</string>
-    <string name="settings_policy_auto_hint">Exécution automatique ; les actions privilégiées nécessitent une autorisation préalable.</string>
-    <string name="settings_policy_approval_hint">Exécute les tâches courantes et demande une approbation si nécessaire.</string>
-    <string name="settings_policy_guarded_hint">Exécute dans un périmètre restreint et refuse les demandes non résolues.</string>
+    <string name="settings_policy_auto_hint">Accès complet sans limite d’espace ; bloque uniquement les interdits système.</string>
+    <string name="settings_policy_approval_hint">Les tâches courantes s’exécutent ; les actions à risque demandent votre accord.</string>
+    <string name="settings_policy_guarded_hint">Écriture limitée à l’espace de travail (réseau actif) ; refuse le reste sans demander.</string>
     <string name="settings_policy_save_error">Impossible de modifier le mode. La valeur actuelle est conservée. Réessayez.</string>
     <string name="settings_account_checking">Vérification du compte…</string>
     <string name="settings_account_unverified">Impossible de confirmer le statut du compte.</string>

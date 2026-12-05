@@ -127,10 +127,10 @@
     <string name="settings_cancel">취소</string>
     <string name="settings_google_account">Google 계정</string>
     <string name="settings_permission_mode">계정 실행 권한</string>
-    <string name="settings_permission_full_auto">완전 자동</string>
-    <string name="settings_permission_approval">승인 요청</string>
-    <string name="settings_permission_conservative_auto">신중한 자동 실행</string>
-    <string name="settings_permission_support_note">새 세션에 적용됩니다. 승인 및 신중한 자동 실행은 Harness 지원이 필요하며, 지원하지 않는 실행은 시작 전에 거부됩니다.</string>
+    <string name="settings_permission_full_auto">자율 실행</string>
+    <string name="settings_permission_approval">위험 승인</string>
+    <string name="settings_permission_conservative_auto">샌드박스</string>
+    <string name="settings_permission_support_note">새 세션에 적용됩니다. 위험 승인 및 샌드박스는 Harness 지원이 필요하며, 지원하지 않는 실행은 시작 전에 거부됩니다.</string>
     <string name="settings_permission_default">기본값</string>
     <string name="settings_retry_account_check">계정 다시 확인</string>
     <string name="settings_app_version">앱 버전</string>

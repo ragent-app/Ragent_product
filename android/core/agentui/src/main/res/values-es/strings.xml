@@ -91,9 +91,13 @@
     <string name="agentui_approval_mode">Modo de aprobación</string>
     <string name="agentui_approval_mode_next_message_hint">Siguiente mensaje</string>
     <string name="agentui_approval_mode_locked_hint">Bloqueado</string>
-    <string name="agentui_risk_mode_recommended">Inteligente</string>
+    <string name="agentui_risk_mode_recommended">Por riesgo</string>
     <string name="agentui_risk_mode_safe">Estricto</string>
-    <string name="agentui_risk_mode_conservative_auto">Prudente</string>
-    <string name="agentui_risk_mode_full_auto">Auto</string>
+    <string name="agentui_risk_mode_conservative_auto">Confinado</string>
+    <string name="agentui_risk_mode_full_auto">Autónomo</string>
+    <string name="agentui_risk_mode_recommended_desc">Las tareas habituales se ejecutan; las acciones de riesgo piden tu aprobación.</string>
+    <string name="agentui_risk_mode_safe_desc">Acciones prudentes, inciertas o plugins sin permiso piden tu aprobación.</string>
+    <string name="agentui_risk_mode_conservative_auto_desc">Solo escribe en el área de trabajo (con red) y rechaza el resto sin preguntar.</string>
+    <string name="agentui_risk_mode_full_auto_desc">Acceso completo sin límite de directorio; solo bloquea líneas rojas del sistema.</string>
     <string name="agentui_sources_count">Fuentes (%1$d)</string>
 </resources>

@@ -148,9 +148,9 @@
     <string name="settings_google_account">Google account</string>
     <string name="settings_permission_mode">Account execution permissions</string>
     <string name="settings_permission_full_auto">Autonomous (default)</string>
-    <string name="settings_permission_approval">Ask for approval</string>
-    <string name="settings_permission_conservative_auto">Guarded autonomous</string>
-    <string name="settings_permission_support_note">Applies to new sessions. Approval and guarded modes require Harness support; unsupported runs are refused before launch.</string>
+    <string name="settings_permission_approval">Approval</string>
+    <string name="settings_permission_conservative_auto">Sandbox</string>
+    <string name="settings_permission_support_note">Applies to new sessions. Approval and sandbox modes require Harness support; unsupported runs are refused before launch.</string>
     <string name="settings_permission_default">Default</string>
     <string name="settings_retry_account_check">Retry account check</string>
     <string name="settings_app_version">App version</string>

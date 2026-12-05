@@ -14,9 +14,9 @@
     <string name="settings_config_offline">Connect this computer to make changes. Previously loaded information may be out of date.</string>
     <string name="settings_connect_computer">Connect computer</string>
     <string name="settings_policy_scope">Applies to new sessions on every computer in this account. Existing sessions stay unchanged.</string>
-    <string name="settings_policy_auto_hint">Runs automatically; privileged actions require prior authorization.</string>
-    <string name="settings_policy_approval_hint">Runs routine work automatically and asks when approval is needed.</string>
-    <string name="settings_policy_guarded_hint">Runs within a restricted scope and refuses unresolved requests.</string>
+    <string name="settings_policy_auto_hint">Full access across workspace and tools; only blocks system redlines without asking.</string>
+    <string name="settings_policy_approval_hint">Routine work runs automatically; high-risk actions wait for your approval.</string>
+    <string name="settings_policy_guarded_hint">Workspace-only writes with network enabled; denies out-of-scope requests.</string>
     <string name="settings_policy_save_error">Could not update the permission mode. The current value is unchanged; try again.</string>
     <string name="settings_account_checking">Checking account…</string>
     <string name="settings_account_unverified">Account status could not be confirmed.</string>

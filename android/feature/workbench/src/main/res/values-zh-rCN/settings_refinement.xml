@@ -14,9 +14,9 @@
     <string name="settings_config_offline">连接这台电脑后可修改。之前加载的信息可能不是最新状态。</string>
     <string name="settings_connect_computer">连接电脑</string>
     <string name="settings_policy_scope">对这个账号下所有电脑的新会话生效，不更改已有会话。</string>
-    <string name="settings_policy_auto_hint">自动处理操作；特权操作仅在预授权范围内执行。</string>
-    <string name="settings_policy_approval_hint">常规操作自动执行，需要确认时等待你的批准。</string>
-    <string name="settings_policy_guarded_hint">在受限范围内自动执行，无法确认时拒绝操作。</string>
+    <string name="settings_policy_auto_hint">无工作区限制，常规与工具自动执行；仅拦截系统硬红线（不弹窗）。</string>
+    <string name="settings_policy_approval_hint">常规开发自动放行；高危操作（如跨区删除、提权、敏感凭据等）弹窗请示你。</string>
+    <string name="settings_policy_guarded_hint">锁定仅工作区内写入，允许联网；越界请求不弹窗、直接自动拒绝。</string>
     <string name="settings_policy_save_error">未能更新权限模式，当前值未改变，请重试。</string>
     <string name="settings_account_checking">正在确认账号…</string>
     <string name="settings_account_unverified">暂时无法确认账号状态。</string>

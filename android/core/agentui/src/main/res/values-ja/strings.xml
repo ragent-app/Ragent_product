@@ -91,9 +91,13 @@
     <string name="agentui_approval_mode">承認モード</string>
     <string name="agentui_approval_mode_next_message_hint">次のメッセージから</string>
     <string name="agentui_approval_mode_locked_hint">ポリシー固定</string>
-    <string name="agentui_risk_mode_recommended">スマート</string>
-    <string name="agentui_risk_mode_safe">厳格</string>
-    <string name="agentui_risk_mode_conservative_auto">慎重</string>
-    <string name="agentui_risk_mode_full_auto">自動</string>
+    <string name="agentui_risk_mode_recommended">要承認</string>
+    <string name="agentui_risk_mode_safe">厳格承認</string>
+    <string name="agentui_risk_mode_conservative_auto">保護実行</string>
+    <string name="agentui_risk_mode_full_auto">自律実行</string>
+    <string name="agentui_risk_mode_recommended_desc">通常操作は自動実行し、高リスク操作時は確認を求めます。</string>
+    <string name="agentui_risk_mode_safe_desc">慎重な操作・未確認コマンド・未許可プラグインは都度確認を求めます。</string>
+    <string name="agentui_risk_mode_conservative_auto_desc">書き込みはワークスペース内に制限（通信可）。範囲外は確認せず自動拒否します。</string>
+    <string name="agentui_risk_mode_full_auto_desc">ワークスペース制限なく自動実行し、システム境界のみ確認なしでブロックします。</string>
     <string name="agentui_sources_count">情報源 (%1$d)</string>
 </resources>
