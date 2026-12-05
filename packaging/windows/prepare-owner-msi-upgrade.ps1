@@ -35,7 +35,7 @@ function Assert-UpgradeJournal {
  if($archiveRows.Count -ne $expectedNames.Count){throw 'OMU_TRANSACTION_INVALID'}
  $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  foreach($row in $archiveRows){if(@($row.PSObject.Properties).Count -ne 2 -or $row.name -cnotin $expectedNames -or $row.sha256 -cnotmatch '^[a-f0-9]{64}$' -or -not $seen.Add([string]$row.name)){throw 'OMU_TRANSACTION_INVALID'}}
- $layout=@(Get-OwnerDataLayout ([string]$record.controlSid) ([string]$record.executorSid) ([string]$record.ownerSid));$expectedMetadata=@('','instances','instances\owner')
+ $layout=@(Get-OwnerDataLayout ([string]$record.controlSid) ([string]$record.executorSid) ([string]$record.ownerSid));$expectedMetadata=@(Get-OwnerLegacyMigratablePaths)
  $metadataRows=@($record.metadataAclMigration);if($metadataRows.Count -ne $expectedMetadata.Count){throw 'OMU_TRANSACTION_INVALID'}
  for($index=0;$index -lt $expectedMetadata.Count;$index++){
   $row=$metadataRows[$index];$relative=$expectedMetadata[$index]
@@ -43,7 +43,7 @@ function Assert-UpgradeJournal {
   $layoutRow=$layout|Where-Object {$_.relative -ceq $relative}|Select-Object -First 1
   $expectedAcl=New-OwnerDataAcl $layoutRow.grants $layoutRow.traverseOnly
   $expectedSddl=Get-OwnerDataAclSddl $expectedAcl ([Security.AccessControl.AccessControlSections]'Owner,Access')
-  $legacyAcl=New-LegacyOwnerMetadataAcl ([string]$record.controlSid) ([string]$record.executorSid)
+  $legacyAcl=New-LegacyOwnerMetadataAcl $relative ([string]$record.controlSid) ([string]$record.executorSid)
   $legacySddl=Get-OwnerDataAclSddl $legacyAcl ([Security.AccessControl.AccessControlSections]'Owner,Access')
   $originalSddl=([string]$row.originalSddl -creplace 'D:PAI(?=\()','D:P')
   if($originalSddl -cne $expectedSddl -and $originalSddl -cne $legacySddl){throw 'OMU_TRANSACTION_INVALID'}
@@ -64,8 +64,8 @@ function Assert-ExistingOwnerState([string]$ControlSid,[string]$ExecutorSid,$Pol
   if(-not(Test-OwnerServicePreparationPresence $path)){throw 'OMU_DATA_LAYOUT_INCOMPLETE'}
   $pins.Add([RagentOwnerFilePin]::Directory($path));$actual=[IO.Directory]::GetAccessControl($path);$expected=New-OwnerDataAcl $row.grants $row.traverseOnly
   $actualSddl=Get-OwnerDataAclSddl $actual ([Security.AccessControl.AccessControlSections]'Owner,Access');$expectedSddl=Get-OwnerDataAclSddl $expected ([Security.AccessControl.AccessControlSections]'Owner,Access')
-  $metadataPath=$row.relative -cin @('','instances','instances\owner')
-  $legacySddl=if($metadataPath){Get-OwnerDataAclSddl (New-LegacyOwnerMetadataAcl $ControlSid $ExecutorSid) ([Security.AccessControl.AccessControlSections]'Owner,Access')}else{$null}
+  $metadataPath=$row.relative -cin @(Get-OwnerLegacyMigratablePaths)
+  $legacySddl=if($metadataPath){Get-OwnerDataAclSddl (New-LegacyOwnerMetadataAcl $row.relative $ControlSid $ExecutorSid) ([Security.AccessControl.AccessControlSections]'Owner,Access')}else{$null}
   if(-not $actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne 'S-1-5-32-544' -or ($actualSddl -cne $expectedSddl -and (-not $metadataPath -or $actualSddl -cne $legacySddl))){throw 'OMU_DATA_ACL_MISMATCH'}
  }
  $config=Join-Path $ownerRoot 'config';$allowed=@(Get-OwnerAdministrativeSids)+@($ControlSid)
@@ -74,19 +74,18 @@ function Assert-ExistingOwnerState([string]$ControlSid,[string]$ExecutorSid,$Pol
  Assert-UpgradeFileMetadata (Join-Path $config 'auth-session-secret') $allowed 32 4096
  Assert-UpgradeFileMetadata (Join-Path $config 'auth-sessions.sqlite') $allowed 16 1073741824
 }
-function New-LegacyOwnerMetadataAcl([string]$ControlSid,[string]$ExecutorSid){
- $legacy=@{};$legacy[$ControlSid]='ReadAndExecute';$legacy[$ExecutorSid]='ReadAndExecute'
- return New-OwnerDataAcl $legacy $true
+function New-LegacyOwnerMetadataAcl([string]$Relative,[string]$ControlSid,[string]$ExecutorSid){
+ return New-OwnerLegacyDataAcl $Relative $ControlSid $ExecutorSid
 }
 function Get-ExistingOwnerMetadataAclMigration([string]$ControlSid,[string]$ExecutorSid,$Policy){
  $layout=@(Get-OwnerDataLayout $ControlSid $ExecutorSid $Policy.ownerSid);$rows=@()
- foreach($relative in @('','instances','instances\owner')){
+ foreach($relative in @(Get-OwnerLegacyMigratablePaths)){
   $row=$layout|Where-Object {$_.relative -ceq $relative}|Select-Object -First 1
   $path=if($relative){Join-Path $dataRoot $relative}else{$dataRoot}
   if(-not(Test-OwnerServicePreparationPresence $path)){throw 'OMU_DATA_LAYOUT_INCOMPLETE'}
   $acl=[IO.Directory]::GetAccessControl($path);$sddl=$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]'Owner,Access')
   $expected=Get-OwnerDataAclSddl (New-OwnerDataAcl $row.grants $row.traverseOnly) ([Security.AccessControl.AccessControlSections]'Owner,Access')
-  $legacy=Get-OwnerDataAclSddl (New-LegacyOwnerMetadataAcl $ControlSid $ExecutorSid) ([Security.AccessControl.AccessControlSections]'Owner,Access')
+  $legacy=Get-OwnerDataAclSddl (New-LegacyOwnerMetadataAcl $relative $ControlSid $ExecutorSid) ([Security.AccessControl.AccessControlSections]'Owner,Access')
   $comparableSddl=($sddl -creplace 'D:PAI(?=\()','D:P')
   if(-not $acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne 'S-1-5-32-544' -or ($comparableSddl -cne $expected -and $comparableSddl -cne $legacy)){throw 'OMU_DATA_ACL_MISMATCH'}
   $rows+=@{relative=$relative;originalSddl=$sddl}

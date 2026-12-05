@@ -15,6 +15,16 @@ assert.equal(rule('instances\\owner\\config',executor),undefined);assert.ok(rule
 assert.equal(rule('instances\\owner\\executor\\config',control),undefined);assert.ok(rule('instances\\owner\\executor\\config',executor).mask&2);
 assert.equal(rule('instances\\owner\\runtime',executor),undefined);assert.ok(rule('instances\\owner\\runtime',owner).mask&1);assert.equal(rule('instances\\owner\\runtime',owner).mask&2,0);
 assert.ok(rule('harnesses',control).mask&2);assert.equal(rule('harnesses',executor).mask&2,0);
+for(const path of ['harnesses','instances\\owner\\shared-tools']){
+ const ownerRule=rule(path,owner);assert.ok(ownerRule,`Owner must have ReadAndExecute on ${path}`);
+ assert.equal(ownerRule.inheritance,3,`Owner ReadAndExecute on ${path} must inherit to container and objects`);
+ assert.equal(ownerRule.mask&0x000d0156,0,`Owner access on ${path} must remain read-only`);
+ assert.ok((ownerRule.mask&0x200a9)===0x200a9);
+}
+const legacyCheck=await exec(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',`. '${file.replaceAll("'","''")}' -LibraryOnly; @(Get-OwnerLegacyMigratablePaths|ForEach-Object {$a=New-OwnerLegacyDataAcl $_ '${control}' '${executor}';@{path=$_;rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|ForEach-Object {@{sid=$_.IdentityReference.Value;mask=[int64]$_.FileSystemRights}})}})|ConvertTo-Json -Depth 4 -Compress`],{windowsHide:true,timeout:60000,maxBuffer:65536});
+const legacyRows=JSON.parse(legacyCheck.stdout);
+assert.equal(legacyRows.length,5);
+for(const row of legacyRows){assert.equal(row.rules.find(r=>r.sid===owner),undefined,`Legacy ACL for ${row.path} must exclude owner`);}
 for(const path of ['instances\\owner\\workspace','instances\\owner\\provider-homes','instances\\owner\\data\\chat-runs']){assert.ok(rule(path,control).mask&2);assert.ok(rule(path,executor).mask&2);}
 assert.equal(rule('',control).inheritance,0);assert.equal(rule('',executor).inheritance,0);
 const metadataOwnerPaths=new Set(['','instances','instances\\owner']);

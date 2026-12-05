@@ -8532,10 +8532,28 @@ async function main() {
             claudeBidiFallbackReason: clipDiagnosticMessage(claudeBidiState?.failureReason || 'bidi_initialization_failed', 200),
           }),
     }));
-    const fallbackSpec = await resolveCommandSpawnSpec(fallback.command, fallback.args, {
-      cwd: resolvedFolder.cwd,
-      env: fallbackEnv,
-    });
+    let fallbackSpec;
+    if (activeWindowsOwnerHost && process.platform === 'win32') {
+      try {
+        const ownerSpec = await resolveOwnerCommand(activeWindowsOwnerHost, {
+          command: fallback.command,
+          args: fallback.args,
+          cwd: resolvedFolder.cwd,
+          envOverrides: fallbackEnv,
+        });
+        fallbackSpec = { ...ownerSpec.spec, shell: Boolean(ownerSpec.spec?.shell) };
+      } catch {
+        fallbackSpec = await resolveCommandSpawnSpec(fallback.command, fallback.args, {
+          cwd: resolvedFolder.cwd,
+          env: fallbackEnv,
+        });
+      }
+    } else {
+      fallbackSpec = await resolveCommandSpawnSpec(fallback.command, fallback.args, {
+        cwd: resolvedFolder.cwd,
+        env: fallbackEnv,
+      });
+    }
     let fallbackCommand = fallbackSpec.file;
     let fallbackArgs = fallbackSpec.args;
     let fallbackShell = fallbackSpec.shell;
@@ -8555,39 +8573,62 @@ async function main() {
     let fallbackProc;
     let fallbackSeedsDelivered = false;
     try {
-      fallbackJob = assertWindowsManagedJob(await createWindowsJobObject());
-      if (fallbackJob) {
-        if (fallbackShell === true) {
-          await fallbackJob.close();
-          throw new Error('Windows managed Claude fallback refuses shell:true');
-        }
-        try {
-          await assertRunLaunchBoundary(runId);
-          fallbackProc = await fallbackJob.createProcess({
-            file: fallbackCommand,
-            args: fallbackArgs,
-            cwd: resolvedFolder.cwd,
-            env: fallbackEnv,
-            windowsVerbatimArguments: fallbackVerbatim,
-            stdin: true,
-            stdout: true,
-            stderr: true,
-          });
-        } catch (error) {
-          try { await fallbackJob.terminate(0xC0DE); } catch {}
-          await fallbackJob.close();
-          throw error;
-        }
-      } else {
+      if (activeWindowsOwnerHost && process.platform === 'win32') {
         await assertRunLaunchBoundary(runId);
-        fallbackProc = spawn(fallbackCommand, fallbackArgs, {
+        const claudeConfigDir = typeof fallbackEnv?.CLAUDE_CONFIG_DIR === 'string' ? fallbackEnv.CLAUDE_CONFIG_DIR : '';
+        const providerHomeFiles = claudeConfigDir
+          ? await readStagedProviderFiles(claudeConfigDir, ['settings.json', '.claude.json'])
+          : null;
+        fallbackProc = spawnOwnerChild(activeWindowsOwnerHost, {
+          command: fallbackCommand,
+          args: fallbackArgs,
           cwd: resolvedFolder.cwd,
-          stdio: ['pipe', 'pipe', 'pipe', ...(fallbackProviderSeeds?.seeds || []).map(() => 'pipe')],
-          env: fallbackEnv,
-          shell: fallbackShell,
-          windowsVerbatimArguments: fallbackVerbatim,
-          ...(process.platform !== 'win32' ? { detached: true } : {}),
+          envOverrides: fallbackEnv,
+          preResolvedSpec: fallbackSpec?.file === fallbackCommand
+            ? { file: fallbackCommand, args: fallbackArgs, shell: fallbackShell, windowsVerbatimArguments: fallbackVerbatim }
+            : null,
+          ...(providerHomeFiles && Object.keys(providerHomeFiles).length
+            ? { providerHomeSubdir: runId, providerHomeFiles, providerHomeEnvVars: ['CLAUDE_CONFIG_DIR'] }
+            : {}),
+          stdin: true,
+          stdout: true,
+          stderr: true,
         });
+      } else {
+        fallbackJob = assertWindowsManagedJob(await createWindowsJobObject());
+        if (fallbackJob) {
+          if (fallbackShell === true) {
+            await fallbackJob.close();
+            throw new Error('Windows managed Claude fallback refuses shell:true');
+          }
+          try {
+            await assertRunLaunchBoundary(runId);
+            fallbackProc = await fallbackJob.createProcess({
+              file: fallbackCommand,
+              args: fallbackArgs,
+              cwd: resolvedFolder.cwd,
+              env: fallbackEnv,
+              windowsVerbatimArguments: fallbackVerbatim,
+              stdin: true,
+              stdout: true,
+              stderr: true,
+            });
+          } catch (error) {
+            try { await fallbackJob.terminate(0xC0DE); } catch {}
+            await fallbackJob.close();
+            throw error;
+          }
+        } else {
+          await assertRunLaunchBoundary(runId);
+          fallbackProc = spawn(fallbackCommand, fallbackArgs, {
+            cwd: resolvedFolder.cwd,
+            stdio: ['pipe', 'pipe', 'pipe', ...(fallbackProviderSeeds?.seeds || []).map(() => 'pipe')],
+            env: fallbackEnv,
+            shell: fallbackShell,
+            windowsVerbatimArguments: fallbackVerbatim,
+            ...(process.platform !== 'win32' ? { detached: true } : {}),
+          });
+        }
       }
       if (fallbackProviderSeeds?.seeds.length) {
         deliverReadOnlyProviderSeeds(fallbackProc, fallbackProviderSeeds);

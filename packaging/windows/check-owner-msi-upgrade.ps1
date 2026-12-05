@@ -110,9 +110,8 @@ function Assert-UpgradeDataFile([string]$Path,[string[]]$Allowed){
  $attributes=[IO.File]::GetAttributes($Path);if(($attributes -band [IO.FileAttributes]::Directory) -or ($attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'OUG_STATE_FILE_INVALID'}
  Assert-OwnerObjectAcl $Path $Allowed
 }
-function New-LegacyOwnerMetadataAcl([string]$ControlSid,[string]$ExecutorSid){
- $legacy=@{};$legacy[$ControlSid]='ReadAndExecute';$legacy[$ExecutorSid]='ReadAndExecute'
- return New-OwnerDataAcl $legacy $true
+function New-LegacyOwnerMetadataAcl([string]$Relative,[string]$ControlSid,[string]$ExecutorSid){
+ return New-OwnerLegacyDataAcl $Relative $ControlSid $ExecutorSid
 }
 function Read-UpgradeReceipt([string]$Name,[int]$Maximum=8192){
  $path=Join-Path $product $Name
@@ -191,8 +190,8 @@ function Invoke-OwnerUpgradeAdmission {
   if(-not (Test-OwnerServicePreparationPresence $path)){$missing++;continue}
   $pins.Add([RagentOwnerFilePin]::Directory($path));$actual=Get-OwnerPathAcl -Path $path;$expected=New-OwnerDataAcl $row.grants $row.traverseOnly
   $actualSddl=Get-OwnerDataAclSddl $actual ([Security.AccessControl.AccessControlSections]::Access);$expectedSddl=Get-OwnerDataAclSddl $expected ([Security.AccessControl.AccessControlSections]::Access)
-  $metadataPath=$row.relative -cin @('','instances','instances\owner')
-  $legacySddl=if($metadataPath){Get-OwnerDataAclSddl (New-LegacyOwnerMetadataAcl $control.sid $executor.sid) ([Security.AccessControl.AccessControlSections]::Access)}else{$null}
+  $metadataPath=$row.relative -cin @(Get-OwnerLegacyMigratablePaths)
+  $legacySddl=if($metadataPath){Get-OwnerDataAclSddl (New-LegacyOwnerMetadataAcl $row.relative $control.sid $executor.sid) ([Security.AccessControl.AccessControlSections]::Access)}else{$null}
   if(-not $actual.AreAccessRulesProtected -or $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne 'S-1-5-32-544' -or ($actualSddl -cne $expectedSddl -and (-not $metadataPath -or $actualSddl -cne $legacySddl))){throw 'OUG_DATA_ACL_MISMATCH'}
  }
  if($missing -gt 0){throw 'OUG_DATA_LAYOUT_INCOMPLETE'}

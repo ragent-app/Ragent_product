@@ -41,8 +41,23 @@ function Get-OwnerDataLayout([string]$ControlSid,[string]$ExecutorSid,[string]$O
     @{relative=$path;grants=[ordered]@{$ControlSid='Modify';$ExecutorSid='Modify'};traverseOnly=$false}
   }
   foreach($path in @('harnesses','instances\owner\shared-tools')){
-    @{relative=$path;grants=[ordered]@{$ControlSid='Modify';$ExecutorSid='ReadAndExecute'};traverseOnly=$false}
+    @{relative=$path;grants=[ordered]@{$ControlSid='Modify';$ExecutorSid='ReadAndExecute';$OwnerSid='ReadAndExecute'};traverseOnly=$false}
   }
+}
+function Get-OwnerLegacyMigratablePaths {
+  return @('','instances','instances\owner','harnesses','instances\owner\shared-tools')
+}
+function New-OwnerLegacyDataAcl([string]$Relative,[string]$ControlSid,[string]$ExecutorSid){
+  $legacy=@{}
+  if($Relative -cin @('','instances','instances\owner')){
+    $legacy[$ControlSid]='ReadAndExecute';$legacy[$ExecutorSid]='ReadAndExecute'
+    return New-OwnerDataAcl $legacy $true
+  }
+  if($Relative -cin @('harnesses','instances\owner\shared-tools')){
+    $legacy[$ControlSid]='Modify';$legacy[$ExecutorSid]='ReadAndExecute'
+    return New-OwnerDataAcl $legacy $false
+  }
+  throw 'ODP_LEGACY_ACL_PATH_INVALID'
 }
 function New-OwnerDataAcl($Grants,[bool]$TraverseOnly){
   $acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetAccessRuleProtection($true,$false)
