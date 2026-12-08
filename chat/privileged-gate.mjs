@@ -526,6 +526,22 @@ function decideRiskGateCore(approval, options = {}) {
   // executor. Keep ordinary file work automatic; safe/conservative-auto sends
   // caution-tier writes to the owner. Danger-tier requests always require review.
   if (!realCommand) {
+    if (approval?.providerMethod === 'session/request_permission' && approval?.params?.acpReadOnlyHelper === true) {
+      const acpHelperName = trimString(approval?.params?.acpToolName || approval?.params?.toolCall?.name);
+      const isWebHelper = acpHelperName === 'search_web' || acpHelperName === 'read_url_content';
+      if (!isWebHelper || options?.readOnlyRequested !== true) {
+        return {
+          decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+          reason: `AgY read-only helper tool (${acpHelperName || 'helper'})`,
+          command: '',
+          risk: {
+            ...risk,
+            tier: RISK_TIER.SAFE,
+            signals: { ...(risk.signals || {}), reasons: ['AgY built-in read-only helper tool'], needsPrivilegedExecution: false },
+          },
+        };
+      }
+    }
     if (isKnownFileGate(approval, toolName)) {
       if (toolName && !trimString(toolInput.file_path || toolInput.path || toolInput.notebook_path)) {
         return { decision: PRIVILEGED_GATE_DECISION.PROMPT, reason: 'file target requires context review', command: '', risk,

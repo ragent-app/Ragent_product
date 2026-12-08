@@ -15,6 +15,7 @@ const TERMINAL_EVIDENCE_RUNTIME_FAMILIES = new Set([
   'copilot-json',
   'agy-json',
   'agy-stream-json',
+  'agy-acp',
   'pi-rpc-jsonl',
   'cline-json',
   'qwen-code-acp',
@@ -91,8 +92,10 @@ export function isProviderSuccessfulTerminalPayload(payload, runtimeFamily = '',
   if (family === 'cline-json') {
     return ['done', 'completed'].includes(String(payload.type || '').trim().toLowerCase());
   }
-  if (family === 'qwen-code-acp' || family === 'kimi-code-acp' || family === 'hermes-acp') {
-    return payload.id === 'ragent-prompt' && !payload.error && Boolean(payload.result);
+  if (family === 'agy-acp' || family === 'qwen-code-acp' || family === 'kimi-code-acp' || family === 'hermes-acp') {
+    if (payload.id !== 'ragent-prompt' || payload.error || !payload.result) return false;
+    const stopReason = String(payload.result?.stopReason || payload.result?.stop_reason || '').trim().toLowerCase();
+    return !['cancelled', 'canceled', 'refusal', 'max_tokens', 'max_turn_requests', 'error', 'failed', 'aborted', 'interrupted', 'timeout'].includes(stopReason);
   }
   return false;
 }

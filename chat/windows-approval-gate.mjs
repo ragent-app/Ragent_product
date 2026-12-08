@@ -393,6 +393,25 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
 
   const claudeToolDecision = decideClaudeToolApproval(approval, { riskMode: mode });
   if (claudeToolDecision) return claudeToolDecision;
+  if (approval?.providerMethod === 'session/request_permission' && params.acpReadOnlyHelper === true) {
+    const acpHelperName = text(params.acpToolName || params.toolCall?.name);
+    const isWebHelper = acpHelperName === 'search_web' || acpHelperName === 'read_url_content';
+    if (!isWebHelper || state?.readOnlyRequested !== true) {
+      return {
+        decision: 'auto-allow',
+        reason: `AgY read-only helper tool (${acpHelperName || 'helper'})`,
+        command: '',
+        risk: {
+          tier: 'safe',
+          platform: 'acp_helper',
+          policyVersion: 'windows-approval/v3',
+          confidence: 'high',
+          signals: { reasons: ['AgY built-in read-only helper tool'], targetScope: 'helper' },
+          reasons: [{ code: 'ordinary_operation', message: 'AgY built-in read-only helper tool' }],
+        },
+      };
+    }
+  }
   if (state.riskContextValid === false) return promptWindowsApproval('run path context is unavailable');
   let result; let command = ''; let platform = 'powershell';
   if (isKnownFileGate(approval, toolName)) {

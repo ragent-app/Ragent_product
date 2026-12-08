@@ -26,6 +26,7 @@ const GOAL_CONTINUE_INTERNAL_OPERATION = 'goal_continue';
 const AGY_RUNTIME_FAMILIES = Object.freeze(new Set([
   'agy-json',
   'agy-stream-json',
+  'agy-acp',
 ]));
 
 const GOAL_STATUS_VALUES = Object.freeze(new Set([

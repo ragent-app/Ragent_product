@@ -314,6 +314,47 @@ for (const platform of ['win32', 'linux', 'darwin']) {
     'prompt',
     'Non-AgY ACP run_command with unverified shell remains fail-closed on Windows',
   );
+
+  // AgY 1.5.12 read-only helper tools (command_status, read_terminal, search_web, read_url_content)
+  // must auto-allow in recommended & conservative-auto (unless readOnlyRequested blocks web fetch).
+  for (const helperName of ['command_status', 'read_terminal', 'search_web', 'read_url_content']) {
+    const helperApproval = {
+      approvalId: `agy:${helperName}`,
+      providerMethod: 'session/request_permission',
+      kind: 'permissions',
+      requestClass: 'tool_invocation',
+      params: {
+        tool_name: helperName,
+        acpToolName: helperName,
+        acpReadOnlyHelper: true,
+        input: {},
+      },
+    };
+    for (const riskMode of ['recommended', 'conservative-auto', 'full-auto']) {
+      assert.equal(
+        (await decideWindowsApproval(helperApproval, { ...winState, riskMode })).decision,
+        'auto-allow',
+        `Windows ${riskMode} must auto-allow AgY helper ${helperName}`,
+      );
+      assert.equal(
+        decideRiskGate(helperApproval, { riskMode, cwd: '/work/proj', projectRoot: '/work/proj' }).decision,
+        PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+        `POSIX ${riskMode} must auto-allow AgY helper ${helperName}`,
+      );
+    }
+  }
+  const webReadOnly = {
+    approvalId: 'agy:read_url_ro',
+    providerMethod: 'session/request_permission',
+    kind: 'permissions',
+    requestClass: 'tool_invocation',
+    params: { tool_name: 'read_url_content', acpToolName: 'read_url_content', acpReadOnlyHelper: true, input: { Url: 'https://example.com' } },
+  };
+  assert.equal(
+    (await decideWindowsApproval(webReadOnly, { ...winState, riskMode: 'recommended', readOnlyRequested: true })).decision,
+    'prompt',
+    'read_url_content must stay gated when readOnlyRequested disables network',
+  );
 }
 
 console.log('test-agy-acp-approval-gate: ok');

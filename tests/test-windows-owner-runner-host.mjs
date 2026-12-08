@@ -123,6 +123,36 @@ try {
   assert.ok(parsed.claudeDir.includes('run-owner-test'));
   assert.match(stderr, /stderr-ok/);
 
+  // Nested AgY home staging + --gemini-dir rewrite + trailing stdout drain before exit/close.
+  const agyChild = spawnOwnerChild(endpoint, {
+    command: process.execPath,
+    args: [
+      '-e',
+      'process.stdout.write(JSON.stringify({ argv: process.argv.slice(1), home: process.env.RAGENT_AGY_HOME_DIR, gemini: process.env.RAGENT_AGY_GEMINI_DIR }) + "\\n"); process.exit(0);',
+      '--',
+      '--gemini-dir',
+      'C:\\ProgramData\\Ragent\\instances\\owner\\provider-homes\\agy\\.gemini',
+    ],
+    cwd: tempRoot,
+    providerHomeSubdir: 'agy-default',
+    providerHomeFiles: {
+      '.gemini/antigravity-cli/antigravity-oauth-token': { b64: Buffer.from('token-bytes').toString('base64') },
+      '.gemini/settings.json': '{"ok":true}',
+    },
+    providerHomeEnvVars: ['HOME', 'USERPROFILE', 'RAGENT_AGY_HOME_DIR'],
+  });
+  let agyOut = '';
+  agyChild.stdout.on('data', (chunk) => { agyOut += chunk.toString('utf8'); });
+  const agyOutcome = await new Promise((resolveExit, rejectExit) => {
+    agyChild.once('error', rejectExit);
+    agyChild.once('close', (code, signal) => resolveExit({ code, signal }));
+  });
+  assert.equal(agyOutcome.code, 0);
+  const agyParsed = JSON.parse(agyOut.trim());
+  assert.ok(agyParsed.home.includes('agy-default'), 'RAGENT_AGY_HOME_DIR must be staged');
+  assert.equal(agyParsed.gemini, path.join(agyParsed.home, '.gemini'));
+  assert.equal(agyParsed.argv[1], agyParsed.gemini, '--gemini-dir arg must be rewritten to staged owner dir');
+
   console.log('windows-owner-runner-host: identity, command resolution, and pipe stdio checks passed');
 } finally {
   await server.close();

@@ -90,6 +90,7 @@ public static class RagentJob {
   public const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
   public const uint CREATE_SUSPENDED = 0x00000004;
   public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+  public const uint CREATE_NO_WINDOW = 0x08000000;
   public const int STARTF_USESTDHANDLES = 0x00000100;
   public const int JobObjectExtendedLimitInformation = 9;
   public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
@@ -247,7 +248,7 @@ public static class RagentJob {
       var commandLine = new StringBuilder(BuildCommandLine(application, args, verbatim));
       ProcessInformation info;
       if(String.IsNullOrWhiteSpace(application)) throw new ArgumentException("managed process executable is required");
-      if(!CreateProcessW(application, commandLine, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, processEnvironment, String.IsNullOrWhiteSpace(cwd) ? null : cwd, ref startup, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      if(!CreateProcessW(application, commandLine, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, processEnvironment, String.IsNullOrWhiteSpace(cwd) ? null : cwd, ref startup, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
 
       var managed = new ManagedProcess { Process = info.Process, Thread = info.Thread, ProcessId = info.ProcessId, StdinWrite = stdinWrite, StdoutRead = stdoutRead, StderrRead = stderrRead };
       CloseIfValid(stdinRead); CloseIfValid(stdoutWrite); CloseIfValid(stderrWrite);

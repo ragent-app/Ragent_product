@@ -61,12 +61,37 @@ async function stageFiles(targetDir, files) {
   if (!files || typeof files !== 'object') return;
   await mkdir(targetDir, { recursive: true, mode: 0o700 });
   for (const [name, content] of Object.entries(files)) {
-    if (typeof name !== 'string' || !name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    const cleanRel = typeof name === 'string' ? name.replace(/\\/g, '/') : '';
+    const segments = cleanRel.split('/').filter(Boolean);
+    if (!cleanRel || cleanRel.startsWith('/') || /^[A-Za-z]:/.test(cleanRel)
+        || segments.length === 0 || segments.some((seg) => seg === '.' || seg === '..' || !/^[a-zA-Z0-9._-]+$/.test(seg))) {
       throw new Error(`Invalid staged filename: ${name}`);
     }
-    if (typeof content !== 'string') continue;
-    await writeFile(join(targetDir, name), content, { encoding: 'utf8', mode: 0o600 });
+    const targetPath = join(targetDir, ...segments);
+    await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+    if (typeof content === 'string') {
+      await writeFile(targetPath, content, { encoding: 'utf8', mode: 0o600 });
+    } else if (content && typeof content === 'object' && typeof content.b64 === 'string') {
+      await writeFile(targetPath, Buffer.from(content.b64, 'base64'), { mode: 0o600 });
+    }
   }
+}
+
+function rewriteAgyGeminiDirArgs(args, stagedGeminiDir) {
+  if (!Array.isArray(args) || !stagedGeminiDir) return args;
+  const next = [...args];
+  for (let i = 0; i < next.length; i += 1) {
+    const token = String(next[i] || '');
+    if ((token === '--gemini-dir' || token === '--gemini_dir') && i + 1 < next.length) {
+      next[i + 1] = stagedGeminiDir;
+      i += 1;
+    } else if (token.startsWith('--gemini-dir=')) {
+      next[i] = `--gemini-dir=${stagedGeminiDir}`;
+    } else if (token.startsWith('--gemini_dir=')) {
+      next[i] = `--gemini_dir=${stagedGeminiDir}`;
+    }
+  }
+  return next;
 }
 
 async function resolveOwnerExecutableSpec(command, args = [], { cwd, env }) {
@@ -103,8 +128,13 @@ export async function createWindowsOwnerRunnerHostServer({
     let authenticated = false;
     let activeChild = null;
     let childExited = false;
+    let exitDrainTimer = null;
 
     const cleanupChild = () => {
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = null;
+      }
       if (activeChild && !childExited) {
         try { activeChild.kill('SIGTERM'); } catch {}
       }
@@ -268,20 +298,31 @@ export async function createWindowsOwnerRunnerHostServer({
 
         if (msg.op === 'spawn_child') {
           let stagedHomeDir = '';
+          let stagedAgyGeminiDir = '';
           const envOverrides = { ...(msg.envOverrides || {}) };
           if (msg.providerHomeSubdir) {
             stagedHomeDir = join(baseDataRoot, 'run-homes', safeSegment(msg.providerHomeSubdir));
             await stageFiles(stagedHomeDir, msg.providerHomeFiles || {});
-            for (const envKey of Array.isArray(msg.providerHomeEnvVars) ? msg.providerHomeEnvVars : []) {
+            const envVars = Array.isArray(msg.providerHomeEnvVars) ? msg.providerHomeEnvVars : [];
+            for (const envKey of envVars) {
               if (typeof envKey === 'string' && envKey) envOverrides[envKey] = stagedHomeDir;
+            }
+            if (envVars.includes('RAGENT_AGY_HOME_DIR')) {
+              stagedAgyGeminiDir = join(stagedHomeDir, '.gemini');
+              envOverrides.RAGENT_AGY_GEMINI_DIR = stagedAgyGeminiDir;
+              envOverrides.APPDATA = join(stagedHomeDir, 'AppData', 'Roaming');
+              envOverrides.LOCALAPPDATA = join(stagedHomeDir, 'AppData', 'Local');
             }
           }
           const mergedEnv = mergeOwnerEnv(envOverrides, msg.removeEnvKeys);
           const workdir = msg.cwd || process.env.USERPROFILE || process.cwd();
           const rawArgs = Array.isArray(msg.args) ? msg.args.map(String) : [];
           let spec = msg.preResolvedSpec && msg.preResolvedSpec.file
-            ? msg.preResolvedSpec
+            ? { ...msg.preResolvedSpec, args: Array.isArray(msg.preResolvedSpec.args) ? [...msg.preResolvedSpec.args] : [] }
             : await resolveOwnerExecutableSpec(msg.command, rawArgs, { cwd: workdir, env: mergedEnv });
+          if (stagedAgyGeminiDir) {
+            spec = { ...spec, args: rewriteAgyGeminiDirArgs(spec.args, stagedAgyGeminiDir) };
+          }
 
           if (msg.sandbox?.enabled) {
             const { buildWindowsConservativeSandboxSpec } = await import('../lib/runner-sandbox.mjs');
@@ -312,23 +353,56 @@ export async function createWindowsOwnerRunnerHostServer({
           });
 
           sendLine(socket, { ok: true, type: 'spawned', pid: activeChild.pid ?? null });
+          let exitSettled = false;
+          let stdoutEnded = !activeChild.stdout;
+          let stderrEnded = !activeChild.stderr;
+          let exitedPayload = null;
+          const flushExit = () => {
+            if (exitSettled || !exitedPayload) return;
+            exitSettled = true;
+            if (exitDrainTimer) {
+              clearTimeout(exitDrainTimer);
+              exitDrainTimer = null;
+            }
+            activeChildren.delete(cleanupChild);
+            sendLine(socket, { type: 'exit', code: exitedPayload.code, signal: exitedPayload.signal });
+            socket.end();
+          };
+          const maybeFlushExit = () => {
+            if (exitedPayload && stdoutEnded && stderrEnded) flushExit();
+          };
           activeChild.stdout?.on('data', (chunk) => {
             sendLine(socket, { type: 'stdout', dataB64: Buffer.from(chunk).toString('base64') });
+          });
+          activeChild.stdout?.once('end', () => {
+            stdoutEnded = true;
+            maybeFlushExit();
           });
           activeChild.stderr?.on('data', (chunk) => {
             sendLine(socket, { type: 'stderr', dataB64: Buffer.from(chunk).toString('base64') });
           });
+          activeChild.stderr?.once('end', () => {
+            stderrEnded = true;
+            maybeFlushExit();
+          });
           activeChild.once('error', (error) => {
             childExited = true;
+            if (exitDrainTimer) {
+              clearTimeout(exitDrainTimer);
+              exitDrainTimer = null;
+            }
             activeChildren.delete(cleanupChild);
             sendLine(socket, { type: 'error', message: error?.message || String(error), code: error?.code || 'SPAWN_FAILED' });
             socket.end();
           });
           activeChild.once('exit', (code, signal) => {
             childExited = true;
-            activeChildren.delete(cleanupChild);
-            sendLine(socket, { type: 'exit', code: code ?? null, signal: signal ?? null });
-            socket.end();
+            exitedPayload = { code: code ?? null, signal: signal ?? null };
+            maybeFlushExit();
+            if (!exitSettled) {
+              exitDrainTimer = setTimeout(flushExit, 500);
+              exitDrainTimer.unref?.();
+            }
           });
           return;
         }

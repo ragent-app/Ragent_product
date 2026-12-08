@@ -239,19 +239,29 @@ export function buildAcpApprovalId(provider, requestId) {
   return `${normalizedProvider}:${String(requestId).trim()}`;
 }
 
+const ACP_NON_COMMAND_HELPER_TOOLS = new Set([
+  'command_status',
+  'read_terminal',
+  'search_web',
+  'read_url_content',
+  'view_file_outline',
+  'view_code_item',
+]);
+
 export function describeAcpPermissionToolCall(toolCall = {}) {
   const tc = toolCall && typeof toolCall === 'object' ? toolCall : {};
   const input = tc.input && typeof tc.input === 'object' && !Array.isArray(tc.input) ? tc.input : {};
   const name = text(tc.name);
   const kind = text(tc.kind).toLowerCase();
   const isMcpToolCall = name === 'call_mcp_tool' || name.startsWith('mcp__');
+  const isNonCommandHelper = ACP_NON_COMMAND_HELPER_TOOLS.has(name);
   const approvalKind = name === 'AskUserQuestion'
     ? 'question'
     : name === 'ExitPlanMode'
       ? 'plan'
-      : isMcpToolCall
+      : isMcpToolCall || isNonCommandHelper
         ? 'permissions'
-        : (kind === 'execute' || ['run_command', 'bash', 'Bash', 'PowerShell', 'powershell', 'command_status', 'send_command_input'].includes(name))
+        : ((kind === 'execute' && name !== 'send_command_input') || ['run_command', 'bash', 'Bash', 'PowerShell', 'powershell'].includes(name))
           ? 'command'
           : (['edit', 'write', 'delete', 'move'].includes(kind)
               || ['write_to_file', 'write_file', 'replace_file_content', 'multi_replace_file_content', 'edit_file', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name))
@@ -269,7 +279,7 @@ export function describeAcpPermissionToolCall(toolCall = {}) {
   }
 
   const filePaths = [];
-  for (const key of ['Path', 'TargetFile', 'target_file', 'file_path', 'filePath', 'FilePath', 'path', 'AbsolutePath', 'absolute_path', 'DirectoryPath', 'SearchDirectory']) {
+  for (const key of ['Path', 'TargetFile', 'target_file', 'file_path', 'filePath', 'FilePath', 'path', 'AbsolutePath', 'absolute_path', 'DirectoryPath', 'SearchDirectory', 'SearchPath', 'File']) {
     const candidate = text(input[key]);
     if (candidate && !filePaths.includes(candidate)) filePaths.push(candidate);
   }
@@ -544,11 +554,15 @@ export function parseAcpEvent(line, {
       }));
     }
     const stopReason = text(payload.result.stopReason || payload.result.stop_reason);
-    const cancelled = stopReason === 'cancelled' || stopReason === 'canceled';
-    events.push(statusEvent(cancelled ? 'cancelled' : 'completed', {
+    const normalizedStop = stopReason.toLowerCase();
+    const cancelled = normalizedStop === 'cancelled' || normalizedStop === 'canceled';
+    const incompleteStop = ['refusal', 'max_tokens', 'max_turn_requests', 'error', 'failed', 'aborted', 'interrupted', 'timeout'].includes(normalizedStop);
+    const content = cancelled ? 'cancelled' : incompleteStop ? `error: ACP turn stopped (${stopReason})` : 'completed';
+    const runState = cancelled ? 'cancelled' : incompleteStop ? 'failed' : 'completed';
+    events.push(statusEvent(content, {
       ...fields,
       ...(paramsSessionId ? { providerSessionId: paramsSessionId } : {}),
-      runState: cancelled ? 'cancelled' : 'completed',
+      runState,
       ...(stopReason ? { stopReason } : {}),
     }));
     return events;

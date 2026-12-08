@@ -2,7 +2,7 @@ export const PROVIDER_LIVENESS_SCHEMA_VERSION = 1;
 export const DEFAULT_PROVIDER_HEARTBEAT_INTERVAL_MS = 15 * 1000;
 export const DEFAULT_PROVIDER_OUTPUT_IDLE_DIAGNOSTIC_MS = 90 * 1000;
 
-const AGY_RUNTIME_FAMILIES = new Set(['agy-json', 'agy-stream-json']);
+const AGY_RUNTIME_FAMILIES = new Set(['agy-json', 'agy-stream-json', 'agy-acp']);
 
 function finitePositiveNumber(value) {
   const number = Number(value);

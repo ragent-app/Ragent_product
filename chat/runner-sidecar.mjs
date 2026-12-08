@@ -781,11 +781,20 @@ export function classifyProviderTerminalFrame(runtimeFamily, parsed, { acp = fal
   // only classify it when the invocation actually enabled ACP.
   const isAcpFamily = acp || family === 'agy-acp' || family === 'qwen-code-acp' || family === 'kimi-code-acp' || family === 'hermes-acp';
   if (isAcpFamily && parsed.id === 'ragent-prompt') {
-    return parsed.error
-      ? { kind: 'failed', reason: readStructuredProviderFailureReason(parsed, 'ACP prompt failed') }
-      : parsed.result
-        ? { kind: 'completed', reason: 'ragent-prompt' }
-        : null;
+    if (parsed.error) {
+      return { kind: 'failed', reason: readStructuredProviderFailureReason(parsed, 'ACP prompt failed') };
+    }
+    if (!parsed.result) return null;
+    const stopReason = typeof parsed.result?.stopReason === 'string'
+      ? parsed.result.stopReason.trim().toLowerCase()
+      : (typeof parsed.result?.stop_reason === 'string' ? parsed.result.stop_reason.trim().toLowerCase() : '');
+    if (['refusal', 'max_tokens', 'max_turn_requests', 'error', 'failed', 'aborted', 'interrupted', 'timeout'].includes(stopReason)) {
+      return {
+        kind: 'failed',
+        reason: readStructuredProviderFailureReason(parsed, `ACP prompt stopped prematurely (${stopReason})`),
+      };
+    }
+    return { kind: 'completed', reason: 'ragent-prompt' };
   }
   return null;
 }
@@ -3195,6 +3204,7 @@ async function decideRunGate(approval, state) {
     }
     return decideRiskGateWithSyntax(approval, {
       riskMode: ['safe', 'recommended', 'full-auto', 'conservative-auto'].includes(riskMode) ? riskMode : 'recommended',
+      readOnlyRequested: state?.readOnlyRequested === true,
       cwd: state.cwd,
       projectRoot: state.projectRoot || '',
       home: state.home || '',
@@ -3217,8 +3227,10 @@ function isUnattendedPermissionMode(state) {
   return ['full-auto', 'conservative-auto'].includes(state?.riskMode);
 }
 
-async function recordGateDecision(runId, state, approval, provider, gateDecision) {
-  const unattended = isUnattendedPermissionMode(state);
+async function recordGateDecision(runId, state, approval, provider, gateDecision, options = {}) {
+  const unattended = typeof options.unattendedOverride === 'boolean'
+    ? options.unattendedOverride
+    : isUnattendedPermissionMode(state);
   const allowed = gateDecision.decision === PRIVILEGED_GATE_DECISION.AUTO_ALLOW;
   const decisionClass = gateDecision.decisionClass || (allowed ? 'allow' : 'ask');
   const action = gateDecision.action || (allowed ? 'approved' : unattended ? 'denied' : 'prompted');
@@ -4478,6 +4490,8 @@ export async function flushClaudeBidiApprovalResponses(proc, state, run) {
 
 const ACP_FILE_READ_TOOL_NAMES = Object.freeze({
   view_file: 'Read',
+  view_file_outline: 'Read',
+  view_code_item: 'Read',
   read_file: 'Read',
   Read: 'Read',
   find_by_name: 'Glob',
@@ -4509,6 +4523,13 @@ const ACP_COMMAND_TOOL_NAMES = new Set([
   'powershell',
 ]);
 
+const ACP_READ_ONLY_HELPER_TOOLS = new Set([
+  'command_status',
+  'read_terminal',
+  'search_web',
+  'read_url_content',
+]);
+
 const ACP_FILE_PATH_INPUT_KEYS = Object.freeze([
   'Path',
   'TargetFile',
@@ -4521,6 +4542,8 @@ const ACP_FILE_PATH_INPUT_KEYS = Object.freeze([
   'absolute_path',
   'DirectoryPath',
   'SearchDirectory',
+  'SearchPath',
+  'File',
 ]);
 
 function createAcpRunState({
@@ -4668,19 +4691,35 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
   const mappedToolName = ACP_FILE_READ_TOOL_NAMES[details.name]
     || ACP_FILE_WRITE_TOOL_NAMES[details.name]
     || details.name;
-  const fileTool = Boolean(ACP_FILE_READ_TOOL_NAMES[details.name] || ACP_FILE_WRITE_TOOL_NAMES[details.name]);
-  const expectedKinds = ACP_FILE_READ_TOOL_NAMES[details.name] ? ['read', 'search'] : ['edit', 'write'];
+  const isReadTool = Boolean(ACP_FILE_READ_TOOL_NAMES[details.name]);
+  const fileTool = Boolean(isReadTool || ACP_FILE_WRITE_TOOL_NAMES[details.name]);
+  const allowedKinds = isReadTool
+    ? new Set(['read', 'search', 'list', 'other', ''])
+    : new Set(['edit', 'write', 'modify', 'update', 'create', 'other', '']);
   const targetPlatform = state?.riskContext?.platform || process.platform;
   const isPlatformAbsolute = (candidate) => (
     targetPlatform === 'win32' ? win32.isAbsolute(candidate) : posix.isAbsolute(candidate)
   );
-  const validFileFacts = fileTool && expectedKinds.includes(details.kind) && details.filePaths.length === 1
-    && typeof details.filePaths[0] === 'string' && isPlatformAbsolute(details.filePaths[0])
-    && ACP_FILE_PATH_INPUT_KEYS.filter(key => Object.hasOwn(details.input, key)).length === 1;
+  const presentPathValues = ACP_FILE_PATH_INPUT_KEYS
+    .filter(key => Object.hasOwn(details.input, key))
+    .map(key => (typeof details.input[key] === 'string' ? details.input[key].trim() : ''))
+    .filter(Boolean);
+  const singleDistinctPath = details.filePaths.length === 1
+    && presentPathValues.length >= 1
+    && presentPathValues.every(value => value === details.filePaths[0]);
+  const validFileFacts = fileTool
+    && allowedKinds.has(details.kind)
+    && singleDistinctPath
+    && typeof details.filePaths[0] === 'string'
+    && isPlatformAbsolute(details.filePaths[0]);
   const primaryPath = validFileFacts ? details.filePaths[0] : '';
   const acpCommandTool = details.approvalKind === 'command'
     && ACP_COMMAND_TOOL_NAMES.has(details.name)
     && Boolean(details.command);
+  const acpReadOnlyHelper = !fileTool
+    && !acpCommandTool
+    && !expandsPermissions
+    && ACP_READ_ONLY_HELPER_TOOLS.has(details.name);
   const mappedInput = {
     ...(details.input && typeof details.input === 'object' ? details.input : {}),
     ...(primaryPath ? { file_path: primaryPath } : {}),
@@ -4698,6 +4737,7 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
       tool_name: fileTool && !validFileFacts ? '' : mappedToolName,
       ...(expandsPermissions ? { additionalPermissions: true } : {}),
       ...(acpCommandTool ? { acpCommandTool: true } : {}),
+      ...(acpReadOnlyHelper ? { acpReadOnlyHelper: true } : {}),
       acpToolName: details.name,
       input: mappedInput,
       ...(details.command ? { command: details.command } : {}),
@@ -4847,12 +4887,24 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
   if (state.reviewStopped || state.terminalSeen || state.interruptSent || !proc?.stdin?.writable) {
     return { handled: true };
   }
-  await recordGateDecision(runId, state, approval, state.provider, gateDecision);
+  const interactiveFullAutoPass = state?.riskMode === 'full-auto'
+    && state?.headlessUnattended !== true
+    && gateDecision.decision === PRIVILEGED_GATE_DECISION.PASS
+    && gateDecision.reasonCode !== 'mcp_project_shadowed'
+    && gateDecision.reasonCode !== 'permission_expansion';
+  const userFacingInteractive = isUserFacingGateKind(approval?.kind) && state?.headlessUnattended !== true;
+  const willAutoDenyAcp = isUnattendedPermissionMode(state)
+    && !interactiveFullAutoPass
+    && !userFacingInteractive
+    && gateDecision.decision !== PRIVILEGED_GATE_DECISION.AUTO_ALLOW;
+  await recordGateDecision(runId, state, approval, state.provider, gateDecision, {
+    unattendedOverride: willAutoDenyAcp,
+  });
   if (state.reviewStopped || state.terminalSeen || state.interruptSent || !proc?.stdin?.writable) {
     return { handled: true };
   }
 
-  if (isUnattendedPermissionMode(state) && gateDecision.decision !== PRIVILEGED_GATE_DECISION.AUTO_ALLOW) {
+  if (willAutoDenyAcp) {
     const denial = buildAcpUnattendedPermissionDenial(parsed, state.sessionId);
     if (!denial || !writeAcpJsonLine(proc, denial.line)) {
       return { fatal: true, reason: 'ACP unattended permission request could not be safely denied' };
@@ -6719,9 +6771,44 @@ async function main() {
     if (activeWindowsOwnerHost && process.platform === 'win32' && !codexAppServerBrokered) {
       await assertRunLaunchBoundary(runId);
       const claudeConfigDir = typeof providerSpawnEnv?.CLAUDE_CONFIG_DIR === 'string' ? providerSpawnEnv.CLAUDE_CONFIG_DIR : '';
-      const providerHomeFiles = claudeConfigDir
-        ? await readStagedProviderFiles(claudeConfigDir, ['settings.json', '.claude.json'])
-        : null;
+      let providerHomeSubdir = '';
+      let providerHomeFiles = null;
+      let providerHomeEnvVars = [];
+      if (claudeConfigDir) {
+        const claudeFiles = await readStagedProviderFiles(claudeConfigDir, ['settings.json', '.claude.json']);
+        if (Object.keys(claudeFiles).length > 0) {
+          providerHomeSubdir = runId;
+          providerHomeFiles = claudeFiles;
+          providerHomeEnvVars = ['CLAUDE_CONFIG_DIR'];
+        }
+      } else if (isAgyFamily || isAgyRuntime({ toolId: manifest.tool, runtimeFamily })) {
+        const agyFiles = {};
+        const addBinary = async (absPath, relPath) => {
+          if (!absPath || !relPath) return;
+          try {
+            const buf = await readFile(absPath);
+            if (buf.length > 0) agyFiles[relPath] = { b64: buf.toString('base64') };
+          } catch {}
+        };
+        const sourceAgyHome = effectiveAgyHomeDir || runnerAgyHomeDir || providerSpawnEnv?.RAGENT_AGY_HOME_DIR || '';
+        const sourceGeminiDir = agyStorage?.geminiDir || providerSpawnEnv?.[AGY_GEMINI_DIR_ENV] || (sourceAgyHome ? join(sourceAgyHome, '.gemini') : '');
+        const relAppData = agyStorage?.appDataRelDir || providerSpawnEnv?.[AGY_APP_DATA_DIR_ENV] || 'antigravity-cli';
+        if (sourceGeminiDir) {
+          await addBinary(join(sourceGeminiDir, 'antigravity-cli', 'antigravity-oauth-token'), '.gemini/antigravity-cli/antigravity-oauth-token');
+          await addBinary(join(sourceGeminiDir, 'settings.json'), '.gemini/settings.json');
+          await addBinary(join(sourceGeminiDir, 'config', 'config.json'), '.gemini/config/config.json');
+          await addBinary(join(sourceGeminiDir, 'config', 'mcp_config.json'), '.gemini/config/mcp_config.json');
+          const normRel = relAppData.replace(/\\/g, '/');
+          await addBinary(join(sourceGeminiDir, ...normRel.split('/'), 'antigravity-oauth-token'), `.gemini/${normRel}/antigravity-oauth-token`);
+          await addBinary(join(sourceGeminiDir, ...normRel.split('/'), 'settings.json'), `.gemini/${normRel}/settings.json`);
+        }
+        if (Object.keys(agyFiles).length > 0) {
+          const profileKey = String(manifest.options?.providerProfile || run?.agyProviderProfileId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+          providerHomeSubdir = `agy-${profileKey}`;
+          providerHomeFiles = agyFiles;
+          providerHomeEnvVars = ['HOME', 'USERPROFILE', 'RAGENT_AGY_HOME_DIR'];
+        }
+      }
       proc = spawnOwnerChild(activeWindowsOwnerHost, {
         command: spawnCommand,
         args: spawnArgs,
@@ -6730,8 +6817,8 @@ async function main() {
         preResolvedSpec: resolvedCommand?.file === spawnCommand
           ? { file: spawnCommand, args: spawnArgs, shell: spawnShell, windowsVerbatimArguments: spawnWindowsVerbatimArguments }
           : null,
-        ...(providerHomeFiles && Object.keys(providerHomeFiles).length
-          ? { providerHomeSubdir: runId, providerHomeFiles, providerHomeEnvVars: ['CLAUDE_CONFIG_DIR'] }
+        ...(providerHomeSubdir && providerHomeFiles && Object.keys(providerHomeFiles).length
+          ? { providerHomeSubdir, providerHomeFiles, providerHomeEnvVars }
           : {}),
         sandbox: {
           enabled: !providerReadOnly && (Boolean(readOnlyWorkspace) || conservativeSandboxBackend === 'windows-workspace'),
@@ -6914,7 +7001,7 @@ async function main() {
   const idleTimeoutMs = Number.isFinite(Number(process.env.RAGENT_RUN_IDLE_TIMEOUT_MS))
     && Number(process.env.RAGENT_RUN_IDLE_TIMEOUT_MS) > 0
     ? Number(process.env.RAGENT_RUN_IDLE_TIMEOUT_MS)
-    : (runtimeFamily === 'agy-json' || runtimeFamily === 'agy-stream-json'
+    : (runtimeFamily === 'agy-json' || runtimeFamily === 'agy-stream-json' || runtimeFamily === 'agy-acp'
       ? DEFAULT_AGY_IDLE_TIMEOUT_MS
       : defaultIdleTimeoutForRuntime(runtimeFamily));
   const codexToolIdleTimeoutMs = appServerState
@@ -7526,7 +7613,14 @@ async function main() {
       } else if (parsed.id === 'ragent-prompt') {
         if (acpState.cancelGraceTimer) clearTimeout(acpState.cancelGraceTimer);
         acpState.cancelGraceTimer = null;
-        const error = acpResponseError(parsed);
+        const stopReason = typeof parsed.result?.stopReason === 'string'
+          ? parsed.result.stopReason.trim().toLowerCase()
+          : (typeof parsed.result?.stop_reason === 'string' ? parsed.result.stop_reason.trim().toLowerCase() : '');
+        const incompleteStop = ['refusal', 'max_tokens', 'max_turn_requests', 'error', 'failed', 'aborted', 'interrupted', 'timeout'].includes(stopReason);
+        const unexpectedCancel = (stopReason === 'cancelled' || stopReason === 'canceled') && !acpState.interruptSent;
+        const error = acpResponseError(parsed)
+          || (incompleteStop ? `ACP prompt stopped prematurely (${stopReason})` : '')
+          || (unexpectedCancel ? 'ACP prompt was cancelled before completion' : '');
         acpState.hadError = Boolean(error) || acpState.hadError;
         acpState.failureReason = error || acpState.failureReason;
         acpState.terminalSeen = true;

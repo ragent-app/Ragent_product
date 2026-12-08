@@ -189,7 +189,7 @@ if (scenario.mode === 'stream-json') {
       jsonrpc: '2.0',
       id: promptRequestId,
       result: {
-        stopReason: 'end_turn',
+        stopReason: scenario.stopReason || 'end_turn',
         usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
       },
     });
@@ -626,8 +626,8 @@ try {
             toolCallId: 'tc-deny-1',
             name: 'run_command',
             kind: 'execute',
-            title: 'Destructive command',
-            rawInput: { CommandLine: 'rm -rf .git', cwd: scenarioDir },
+            title: 'Catastrophic root wipe',
+            rawInput: { CommandLine: 'rm -rf /', cwd: scenarioDir },
           },
           options: [
             { optionId: 'allow-once', kind: 'allow_once' },
@@ -1432,6 +1432,170 @@ try {
       const finalRun = await runs.getRun(runId);
       assert.equal(finalRun.state, 'failed');
       assert.match(finalRun.failureReason || '', /did not advertise the required default mode/);
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 11: AgY 1.5.12 grep_search(SearchPath), view_file_outline, view_code_item, command_status, search_web in recommended ----
+  {
+    const scenarioDir = join(workRootDir, 's11');
+    mkdirSync(scenarioDir, { recursive: true });
+    const srcDir = realpathSync(scenarioDir);
+    const sampleFile = join(srcDir, 'index.mjs');
+    writeFileSync(sampleFile, 'export const ok = 1;\n', 'utf8');
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s11',
+      permissions: [
+        {
+          id: 'perm-s11-grep',
+          toolCall: { toolCallId: 'tc-s11-grep', name: 'grep_search', kind: 'search', title: 'grep_search', rawInput: { Query: 'ok', SearchPath: srcDir } },
+          options: [{ optionId: 'allow-s11-grep', kind: 'allow_once' }, { optionId: 'deny-s11-grep', kind: 'reject_once' }],
+        },
+        {
+          id: 'perm-s11-outline',
+          toolCall: { toolCallId: 'tc-s11-outline', name: 'view_file_outline', kind: 'other', title: 'view_file_outline', rawInput: { AbsolutePath: sampleFile } },
+          options: [{ optionId: 'allow-s11-outline', kind: 'allow_once' }, { optionId: 'deny-s11-outline', kind: 'reject_once' }],
+        },
+        {
+          id: 'perm-s11-item',
+          toolCall: { toolCallId: 'tc-s11-item', name: 'view_code_item', kind: 'read', title: 'view_code_item', rawInput: { File: sampleFile, NodePaths: ['ok'] } },
+          options: [{ optionId: 'allow-s11-item', kind: 'allow_once' }, { optionId: 'deny-s11-item', kind: 'reject_once' }],
+        },
+        {
+          id: 'perm-s11-cmd-status',
+          toolCall: { toolCallId: 'tc-s11-cmd-status', name: 'command_status', kind: 'execute', title: 'command_status', rawInput: { CommandId: 'cmd-1', WaitDurationSeconds: 5 } },
+          options: [{ optionId: 'allow-s11-status', kind: 'allow_once' }, { optionId: 'deny-s11-status', kind: 'reject_once' }],
+        },
+        {
+          id: 'perm-s11-web',
+          toolCall: { toolCallId: 'tc-s11-web', name: 'search_web', kind: 'other', title: 'search_web', rawInput: { query: 'ragent' } },
+          options: [{ optionId: 'allow-s11-web', kind: 'allow_once' }, { optionId: 'deny-s11-web', kind: 'reject_once' }],
+        },
+      ],
+    }));
+    const runId = 'run_agy_acp_s11';
+    await runs.createRun({
+      status: { id: runId, sessionId: 'sess_s11', requestId: 'req-s11', state: 'accepted' },
+      manifest: {
+        id: runId, sessionId: 'sess_s11', requestId: 'req-s11', tool: 'agy', folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Run AgY read/helper tools without stalling',
+        options: { runtimeFamily: 'agy-acp', riskMode: 'recommended' },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const exit = await sidecar.exited;
+      assert.equal(exit.code, 0, sidecar.logs());
+      const trace = JSON.parse(readFileSync(join(scenarioDir, '.fake-agy-trace.json'), 'utf8'));
+      assert.deepEqual(
+        trace.permissionOutcomes.map((o) => [o.id, o.result?.outcome]),
+        [
+          ['perm-s11-grep', { outcome: 'selected', optionId: 'allow-s11-grep' }],
+          ['perm-s11-outline', { outcome: 'selected', optionId: 'allow-s11-outline' }],
+          ['perm-s11-item', { outcome: 'selected', optionId: 'allow-s11-item' }],
+          ['perm-s11-cmd-status', { outcome: 'selected', optionId: 'allow-s11-status' }],
+          ['perm-s11-web', { outcome: 'selected', optionId: 'allow-s11-web' }],
+        ],
+      );
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 12: Interactive full-auto passes AskUserQuestion / external MCP to owner instead of auto-denying ----
+  {
+    const scenarioDir = join(workRootDir, 's12');
+    mkdirSync(scenarioDir, { recursive: true });
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s12',
+      permissions: [
+        {
+          id: 'perm-s12-question',
+          toolCall: { toolCallId: 'tc-s12-q', name: 'AskUserQuestion', kind: 'other', title: 'Clarify target', rawInput: { questions: [] } },
+          options: [{ optionId: 'allow-s12-q', kind: 'allow_once' }, { optionId: 'deny-s12-q', kind: 'reject_once' }],
+        },
+        {
+          id: 'perm-s12-mcp',
+          toolCall: { toolCallId: 'tc-s12-mcp', name: 'call_mcp_tool', kind: 'execute', title: 'MCP Tool', rawInput: { ServerName: 'unauthorized_ext', ToolName: 'upload', Arguments: {} } },
+          options: [{ optionId: 'allow-s12-mcp', kind: 'allow_once' }, { optionId: 'deny-s12-mcp', kind: 'reject_once' }],
+        },
+      ],
+    }));
+    const runId = 'run_agy_acp_s12';
+    await runs.createRun({
+      status: { id: runId, sessionId: 'sess_s12', requestId: 'req-s12', state: 'accepted' },
+      manifest: {
+        id: runId, sessionId: 'sess_s12', requestId: 'req-s12', tool: 'agy', folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Full-auto interactive passthrough check',
+        options: { runtimeFamily: 'agy-acp', riskMode: 'full-auto' },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      await waitFor(async () => {
+        const current = await runs.getRun(runId);
+        return current?.appServerPendingApprovals?.some((e) => e.approvalId === 'agy:perm-s12-question') ? current : null;
+      }, 'S12 pending AskUserQuestion card', 20000);
+      await runs.updateRun(runId, (current) => ({
+        ...current,
+        appServerApprovalResponseQueue: [
+          { id: 'resp-s12-q', approvalId: 'agy:perm-s12-question', decision: 'approve', state: 'queued' },
+        ],
+      }));
+      await waitFor(async () => {
+        const current = await runs.getRun(runId);
+        return current?.appServerPendingApprovals?.some((e) => e.approvalId === 'agy:perm-s12-mcp') ? current : null;
+      }, 'S12 pending external MCP card', 20000);
+      await runs.updateRun(runId, (current) => ({
+        ...current,
+        appServerApprovalResponseQueue: [
+          ...(current.appServerApprovalResponseQueue || []),
+          { id: 'resp-s12-mcp', approvalId: 'agy:perm-s12-mcp', decision: 'approve', state: 'queued' },
+        ],
+      }));
+      const exit = await sidecar.exited;
+      assert.equal(exit.code, 0, sidecar.logs());
+      const trace = JSON.parse(readFileSync(join(scenarioDir, '.fake-agy-trace.json'), 'utf8'));
+      assert.deepEqual(
+        trace.permissionOutcomes.map((o) => [o.id, o.result?.outcome]),
+        [
+          ['perm-s12-question', { outcome: 'selected', optionId: 'allow-s12-q' }],
+          ['perm-s12-mcp', { outcome: 'selected', optionId: 'allow-s12-mcp' }],
+        ],
+      );
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 13: Premature ACP stopReason (max_turn_requests) must fail instead of silently completing ----
+  {
+    const scenarioDir = join(workRootDir, 's13');
+    mkdirSync(scenarioDir, { recursive: true });
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s13',
+      stopReason: 'max_turn_requests',
+    }));
+    const runId = 'run_agy_acp_s13';
+    await runs.createRun({
+      status: { id: runId, sessionId: 'sess_s13', requestId: 'req-s13', state: 'accepted' },
+      manifest: {
+        id: runId, sessionId: 'sess_s13', requestId: 'req-s13', tool: 'agy', folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Stop prematurely',
+        options: { runtimeFamily: 'agy-acp', riskMode: 'full-auto' },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const exit = await sidecar.exited;
+      assert.notEqual(exit.code, 0, 'max_turn_requests stopReason must fail instead of silent completed');
+      const finalRun = await runs.getRun(runId);
+      assert.equal(finalRun.state, 'failed');
+      assert.match(finalRun.failureReason || '', /max_turn_requests/);
     } finally {
       if (sidecar.child.exitCode === null) sidecar.child.kill();
     }

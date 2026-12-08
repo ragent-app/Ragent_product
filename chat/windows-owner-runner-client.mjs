@@ -154,6 +154,12 @@ export function spawnOwnerChild(endpoint, {
       child.emit('close', child.exitCode, child.signalCode);
     }
   };
+  const endStream = (stream) => {
+    stream.end();
+    if (!stream.readableFlowing && stream.listenerCount('data') === 0 && stream.listenerCount('readable') === 0 && stream.readableLength === 0) {
+      stream.resume();
+    }
+  };
   child.stdout.once('end', () => { stdoutEnded = true; maybeEmitClose(); });
   child.stderr.once('end', () => { stderrEnded = true; maybeEmitClose(); });
 
@@ -235,8 +241,8 @@ export function spawnOwnerChild(endpoint, {
         child.exitCode = msg.code ?? null;
         child.signalCode = msg.signal ?? null;
         exitEmitted = true;
-        child.stdout.end();
-        child.stderr.end();
+        endStream(child.stdout);
+        endStream(child.stderr);
         child.emit('exit', child.exitCode, child.signalCode);
         maybeEmitClose();
       }
@@ -245,8 +251,8 @@ export function spawnOwnerChild(endpoint, {
 
   socket.once('error', (error) => {
     if (!exitEmitted) {
-      child.stdout.end();
-      child.stderr.end();
+      endStream(child.stdout);
+      endStream(child.stderr);
       child.emit('error', error);
     }
   });
@@ -254,8 +260,8 @@ export function spawnOwnerChild(endpoint, {
     if (!exitEmitted) {
       child.exitCode = child.exitCode ?? 1;
       exitEmitted = true;
-      child.stdout.end();
-      child.stderr.end();
+      endStream(child.stdout);
+      endStream(child.stderr);
       child.emit('exit', child.exitCode, child.signalCode);
     }
     maybeEmitClose();

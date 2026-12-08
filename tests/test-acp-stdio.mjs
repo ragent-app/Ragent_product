@@ -194,6 +194,40 @@ assert.equal(agyPromptDone[1].type, 'status');
 assert.equal(agyPromptDone[1].content, 'completed');
 assert.equal(agyPromptDone[1].stopReason, 'end_turn');
 
+const agyRefusalDone = agyAcp.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  id: 'ragent-prompt',
+  result: { stopReason: 'refusal' },
+}));
+assert.equal(agyRefusalDone[0]?.type, 'status');
+assert.equal(agyRefusalDone[0]?.runState, 'failed');
+assert.equal(agyRefusalDone[0]?.stopReason, 'refusal');
+
+const cmdStatusDetails = describeAcpPermissionToolCall({
+  kind: 'execute',
+  name: 'command_status',
+  title: 'Check background command',
+  input: { CommandId: 'cmd-1', WaitDurationSeconds: 5 },
+});
+assert.equal(cmdStatusDetails.approvalKind, 'permissions');
+assert.equal(cmdStatusDetails.command, '');
+
+const grepSearchDetails = describeAcpPermissionToolCall({
+  kind: 'search',
+  name: 'grep_search',
+  title: 'Search repository',
+  input: { Query: 'foo', SearchPath: '/work/src' },
+});
+assert.deepEqual(grepSearchDetails.filePaths, ['/work/src']);
+
+const viewCodeItemDetails = describeAcpPermissionToolCall({
+  kind: 'read',
+  name: 'view_code_item',
+  title: 'View symbol',
+  input: { File: '/work/src/index.mjs', NodePaths: ['main'] },
+});
+assert.deepEqual(viewCodeItemDetails.filePaths, ['/work/src/index.mjs']);
+
 // Reverse-RPC session/request_permission parsing and responses.
 const agyPermissionRequest = {
   jsonrpc: '2.0',
