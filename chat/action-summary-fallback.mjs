@@ -9,7 +9,7 @@ import { isEnvToggleEnabled } from '../lib/env-toggle.mjs';
 
 const ACTION_SUMMARIES_ENV = 'RAGENT_ACTION_SUMMARIES';
 const ACTION_SUMMARY_MAX_OPS = 16;
-const ACTION_SUMMARY_TIMEOUT_MS = 25_000;
+const ACTION_SUMMARY_TIMEOUT_MS = 75_000;
 const SKIPPED_INTERNAL_OPS = new Set([
   'context_compaction',
   'context_compaction_worker',

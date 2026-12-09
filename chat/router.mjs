@@ -190,6 +190,7 @@ import {
 // Paths are resolved from the running project root on each request.
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const chatTemplatePath = join(__dirname, '..', 'templates', 'chat.html');
+const webRemoteTemplatePath = join(__dirname, '..', 'static', 'web-remote', 'index.html');
 const loginTemplatePath = join(__dirname, '..', 'templates', 'login.html');
 const mobileInstallTemplatePath = join(__dirname, '..', 'templates', 'mobile-install.html');
 const staticDir = join(__dirname, '..', 'static');
@@ -728,6 +729,40 @@ function renderPageTemplate(template, nonce, replacements = {}) {
     (output, [key, value]) => output.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), () => String(value ?? '')),
     template,
   );
+}
+
+function renderWebRemoteRootHtml(template, nonce, {
+  buildInfo,
+  pageBootstrap,
+  productBasePath = '',
+  desktopManager = false,
+} = {}) {
+  const basePrefix = ensureDirectoryPathname(productBasePath);
+  const versionTag = encodeURIComponent(String(buildInfo?.assetVersion || ''));
+  const bootstrapScripts = [
+    `<script nonce="${nonce}">window.__RAGENT_LOCAL_HOST__ = true;</script>`,
+    `<script nonce="${nonce}">window.__RAGENT_BUILD__ = ${serializeJsonForScript(buildInfo)};</script>`,
+    `<script nonce="${nonce}">window.__RAGENT_BOOTSTRAP__ = ${serializeJsonForScript(pageBootstrap)};</script>`,
+  ].join('\n  ');
+
+  let html = String(template || '');
+  html = html.replace(/<script\s+id="ragent-gsi-script"[^>]*><\/script>\s*/i, '');
+  const webRemoteAssets = new Set(['shell.css', 'shell.js', 'android-workbench-parity.css']);
+  html = html.replace(/(href|src)="\.\/([^"?#]+)"/g, (_, attr, assetPath) => {
+    const isVersionedAsset = assetPath === 'shell.css' || assetPath === 'shell.js';
+    const suffix = isVersionedAsset && versionTag ? `?v=${versionTag}` : '';
+    const dirPrefix = webRemoteAssets.has(assetPath) ? `${basePrefix}web-remote/` : basePrefix;
+    return `${attr}="${dirPrefix}${assetPath}${suffix}"`;
+  });
+  if (desktopManager) {
+    html = html.replace(/<body([^>]*)>/i, (_, attrs) => {
+      if (/\bclass="/i.test(attrs)) {
+        return `<body${attrs.replace(/class="([^"]*)"/i, (_, cls) => `class="${cls} desktop-manager"`)}>`;
+      }
+      return `<body${attrs} class="desktop-manager">`;
+    });
+  }
+  return html.replace('</head>', `  ${bootstrapScripts}\n</head>`);
 }
 
 function normalizeForwardedPrefix(value) {
@@ -1611,7 +1646,10 @@ export async function handleRequest(req, res) {
   // Serve public static assets before SQLite cookie auth to avoid 100+ sync
   // DB reads per page load. Skip short-circuit for admin proxy or target grant requests.
   if (!req.headers?.['x-ragent-target-grant'] && !isAdminProxyPath(pathname)) {
-    const staticAsset = await resolveStaticAsset(pathname, parsedUrl.query);
+    const staticPathname = pathname.startsWith('/web-remote/chat/')
+      ? pathname.slice('/web-remote'.length)
+      : pathname;
+    const staticAsset = await resolveStaticAsset(staticPathname, parsedUrl.query);
     if (staticAsset) {
       try {
         const versionTag = getSingleQueryValue(parsedUrl.query?.v).trim();
@@ -2426,9 +2464,14 @@ export async function handleRequest(req, res) {
   if (pathname === '/') {
     try {
       const authSession = getAuthSession(req);
-      const [pageBuildInfo, chatPage, refreshedCookie, pageBootstrap] = await Promise.all([
+      const desktopManager = getSingleQueryValue(parsedUrl.query?.desktop).trim() === 'manager';
+      const uiOverride = getSingleQueryValue(parsedUrl.query?.ui).trim();
+      const useLegacyUi = getSingleQueryValue(parsedUrl.query?.legacy).trim() === '1'
+        || (desktopManager && uiOverride !== 'web-remote');
+      const templatePath = useLegacyUi ? chatTemplatePath : webRemoteTemplatePath;
+      const [pageBuildInfo, pageTemplate, refreshedCookie, pageBootstrap] = await Promise.all([
         getPageBuildInfo(),
-        readFile(chatTemplatePath, 'utf8'),
+        readFile(templatePath, 'utf8'),
         refreshAuthSession(req),
         buildChatPageBootstrap(authSession),
       ]);
@@ -2439,11 +2482,21 @@ export async function handleRequest(req, res) {
         'Expires': '0',
         ...(refreshedCookie ? { 'Set-Cookie': refreshedCookie } : {}),
       }));
-      res.end(renderPageTemplate(chatPage, nonce, {
-        ...buildTemplateReplacements(pageBuildInfo, getRequestProductBasePath(req)),
-        BODY_CLASS: parsedUrl.query?.desktop === 'manager' ? 'desktop-manager' : '',
-        BOOTSTRAP_JSON: serializeJsonForScript(pageBootstrap),
-      }));
+      const productBasePath = getRequestProductBasePath(req);
+      if (useLegacyUi) {
+        res.end(renderPageTemplate(pageTemplate, nonce, {
+          ...buildTemplateReplacements(pageBuildInfo, productBasePath),
+          BODY_CLASS: parsedUrl.query?.desktop === 'manager' ? 'desktop-manager' : '',
+          BOOTSTRAP_JSON: serializeJsonForScript(pageBootstrap),
+        }));
+      } else {
+        res.end(renderWebRemoteRootHtml(pageTemplate, nonce, {
+          buildInfo: pageBuildInfo,
+          pageBootstrap,
+          productBasePath,
+          desktopManager,
+        }));
+      }
     } catch {
       res.writeHead(500, buildHeaders({ 'Content-Type': 'text/plain' }));
       res.end('Failed to load chat page');

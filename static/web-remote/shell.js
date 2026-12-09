@@ -10,6 +10,7 @@
 import { loadOrCreateBrowserDeviceIdentity } from './device-key-store.js';
 import { RagentCloudAuthClient } from './cloud-auth.js';
 import { RemoteWebTransportController } from './remote-transport.js';
+import { LocalHostAuthClient, LocalWebTransportController } from './local-transport.js';
 import { createIconSvg, hydrateIcons } from './icons.js';
 import {
   LANGUAGE_OPTIONS,
@@ -48,8 +49,11 @@ const STAGES = [
   'negotiating_capabilities',
 ];
 
+const isLocalHostMode = Boolean(window.__RAGENT_LOCAL_HOST__);
 const accountsBasePath = window.__RAGENT_ACCOUNTS_BASE_PATH__ || '/accounts';
-const cloudAuth = new RagentCloudAuthClient({ accountsBasePath });
+const cloudAuth = isLocalHostMode
+  ? new LocalHostAuthClient()
+  : new RagentCloudAuthClient({ accountsBasePath });
 
 // ---- DOM References ----
 const els = {
@@ -520,9 +524,9 @@ function renderRunIslandBody() {
   } else if (rs === 'running') {
     dotClass = 'running';
     statusText = t('island.processing');
-    detailCopy = runDetails.stepTraces.length
-      ? runDetails.stepTraces[runDetails.stepTraces.length - 1].title
-      : t('island.detail.working');
+    detailCopy = runDetails.liveProgressText
+      || (runDetails.stepTraces.length ? runDetails.stepTraces[runDetails.stepTraces.length - 1].title : '')
+      || t('island.detail.working');
   } else if (rs === 'failed') {
     dotClass = 'error';
     statusText = t('island.failed');
@@ -556,11 +560,13 @@ function renderRunIslandBody() {
   }`;
   cDot.style.width = '5px';
   cDot.style.height = '5px';
-  const carrierMode = state.connPathInfo?.mode === 'direct'
-    ? t('connect.mode.direct')
-    : state.connPathInfo?.mode === 'turn'
-      ? t('connect.mode.turn')
-      : t('connect.mode.e2e');
+  const carrierMode = state.connPathInfo?.mode === 'local'
+    ? (state.connPathInfo.label || 'localhost')
+    : state.connPathInfo?.mode === 'direct'
+      ? t('connect.mode.direct')
+      : state.connPathInfo?.mode === 'turn'
+        ? t('connect.mode.turn')
+        : t('connect.mode.e2e');
   const carrierText = normalizedConn === 'ready'
     ? `${t('connect.connected')} · ${carrierMode}`
     : isConnReconnecting
@@ -1157,42 +1163,46 @@ function updateConnectStage(stage) {
 }
 
 async function ensureTransport() {
-  if (!state.deviceIdentity) {
+  if (!state.deviceIdentity && !isLocalHostMode) {
     state.deviceIdentity = await loadOrCreateBrowserDeviceIdentity();
   }
   if (!state.transport) {
-    state.transport = new RemoteWebTransportController({
-      cloudAuth,
-      deviceIdentity: state.deviceIdentity,
-      onAuthRequired: () => {
-        state.transport?.disconnect?.({ releaseTurn: true, silent: true });
-        chatController?.destroy?.();
-        chatController = null;
-        els.nativeChatMount.replaceChildren();
-        void showLoginView(t('login.auth_invalid'));
-      },
-      onConnectionStateChange: (event) => {
-        const nextStatus = event.status === 'failed' ? 'error' : (event.status || 'disconnected');
-        state.connStatus = nextStatus;
-        if (event.pathInfo) state.connPathInfo = event.pathInfo;
-        state.connDetail = event.detail || '';
-        state.connOffline = Boolean(event.offline);
-        state.connReconnectAttempt = Number(event.attempt || 0);
-        if (nextStatus === 'ready' && state.activeComputer?.instanceId) {
-          state.hasConnectedChatInstanceId = state.activeComputer.instanceId;
-          state.connOffline = false;
-          state.connReconnectAttempt = 0;
-          if (event.recovered) {
-            void chatController?.refresh?.();
-            scheduleRemoteCatalogRefresh();
-          }
+    const onAuthRequired = () => {
+      state.transport?.disconnect?.({ releaseTurn: true, silent: true });
+      chatController?.destroy?.();
+      chatController = null;
+      els.nativeChatMount.replaceChildren();
+      void showLoginView(t('login.auth_invalid'));
+    };
+    const onConnectionStateChange = (event) => {
+      const nextStatus = event.status === 'failed' ? 'error' : (event.status || 'disconnected');
+      state.connStatus = nextStatus;
+      if (event.pathInfo) state.connPathInfo = event.pathInfo;
+      state.connDetail = event.detail || '';
+      state.connOffline = Boolean(event.offline);
+      state.connReconnectAttempt = Number(event.attempt || 0);
+      if (nextStatus === 'ready' && state.activeComputer?.instanceId) {
+        state.hasConnectedChatInstanceId = state.activeComputer.instanceId;
+        state.connOffline = false;
+        state.connReconnectAttempt = 0;
+        if (event.recovered) {
+          void chatController?.refresh?.();
+          scheduleRemoteCatalogRefresh();
         }
-        updateConnectionIndicators();
-        updateHorizonAura();
-        if (state.islandExpanded) renderRunIslandBody();
-        if (state.tab === 'home' || state.tab === 'sessions' || state.tab === 'settings') renderCurrentTab();
-      },
-    });
+      }
+      updateConnectionIndicators();
+      updateHorizonAura();
+      if (state.islandExpanded) renderRunIslandBody();
+      if (state.tab === 'home' || state.tab === 'sessions' || state.tab === 'settings') renderCurrentTab();
+    };
+    state.transport = isLocalHostMode
+      ? new LocalWebTransportController({ onAuthRequired, onConnectionStateChange })
+      : new RemoteWebTransportController({
+          cloudAuth,
+          deviceIdentity: state.deviceIdentity,
+          onAuthRequired,
+          onConnectionStateChange,
+        });
     state.transport.installGlobal(window);
     state.realtimeUnsub?.();
     state.realtimeUnsub = state.transport.subscribeRealtime((payload) => {
@@ -2579,7 +2589,7 @@ function renderSettingsOverview() {
       id: 'version',
       icon: 'info',
       title: t('settings.about'),
-      value: 'Web Remote',
+      value: isLocalHostMode ? 'Local Web UI' : 'Web Remote',
     },
   ]);
 
@@ -2994,42 +3004,45 @@ function renderSettingsDetail(pageId) {
     copy.append(titleEl, s);
     hero.append(av, copy);
 
-    const keyCard = document.createElement('div');
-    keyCard.className = 'grouped-card';
-    const fp = state.deviceIdentity?.publicKeyFingerprint || '';
-    const keyRows = [
-      [t('settings.browser_device'), state.deviceIdentity?.alias || 'Web Browser'],
-      [t('settings.key_storage'), state.deviceIdentity?.persistent ? t('settings.key_persistent') : t('settings.key_ephemeral')],
-      [t('settings.key_fp'), fp ? `${fp.slice(0, 14)}…${fp.slice(-8)}` : '—'],
-    ];
-    keyRows.forEach(([k, v], idx) => {
-      const row = document.createElement('div');
-      row.className = 'list-row-static';
-      const c = document.createElement('div');
-      c.className = 'row-copy';
-      const kt = document.createElement('span');
-      kt.className = 'row-subtitle';
-      kt.textContent = k;
-      const vt = document.createElement('span');
-      vt.className = 'row-title';
-      vt.textContent = v;
-      c.append(kt, vt);
-      row.appendChild(c);
-      keyCard.appendChild(row);
-      if (idx < keyRows.length - 1) {
-        const d = document.createElement('div');
-        d.className = 'row-divider full';
-        keyCard.appendChild(d);
-      }
-    });
-
     const logoutBtn = document.createElement('button');
     logoutBtn.type = 'button';
     logoutBtn.className = 'pill-btn pill-btn-danger full-width';
     logoutBtn.append(createIconSvg('sign-out', 18), document.createTextNode(t('settings.sign_out')));
     logoutBtn.addEventListener('click', () => { void handleLogout(); });
 
-    mount.append(hero, keyCard, logoutBtn);
+    if (state.deviceIdentity) {
+      const keyCard = document.createElement('div');
+      keyCard.className = 'grouped-card';
+      const fp = state.deviceIdentity?.publicKeyFingerprint || '';
+      const keyRows = [
+        [t('settings.browser_device'), state.deviceIdentity?.alias || 'Web Browser'],
+        [t('settings.key_storage'), state.deviceIdentity?.persistent ? t('settings.key_persistent') : t('settings.key_ephemeral')],
+        [t('settings.key_fp'), fp ? `${fp.slice(0, 14)}…${fp.slice(-8)}` : '—'],
+      ];
+      keyRows.forEach(([k, v], idx) => {
+        const row = document.createElement('div');
+        row.className = 'list-row-static';
+        const c = document.createElement('div');
+        c.className = 'row-copy';
+        const kt = document.createElement('span');
+        kt.className = 'row-subtitle';
+        kt.textContent = k;
+        const vt = document.createElement('span');
+        vt.className = 'row-title';
+        vt.textContent = v;
+        c.append(kt, vt);
+        row.appendChild(c);
+        keyCard.appendChild(row);
+        if (idx < keyRows.length - 1) {
+          const d = document.createElement('div');
+          d.className = 'row-divider full';
+          keyCard.appendChild(d);
+        }
+      });
+      mount.append(hero, keyCard, logoutBtn);
+    } else {
+      mount.append(hero, logoutBtn);
+    }
     return;
   }
 
@@ -3213,19 +3226,21 @@ function renderSettingsDetail(pageId) {
           else void connectToComputer(comp, { openChatAfter: true });
         });
 
-        const renameBtn = document.createElement('button');
-        renameBtn.type = 'button';
-        renameBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-        renameBtn.textContent = t('devices.rename');
-        renameBtn.addEventListener('click', () => openRenameDeviceSheet(comp.instanceId, comp.alias || comp.instanceId, true));
+        btnWrap.append(connBtn);
+        if (!comp.local) {
+          const renameBtn = document.createElement('button');
+          renameBtn.type = 'button';
+          renameBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+          renameBtn.textContent = t('devices.rename');
+          renameBtn.addEventListener('click', () => openRenameDeviceSheet(comp.instanceId, comp.alias || comp.instanceId, true));
 
-        const unbindBtn = document.createElement('button');
-        unbindBtn.type = 'button';
-        unbindBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
-        unbindBtn.textContent = t('devices.unbind');
-        unbindBtn.addEventListener('click', () => confirmUnbindComputerSheet(comp));
-
-        btnWrap.append(connBtn, renameBtn, unbindBtn);
+          const unbindBtn = document.createElement('button');
+          unbindBtn.type = 'button';
+          unbindBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
+          unbindBtn.textContent = t('devices.unbind');
+          unbindBtn.addEventListener('click', () => confirmUnbindComputerSheet(comp));
+          btnWrap.append(renameBtn, unbindBtn);
+        }
         row.append(dot, copy, btnWrap);
         compCard.appendChild(row);
         if (idx < state.computers.length - 1) {
@@ -3625,17 +3640,19 @@ function renderSettingsDetail(pageId) {
     els.settingsSubpageTitle.textContent = t('settings.diagnostics');
     const card = document.createElement('div');
     card.className = 'grouped-card';
-    const pathMode = state.connPathInfo?.mode === 'direct'
-      ? t('connect.mode.direct')
-      : state.connPathInfo?.mode === 'turn'
-        ? t('connect.mode.turn')
-        : t('connect.status.disconnected');
+    const pathMode = state.connPathInfo?.mode === 'local'
+      ? (state.connPathInfo.label || 'localhost')
+      : state.connPathInfo?.mode === 'direct'
+        ? t('connect.mode.direct')
+        : state.connPathInfo?.mode === 'turn'
+          ? t('connect.mode.turn')
+          : t('connect.status.disconnected');
     const diagRows = [
       [t('diag.target'), state.activeComputer ? (state.activeComputer.alias || state.activeComputer.instanceId) : '—'],
       [t('diag.status'), state.connStatus === 'ready' ? t('connect.status.ready') : state.connStatus],
       [t('diag.path'), pathMode],
-      [t('diag.rtt'), state.connPathInfo?.rttMs != null ? `${state.connPathInfo.rttMs} ms` : '—'],
-      [t('diag.crypto'), 'DTLS 1.2/1.3 DataChannel + AES-256-GCM'],
+      [t('diag.rtt'), state.connPathInfo?.rttMs != null ? `${state.connPathInfo.rttMs} ms` : (state.connPathInfo?.mode === 'local' ? '< 1 ms' : '—')],
+      [t('diag.crypto'), state.connPathInfo?.mode === 'local' ? 'Localhost HTTP + WebSocket' : 'DTLS 1.2/1.3 DataChannel + AES-256-GCM'],
     ];
     diagRows.forEach(([k, v], idx) => {
       const row = document.createElement('div');
@@ -3689,12 +3706,48 @@ function renderSettingsDetail(pageId) {
     card.className = 'grouped-card quiet-card-body';
     const titleP = document.createElement('p');
     titleP.className = 'row-title';
-    titleP.textContent = 'Ragent Cloud Web Control Plane';
+    titleP.textContent = isLocalHostMode ? 'Ragent Control Plane (Web UI)' : 'Ragent Cloud Web Control Plane';
     const descP = document.createElement('p');
     descP.className = 'muted-copy';
-    descP.textContent = t('settings.about_desc');
+    const buildLabel = window.__RAGENT_BUILD__?.title || window.__RAGENT_BUILD__?.label || '';
+    descP.textContent = buildLabel ? `${buildLabel} · ${t('settings.about_desc')}` : t('settings.about_desc');
     card.append(titleP, descP);
     mount.appendChild(card);
+
+    if (window.ragentDesktop) {
+      const desktopCard = document.createElement('div');
+      desktopCard.className = 'grouped-card quiet-card-body';
+      const desktopTitle = document.createElement('p');
+      desktopTitle.className = 'row-title';
+      desktopTitle.textContent = 'Desktop Manager';
+      const serviceLine = document.createElement('p');
+      serviceLine.className = 'muted-copy';
+      serviceLine.textContent = 'Checking local service & update state…';
+      const actions = document.createElement('div');
+      actions.className = 'quiet-card-actions';
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      checkBtn.textContent = 'Check updates';
+      checkBtn.addEventListener('click', () => { void window.ragentDesktop.checkForUpdates?.(); });
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+      startBtn.textContent = 'Start service';
+      startBtn.addEventListener('click', () => { void window.ragentDesktop.startService?.(); });
+      actions.append(checkBtn, startBtn);
+      desktopCard.append(desktopTitle, serviceLine, actions);
+      mount.appendChild(desktopCard);
+      Promise.all([
+        window.ragentDesktop.getServiceState?.().catch(() => null),
+        window.ragentDesktop.getUpdateState?.().catch(() => null),
+      ]).then(([svc, upd]) => {
+        if (mount.dataset.detailToken !== String(state.settingsDetailToken)) return;
+        const svcText = svc?.status || svc?.state || 'ready';
+        const updText = upd?.status ? `Updates: ${upd.status}${upd.availableVersion ? ` (${upd.availableVersion})` : ''}` : '';
+        serviceLine.textContent = [`Service: ${svcText}`, updText].filter(Boolean).join(' · ');
+      });
+    }
   }
 }
 
@@ -4232,18 +4285,24 @@ async function enterSignedInApp({ autoConnectLast = true } = {}) {
   await refreshDirectory({ silent: false });
 
   if (autoConnectLast && state.computers.length > 0) {
-    const launchIntent = new URLSearchParams(window.location.search).get('intent') || '';
+    const searchParams = new URLSearchParams(window.location.search);
+    const launchIntent = searchParams.get('intent') || '';
+    const requestedSessionId = String(searchParams.get('session') || '').trim();
     const wantsNewChat = launchIntent === 'new-session';
     let lastId = '';
     try { lastId = sessionStorage.getItem(LAST_INSTANCE_KEY) || ''; } catch {}
     const match = state.computers.find((c) => c.instanceId === lastId && c.online)
       || (state.computers.filter((c) => c.online).length === 1 ? state.computers.find((c) => c.online) : null)
-      || (wantsNewChat ? state.computers.find((c) => c.online) : null);
+      || (wantsNewChat || requestedSessionId ? state.computers.find((c) => c.online) : null);
     if (match) {
       void connectToComputer(match, {
         silent: !wantsNewChat,
-        openChatAfter: wantsNewChat,
+        openChatAfter: wantsNewChat || Boolean(requestedSessionId),
         startNew: wantsNewChat,
+      }).then(() => {
+        if (requestedSessionId && !wantsNewChat) {
+          openChatOverlay({ sessionId: requestedSessionId });
+        }
       });
     }
   }

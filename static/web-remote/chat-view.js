@@ -22,6 +22,48 @@ const DEFAULT_EFFORT_KEYS = ['low', 'medium', 'high', 'max'];
 const RISK_MODE_IDS = ['recommended', 'safe', 'conservative-auto', 'full-auto'];
 const SLASH_QUICK_COMMANDS = ['/schedule', '/grill-me', '/learn'];
 
+const GENERIC_OPERATION_TITLES = new Set([
+  'bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd', 'shell',
+  'shell_command', 'run_command', 'exec_command', 'tool', 'tool_use', 'operation',
+]);
+
+export function buildToolSummaryMap(events = []) {
+  const map = new Map();
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (!ev || String(ev.type || '').toLowerCase() !== 'tool_summary') continue;
+    const summary = String(ev.summary || '').trim();
+    if (!summary) continue;
+    const opId = String(ev.targetOperationId || ev.operationId || '').trim();
+    const tuId = String(ev.providerToolUseId || '').trim();
+    if (opId) map.set(opId, summary);
+    if (tuId) map.set(tuId, summary);
+  }
+  return map;
+}
+
+export function resolveOperationDisplayTitle(ev, summaryMap = null, fallback = '') {
+  if (!ev || typeof ev !== 'object') return fallback;
+  const pres = ev.presentation && typeof ev.presentation === 'object' ? ev.presentation : {};
+  const opId = String(ev.operationId || ev.id || '').trim();
+  const tuId = String(ev.providerToolUseId || '').trim();
+  const mappedSummary = summaryMap ? (summaryMap.get(opId) || summaryMap.get(tuId) || '') : '';
+  const actionSummary = String(ev.actionSummary || pres.actionSummary || mappedSummary || '').trim();
+  if (actionSummary) return actionSummary;
+
+  const actDesc = String(ev.activityDescription || pres.activityDescription || '').trim();
+  const actSource = String(ev.activityDescriptionSource || pres.activityDescriptionSource || '').trim();
+  if (actDesc && ['tool_input_description', 'provider_title', 'ai_action_summary'].includes(actSource)) {
+    return actDesc;
+  }
+
+  const explicitTitle = String(pres.headline || pres.title || ev.summary || ev.title || '').trim();
+  if (explicitTitle && !(actDesc && GENERIC_OPERATION_TITLES.has(explicitTitle.toLowerCase()))) {
+    return explicitTitle;
+  }
+  if (actDesc) return actDesc;
+  return explicitTitle || String(ev.toolName || ev.name || '').trim() || fallback;
+}
+
 const LANG_DISPLAY_NAMES = {
   js: 'JavaScript',
   javascript: 'JavaScript',
@@ -714,6 +756,7 @@ export function createNativeChatController({
     asyncQuestionDrafts: new Map(),
     stepTraces: [],
     changedFiles: [],
+    liveProgressText: '',
     optimisticTurns: [],
 
     // Android AgentComposer state
@@ -2204,6 +2247,7 @@ export function createNativeChatController({
     ctx.hasOlder = Boolean(data?.hasOlder || data?.hasMoreBefore || data?.pagination?.hasOlder || data?.pagination?.hasMoreBefore);
 
     const runActivity = data?.runActivity || data?.session?.activity || null;
+    ctx.liveProgressText = String(runActivity?.progress?.text || '').trim();
     const activeRun = data?.session?.activity?.run || data?.activeRun || data?.run || null;
     ctx.activeRunId = String(activeRun?.id || activeRun?.runId || runActivity?.runId || '').trim();
     const rawStarted = activeRun?.startedAt || activeRun?.createdAt || runActivity?.since || 0;
@@ -2242,9 +2286,11 @@ export function createNativeChatController({
       ctx.runStatus = 'running';
     } else if (hasFailed) {
       ctx.runStatus = 'failed';
+      ctx.liveProgressText = '';
     } else {
       ctx.runStatus = 'idle';
       ctx.streamingText = '';
+      ctx.liveProgressText = '';
     }
 
     if (ctx.sessionMeta?.tool) {
@@ -2283,8 +2329,17 @@ export function createNativeChatController({
     let tokenSum = 0;
     for (const ev of ctx.events) {
       const type = String(ev?.type || '').toLowerCase();
+      if (type === 'codex_summary_title') {
+        const txt = String(ev.turnProgressText || ev.title || '').trim();
+        if (txt && ctx.runStatus === 'running') ctx.liveProgressText = txt;
+      }
       if (type === 'tool_use' || type === 'operation' || type === 'thinking_block' || type === 'collapsed_block') {
-        const title = ev.title || ev.toolName || ev.name || ev.summary || (type.includes('think') ? t('chat.thinking') : t('chat.operation_fallback'));
+        const summaryMap = buildToolSummaryMap(ctx.events);
+        const title = resolveOperationDisplayTitle(
+          ev,
+          summaryMap,
+          type.includes('think') ? t('chat.thinking') : t('chat.operation_fallback'),
+        );
         traces.push({
           title: String(title),
           status: ev.status || 'completed',
@@ -2789,6 +2844,8 @@ export function createNativeChatController({
             ...(projectId ? { projectId } : {}),
             ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
             ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
+            ...(ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode, permissionMode: ctx.selectedRiskMode } : {}),
+            ...(ctx.planMode ? { interactionMode: 'plan' } : {}),
           }),
         });
         if (!createRes.ok) throw new Error(`${t('chat.send_failed')} (${createRes.status})`);
@@ -3118,7 +3175,11 @@ export function createNativeChatController({
         } else {
           const line = document.createElement('div');
           line.className = 'process-op-line';
-          const title = pEv.summary || pEv.title || pEv.toolName || pEv.name || detailText.split('\n')[0] || t('chat.operation_fallback');
+          const title = resolveOperationDisplayTitle(
+            pEv,
+            buildToolSummaryMap(ctx.events),
+            detailText.split('\n')[0] || t('chat.operation_fallback'),
+          );
           line.textContent = String(title).slice(0, 140);
           list.appendChild(line);
         }
@@ -3917,6 +3978,44 @@ export function createNativeChatController({
     const evSessId = String(payload.sessionId || payload.session_id || '');
     if (evSessId && evSessId !== ctx.sessionId) return;
     const type = String(payload.type || '').toLowerCase();
+    if (type === 'session_events' && Array.isArray(payload.events)) {
+      let hasStreamDelta = false;
+      let hasOther = false;
+      for (const inner of payload.events) {
+        const innerType = String(inner?.type || '').toLowerCase();
+        if (innerType === 'codex_summary_title') {
+          const title = String(inner?.turnProgressText || inner?.title || '').trim();
+          if (title) ctx.liveProgressText = title;
+        } else if (innerType.includes('delta') || innerType.includes('stream')) {
+          const chunk = inner?.delta || inner?.text || inner?.content || '';
+          if (typeof chunk === 'string' && chunk) {
+            ctx.streamingText += chunk;
+            ctx.runStatus = 'running';
+            hasStreamDelta = true;
+          }
+        } else {
+          hasOther = true;
+        }
+      }
+      if (hasStreamDelta || ctx.liveProgressText) {
+        notifyOuterState();
+        if (hasStreamDelta) {
+          renderComposerControls();
+          renderTimeline();
+          if (ctx.followTail) scrollToBottom(false);
+        }
+      }
+      if (hasOther || !hasStreamDelta) void fetchDelta();
+      return;
+    }
+    if (type === 'codex_summary_title') {
+      const title = String(payload.turnProgressText || payload.title || '').trim();
+      if (title) {
+        ctx.liveProgressText = title;
+        notifyOuterState();
+      }
+      return;
+    }
     if (type.includes('delta') || type.includes('stream')) {
       const chunk = payload.delta || payload.text || payload.content || '';
       if (typeof chunk === 'string' && chunk) {
@@ -3989,6 +4088,7 @@ export function createNativeChatController({
         totalTokens: ctx.totalTokens,
         toolLabel: toolMeta?.label || ctx.selectedTool || '',
         modelLabel: modelMeta?.label || ctx.selectedModel || '',
+        liveProgressText: ctx.liveProgressText || '',
         stepTraces: [...ctx.stepTraces],
         changedFiles: [...ctx.changedFiles],
         pendingApprovals: [...ctx.pendingApprovals],

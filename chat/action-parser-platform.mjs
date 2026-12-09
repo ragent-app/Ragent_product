@@ -138,6 +138,38 @@ function unwrapPowerShellWrapper(command, depth = 0) {
   return raw;
 }
 
+function unwrapPowerShellGrouping(command) {
+  const trimmed = text(command);
+  const match = trimmed.match(/^\(([\s\S]+)\)(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/);
+  return match ? text(match[1]) : trimmed;
+}
+
+function extractFirstPipelineStage(command) {
+  const input = text(command);
+  let quote = '';
+  let escaped = false;
+  let depth = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === '`' && !quote) { escaped = true; continue; }
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '(' || ch === '{') { depth += 1; continue; }
+    if (ch === ')' || ch === '}') { depth = Math.max(0, depth - 1); continue; }
+    if (ch === '|' && depth === 0) {
+      return {
+        first: text(input.slice(0, i)),
+        rest: text(input.slice(i + 1)),
+      };
+    }
+  }
+  return { first: input, rest: '' };
+}
+
 function gitSubcommandAfterOptions(tokens = []) {
   for (let i = 1; i < tokens.length; i += 1) {
     const tok = tokens[i];
@@ -156,7 +188,8 @@ export function parsePowerShellCommand(command, { cwd = '' } = {}) {
   const raw = text(command);
   if (!raw) return null;
   const unwrapped = unwrapPowerShellWrapper(raw);
-  const effective = stripPowerShellPreamble(unwrapped) || unwrapped;
+  const effective = unwrapPowerShellGrouping(stripPowerShellPreamble(unwrapped) || unwrapped);
+  const { first: firstStage, rest: pipelineRest } = extractFirstPipelineStage(effective);
   const { tokens, dynamic } = tokenizePowerShell(effective);
   if (tokens.length === 0) return action('execute', 'PowerShell command', raw, raw, 'low', false);
   const executable = normalizeExecutable(tokens[0]);
@@ -177,6 +210,19 @@ export function parsePowerShellCommand(command, { cwd = '' } = {}) {
     const scriptName = basename(args[0]);
     if (scriptName && !dynamic) {
       return action('execute', `node ${scriptName}`, raw, raw, 'medium', false);
+    }
+  }
+  if (pipelineRest && firstStage && !/[;&<>]/.test(firstStage)) {
+    const firstParsed = tokenizePowerShell(firstStage);
+    const firstExec = normalizeExecutable(firstParsed.tokens[0]);
+    const firstArgs = argsAfter(firstParsed.tokens, 0);
+    const restExec = normalizeExecutable(tokenizePowerShell(pipelineRest).tokens[0] || '');
+    const stagePath = firstArgs.find((arg) => !arg.startsWith('-')) || text(cwd) || '.';
+    if (['get-childitem', 'gci', 'dir', 'ls'].includes(firstExec) && ['measure-object', 'measure', 'select-object', 'select'].includes(restExec)) {
+      return action('list', stagePath, stagePath, raw, 'medium');
+    }
+    if (['get-content', 'gc', 'cat'].includes(firstExec) && ['select-string', 'sls', 'select-object', 'select', 'measure-object', 'measure'].includes(restExec)) {
+      return action('read', basename(stagePath), stagePath, raw, 'medium');
     }
   }
   if (dynamic || /(?:\||&&|;|<|>)/.test(effective)) {

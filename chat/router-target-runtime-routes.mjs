@@ -277,7 +277,8 @@ function cacheSuccessfulSummaryResponse(state, targetId, kind, response, body, n
 function isOfflineSummaryError(error) {
   if (!error) return false;
   if (OFFLINE_SUMMARY_CODES.has(error.code)) return true;
-  return error.statusCode === 503 || error.statusCode === 504;
+  if (typeof error.code === 'string' && error.code.startsWith('owner_auth_broker_')) return true;
+  return error.statusCode === 500 || error.statusCode === 502 || error.statusCode === 503 || error.statusCode === 504;
 }
 
 function isEndpointlessCatalogTarget(target, providedCatalog) {
@@ -397,7 +398,7 @@ async function proxySummaryToTarget(options) {
         ...options,
         timeoutMs: REMOTE_SUMMARY_REQUEST_TIMEOUT_MS,
       });
-      if ([502, 503, 504].includes(result.response.status)) {
+      if ([500, 502, 503, 504].includes(result.response.status)) {
         throw gatewayError(
           result.response.status === 504 ? 'TARGET_RUNTIME_TIMEOUT' : 'TARGET_RUNTIME_UNAVAILABLE',
           result.response.status === 504
