@@ -11,6 +11,7 @@ process.env.RAGENT_CONFIG_DIR = tempConfigDir;
 process.env.RAGENT_AUTH_SESSION_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 const { issueSession, closeAuthSessionStore } = await import('../lib/auth.mjs');
+const { resolveProviderPermissionPolicy } = await import('../chat/provider-contract.mjs');
 const { parsePowerShellCommand } = await import('../chat/action-parser-platform.mjs');
 const {
   handleTargetRuntimeGatewayRoutes,
@@ -29,6 +30,20 @@ const psAction = parsePowerShellCommand(
 assert.equal(psAction?.semanticKind, 'list');
 assert.equal(psAction?.confidence, 'medium');
 assert.ok(!/PowerShell command/i.test(psAction?.subject || ''), 'should not fall back to opaque PowerShell command');
+
+// Explicit plan interactionMode must resolve plan/read-only even under safe/recommended/conservative-auto riskMode
+for (const riskMode of ['safe', 'recommended', 'conservative-auto', 'full-auto']) {
+  assert.equal(
+    resolveProviderPermissionPolicy('codex-app-server-json', { riskMode, interactionMode: 'plan' })?.id,
+    'never-read-only',
+    `codex plan mode must resolve read-only under riskMode=${riskMode}`,
+  );
+  assert.equal(
+    resolveProviderPermissionPolicy('claude-stream-json-bidi', { riskMode, interactionMode: 'plan' })?.id,
+    'plan',
+    `claude-bidi plan mode must resolve plan under riskMode=${riskMode}`,
+  );
+}
 
 // 2. Target runtime summary gracefully degrades 500 upstream errors to 200 degraded payload
 __resetTargetRuntimeSummaryStateForTest();
@@ -421,7 +436,8 @@ try {
     await composerBox.press('Enter');
     await page.waitForTimeout(300);
     assert.equal(sentPayloads.length, 1);
-    assert.equal(sentPayloads[0].permissionMode, 'full-auto');
+    assert.equal(sentPayloads[0].interactionMode, 'agent');
+    assert.equal(sentPayloads[0].permissionMode, undefined);
 
     assert.deepEqual(errors, [], `unexpected browser errors: ${errors.join('; ')}`);
   } finally {

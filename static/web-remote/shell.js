@@ -3709,7 +3709,12 @@ function renderSettingsDetail(pageId) {
     titleP.textContent = isLocalHostMode ? 'Ragent Control Plane (Web UI)' : 'Ragent Cloud Web Control Plane';
     const descP = document.createElement('p');
     descP.className = 'muted-copy';
-    const buildLabel = window.__RAGENT_BUILD__?.title || window.__RAGENT_BUILD__?.label || '';
+    const buildInfo = window.__RAGENT_BUILD__ || {};
+    const versionParts = [
+      buildInfo.version ? `v${buildInfo.version}` : '',
+      buildInfo.buildVersion ? `build ${buildInfo.buildVersion}` : '',
+    ].filter(Boolean);
+    const buildLabel = versionParts.join(' · ') || buildInfo.title || buildInfo.label || '';
     descP.textContent = buildLabel ? `${buildLabel} · ${t('settings.about_desc')}` : t('settings.about_desc');
     card.append(titleP, descP);
     mount.appendChild(card);

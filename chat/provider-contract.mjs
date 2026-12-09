@@ -709,8 +709,10 @@ export function resolveProviderPermissionPolicy(input, options = {}) {
       && !['full-auto', 'conservative-auto'].includes(riskMode)) return null;
 
   // Product profiles select the effective Harness boundary. A caller's old
-  // permissionMode field cannot silently widen the conservative profile.
-  if (riskMode === 'conservative-auto') {
+  // permissionMode field cannot silently widen the conservative profile,
+  // unless an explicit plan turn requires plan/read-only mode.
+  const isExplicitPlan = trimString(options.interactionMode) === 'plan';
+  if (riskMode === 'conservative-auto' && !isExplicitPlan) {
     const profileMode = capabilities.provider === 'claude'
       ? 'auto'
       : capabilities.provider === 'codex'
@@ -749,8 +751,8 @@ export function resolveProviderPermissionPolicy(input, options = {}) {
   // safe/recommended — forces a provider gate. Claude bidi uses `default`.
   // This deliberately takes precedence over a requested bypass so
   // a session's risk policy cannot be silently disabled by the provider mode.
-  const gatedByRiskMode = riskMode === 'safe' || riskMode === 'recommended';
-  if ((options.privilegedMode === true && riskMode !== 'full-auto' && riskMode !== 'conservative-auto') || gatedByRiskMode) {
+  const gatedByRiskMode = !isExplicitPlan && (riskMode === 'safe' || riskMode === 'recommended');
+  if (!isExplicitPlan && ((options.privilegedMode === true && riskMode !== 'full-auto' && riskMode !== 'conservative-auto') || gatedByRiskMode)) {
     const gatedId = getProfileGatedPermissionModeId(capabilities.runtimeFamily);
     if (gatedId) {
       const gatedMode = findPermissionMode(capabilities, gatedId);

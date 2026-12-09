@@ -788,6 +788,7 @@ export function createNativeChatController({
     activeContextMenu: null,
     pollTimer: null,
     deltaInFlight: false,
+    pendingRuntimePersist: null,
     openGeneration: 0,
   };
 
@@ -868,7 +869,7 @@ export function createNativeChatController({
   }
 
   void ensureMarkedLoaded().then((m) => {
-    if (m && ctx.renderedEvents.length && mountEl.isConnected) {
+    if (m && ctx.events?.length && mountEl.isConnected) {
       renderTimeline();
     }
   });
@@ -1933,7 +1934,7 @@ export function createNativeChatController({
         btn.textContent = t(`chat.risk.${modeId}`);
         btn.addEventListener('click', () => {
           ctx.selectedRiskMode = modeId;
-          void persistSessionRuntime({ riskMode: modeId, permissionMode: modeId });
+          void persistSessionRuntime({ riskMode: modeId });
           renderPopover();
         });
         riskGrid.appendChild(btn);
@@ -2835,6 +2836,10 @@ export function createNativeChatController({
     renderComposerControls();
 
     try {
+      if (ctx.pendingRuntimePersist) {
+        await Promise.resolve(ctx.pendingRuntimePersist).catch(() => {});
+        if (sendGen !== ctx.openGeneration) return;
+      }
       if (!targetSessionId) {
         const projectId = getActiveProjectId?.() || '';
         const createRes = await transport.fetch('/api/sessions', {
@@ -2844,7 +2849,7 @@ export function createNativeChatController({
             ...(projectId ? { projectId } : {}),
             ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
             ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-            ...(ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode, permissionMode: ctx.selectedRiskMode } : {}),
+            ...(ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode } : {}),
             ...(ctx.planMode ? { interactionMode: 'plan' } : {}),
           }),
         });
@@ -2912,8 +2917,8 @@ export function createNativeChatController({
           ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
           ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
           ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
-          ...(activePlanMode ? { interactionMode: 'plan' } : {}),
-          ...(ctx.selectedRiskMode ? { permissionMode: ctx.selectedRiskMode } : {}),
+          interactionMode: activePlanMode ? 'plan' : 'agent',
+          ...(activePlanMode && ['claude', 'claude-bidi'].includes(ctx.selectedTool) ? { permissionMode: 'plan' } : {}),
           uiLanguage: getLocale(),
         };
 
@@ -3949,16 +3954,27 @@ export function createNativeChatController({
     return card;
   }
 
-  async function persistSessionRuntime(patch) {
+  function persistSessionRuntime(patch) {
     const transport = getTransport?.();
-    if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) return;
-    try {
-      await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(patch),
+    if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) return Promise.resolve();
+    const sessionId = ctx.sessionId;
+    const nextPersist = Promise.resolve(ctx.pendingRuntimePersist)
+      .catch(() => {})
+      .then(async () => {
+        await transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (ctx.pendingRuntimePersist === nextPersist) {
+          ctx.pendingRuntimePersist = null;
+        }
       });
-    } catch {}
+    ctx.pendingRuntimePersist = nextPersist;
+    return nextPersist;
   }
 
   async function compactCurrentSession() {
