@@ -167,6 +167,7 @@
         ? focusBeforeOpen
         : expandBtn,
       modal: true,
+      allowExternal: (target) => Boolean(target?.closest?.(".composer-menu--portaled")),
       onEscape: () => close(),
     }) || null;
     sync();

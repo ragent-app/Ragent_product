@@ -57,4 +57,12 @@
     <string name="computer_connection_quota_reached">This account has reached its active connection limit. Free a connection slot, then try again.</string>
     <string name="computer_connection_reauthorize">The account session needs authorization again. Sign in and try again.</string>
     <string name="computer_connection_confirm">OK</string>
+    <string name="browser_sign_in_waiting_title">Finish sign-in in your browser</string>
+    <string name="browser_sign_in_waiting_body">Complete Google sign-in in the browser that just opened, then come back to Ragent. This phone finishes the connection automatically.</string>
+    <string name="browser_sign_in_reopen">Reopen browser</string>
+    <string name="browser_sign_in_try_again">Try again</string>
+    <string name="browser_sign_in_start_over">Start over</string>
+    <string name="pairing_qr_camera_permission_required">Camera permission is required to scan the pairing QR code.</string>
+    <string name="pairing_qr_decode_failed">Could not read QR code. Adjust distance and angle.</string>
+    <string name="pairing_qr_camera_start_failed">Could not start camera: %1$s</string>
 </resources>

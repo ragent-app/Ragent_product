@@ -100,4 +100,16 @@
     <string name="agentui_risk_mode_conservative_auto_desc">Solo escribe en el área de trabajo (con red) y rechaza el resto sin preguntar.</string>
     <string name="agentui_risk_mode_full_auto_desc">Acceso completo sin límite de directorio; solo bloquea líneas rojas del sistema.</string>
     <string name="agentui_sources_count">Fuentes (%1$d)</string>
+    <string name="agentui_start_voice_input">Iniciar entrada de voz</string>
+    <string name="agentui_stop_voice_input">Detener entrada de voz</string>
+    <string name="agentui_cancel_voice_input">Cancelar entrada de voz</string>
+    <string name="agentui_voice_waveform">Onda de voz</string>
+    <string name="agentui_voice_processing">Transcribiendo voz</string>
+    <string name="agentui_plan">Plan</string>
+    <string name="agentui_close_plan">Cerrar modo Plan</string>
+    <string name="agentui_slash_kind_app">Aplicaciones</string>
+    <string name="agentui_goal_placeholder">Define tu objetivo…</string>
+    <string name="agentui_goal_cancel_cd">Cancelar objetivo</string>
+    <string name="agentui_goal_cancel">Cancelar</string>
+    <string name="agentui_goal_set">Establecer objetivo</string>
 </resources>

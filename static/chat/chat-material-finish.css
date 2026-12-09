@@ -965,7 +965,7 @@
   .composer-add-menu.composer-menu--sheet,
   .header-overflow-menu.composer-menu--sheet,
   #goalSheet .modal {
-    border-radius: 16px 16px 0 0 !important;
+    border-radius: 24px 24px 0 0 !important;
     border: 0 !important;
   }
 }
@@ -1032,7 +1032,7 @@
 .plan-card__action,
 .plan-approval-card .plan-card__action,
 .runtime-approval-card__action {
-  min-height: 38px !important;
+  min-height: 40px !important;
   padding: 0 20px !important;
   border-radius: 9999px !important; /* Authentic capsule / pill button */
   font-size: 13px !important;
@@ -1046,6 +1046,13 @@
   touch-action: manipulation !important;
   -webkit-tap-highlight-color: transparent !important;
   transition: background 120ms ease, transform 120ms cubic-bezier(0.2, 0, 0, 1), opacity 120ms ease !important;
+}
+@media (max-width: 767px) {
+  .plan-card__action,
+  .plan-approval-card .plan-card__action,
+  .runtime-approval-card__action {
+    min-height: 44px !important;
+  }
 }
 
 /* Primary Capsule Button (Execute / Approve) */

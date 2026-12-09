@@ -1,8 +1,11 @@
 package com.andysagent.ragent.feature.workbench
 
 import android.util.Log
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.viewModelScope
 import androidx.compose.runtime.Immutable
 import com.andysagent.ragent.core.agentui.AgentConnectionStatus
@@ -432,9 +435,38 @@ sealed interface AppShellEvent {
     data object CloseProjectSessions : AppShellEvent
 }
 
-class AppShellViewModel(private val repository: SessionRepository) : ViewModel() {
-    private val mutableState = MutableStateFlow(AppShellUiState())
+class AppShellViewModel(
+    private val repository: SessionRepository,
+    private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
+) : ViewModel() {
+    private val mutableState = MutableStateFlow(restoreShellState(savedStateHandle))
     val state: StateFlow<AppShellUiState> = mutableState.asStateFlow()
+
+    companion object {
+        private const val KEY_DEST = "ragent.shell.destination"
+        private const val KEY_SETTINGS_PAGE = "ragent.shell.settingsPage"
+        private const val KEY_CHAT_OPEN = "ragent.shell.chatOpen"
+        private const val KEY_AGENT_OPEN = "ragent.shell.agentOpen"
+        private const val KEY_PROJECT_SESSIONS_OPEN = "ragent.shell.projectSessionsOpen"
+        private const val KEY_BROWSING_PROJECT_ID = "ragent.shell.browsingProjectId"
+
+        private fun restoreShellState(handle: SavedStateHandle): AppShellUiState {
+            val dest = handle.get<String>(KEY_DEST)
+                ?.let { name -> AgentoDestination.entries.firstOrNull { it.name == name } }
+                ?: AgentoDestination.Home
+            val settingsPage = handle.get<String>(KEY_SETTINGS_PAGE)
+                ?.let { name -> SettingsPage.entries.firstOrNull { it.name == name } }
+                ?: SettingsPage.Overview
+            return AppShellUiState(
+                destination = dest,
+                settingsPage = settingsPage,
+                chatOpen = handle.get<Boolean>(KEY_CHAT_OPEN) == true,
+                agentOpen = handle.get<Boolean>(KEY_AGENT_OPEN) == true,
+                projectSessionsOpen = handle.get<Boolean>(KEY_PROJECT_SESSIONS_OPEN) == true,
+                browsingProjectId = handle.get<String>(KEY_BROWSING_PROJECT_ID),
+            )
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -548,7 +580,14 @@ class AppShellViewModel(private val repository: SessionRepository) : ViewModel()
     }
 
     private fun updateState(transform: AppShellUiState.() -> AppShellUiState) {
-        mutableState.value = mutableState.value.transform()
+        val next = mutableState.value.transform()
+        mutableState.value = next
+        savedStateHandle[KEY_DEST] = next.destination.name
+        savedStateHandle[KEY_SETTINGS_PAGE] = next.settingsPage.name
+        savedStateHandle[KEY_CHAT_OPEN] = next.chatOpen
+        savedStateHandle[KEY_AGENT_OPEN] = next.agentOpen
+        savedStateHandle[KEY_PROJECT_SESSIONS_OPEN] = next.projectSessionsOpen
+        savedStateHandle[KEY_BROWSING_PROJECT_ID] = next.browsingProjectId
     }
 }
 
@@ -4897,6 +4936,10 @@ class ComputersViewModel(
 class AppShellViewModelFactory(private val repository: SessionRepository) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = AppShellViewModel(repository) as T
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
+        AppShellViewModel(repository, extras.createSavedStateHandle()) as T
 }
 
 class ChatViewModelFactory(

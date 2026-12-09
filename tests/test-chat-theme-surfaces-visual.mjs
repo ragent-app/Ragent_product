@@ -6,10 +6,11 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 
-const repoRoot = new URL('..', import.meta.url).pathname;
+const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const requestedOutputDir = String(process.env.RAGENT_VISUAL_OUTPUT_DIR || '').trim();
 const outputDir = requestedOutputDir || mkdtempSync(join(tmpdir(), 'ragent-theme-surfaces-visual-'));
 if (requestedOutputDir) mkdirSync(outputDir, { recursive: true });

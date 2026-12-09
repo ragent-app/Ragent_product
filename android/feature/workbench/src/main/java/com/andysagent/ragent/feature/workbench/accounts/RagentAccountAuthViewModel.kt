@@ -163,12 +163,14 @@ class RagentAccountAuthViewModel(
 
     fun dismiss() {
         if (!mutableState.value.busy) {
+            codeJob?.cancel()
             cooldownJob?.cancel()
             mutableState.value = RagentAccountAuthUiState()
         }
     }
 
     fun consumeSuccess() {
+        codeJob?.cancel()
         cooldownJob?.cancel()
         mutableState.value = RagentAccountAuthUiState()
     }
@@ -236,7 +238,7 @@ class RagentAccountAuthViewModel(
                 mutableState.value = RagentAccountAuthUiState()
                 throw cancelled
             } catch (error: Exception) {
-                mutableState.value = input.copy(
+                mutableState.value = mutableState.value.copy(
                     busy = false,
                     password = "",
                     error = mapError(error),

@@ -233,9 +233,14 @@ const state = {
   theme: readStoredTheme(),
   language: readStoredLanguage(),
 
-  // Overlays
+  // Overlays & Async Guards
   sheetOpen: false,
+  sheetOnClose: null,
   cmdOpen: false,
+  settingsDetailToken: 0,
+  catalogGeneration: 0,
+  connectGeneration: 0,
+  explicitNewChat: false,
 };
 
 let refreshCatalogTimer = null;
@@ -380,8 +385,10 @@ function updateHorizonAura() {
 // ---- Native Chat Controller ----
 let chatController = null;
 let activeQrStream = null;
+let qrStreamToken = 0;
 
 function stopActiveQrStream() {
+  qrStreamToken += 1;
   if (activeQrStream) {
     for (const track of activeQrStream.getTracks()) {
       try { track.stop(); } catch {}
@@ -968,14 +975,16 @@ function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, 
   if (state.tab !== 'sessions') selectTab('sessions', { pushHistory: false });
   if (projectId) state.selectedProjectId = projectId;
   if (sessionId) {
+    state.explicitNewChat = false;
     state.activeSessionId = sessionId;
     if (sessionTitle) state.activeSessionTitle = sessionTitle;
     void ctrl.openSession(sessionId);
   } else if (startNew) {
+    state.explicitNewChat = true;
     state.activeSessionId = '';
     state.activeSessionTitle = t('chat.new_conversation');
     ctrl.startNewSession();
-  } else if (!state.activeSessionId && state.sessions.length > 0) {
+  } else if (!state.activeSessionId && !state.explicitNewChat && state.sessions.length > 0) {
     const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
     if (latest) {
       state.activeSessionId = latest.id;
@@ -984,8 +993,9 @@ function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, 
     }
   }
   if (!isDesktop()) {
+    const wasOpen = state.chatOpen;
     state.chatOpen = true;
-    pushHistoryLayer('chat');
+    if (!wasOpen) pushHistoryLayer('chat');
   }
   updateConnectionIndicators();
   renderSessionsSurface();
@@ -1010,25 +1020,35 @@ function openSettingsSubpage(pageId, { pushHistory = true } = {}) {
 }
 
 // ---- Sheet / Modal Helper ----
-function openSheet({ title, subtitle = '', renderBody }) {
+function openSheet({ title, subtitle = '', renderBody, onClose = null }) {
+  if (state.sheetOpen && typeof state.sheetOnClose === 'function') {
+    const prevOnClose = state.sheetOnClose;
+    state.sheetOnClose = null;
+    try { prevOnClose(); } catch {}
+  }
+  stopActiveQrStream();
   els.sheetTitle.textContent = title || '';
   els.sheetSubtitle.textContent = subtitle || '';
   els.sheetSubtitle.hidden = !subtitle;
   els.sheetBody.replaceChildren();
+  state.sheetOnClose = typeof onClose === 'function' ? onClose : null;
   if (typeof renderBody === 'function') renderBody(els.sheetBody);
   hydrateIcons(els.sheetBody);
   els.sheetOverlay.hidden = false;
   state.sheetOpen = true;
-  els.runIslandPill.setAttribute('aria-expanded', 'true');
   pushHistoryLayer('sheet');
 }
 
 function closeSheet() {
   stopActiveQrStream();
+  const onClose = state.sheetOnClose;
+  state.sheetOnClose = null;
+  if (typeof onClose === 'function') {
+    try { onClose(); } catch {}
+  }
   if (!state.sheetOpen) return;
   els.sheetOverlay.hidden = true;
   state.sheetOpen = false;
-  els.runIslandPill.setAttribute('aria-expanded', 'false');
 }
 
 // ---- Remote Catalog & Policy Fetching ----
@@ -1059,6 +1079,8 @@ async function refreshDirectory({ silent = false } = {}) {
 
 async function refreshRemoteCatalog({ silent = false } = {}) {
   if (!state.transport?.isRealtimeConnected?.()) return;
+  const gen = ++state.catalogGeneration;
+  const targetInstanceId = state.activeComputer?.instanceId || '';
   if (!silent) {
     state.catalogLoading = true;
     renderCurrentTab();
@@ -1068,6 +1090,7 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
       state.transport.fetch('/api/projects', { method: 'GET', lane: 'bulk' }).catch(() => null),
       state.transport.fetch('/api/sessions?limit=80', { method: 'GET', lane: 'bulk' }).catch(() => null),
     ]);
+    if (gen !== state.catalogGeneration || (state.activeComputer?.instanceId || '') !== targetInstanceId) return;
     if (projRes?.ok) {
       const data = await projRes.json().catch(() => ({}));
       const list = Array.isArray(data?.projects) ? data.projects : (Array.isArray(data) ? data : []);
@@ -1079,11 +1102,14 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
       state.sessions = list.map(normalizeSession).filter(Boolean);
     }
   } catch (err) {
+    if (gen !== state.catalogGeneration) return;
     if (!silent) showToast(err?.message || t('sessions.sync_failed'));
   } finally {
-    state.catalogLoading = false;
-    updateHorizonAura();
-    renderCurrentTab();
+    if (gen === state.catalogGeneration) {
+      state.catalogLoading = false;
+      updateHorizonAura();
+      renderCurrentTab();
+    }
   }
 }
 
@@ -1139,8 +1165,10 @@ async function ensureTransport() {
       cloudAuth,
       deviceIdentity: state.deviceIdentity,
       onAuthRequired: () => {
-        state.transport?.disconnect?.({ releaseTurn: true });
+        state.transport?.disconnect?.({ releaseTurn: true, silent: true });
         chatController?.destroy?.();
+        chatController = null;
+        els.nativeChatMount.replaceChildren();
         void showLoginView(t('login.auth_invalid'));
       },
       onConnectionStateChange: (event) => {
@@ -1162,7 +1190,7 @@ async function ensureTransport() {
         updateConnectionIndicators();
         updateHorizonAura();
         if (state.islandExpanded) renderRunIslandBody();
-        if (state.tab === 'home' || state.tab === 'settings') renderCurrentTab();
+        if (state.tab === 'home' || state.tab === 'sessions' || state.tab === 'settings') renderCurrentTab();
       },
     });
     state.transport.installGlobal(window);
@@ -1170,7 +1198,9 @@ async function ensureTransport() {
     state.realtimeUnsub = state.transport.subscribeRealtime((payload) => {
       chatController?.handleRealtimeEvent?.(payload);
       const type = String(payload?.type || '').toLowerCase();
-      if (type.includes('approval') || type.includes('question')) {
+      const evSessionId = String(payload?.sessionId || payload?.session?.id || '').trim();
+      const isCurrentSession = !evSessionId || !state.activeSessionId || evSessionId === state.activeSessionId;
+      if ((type === 'approval_request' || type === 'async_question' || type === 'request_user_input_async' || ((type.includes('approval') || type.includes('question')) && !type.includes('response') && !type.includes('resolved'))) && isCurrentSession) {
         state.activeRunStatus = 'waiting';
         updateHorizonAura();
         scheduleRemoteCatalogRefresh();
@@ -1182,11 +1212,14 @@ async function ensureTransport() {
   return state.transport;
 }
 
-async function connectToComputer(computer, { silent = false, openChatAfter = false } = {}) {
+async function connectToComputer(computer, { silent = false, openChatAfter = false, startNew = false } = {}) {
   if (!computer?.instanceId) return;
-  await ensureTransport();
   state.connectAbort?.abort();
+  const connGen = ++state.connectGeneration;
   state.connectAbort = new AbortController();
+  const connectSignal = state.connectAbort.signal;
+  await ensureTransport();
+  if (connGen !== state.connectGeneration || connectSignal.aborted) return;
 
   const prevInstanceId = state.activeComputer?.instanceId || '';
   const switchingInstance = Boolean(prevInstanceId && prevInstanceId !== computer.instanceId);
@@ -1198,7 +1231,10 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     state.activeProjectName = '';
     state.activeSessionId = '';
     state.activeSessionTitle = '';
+    state.explicitNewChat = Boolean(startNew);
     chatController?.startNewSession?.();
+  } else if (startNew) {
+    state.explicitNewChat = true;
   }
 
   state.activeComputer = computer;
@@ -1216,11 +1252,12 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
 
   try {
     const { capabilities, pathInfo } = await state.transport.connectInstance(computer, {
-      signal: state.connectAbort.signal,
+      signal: connectSignal,
       onStage: (stage) => {
-        if (!silent) updateConnectStage(stage);
+        if (!silent && connGen === state.connectGeneration) updateConnectStage(stage);
       },
     });
+    if (connGen !== state.connectGeneration || connectSignal.aborted) return;
     state.capabilities = capabilities || null;
     state.connPathInfo = pathInfo || null;
     state.connStatus = 'ready';
@@ -1242,7 +1279,8 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     syncAppShellAttributes();
 
     void refreshRemoteCatalog({ silent: false }).then(() => {
-      if (!state.activeSessionId && state.sessions.length > 0) {
+      if (connGen !== state.connectGeneration) return;
+      if (!state.activeSessionId && !state.explicitNewChat && state.sessions.length > 0) {
         const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
         if (latest) {
           state.activeSessionId = latest.id;
@@ -1250,7 +1288,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
           void ctrl.openSession(latest.id);
           updateConnectionIndicators();
         }
-      } else if (!state.sessions.length) {
+      } else if (!state.sessions.length || state.explicitNewChat) {
         ctrl.startNewSession();
       }
     });
@@ -1258,9 +1296,10 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
 
     if (!silent) showToast(t('connect.connected_toast', { name: computer.alias || computer.instanceId }));
     if (openChatAfter) {
-      openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle });
+      openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle, startNew: Boolean(startNew) });
     }
   } catch (error) {
+    if (connGen !== state.connectGeneration) return;
     els.connectingOverlay.hidden = true;
     if (error?.name === 'AbortError') {
       state.connStatus = 'disconnected';
@@ -1904,6 +1943,7 @@ function buildSessionsGroup(titleText, sessions) {
       }, 520);
     }, { passive: true });
     row.addEventListener('touchend', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
+    row.addEventListener('touchcancel', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
     row.addEventListener('touchmove', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
 
     const moreBtn = document.createElement('button');
@@ -2701,8 +2741,10 @@ function confirmUnbindComputerSheet(comp) {
         try {
           await cloudAuth.revokeDevice(comp.instanceId);
           if (state.activeComputer?.instanceId === comp.instanceId) {
-            state.transport?.disconnect?.({ releaseTurn: true });
+            state.transport?.disconnect?.({ releaseTurn: true, silent: true });
             chatController?.destroy?.();
+            chatController = null;
+            els.nativeChatMount.replaceChildren();
             state.activeComputer = null;
             state.hasConnectedChatInstanceId = '';
             state.connStatus = 'disconnected';
@@ -2816,11 +2858,18 @@ function openBindNewComputerSheet() {
           camStatus.textContent = t('devices.qr_no_detector');
           return;
         }
+        const scanToken = ++qrStreamToken;
         try {
           const stream = await navigator.mediaDevices.getUserMedia({
             video: { facingMode: { ideal: 'environment' } },
             audio: false,
           });
+          if (scanToken !== qrStreamToken || !camPreviewWrap.isConnected) {
+            for (const track of stream.getTracks()) {
+              try { track.stop(); } catch {}
+            }
+            return;
+          }
           activeQrStream = stream;
           scanning = true;
           videoEl.srcObject = stream;
@@ -2919,6 +2968,7 @@ function openBindNewComputerSheet() {
 
 function renderSettingsDetail(pageId) {
   const mount = els.settingsDetailMount;
+  mount.dataset.detailToken = String(++state.settingsDetailToken);
   mount.replaceChildren();
   els.settingsSubpageActions.replaceChildren();
   els.settingsSubpageSubtitle.textContent = '';
@@ -4033,6 +4083,9 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
         script.async = true;
         script.defer = true;
         document.head.appendChild(script);
+      } else if (!forceFresh && script.dataset.ragentFailed === '1') {
+        attachScript(true);
+        return;
       }
       script.addEventListener('load', () => {
         if (!checkReady()) {
@@ -4042,6 +4095,7 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
         }
       }, { once: true });
       script.addEventListener('error', () => {
+        script.dataset.ragentFailed = '1';
         if (!forceFresh) {
           attachScript(true);
           return;
@@ -4051,7 +4105,12 @@ function loadGoogleScriptOnce({ timeoutMs = 12_000 } = {}) {
     };
     pollTimer = setInterval(checkReady, 80);
     timeoutTimer = setTimeout(() => {
-      if (!checkReady()) finish(reject, new Error('gsi/client load timed out'));
+      if (!checkReady()) {
+        if (!window.google?.accounts?.id) {
+          attachScript(true);
+        }
+        finish(reject, new Error('gsi/client load timed out'));
+      }
     }, timeoutMs);
     attachScript(false);
     checkReady();
@@ -4079,8 +4138,13 @@ function selectRagentAuthMode(mode = 'login') {
   els.resetPasswordForm.hidden = resolvedMode !== 'reset';
 }
 
+const loginCodeResetHandlers = [];
+
 async function showLoginView(errorMessage = '') {
   showTopLevelScreen('login');
+  for (const resetFn of loginCodeResetHandlers) {
+    try { resetFn(); } catch {}
+  }
   els.horizonAura.dataset.phase = 'idle';
   els.loginError.textContent = errorMessage;
   els.googleButtonWrap.replaceChildren();
@@ -4111,10 +4175,12 @@ async function showLoginView(errorMessage = '') {
             if (!response?.credential) return;
             els.loginError.textContent = '';
             try {
+              const ch = await ensureLoginChallenge();
+              if (!ch) return;
               await cloudAuth.loginWithGoogle({
-                challengeId: state.currentChallenge.challengeId,
-                nonce: state.currentChallenge.nonce,
-                csrfToken: state.currentChallenge.csrfToken,
+                challengeId: ch.challengeId,
+                nonce: ch.nonce,
+                csrfToken: ch.csrfToken,
                 idToken: response.credential,
                 deviceIdentity: state.deviceIdentity,
               });
@@ -4135,8 +4201,8 @@ async function showLoginView(errorMessage = '') {
         googleLoaded = true;
       } catch (gsiError) {
         console.error('[ragent-web-remote] Google Sign-In init failed:', gsiError);
-        const detail = gsiError?.message ? `（${gsiError.message}）` : '';
-        els.loginError.textContent = `无法加载 Google 登录组件${detail}，请检查网络或使用 Ragent 账号登录。`;
+        const detail = gsiError?.message ? ` (${gsiError.message})` : '';
+        els.loginError.textContent = t('login.google_load_failed', { detail });
       }
     }
 
@@ -4174,10 +4240,10 @@ async function enterSignedInApp({ autoConnectLast = true } = {}) {
       || (state.computers.filter((c) => c.online).length === 1 ? state.computers.find((c) => c.online) : null)
       || (wantsNewChat ? state.computers.find((c) => c.online) : null);
     if (match) {
-      void connectToComputer(match, { silent: !wantsNewChat, openChatAfter: wantsNewChat }).then(() => {
-        if (wantsNewChat && state.connStatus === 'ready') {
-          openChatOverlay({ startNew: true });
-        }
+      void connectToComputer(match, {
+        silent: !wantsNewChat,
+        openChatAfter: wantsNewChat,
+        startNew: wantsNewChat,
       });
     }
   }
@@ -4254,10 +4320,31 @@ function wireEvents() {
     });
   }
 
+  async function ensureLoginChallenge() {
+    if (state.currentChallenge) return state.currentChallenge;
+    try {
+      state.currentChallenge = await cloudAuth.beginLoginChallenge();
+      return state.currentChallenge;
+    } catch (err) {
+      els.loginError.textContent = err?.message || t('login.service_unavailable');
+      return null;
+    }
+  }
+
   function wireWebCodeButton(buttonEl, emailInputEl, sendFn) {
     let cooldownTimer = null;
+    loginCodeResetHandlers.push(() => {
+      if (cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+      buttonEl.disabled = false;
+      buttonEl.textContent = t('login.send_code');
+    });
     buttonEl.addEventListener('click', async () => {
-      if (!state.currentChallenge || buttonEl.disabled) return;
+      if (buttonEl.disabled) return;
+      const ch = await ensureLoginChallenge();
+      if (!ch) return;
       const email = emailInputEl.value.trim();
       if (!email) {
         els.loginError.textContent = t('login.email_required');
@@ -4268,8 +4355,8 @@ function wireEvents() {
       buttonEl.disabled = true;
       try {
         const res = await sendFn({
-          challengeId: state.currentChallenge.challengeId,
-          csrfToken: state.currentChallenge.csrfToken,
+          challengeId: ch.challengeId,
+          csrfToken: ch.csrfToken,
           email,
           locale: document.documentElement.lang || '',
         });
@@ -4300,14 +4387,15 @@ function wireEvents() {
 
   els.passwordLoginForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!state.currentChallenge) return;
+    const ch = await ensureLoginChallenge();
+    if (!ch) return;
     els.passwordLoginBtn.disabled = true;
     els.loginError.textContent = '';
     try {
       await cloudAuth.loginWithPassword({
-        challengeId: state.currentChallenge.challengeId,
-        nonce: state.currentChallenge.nonce,
-        csrfToken: state.currentChallenge.csrfToken,
+        challengeId: ch.challengeId,
+        nonce: ch.nonce,
+        csrfToken: ch.csrfToken,
         username: els.loginUsername.value.trim(),
         password: els.loginPassword.value,
         deviceIdentity: state.deviceIdentity,
@@ -4324,14 +4412,15 @@ function wireEvents() {
 
   els.registerForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!state.currentChallenge) return;
+    const ch = await ensureLoginChallenge();
+    if (!ch) return;
     els.registerSubmitBtn.disabled = true;
     els.loginError.textContent = '';
     try {
       await cloudAuth.registerWithEmail({
-        challengeId: state.currentChallenge.challengeId,
-        nonce: state.currentChallenge.nonce,
-        csrfToken: state.currentChallenge.csrfToken,
+        challengeId: ch.challengeId,
+        nonce: ch.nonce,
+        csrfToken: ch.csrfToken,
         email: els.registerEmail.value.trim(),
         code: els.registerCode.value.trim(),
         password: els.registerPassword.value,
@@ -4350,14 +4439,15 @@ function wireEvents() {
 
   els.resetPasswordForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!state.currentChallenge) return;
+    const ch = await ensureLoginChallenge();
+    if (!ch) return;
     els.resetPasswordSubmitBtn.disabled = true;
     els.loginError.textContent = '';
     const resetEmail = els.resetEmail.value.trim();
     try {
       await cloudAuth.resetPasswordWithCode({
-        challengeId: state.currentChallenge.challengeId,
-        csrfToken: state.currentChallenge.csrfToken,
+        challengeId: ch.challengeId,
+        csrfToken: ch.csrfToken,
         email: resetEmail,
         code: els.resetCode.value.trim(),
         newPassword: els.resetNewPassword.value,
@@ -4370,6 +4460,7 @@ function wireEvents() {
       state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
     } catch (error) {
       els.loginError.textContent = error?.message || t('login.reset_failed');
+      state.currentChallenge = await cloudAuth.beginLoginChallenge().catch(() => null);
     } finally {
       els.resetPasswordSubmitBtn.disabled = false;
     }
@@ -4437,6 +4528,7 @@ function wireEvents() {
   // Settings Subpage Back
   els.settingsSubpageBackBtn.addEventListener('click', () => {
     state.settingsPage = null;
+    els.settingsDetailMount.dataset.detailToken = String(++state.settingsDetailToken);
     renderSettingsSurface();
     syncAppShellAttributes();
   });
@@ -4446,6 +4538,8 @@ function wireEvents() {
   els.sheetCloseBtn.addEventListener('click', () => closeSheet());
   els.cancelConnectBtn.addEventListener('click', () => {
     state.connectAbort?.abort();
+    state.connectGeneration += 1;
+    state.transport?.disconnect?.({ releaseTurn: true, silent: true });
     els.connectingOverlay.hidden = true;
     state.connStatus = 'disconnected';
     updateConnectionIndicators();

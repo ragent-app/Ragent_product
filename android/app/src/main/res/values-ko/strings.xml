@@ -52,4 +52,12 @@
     <string name="computer_connection_quota_reached">이 계정의 활성 연결 수가 한도에 도달했습니다. 연결 슬롯을 비운 후 다시 시도하세요.</string>
     <string name="computer_connection_reauthorize">계정 세션을 다시 인증해야 합니다. 로그인한 후 다시 시도하세요.</string>
     <string name="computer_connection_confirm">확인</string>
+    <string name="browser_sign_in_waiting_title">브라우저에서 로그인 완료</string>
+    <string name="browser_sign_in_waiting_body">방금 열린 브라우저에서 Google 로그인을 완료한 뒤 Ragent로 돌아오세요. 이 휴대폰에서 연결이 자동으로 완료됩니다.</string>
+    <string name="browser_sign_in_reopen">브라우저 다시 열기</string>
+    <string name="browser_sign_in_try_again">다시 시도</string>
+    <string name="browser_sign_in_start_over">처음부터 다시 시작</string>
+    <string name="pairing_qr_camera_permission_required">페어링 QR 코드를 스캔하려면 카메라 권한이 필요합니다.</string>
+    <string name="pairing_qr_decode_failed">QR 코드를 인식할 수 없습니다. 거리와 각도를 조절해 주세요.</string>
+    <string name="pairing_qr_camera_start_failed">카메라를 시작할 수 없습니다: %1$s</string>
 </resources>

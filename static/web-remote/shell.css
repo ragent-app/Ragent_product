@@ -55,6 +55,8 @@
 
   --hairline: rgba(60, 60, 67, 0.09);
   --hairline-strong: rgba(0, 0, 0, 0.13);
+  --border-subtle: var(--hairline);
+  --surface-elevated: var(--surface-solid);
   --scrim: rgba(0, 0, 0, 0.34);
 
   --text-primary: #1C1C1E;
@@ -678,10 +680,10 @@ button {
   position: relative;
   z-index: 1;
   width: 100%;
-  height: 100dvh;
+  min-height: 100dvh;
   overflow-y: auto;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
   padding: calc(24px + var(--safe-top)) 20px calc(32px + var(--safe-bottom));
 }
@@ -1680,7 +1682,7 @@ button {
 
 .island-status-dot.working {
   background: var(--status-active);
-  animation: pulseDot 1.6s ease-in-out infinite;
+  animation: dotPulse 1.6s ease-in-out infinite;
 }
 
 .island-status-dot.waiting,
@@ -1689,7 +1691,7 @@ button {
 }
 
 .island-status-dot.reconnecting {
-  animation: pulseDot 1.4s ease-in-out infinite;
+  animation: dotPulse 1.4s ease-in-out infinite;
 }
 
 .island-status-dot.error {
@@ -2524,6 +2526,7 @@ button {
   margin: 0;
   font-size: 18px;
   font-weight: 650;
+  overflow-wrap: anywhere;
 }
 
 .sheet-subtitle {
@@ -2853,6 +2856,10 @@ button {
     opacity: 1 !important;
     pointer-events: auto !important;
   }
+  .chat-pane:has(.agent-composer-shell[data-fullscreen="true"]),
+  .chat-pane:has(.agent-composer-host.has-popover) {
+    z-index: 80;
+  }
 
   /* Settings Master-Detail Split */
   .settings-overview-pane {
@@ -2952,7 +2959,6 @@ button {
 .native-chat-mount,
 .native-chat-root {
   position: relative;
-  z-index: 1;
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -3376,6 +3382,36 @@ button {
   white-space: nowrap;
 }
 
+.turn-assistant-prose .md-link-card-wrap,
+.turn-user-text .md-link-card-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 4px 0 10px;
+  padding: 5px 7px 5px 9px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+  transition: background-color 140ms var(--ease-press);
+}
+
+.turn-assistant-prose .md-link-card-wrap:hover,
+.turn-user-text .md-link-card-wrap:hover {
+  background: var(--surface-2);
+}
+
+.turn-assistant-prose .md-link-card-wrap a.md-link-card,
+.turn-user-text .md-link-card-wrap a.md-link-card {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 2px;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
 .turn-assistant-prose a.md-link-card,
 .turn-user-text a.md-link-card {
   display: flex;
@@ -3395,6 +3431,17 @@ button {
 .turn-user-text a.md-link-card:hover {
   background: var(--surface-2);
   text-decoration: none;
+}
+
+.turn-assistant-prose .md-link-card-wrap a.md-link-card {
+  width: auto;
+  margin: 0;
+  padding: 4px 2px;
+  background: transparent;
+}
+
+.turn-assistant-prose .md-link-card-wrap a.md-link-card:hover {
+  background: transparent;
 }
 
 .md-link-card-icon {
@@ -3882,7 +3929,7 @@ button {
 .scroll-bottom-fab {
   position: absolute;
   left: 50%;
-  bottom: calc(82px + var(--safe-bottom));
+  bottom: calc(var(--composer-clearance, 82px) + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 24;
   width: 40px;
@@ -3978,6 +4025,8 @@ button {
   width: 100%;
   max-width: none;
   border-radius: 0;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
   z-index: 70;
   background: var(--chat-canvas);
 }
@@ -3986,6 +4035,7 @@ button {
 .composer-inline-header {
   height: 40px;
   padding: 0 10px 0 16px;
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4077,10 +4127,17 @@ button {
   align-items: flex-start;
 }
 
+.agent-composer-shell[data-fullscreen="true"] .composer-body {
+  flex: 1;
+  min-height: 0;
+}
+
 .agent-composer-shell[data-fullscreen="true"] .composer-editor-wrap {
   flex: 1;
+  min-height: 0;
   max-height: none;
   padding: 16px 20px;
+  overflow: hidden;
 }
 
 .composer-textarea {
@@ -4112,7 +4169,9 @@ button {
 
 .agent-composer-shell[data-fullscreen="true"] .composer-textarea {
   height: 100%;
+  min-height: 0;
   max-height: none;
+  overflow-y: auto;
 }
 
 .composer-textarea::placeholder {

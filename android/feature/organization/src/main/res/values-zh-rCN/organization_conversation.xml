@@ -27,4 +27,11 @@
     <string name="organization_native_root">根会话</string>
     <string name="organization_native_member">成员</string>
     <string name="organization_native_conversation_unavailable">此成员的会话不可用。</string>
+    <string name="butler_voice_new_session">新会话</string>
+    <string name="butler_voice_active_badge">当前使用</string>
+    <string name="butler_voice_asr_engine">语音识别引擎</string>
+    <string name="butler_voice_reasoner">推理模型</string>
+    <string name="butler_voice_tts_engine">语音合成引擎</string>
+    <string name="butler_voice_mic_denied">语音控制需要麦克风权限，请在应用设置中开启后使用。</string>
+    <string name="butler_voice_open_settings">打开设置</string>
 </resources>

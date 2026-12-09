@@ -621,4 +621,7 @@
     <string name="settings_policy_apply_current_session">同时应用到当前会话（下一条生效）</string>
     <string name="settings_policy_current_session_synced">当前会话已使用此模式</string>
     <string name="settings_policy_current_session_locked">当前主机策略已锁定为严格模式</string>
+    <string name="sign_in_guide_continue_with_browser_hint">适用于未安装 Google Play 服务的设备。请在浏览器中完成登录，然后返回此处。</string>
+    <string name="project_new_folder">新建文件夹</string>
+    <string name="project_folder_name">文件夹名称</string>
 </resources>

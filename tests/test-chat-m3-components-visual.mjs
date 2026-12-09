@@ -99,8 +99,8 @@ try {
       assert.ok(metrics.selected.background !== metrics.plan.background, `${theme}-${width}: selected state has a distinct container`);
       const expectedHeaderRadius = width <= 767 ? 40 * 0.5 : 34 * 0.5;
       assert.ok(Math.abs(parseFloat(metrics.headerButton.radius) - expectedHeaderRadius) < 0.5, `${theme}-${width}: header buttons should use the height-proportional radius`);
-      assert.ok(Math.abs(parseFloat(metrics.sessionRow.radius) - (52 * 0.5)) < 0.5, `${theme}-${width}: L2 session rows should own the capsule ratio`);
-      assert.ok(Math.abs(parseFloat(metrics.primary.radius) - (52 * 0.5)) < 0.5, `${theme}-${width}: decision buttons should use the same capsule ratio`);
+      assert.equal(parseFloat(metrics.sessionRow.radius), 10, `${theme}-${width}: L2 session rows keep compact 10px row radius`);
+      assert.ok(Math.abs(parseFloat(metrics.primary.radius) - (52 * 0.5)) < 0.5, `${theme}-${width}: decision buttons should use the capsule ratio`);
       assert.match(metrics.headerBeforeBlur, /blur\(10px\)/, `${theme}-${width}: chat header should reuse the online blur fade`);
       assert.equal(metrics.homeHeader.blur, "none", `${theme}-${width}: home header should not use the chat blur fade`);
       assert.equal(metrics.homeHeader.backgroundImage, "none", `${theme}-${width}: home header should not paint a blur gradient`);

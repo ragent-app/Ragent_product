@@ -63,7 +63,7 @@ function parseUsageModel(raw, fallbackDate = '') {
 
   const parseBreakdown = (list) => (Array.isArray(list) ? list : []).map((item) => ({
     key: String(item.key || item.id || item.name || item.label || 'other'),
-    label: String(item.label || item.name || item.key || '其他'),
+    label: String(item.label || item.name || item.key || t('usage.other')),
     totalTokens: Math.max(0, Number(item.totalTokens) || 0),
     runCount: Math.max(0, Number(item.runCount) || 0),
     cachedInputShare: typeof item.cachedInputShare === 'number' ? item.cachedInputShare : null,
@@ -104,15 +104,22 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     return;
   }
 
+  const capturedMountToken = mountEl?.dataset?.detailToken || '';
+  const isMountStale = () => Boolean(capturedMountToken && mountEl?.dataset?.detailToken !== capturedMountToken);
+
   let selectedDate = '';
   let activeTab = 'project';
   let loading = true;
   let errorText = '';
   let model = null;
+  let requestSeq = 0;
+  let savedHeatmapScrollLeft = null;
 
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
 
   async function fetchUsage(dateOverride = '') {
+    if (isMountStale()) return;
+    const seq = ++requestSeq;
     loading = true;
     errorText = '';
     draw();
@@ -120,19 +127,26 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       const qs = new URLSearchParams({ heatmapDays: '180', tzOffsetMinutes: String(tzOffsetMinutes) });
       if (dateOverride) qs.set('hourlyDate', dateOverride);
       const res = await transport.fetch(`/api/usage/summary?${qs.toString()}`, { method: 'GET', lane: 'bg' });
+      if (seq !== requestSeq || isMountStale()) return;
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (seq !== requestSeq || isMountStale()) return;
       model = parseUsageModel(data, dateOverride);
       selectedDate = model?.hourlyDate || dateOverride;
     } catch (err) {
+      if (seq !== requestSeq || isMountStale()) return;
       errorText = err?.message || 'Error';
     } finally {
+      if (seq !== requestSeq || isMountStale()) return;
       loading = false;
       draw();
     }
   }
 
   function draw() {
+    if (isMountStale()) return;
+    const prevScroll = mountEl.querySelector('.heatmap-scroll');
+    if (prevScroll) savedHeatmapScrollLeft = prevScroll.scrollLeft;
     mountEl.replaceChildren();
 
     if (loading && !model) {
@@ -163,14 +177,23 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     }
 
     if (!model) return;
+    if (errorText) {
+      const errBanner = document.createElement('div');
+      errBanner.className = 'frosted-card quiet-card-body';
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = errorText;
+      errBanner.appendChild(p);
+      mountEl.appendChild(errBanner);
+    }
 
     // 1. KPI Grid
     const kpiGrid = document.createElement('div');
     kpiGrid.className = 'usage-kpi-grid';
     const kpis = [
-      { label: `${t('usage.total_tokens')} (${model.windowDays}d)`, value: formatCompactNumber(model.totals.total), sub: `${model.totals.runs} runs` },
+      { label: `${t('usage.total_tokens')} (${model.windowDays}d)`, value: formatCompactNumber(model.totals.total), sub: t('usage.runs_count', { n: model.totals.runs }) },
       { label: t('usage.input_tokens'), value: formatCompactNumber(model.totals.newInput), sub: `${formatCompactNumber(model.totals.grossInput)}` },
-      { label: 'Cache Hit', value: formatCompactNumber(model.totals.cacheHit), sub: `${formatPercent(model.totals.cacheShare)}` },
+      { label: t('usage.cache_hit'), value: formatCompactNumber(model.totals.cacheHit), sub: `${formatPercent(model.totals.cacheShare)}` },
       { label: t('usage.output_tokens'), value: formatCompactNumber(model.totals.output), sub: computerName || '' },
     ];
     for (const item of kpis) {
@@ -214,7 +237,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
         cell.type = 'button';
         cell.className = `heatmap-cell${day.day === selectedDate ? ' selected' : ''}`;
         cell.dataset.level = String(heatmapLevel(day.totalTokens, maxDayTokens));
-        cell.title = `${day.day} · ${formatCompactNumber(day.totalTokens)} tokens · ${day.runCount} runs`;
+        cell.title = `${day.day} · ${formatCompactNumber(day.totalTokens)} tokens · ${t('usage.runs_count', { n: day.runCount })}`;
         cell.setAttribute('aria-label', cell.title);
         cell.addEventListener('click', () => {
           selectedDate = day.day;
@@ -228,9 +251,9 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       hmSection.append(hmHead, hmCard);
       mountEl.appendChild(hmSection);
 
-      // Auto-scroll heatmap to latest days (rightmost)
+      // Restore heatmap scroll offset after interactions, or default to rightmost on initial render
       requestAnimationFrame(() => {
-        hmScroll.scrollLeft = hmScroll.scrollWidth;
+        hmScroll.scrollLeft = savedHeatmapScrollLeft !== null ? savedHeatmapScrollLeft : hmScroll.scrollWidth;
       });
     }
 
@@ -258,7 +281,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
         : 3;
       bar.className = `hourly-bar${bucket.totalTokens === 0 ? ' empty' : ''}`;
       bar.style.height = `${pct}px`;
-      bar.title = `${String(bucket.hour).padStart(2, '0')}:00 · ${formatCompactNumber(bucket.totalTokens)} tokens (${bucket.runCount} runs)`;
+      bar.title = `${String(bucket.hour).padStart(2, '0')}:00 · ${formatCompactNumber(bucket.totalTokens)} tokens (${t('usage.runs_count', { n: bucket.runCount })})`;
       const tick = document.createElement('span');
       tick.className = 'hourly-tick';
       tick.textContent = bucket.hour % 6 === 0 ? String(bucket.hour).padStart(2, '0') : '';
@@ -276,9 +299,9 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     tabsRow.className = 'quiet-card-actions';
     tabsRow.style.justifyContent = 'flex-start';
     const bdTabs = [
-      { id: 'project', label: '按项目', list: model.byProject },
-      { id: 'tool', label: '按工具', list: model.byTool },
-      { id: 'model', label: '按模型', list: model.byModel },
+      { id: 'project', label: t('usage.by_project'), list: model.byProject },
+      { id: 'tool', label: t('usage.by_tool'), list: model.byTool },
+      { id: 'model', label: t('usage.by_model'), list: model.byModel },
     ];
     for (const tab of bdTabs) {
       const btn = document.createElement('button');
@@ -300,7 +323,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
       empty.className = 'quiet-card-body';
       const p = document.createElement('p');
       p.className = 'muted-copy';
-      p.textContent = '该维度暂无用量记录。';
+      p.textContent = t('usage.empty_breakdown');
       empty.appendChild(p);
       bdCard.appendChild(empty);
     } else {
@@ -315,7 +338,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
         name.textContent = item.label;
         const val = document.createElement('span');
         val.className = 'row-subtitle';
-        const cachePart = item.cachedInputShare != null ? ` · 缓存 ${formatPercent(item.cachedInputShare)}` : '';
+        const cachePart = item.cachedInputShare != null ? ` · ${t('usage.cache_pct', { pct: formatPercent(item.cachedInputShare) })}` : '';
         val.textContent = `${formatCompactNumber(item.totalTokens)}${cachePart}`;
         head.append(name, val);
 

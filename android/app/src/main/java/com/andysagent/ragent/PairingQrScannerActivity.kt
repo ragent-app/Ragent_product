@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import com.andysagent.ragent.core.designsystem.AgentoButton
@@ -62,7 +64,7 @@ class PairingQrScannerActivity : ComponentActivity() {
     private var status by mutableStateOf<String?>(null)
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startCamera() else fail("需要相机权限才能扫描配对二维码")
+        if (granted) startCamera() else fail(getString(R.string.pairing_qr_camera_permission_required))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,7 +120,11 @@ class PairingQrScannerActivity : ComponentActivity() {
                             }
                         }
                         Column(
-                            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 32.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .imePadding()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
@@ -170,7 +176,7 @@ class PairingQrScannerActivity : ComponentActivity() {
                             finish()
                         }
                     }
-                    .addOnFailureListener { status = "无法识别二维码，请调整距离和角度" }
+                    .addOnFailureListener { status = getString(R.string.pairing_qr_decode_failed) }
                     .addOnCompleteListener {
                         frameInFlight.set(false)
                         proxy.close()
@@ -179,7 +185,7 @@ class PairingQrScannerActivity : ComponentActivity() {
             runCatching {
                 provider.unbindAll()
                 provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-            }.onFailure { fail("无法启动相机：${it.message.orEmpty()}") }
+            }.onFailure { fail(getString(R.string.pairing_qr_camera_start_failed, it.message.orEmpty())) }
         }, ContextCompat.getMainExecutor(this))
     }
 

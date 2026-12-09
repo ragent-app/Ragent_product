@@ -108,4 +108,8 @@
     <string name="agentui_risk_mode_conservative_auto_desc">锁定仅工作区内写入，允许联网；越界请求不弹窗、直接自动拒绝</string>
     <string name="agentui_risk_mode_full_auto_desc">无工作区限制，常规与工具自动执行；仅拦截系统硬红线（不弹窗）</string>
     <string name="agentui_sources_count">参考来源 (%1$d)</string>
+    <string name="agentui_goal_placeholder">设定你的目标…</string>
+    <string name="agentui_goal_cancel_cd">取消目标</string>
+    <string name="agentui_goal_cancel">取消</string>
+    <string name="agentui_goal_set">设定目标</string>
 </resources>

@@ -100,4 +100,16 @@
     <string name="agentui_risk_mode_conservative_auto_desc">Écriture limitée à l’espace de travail (réseau actif) ; refuse le reste sans demander.</string>
     <string name="agentui_risk_mode_full_auto_desc">Accès complet sans limite d’espace ; bloque uniquement les interdits système.</string>
     <string name="agentui_sources_count">Sources (%1$d)</string>
+    <string name="agentui_start_voice_input">Démarrer la saisie vocale</string>
+    <string name="agentui_stop_voice_input">Arrêter la saisie vocale</string>
+    <string name="agentui_cancel_voice_input">Annuler la saisie vocale</string>
+    <string name="agentui_voice_waveform">Forme d’onde vocale</string>
+    <string name="agentui_voice_processing">Transcription vocale en cours</string>
+    <string name="agentui_plan">Plan</string>
+    <string name="agentui_close_plan">Fermer le mode Plan</string>
+    <string name="agentui_slash_kind_app">Applications</string>
+    <string name="agentui_goal_placeholder">Définissez votre objectif…</string>
+    <string name="agentui_goal_cancel_cd">Annuler l’objectif</string>
+    <string name="agentui_goal_cancel">Annuler</string>
+    <string name="agentui_goal_set">Définir l’objectif</string>
 </resources>

@@ -125,7 +125,13 @@ function renderMarkdownFragmentIntoNode(node, visibleSource, { deferEnhance = fa
     : { markdown: visibleSource, tokens: [] };
   const rendered = marked.parse(math.markdown, { gfm: true, breaks: true });
   if (rendered.trim()) {
-    node.innerHTML = rendered;
+    if (typeof window.ragentRenderSanitizedHtml === "function") {
+      window.ragentRenderSanitizedHtml(node, rendered);
+    } else if (typeof ragentRenderSanitizedHtml === "function") {
+      ragentRenderSanitizedHtml(node, rendered);
+    } else {
+      node.textContent = visibleSource;
+    }
     if (!deferEnhance) {
       enhanceCodeBlocks(node);
       window.RagentMarkdownEnhancements?.enhanceCodeBlocks?.(node);
@@ -677,11 +683,11 @@ function renderPlanApprovalCardInto(container, evt, { livePrompt = false } = {})
   titleBlock.appendChild(heading);
   header.appendChild(titleBlock);
   card.appendChild(header);
+  const reason = String(evt?.reason || "").trim();
   card.appendChild(createPlanCopyButton(reason));
 
   const body = document.createElement("div");
   body.className = "plan-card__body md-content";
-  const reason = String(evt?.reason || "").trim();
   if (reason) {
     renderMarkdownFragmentIntoNode(body, reason);
   } else {
@@ -3095,7 +3101,12 @@ function createMessageAttachmentNode(attachment) {
     imgEl.src = source;
     imgEl.alt = label;
     imgEl.loading = "lazy";
-    imgEl.onclick = () => window.open(source, "_blank");
+    imgEl.onclick = () => {
+      const opened = window.open(source, "_blank", "noopener,noreferrer");
+      if (opened) {
+        try { opened.opener = null; } catch {}
+      }
+    };
     return imgEl;
   }
 

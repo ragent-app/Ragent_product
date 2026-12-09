@@ -3,6 +3,7 @@ package com.andysagent.ragent.feature.workbench
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andysagent.ragent.core.model.RuntimeConnectionState
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.network.RagentTransport
@@ -44,8 +45,8 @@ internal fun rememberCollaborationActions(
     var nativeDefinitive by remember(transport, sessionId, targetId, ownerScope) { mutableStateOf(false) }
     var nativeReceiptElapsed by remember(transport, sessionId, targetId, ownerScope) { mutableLongStateOf(0L) }
     val nativePoll = remember(transport, sessionId, targetId, ownerScope) { NativePollState() }
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
-    val connection = transport?.connectionState?.collectAsState()?.value
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val connection = transport?.connectionState?.collectAsStateWithLifecycle()?.value
     LaunchedEffect(transport, sessionId, targetId, ownerScope, active, lifecycle, connection) {
         if (connection == RuntimeConnectionState.AuthenticationRequired) { actions = emptyList(); return@LaunchedEffect }
         if (transport == null || sessionId == null || !active || lifecycle != Lifecycle.State.RESUMED || connection != RuntimeConnectionState.Connected) return@LaunchedEffect

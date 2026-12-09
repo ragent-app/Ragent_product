@@ -27,4 +27,11 @@
     <string name="organization_native_root">Root conversation</string>
     <string name="organization_native_member">Member</string>
     <string name="organization_native_conversation_unavailable">This member’s conversation is not available.</string>
+    <string name="butler_voice_new_session">New Session</string>
+    <string name="butler_voice_active_badge">Active</string>
+    <string name="butler_voice_asr_engine">ASR Engine</string>
+    <string name="butler_voice_reasoner">Reasoner</string>
+    <string name="butler_voice_tts_engine">TTS Engine</string>
+    <string name="butler_voice_mic_denied">Microphone permission is required for voice control. Enable it in App Settings to speak.</string>
+    <string name="butler_voice_open_settings">Open Settings</string>
 </resources>

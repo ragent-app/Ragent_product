@@ -112,12 +112,22 @@ function positionComposerPortaledMenu(menu, trigger, { align = "right" } = {}) {
     // Anchor the lower edge to the trigger. When provider/model content grows,
     // the panel therefore expands upward instead of pushing its lower edge
     // below the viewport.
-    const viewportHeight = Math.max(1, Math.floor(
-      viewport?.height || document.documentElement.clientHeight || window.innerHeight || 1,
+    // Note: `position: fixed; bottom` resolves against the layout viewport
+    // (`clientHeight`), whereas `visualViewport.height` shrinks when the soft
+    // keyboard opens. Compute `bottom` from the layout viewport bottom while
+    // clamping above `visualBottom` so menus never drop behind the keyboard.
+    const layoutViewportHeight = Math.max(1, Math.floor(
+      document.documentElement.clientHeight || window.innerHeight || viewport?.height || 1,
     ));
+    const visualViewportHeight = Math.max(1, Math.floor(
+      viewport?.height || layoutViewportHeight,
+    ));
+    const visualBottom = Math.floor(viewportTop + visualViewportHeight);
+    const keyboardInset = Math.max(0, layoutViewportHeight - visualBottom);
+    const anchorY = Math.min(triggerRect.top - gap, visualBottom - margin);
     const bottom = Math.max(
-      margin,
-      Math.floor(viewportTop + viewportHeight - (triggerRect.top - gap)),
+      margin + keyboardInset,
+      Math.floor(layoutViewportHeight - anchorY),
     );
     menu.style.setProperty("top", "auto", "important");
     // chat-input.css intentionally uses !important to clear the menu's old
@@ -196,9 +206,78 @@ function syncComposerMenuPortal(menu, trigger, open, options = {}) {
   window.requestAnimationFrame?.(reposition);
 }
 
+const composerSheetPortalState = new WeakMap();
+
+function syncComposerSheetPortal(panel, backdrop, open, options = {}) {
+  if (!panel || typeof document === "undefined" || !document.body) return;
+  const delayMs = Math.max(0, Number(options.delayMs) || 0);
+  const existing = composerSheetPortalState.get(panel);
+  if (existing?.restoreTimer) {
+    window.clearTimeout(existing.restoreTimer);
+    existing.restoreTimer = null;
+  }
+
+  const restoreNodes = (entry) => {
+    if (!entry) return;
+    entry.panelZChanged && panel.style.removeProperty("z-index");
+    if (entry.panelParent && entry.panelParent.isConnected !== false) {
+      if (entry.panelNext && entry.panelNext.parentNode === entry.panelParent) {
+        entry.panelParent.insertBefore(panel, entry.panelNext);
+      } else {
+        entry.panelParent.appendChild(panel);
+      }
+    }
+    if (backdrop) {
+      entry.backdropZChanged && backdrop.style.removeProperty("z-index");
+      if (entry.backdropParent && entry.backdropParent.isConnected !== false) {
+        if (entry.backdropNext && entry.backdropNext.parentNode === entry.backdropParent) {
+          entry.backdropParent.insertBefore(backdrop, entry.backdropNext);
+        } else {
+          entry.backdropParent.appendChild(backdrop);
+        }
+      }
+    }
+    composerSheetPortalState.delete(panel);
+  };
+
+  if (!open) {
+    if (!existing) return;
+    if (delayMs > 0) {
+      existing.restoreTimer = window.setTimeout(() => restoreNodes(composerSheetPortalState.get(panel)), delayMs);
+    } else {
+      restoreNodes(existing);
+    }
+    return;
+  }
+
+  const aboveFullscreen = document.body.classList.contains("composer-fullscreen-open");
+  if (!aboveFullscreen) return;
+
+  const entry = existing || {
+    panelParent: panel.parentNode,
+    panelNext: panel.nextSibling,
+    backdropParent: backdrop?.parentNode || null,
+    backdropNext: backdrop?.nextSibling || null,
+    panelZChanged: false,
+    backdropZChanged: false,
+    restoreTimer: null,
+  };
+  composerSheetPortalState.set(panel, entry);
+
+  if (backdrop) {
+    if (backdrop.parentNode !== document.body) document.body.appendChild(backdrop);
+    backdrop.style.setProperty("z-index", "330", "important");
+    entry.backdropZChanged = true;
+  }
+  if (panel.parentNode !== document.body) document.body.appendChild(panel);
+  panel.style.setProperty("z-index", "331", "important");
+  entry.panelZChanged = true;
+}
+
 window.RagentComposerMenuPortal = Object.freeze({
   position: positionComposerPortaledMenu,
   sync: syncComposerMenuPortal,
+  syncSheet: syncComposerSheetPortal,
 });
 
 const OWNER_AUTH_CAPABILITIES = Object.freeze({

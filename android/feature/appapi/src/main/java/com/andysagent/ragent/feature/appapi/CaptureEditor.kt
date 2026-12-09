@@ -368,6 +368,7 @@ private fun CapturePickerSheet(panel: CapturePanel, state: CaptureUiState, onEve
                 }
                 when (panel) {
                     CapturePanel.MATERIAL -> {
+                        state.error?.let { CaptureError(it) }
                         val label = stringResource(R.string.api_capture_source)
                         if (state.editable) AgentoTextField(draft.input.sharedText, { onEvent(CaptureEvent.SourceText(it)) }, label,
                             singleLine = false, inputModifier = Modifier.heightIn(min = 160.dp, max = 360.dp).semantics { contentDescription = label })
@@ -375,6 +376,7 @@ private fun CapturePickerSheet(panel: CapturePanel, state: CaptureUiState, onEve
                         CaptureNotice(stringResource(R.string.share_material_help))
                     }
                     CapturePanel.COMPUTER -> {
+                        state.error?.let { CaptureError(it) }
                         CaptureNotice(stringResource(R.string.share_computer_help))
                         Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.directory.computers.forEach { computer ->

@@ -130,10 +130,21 @@ function ensureMarkedLoaded() {
   if (window.marked?.parse) return Promise.resolve(window.marked);
   if (!markedReadyPromise) {
     markedReadyPromise = new Promise((resolve) => {
+      const cleanupAndResolve = (scriptEl, val) => {
+        if (!val) {
+          markedReadyPromise = null;
+          if (scriptEl && scriptEl.parentNode) scriptEl.remove();
+        }
+        resolve(val);
+      };
       const existing = document.getElementById('ragent-marked-script');
       if (existing) {
+        if (window.marked?.parse) {
+          resolve(window.marked);
+          return;
+        }
         existing.addEventListener('load', () => resolve(window.marked || null), { once: true });
-        existing.addEventListener('error', () => resolve(null), { once: true });
+        existing.addEventListener('error', () => cleanupAndResolve(existing, null), { once: true });
         return;
       }
       const script = document.createElement('script');
@@ -141,7 +152,7 @@ function ensureMarkedLoaded() {
       script.src = './marked.min.js';
       script.async = true;
       script.addEventListener('load', () => resolve(window.marked || null), { once: true });
-      script.addEventListener('error', () => resolve(null), { once: true });
+      script.addEventListener('error', () => cleanupAndResolve(script, null), { once: true });
       document.head.appendChild(script);
     });
   }
@@ -699,6 +710,8 @@ export function createNativeChatController({
     asyncQuestionGroups: [],
     submittingAsyncQuestionKeys: new Set(),
     expandedAnsweredQuestions: new Set(),
+    approvalDrafts: new Map(),
+    asyncQuestionDrafts: new Map(),
     stepTraces: [],
     changedFiles: [],
     optimisticTurns: [],
@@ -811,7 +824,11 @@ export function createNativeChatController({
     });
   }
 
-  void ensureMarkedLoaded();
+  void ensureMarkedLoaded().then((m) => {
+    if (m && ctx.renderedEvents.length && mountEl.isConnected) {
+      renderTimeline();
+    }
+  });
 
   // ---- Build Permanent Android ChatSurface DOM ----
   mountEl.replaceChildren();
@@ -939,8 +956,18 @@ export function createNativeChatController({
     syncComposerHeight();
     renderComposerControls();
   });
+  let isComposingText = false;
+  let lastCompositionEndAt = 0;
+  textarea.addEventListener('compositionstart', () => {
+    isComposingText = true;
+  });
+  textarea.addEventListener('compositionend', () => {
+    isComposingText = false;
+    lastCompositionEndAt = Date.now();
+  });
   textarea.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.innerWidth >= 768 && !ctx.composerFullscreen) {
+    const recentlyComposed = isComposingText || e.keyCode === 229 || (lastCompositionEndAt && Date.now() - lastCompositionEndAt < 60);
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !recentlyComposed && window.innerWidth >= 768 && !ctx.composerFullscreen) {
       e.preventDefault();
       void handlePrimaryAction();
     } else if (e.key === 'Escape') {
@@ -1134,9 +1161,16 @@ export function createNativeChatController({
   });
 
   // Scroll tracking for smart follow-tail + ScrollToBottomFab + load-older
+  let autoScrollIgnoreUntil = 0;
   timelineScroll.addEventListener('scroll', () => {
     const distFromBottom = timelineScroll.scrollHeight - timelineScroll.scrollTop - timelineScroll.clientHeight;
-    ctx.followTail = distFromBottom < 72;
+    const isNearBottom = distFromBottom < 72;
+    if (isNearBottom) {
+      autoScrollIgnoreUntil = 0;
+      ctx.followTail = true;
+    } else if (Date.now() > autoScrollIgnoreUntil) {
+      ctx.followTail = false;
+    }
     scrollBottomFab.hidden = ctx.followTail || timelineScroll.scrollHeight <= timelineScroll.clientHeight + 120;
     if (timelineScroll.scrollTop < 80 && ctx.hasOlder && !ctx.loadingOlder && ctx.sessionId) {
       void loadOlderEvents();
@@ -1369,6 +1403,7 @@ export function createNativeChatController({
   }
 
   function scrollToBottom(smooth = false) {
+    autoScrollIgnoreUntil = Date.now() + (smooth ? 550 : 140);
     requestAnimationFrame(() => {
       timelineScroll.scrollTo({
         top: timelineScroll.scrollHeight,
@@ -1597,6 +1632,11 @@ export function createNativeChatController({
 
     syncComposerHeight();
     renderAttachmentDrafts();
+    requestAnimationFrame(() => {
+      if (!composerHost.isConnected) return;
+      const h = Math.max(76, Math.round(composerHost.getBoundingClientRect().height) + 12);
+      scrollBottomFab.style.setProperty('--composer-clearance', `${h}px`);
+    });
   }
 
   function openPopover(mode = 'effort') {
@@ -2292,12 +2332,16 @@ export function createNativeChatController({
     ctx.streamingText = '';
     ctx.pendingApprovals = [];
     ctx.asyncQuestionGroups = [];
+    ctx.approvalDrafts.clear();
+    ctx.asyncQuestionDrafts.clear();
     ctx.optimisticTurns = [];
     ctx.editingRequestId = '';
     ctx.runStatus = 'idle';
     ctx.runStartedAt = 0;
     ctx.runEndedAt = 0;
     ctx.totalTokens = 0;
+    ctx.deltaInFlight = false;
+    ctx.loadingOlder = false;
     ctx.followTail = true;
     ctx.composerExpanded = false;
     ctx.composerFullscreen = false;
@@ -2309,6 +2353,11 @@ export function createNativeChatController({
     if (!ctx.sessionId) {
       ctx.sessionMeta = null;
       ctx.loadingInitial = false;
+      ctx.toolsCatalog = [];
+      ctx.modelsByTool.clear();
+      ctx.planMode = false;
+      ctx.sessionGoalMode = false;
+      ctx.fastResponses = false;
       notifyOuterState();
       renderComposerControls();
       renderTimeline();
@@ -2347,17 +2396,20 @@ export function createNativeChatController({
 
   async function loadOlderEvents() {
     const transport = getTransport?.();
-    if (!ctx.sessionId || !ctx.hasOlder || ctx.loadingOlder || !ctx.earliestSeq || !transport?.isRealtimeConnected?.()) return;
+    const sessionId = ctx.sessionId;
+    const gen = ctx.openGeneration;
+    if (!sessionId || !ctx.hasOlder || ctx.loadingOlder || !ctx.earliestSeq || !transport?.isRealtimeConnected?.()) return;
     ctx.loadingOlder = true;
     const prevHeight = timelineScroll.scrollHeight;
     const prevTop = timelineScroll.scrollTop;
     try {
       const res = await transport.fetch(
-        `/api/sessions/${encodeURIComponent(ctx.sessionId)}/events?filter=visible&direction=before&beforeSeq=${ctx.earliestSeq}&limit=40`,
+        `/api/sessions/${encodeURIComponent(sessionId)}/events?filter=visible&direction=before&beforeSeq=${ctx.earliestSeq}&limit=40`,
         { method: 'GET', lane: 'bulk' },
       );
-      if (!res.ok) return;
+      if (!res.ok || gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
       const data = await res.json();
+      if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
       const older = Array.isArray(data?.events) ? data.events : [];
       if (older.length) {
         const seen = new Set(ctx.events.map((e) => e.id || eventSeq(e)));
@@ -2368,13 +2420,40 @@ export function createNativeChatController({
       ctx.hasOlder = Boolean(data?.hasMore || data?.hasOlder || older.length >= 40);
       renderTimeline();
       requestAnimationFrame(() => {
+        if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
         const deltaH = timelineScroll.scrollHeight - prevHeight;
         timelineScroll.scrollTop = prevTop + Math.max(0, deltaH);
       });
     } catch {
     } finally {
-      ctx.loadingOlder = false;
+      if (gen === ctx.openGeneration && ctx.sessionId === sessionId) {
+        ctx.loadingOlder = false;
+      }
     }
+  }
+
+  function computeTimelineRenderSignature() {
+    const lastEv = ctx.events.length ? ctx.events[ctx.events.length - 1] : null;
+    const lastEvKey = lastEv ? `${lastEv.id || ''}:${eventSeq(lastEv)}:${String(lastEv.status || '')}` : '';
+    const aprIds = ctx.pendingApprovals.map((a) => `${a.approvalId || ''}:${a.status || ''}`).join(',');
+    const qIds = ctx.asyncQuestionGroups
+      .map((g) => `${g.key}:${(g.items || []).filter((q) => !q.answered).length}`)
+      .join(',');
+    const optIds = ctx.optimisticTurns.map((o) => o.requestId).join(',');
+    return [
+      ctx.sessionId,
+      ctx.loadingInitial ? '1' : '0',
+      ctx.loadError,
+      ctx.events.length,
+      lastEvKey,
+      ctx.streamingText.length,
+      ctx.runStatus,
+      ctx.activeRunId,
+      aprIds,
+      qIds,
+      optIds,
+      ctx.submittingAsyncQuestionKeys.size,
+    ].join('|');
   }
 
   async function fetchDelta() {
@@ -2383,6 +2462,7 @@ export function createNativeChatController({
     const gen = ctx.openGeneration;
     if (!sessionId || ctx.deltaInFlight || !transport?.isRealtimeConnected?.()) return;
     ctx.deltaInFlight = true;
+    const beforeSig = computeTimelineRenderSignature();
     try {
       const res = await transport.fetch(
         `/api/sessions/${encodeURIComponent(sessionId)}/events/delta?filter=visible&afterSeq=${ctx.latestSeq}`,
@@ -2431,10 +2511,6 @@ export function createNativeChatController({
         ctx.streamingText = '';
       }
       if (data?.session) ctx.sessionMeta = data.session;
-      if (Array.isArray(data?.pendingApprovals)) ctx.pendingApprovals = data.pendingApprovals;
-      else if (data?.pendingApproval !== undefined) {
-        ctx.pendingApprovals = data.pendingApproval ? [data.pendingApproval] : [];
-      }
       const activeRun = data?.activeRun || data?.run || null;
       if (activeRun) {
         ctx.activeRunId = activeRun.id || activeRun.runId || ctx.activeRunId;
@@ -2442,6 +2518,23 @@ export function createNativeChatController({
         if (activeRun.completedAt || activeRun.endedAt) {
           ctx.runEndedAt = Date.parse(activeRun.completedAt || activeRun.endedAt) || ctx.runEndedAt;
         }
+      }
+      if (Array.isArray(data?.pendingApprovals) || data?.pendingApproval !== undefined) {
+        ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(
+          {
+            ...data,
+            pendingApprovals: Array.isArray(data?.pendingApprovals)
+              ? data.pendingApprovals
+              : (data?.pendingApproval ? [data.pendingApproval] : []),
+          },
+          activeRun,
+          ctx.events,
+        );
+      } else if (incoming.length) {
+        ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx.events);
+      }
+      if (incoming.length) {
+        ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events);
       }
       const statusRaw = String(activeRun?.status || data?.status || data?.session?.status || '').toLowerCase();
       if (ctx.pendingApprovals.length > 0 || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
@@ -2454,16 +2547,22 @@ export function createNativeChatController({
         ctx.runStatus = 'idle';
         ctx.streamingText = '';
       }
-      deriveRunArtifactsFromEvents();
-      reconcileOptimisticTurns();
+      if (incoming.length) {
+        deriveRunArtifactsFromEvents();
+        reconcileOptimisticTurns();
+      }
       updatePolling();
       notifyOuterState();
       renderComposerControls();
-      renderTimeline();
-      if (ctx.followTail) scrollToBottom(false);
+      if (computeTimelineRenderSignature() !== beforeSig) {
+        renderTimeline();
+        if (ctx.followTail) scrollToBottom(false);
+      }
     } catch {
     } finally {
-      ctx.deltaInFlight = false;
+      if (gen === ctx.openGeneration && ctx.sessionId === sessionId) {
+        ctx.deltaInFlight = false;
+      }
     }
   }
 
@@ -2589,6 +2688,7 @@ export function createNativeChatController({
         throw new Error(err?.error || `${t('chat.send_failed')} (${res.status})`);
       }
       const respData = await res.json().catch(() => ({}));
+      ctx.asyncQuestionDrafts.delete(groupKey);
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
       updatePolling();
       setTimeout(() => { void fetchDelta(); }, 450);
@@ -2635,6 +2735,7 @@ export function createNativeChatController({
         throw new Error(err?.error || `${t('chat.send_failed')} (${res.status})`);
       }
       const respData = await res.json().catch(() => ({}));
+      ctx.asyncQuestionDrafts.delete(groupKey);
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
       ctx.runStatus = 'running';
       ctx.runStartedAt = Date.now();
@@ -2661,6 +2762,16 @@ export function createNativeChatController({
     if (!text && !hadAttachments) return;
     if (ctx.sending) return;
 
+    const sendGen = ctx.openGeneration;
+    let targetSessionId = ctx.sessionId;
+    const savedDraft = overrideText === null
+      ? {
+        draftText: ctx.draftText,
+        editingRequestId: ctx.editingRequestId,
+        attachments: [...ctx.attachments],
+      }
+      : null;
+
     ctx.sending = true;
     if (ctx.voiceListening) stopVoiceCapture({ commit: true });
     closePopover();
@@ -2669,7 +2780,7 @@ export function createNativeChatController({
     renderComposerControls();
 
     try {
-      if (!ctx.sessionId) {
+      if (!targetSessionId) {
         const projectId = getActiveProjectId?.() || '';
         const createRes = await transport.fetch('/api/sessions', {
           method: 'POST',
@@ -2682,14 +2793,19 @@ export function createNativeChatController({
         });
         if (!createRes.ok) throw new Error(`${t('chat.send_failed')} (${createRes.status})`);
         const created = await createRes.json();
-        ctx.sessionMeta = created?.session || created;
-        ctx.sessionId = ctx.sessionMeta?.id || created?.id || '';
-        if (!ctx.sessionId) throw new Error(t('chat.send_failed'));
+        if (sendGen !== ctx.openGeneration) return;
+        const createdMeta = created?.session || created;
+        const createdId = createdMeta?.id || created?.id || '';
+        if (!createdId) throw new Error(t('chat.send_failed'));
+        targetSessionId = createdId;
+        ctx.sessionMeta = createdMeta;
+        ctx.sessionId = createdId;
       }
 
       const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const uploadedAttachments = hadAttachments ? await uploadAttachments(ctx.sessionId, requestId) : [];
-      const editTarget = overrideEditTarget || ctx.editingRequestId;
+      const uploadedAttachments = hadAttachments ? await uploadAttachments(targetSessionId, requestId) : [];
+      if (sendGen !== ctx.openGeneration || ctx.sessionId !== targetSessionId) return;
+      const editTarget = overrideEditTarget || (savedDraft ? savedDraft.editingRequestId : ctx.editingRequestId);
       const sendText = text || (uploadedAttachments.length ? uploadedAttachments.map((a) => a.originalName).join(', ') : '');
       const activePlanMode = ctx.planMode;
 
@@ -2699,13 +2815,10 @@ export function createNativeChatController({
         attachments: uploadedAttachments,
         createdAt: Date.now(),
       });
-      if (overrideText === null) {
+      if (savedDraft) {
         ctx.draftText = '';
         ctx.editingRequestId = '';
         textarea.value = '';
-        for (const a of ctx.attachments) {
-          if (a.previewUrl) try { URL.revokeObjectURL(a.previewUrl); } catch {}
-        }
         ctx.attachments = [];
       }
       ctx.runStatus = 'running';
@@ -2719,8 +2832,8 @@ export function createNativeChatController({
       scrollToBottom(true);
 
       const endpoint = editTarget
-        ? `/api/sessions/${encodeURIComponent(ctx.sessionId)}/resend-edited`
-        : `/api/sessions/${encodeURIComponent(ctx.sessionId)}/messages`;
+        ? `/api/sessions/${encodeURIComponent(targetSessionId)}/resend-edited`
+        : `/api/sessions/${encodeURIComponent(targetSessionId)}/messages`;
 
       const payload = editTarget
         ? {
@@ -2756,15 +2869,32 @@ export function createNativeChatController({
         const err = await sendRes.json().catch(() => ({}));
         throw new Error(err?.error || `${t('chat.send_failed')} (${sendRes.status})`);
       }
+      if (savedDraft) {
+        for (const a of savedDraft.attachments) {
+          if (a.previewUrl) try { URL.revokeObjectURL(a.previewUrl); } catch {}
+        }
+      }
+      if (sendGen !== ctx.openGeneration || ctx.sessionId !== targetSessionId) return;
       const respData = await sendRes.json().catch(() => ({}));
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
       updatePolling();
       setTimeout(() => { void fetchDelta(); }, 450);
       onCatalogDirty?.();
     } catch (err) {
+      if (sendGen !== ctx.openGeneration || (targetSessionId && ctx.sessionId !== targetSessionId)) {
+        onToast?.(err?.message || t('chat.send_failed'));
+        return;
+      }
+      if (savedDraft) {
+        ctx.draftText = savedDraft.draftText;
+        ctx.editingRequestId = savedDraft.editingRequestId;
+        ctx.attachments = savedDraft.attachments;
+        textarea.value = savedDraft.draftText;
+      }
       ctx.optimisticTurns = [];
       ctx.runStatus = 'idle';
       onToast?.(err?.message || t('chat.send_failed'));
+      syncComposerHeight();
       notifyOuterState();
       renderTimeline();
     } finally {
@@ -2796,7 +2926,13 @@ export function createNativeChatController({
         throw new Error(err?.error || `${t('chat.approval_failed')} (${res.status})`);
       }
       ctx.pendingApprovals = ctx.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId);
+      ctx.approvalDrafts.delete(approval.approvalId);
+      if (ctx.pendingApprovals.length === 0 && ctx.runStatus === 'waiting') {
+        ctx.runStatus = ctx.activeRunId ? 'running' : 'idle';
+      }
       onToast?.(decision === 'deny' ? t('chat.denied') : t('chat.approved'));
+      notifyOuterState();
+      renderComposerControls();
       renderTimeline();
       void fetchDelta();
       onCatalogDirty?.();
@@ -2993,6 +3129,15 @@ export function createNativeChatController({
   }
 
   function renderTimeline() {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeDraftFocus = activeEl && timelineInner.contains(activeEl) && activeEl.dataset?.draftFocusKey
+      ? {
+        key: activeEl.dataset.draftFocusKey,
+        start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+        end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
+      }
+      : null;
+
     timelineInner.replaceChildren();
     timelineInner.classList.remove('is-empty-state');
 
@@ -3127,6 +3272,19 @@ export function createNativeChatController({
     for (const apr of ctx.pendingApprovals) {
       timelineInner.appendChild(buildApprovalCard(apr));
     }
+
+    if (activeDraftFocus) {
+      const target = Array.from(timelineInner.querySelectorAll('[data-draft-focus-key]'))
+        .find((el) => el.dataset.draftFocusKey === activeDraftFocus.key);
+      if (target && typeof target.focus === 'function') {
+        try {
+          target.focus({ preventScroll: true });
+          if (activeDraftFocus.start !== null && typeof target.setSelectionRange === 'function') {
+            target.setSelectionRange(activeDraftFocus.start, activeDraftFocus.end ?? activeDraftFocus.start);
+          }
+        } catch {}
+      }
+    }
   }
 
   function buildUserBubble({ id, requestId, text, attachments = [], pending = false, event = null }) {
@@ -3184,6 +3342,7 @@ export function createNativeChatController({
           }, 480);
         }, { passive: true });
         bubble.addEventListener('touchend', () => { if (pressTimer) clearTimeout(pressTimer); }, { passive: true });
+        bubble.addEventListener('touchcancel', () => { if (pressTimer) clearTimeout(pressTimer); }, { passive: true });
         bubble.addEventListener('touchmove', () => { if (pressTimer) clearTimeout(pressTimer); }, { passive: true });
       }
 
@@ -3376,11 +3535,16 @@ export function createNativeChatController({
     head.append(createIconSvg('chat', 18), document.createTextNode(t('chat.question.title')));
     card.appendChild(head);
 
-    const stateByIdx = items.map(() => ({ selected: new Set(), custom: '' }));
+    let stateByIdx = ctx.asyncQuestionDrafts.get(group.key);
+    if (!Array.isArray(stateByIdx) || stateByIdx.length !== items.length) {
+      stateByIdx = items.map(() => ({ selected: new Set(), custom: '' }));
+      ctx.asyncQuestionDrafts.set(group.key, stateByIdx);
+    }
     const submitting = ctx.submittingAsyncQuestionKeys.has(group.key);
 
     items.forEach((q, qIdx) => {
       if (q.answered) return;
+      const st = stateByIdx[qIdx];
       const block = document.createElement('div');
       block.className = 'question-item-block';
       if (q.header) {
@@ -3400,11 +3564,10 @@ export function createNativeChatController({
         q.options.forEach((opt) => {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'question-option-chip';
+          btn.className = `question-option-chip${st.selected.has(opt.value) ? ' is-selected' : ''}`;
           btn.textContent = opt.label;
           if (opt.description) btn.title = opt.description;
           btn.addEventListener('click', () => {
-            const st = stateByIdx[qIdx];
             if (q.multiSelect) {
               if (st.selected.has(opt.value)) st.selected.delete(opt.value);
               else st.selected.add(opt.value);
@@ -3425,8 +3588,10 @@ export function createNativeChatController({
       const input = document.createElement('input');
       input.type = q.isSecret ? 'password' : 'text';
       input.className = 'text-input question-custom-input';
+      input.dataset.draftFocusKey = `aq:${group.key}:${qIdx}`;
+      input.value = st.custom;
       input.placeholder = q.options.length > 0 ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
-      input.addEventListener('input', () => { stateByIdx[qIdx].custom = input.value; });
+      input.addEventListener('input', () => { st.custom = input.value; });
       block.appendChild(input);
       card.appendChild(block);
     });
@@ -3480,11 +3645,19 @@ export function createNativeChatController({
     }
 
     // 1. Multi-question approval (e.g. ask_user_question / request_user_input)
+    const draftKey = String(apr.approvalId || apr.id || 'apr');
+    const draftBucket = ctx.approvalDrafts.get(draftKey) || {};
+    ctx.approvalDrafts.set(draftKey, draftBucket);
+
     const questions = Array.isArray(apr.questions) && apr.questions.length ? apr.questions : null;
     if (questions) {
-      const answersState = questions.map(() => ({ selected: new Set(), custom: '' }));
+      if (!Array.isArray(draftBucket.answersState) || draftBucket.answersState.length !== questions.length) {
+        draftBucket.answersState = questions.map(() => ({ selected: new Set(), custom: '' }));
+      }
+      const answersState = draftBucket.answersState;
       let hasMultiSelect = false;
       questions.forEach((q, qIdx) => {
+        const st = answersState[qIdx];
         const isMulti = Boolean(q?.multiSelect || q?.allowMultiple);
         if (isMulti) hasMultiSelect = true;
         const block = document.createElement('div');
@@ -3510,11 +3683,10 @@ export function createNativeChatController({
             if (!label) return;
             const btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'question-option-chip';
+            btn.className = `question-option-chip${st.selected.has(value) ? ' is-selected' : ''}`;
             btn.textContent = label;
             if (rawOpt?.description) btn.title = String(rawOpt.description);
             btn.addEventListener('click', () => {
-              const st = answersState[qIdx];
               if (isMulti) {
                 if (st.selected.has(value)) st.selected.delete(value);
                 else st.selected.add(value);
@@ -3535,8 +3707,10 @@ export function createNativeChatController({
         const input = document.createElement('input');
         input.type = q?.isSecret ? 'password' : 'text';
         input.className = 'text-input question-custom-input';
+        input.dataset.draftFocusKey = `apr:${draftKey}:${qIdx}`;
+        input.value = st.custom;
         input.placeholder = opts.length ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
-        input.addEventListener('input', () => { answersState[qIdx].custom = input.value; });
+        input.addEventListener('input', () => { st.custom = input.value; });
         block.appendChild(input);
         card.appendChild(block);
       });
@@ -3595,7 +3769,10 @@ export function createNativeChatController({
     // 2. MCP Elicitation form approval (requestedSchema)
     const elicitationSchema = apr.requestedSchema || apr.elicitation?.requestedSchema || null;
     if (elicitationSchema && typeof elicitationSchema === 'object' && elicitationSchema.properties) {
-      const values = {};
+      if (!draftBucket.elicitationValues || typeof draftBucket.elicitationValues !== 'object') {
+        draftBucket.elicitationValues = {};
+      }
+      const values = draftBucket.elicitationValues;
       const props = elicitationSchema.properties || {};
       const requiredFields = new Set(Array.isArray(elicitationSchema.required) ? elicitationSchema.required : []);
       for (const [key, spec] of Object.entries(props)) {
@@ -3606,18 +3783,19 @@ export function createNativeChatController({
         field.appendChild(labelSpan);
 
         if (spec?.type === 'boolean') {
-          values[key] = Boolean(spec?.default);
-          const sw = createAgentoSwitch(values[key], (next) => { values[key] = next; }, key);
+          if (values[key] === undefined) values[key] = Boolean(spec?.default);
+          const sw = createAgentoSwitch(Boolean(values[key]), (next) => { values[key] = next; }, key);
           field.appendChild(sw);
         } else if (Array.isArray(spec?.enum) && spec.enum.length) {
           const sel = document.createElement('select');
           sel.className = 'text-input';
-          values[key] = String(spec?.default ?? spec.enum[0] ?? '');
+          sel.dataset.draftFocusKey = `elic:${draftKey}:${key}`;
+          if (values[key] === undefined) values[key] = String(spec?.default ?? spec.enum[0] ?? '');
           for (const optVal of spec.enum) {
             const opt = document.createElement('option');
             opt.value = String(optVal);
             opt.textContent = String(optVal);
-            if (opt.value === values[key]) opt.selected = true;
+            if (opt.value === String(values[key])) opt.selected = true;
             sel.appendChild(opt);
           }
           sel.addEventListener('change', () => { values[key] = sel.value; });
@@ -3625,8 +3803,11 @@ export function createNativeChatController({
         } else {
           const inp = document.createElement('input');
           inp.className = 'text-input';
+          inp.dataset.draftFocusKey = `elic:${draftKey}:${key}`;
           inp.type = spec?.type === 'number' || spec?.type === 'integer' ? 'number' : 'text';
-          if (spec?.default !== undefined) {
+          if (values[key] !== undefined) {
+            inp.value = String(values[key]);
+          } else if (spec?.default !== undefined) {
             inp.value = String(spec.default);
             values[key] = spec.default;
           }

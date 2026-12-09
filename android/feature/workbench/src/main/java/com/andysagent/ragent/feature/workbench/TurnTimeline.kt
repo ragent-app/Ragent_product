@@ -304,10 +304,12 @@ fun TurnTimelineView(
 
         // 3. Plan & Steps (Collapsible)
         turn.plans.forEach { plan ->
-            PlanBlock(
-                plan = plan,
-                onPlanAction = onPlanAction,
-            )
+            key(plan.id) {
+                PlanBlock(
+                    plan = plan,
+                    onPlanAction = onPlanAction,
+                )
+            }
         }
 
         // 6. Keep every distinct assistant message, including progress before

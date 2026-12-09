@@ -1,7 +1,10 @@
 package com.andysagent.ragent.feature.organization.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -105,6 +108,7 @@ fun ButlerVoiceSheet(
     var showHandoffPanel by remember { mutableStateOf(false) }
     var showEnginesPanel by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var micPermissionDenied by remember { mutableStateOf(false) }
     var keyboardComposerOpen by remember { mutableStateOf(uiState.draftText.isNotBlank()) }
     var handoffDeviceId by remember { mutableStateOf("desktop-primary") }
     var handoffDeviceType by remember { mutableStateOf("desktop") }
@@ -114,7 +118,10 @@ fun ButlerVoiceSheet(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
+            micPermissionDenied = false
             onMicOrBargeIn()
+        } else {
+            micPermissionDenied = true
         }
     }
 
@@ -131,6 +138,7 @@ fun ButlerVoiceSheet(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
+            micPermissionDenied = false
             onMicOrBargeIn()
         } else {
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -298,7 +306,7 @@ fun ButlerVoiceSheet(
                                     label = stringResource(R.string.butler_voice_engines),
                                 )
                                 TextButton(onClick = onStartNewSession) {
-                                    Text("New Session")
+                                    Text(stringResource(R.string.butler_voice_new_session))
                                 }
                             }
                         }
@@ -495,6 +503,35 @@ fun ButlerVoiceSheet(
                         AgentoButton(
                             text = stringResource(R.string.butler_voice_retry),
                             onClick = { triggerVoiceCaptureOrBargeIn() },
+                            secondary = true,
+                        )
+                    }
+                }
+
+                if (micPermissionDenied) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AgentoShapes.SurfaceSmallShape)
+                            .background(colors.error.copy(alpha = 0.12f))
+                            .border(0.75.dp, colors.error.copy(alpha = 0.35f), AgentoShapes.SurfaceSmallShape)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.butler_voice_mic_denied),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.primaryContent,
+                        )
+                        AgentoButton(
+                            text = stringResource(R.string.butler_voice_open_settings),
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
                             secondary = true,
                         )
                     }
@@ -837,7 +874,7 @@ private fun SessionResumeRow(
             )
         }
         if (isActive) {
-            Text("Active", style = MaterialTheme.typography.labelSmall, color = colors.actionPrimary)
+            Text(stringResource(R.string.butler_voice_active_badge), style = MaterialTheme.typography.labelSmall, color = colors.actionPrimary)
         }
     }
 }
@@ -864,7 +901,7 @@ private fun AdapterSelectionPanel(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (asrAdapters.isNotEmpty()) {
-            Text("ASR Engine", style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
+            Text(stringResource(R.string.butler_voice_asr_engine), style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 asrAdapters.forEach { adapter ->
                     AgentoFilterPill(
@@ -876,7 +913,7 @@ private fun AdapterSelectionPanel(
             }
         }
         if (reasonerAdapters.isNotEmpty()) {
-            Text("Reasoner", style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
+            Text(stringResource(R.string.butler_voice_reasoner), style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 reasonerAdapters.forEach { adapter ->
                     AgentoFilterPill(
@@ -888,7 +925,7 @@ private fun AdapterSelectionPanel(
             }
         }
         if (ttsAdapters.isNotEmpty()) {
-            Text("TTS Engine", style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
+            Text(stringResource(R.string.butler_voice_tts_engine), style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ttsAdapters.forEach { adapter ->
                     AgentoFilterPill(

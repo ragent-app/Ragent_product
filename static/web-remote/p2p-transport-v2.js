@@ -623,7 +623,8 @@ export class RagentWebRemoteClient {
           this._scheduleSignalingReconnect();
         }
       }, { once: true });
-      ws.onmessage = async (event) => {
+      let signalQueue = Promise.resolve();
+      ws.onmessage = (event) => {
         let message;
         try { message = JSON.parse(String(event.data || '')); } catch { return; }
         if (message.type === 'joined') {
@@ -635,30 +636,34 @@ export class RagentWebRemoteClient {
           }
           return;
         }
-        if (message.type !== 'signal' || !(await verifyEnvelope(this.secret, message.envelope))) return;
-        if (message.envelope.seq <= this.incomingSeq) return;
-        this.incomingSeq = message.envelope.seq;
-        const payload = message.envelope.payload;
-        if (!payload || !this.peer || this.closed) return;
-        if (payload.type === 'answer') {
-          await this.peer.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
-          if (this.awaitingIceRestartAnswer) {
-            this.awaitingIceRestartAnswer = false;
-            this.iceRestartResolve?.();
-            this.iceRestartResolve = null;
-            this.iceRestartReject = null;
+        if (message.type !== 'signal') return;
+        signalQueue = signalQueue.then(async () => {
+          if (this.closed || !this.peer) return;
+          if (!(await verifyEnvelope(this.secret, message.envelope))) return;
+          if (message.envelope.seq <= this.incomingSeq) return;
+          this.incomingSeq = message.envelope.seq;
+          const payload = message.envelope.payload;
+          if (!payload || !this.peer || this.closed) return;
+          if (payload.type === 'answer') {
+            await this.peer.setRemoteDescription({ type: 'answer', sdp: payload.sdp });
+            if (this.awaitingIceRestartAnswer) {
+              this.awaitingIceRestartAnswer = false;
+              this.iceRestartResolve?.();
+              this.iceRestartResolve = null;
+              this.iceRestartReject = null;
+            }
+          } else if (payload.type === 'candidate') {
+            await this.peer.addIceCandidate(payload).catch(() => {});
+          } else if (payload.type === 'carrier_handoff_requested' && payload.handoffId) {
+            try {
+              this.onHandoffRequested?.({
+                handoffId: String(payload.handoffId),
+                timeoutMs: Number(payload.timeoutMs || 15_000),
+                version: Number(payload.version || 1),
+              });
+            } catch {}
           }
-        } else if (payload.type === 'candidate') {
-          await this.peer.addIceCandidate(payload).catch(() => {});
-        } else if (payload.type === 'carrier_handoff_requested' && payload.handoffId) {
-          try {
-            this.onHandoffRequested?.({
-              handoffId: String(payload.handoffId),
-              timeoutMs: Number(payload.timeoutMs || 15_000),
-              version: Number(payload.version || 1),
-            });
-          } catch {}
-        }
+        }).catch(() => {});
       };
     });
     joined.catch(() => {});

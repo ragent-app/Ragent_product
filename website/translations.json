@@ -520,7 +520,12 @@
     "Get Ragent on Google Play or GitHub Releases, then pair a trusted phone with your computer using the available pairing flow.": "Google Play または GitHub Releases から Ragent を入手し、ペアリング手順で信頼済みスマートフォンを PC と接続してください。",
     "Privacy": "プライバシー通知",
     "Account deletion": "アカウントとデータの削除",
-    "Discord": "Discord"
+    "Discord": "Discord",
+    "Android local runtime": "Android ローカルランタイム",
+    "Android local runtime · ARM64": "Android ローカルランタイム · ARM64",
+    "Installation instructions ↗": "インストール手順 ↗",
+    "Requires an ARM64 Android device, Termux, proot-distro and Ubuntu 24.04. This is a service archive, not an Android app or Linux desktop installer.": "ARM64 Android 端末、Termux、proot-distro、Ubuntu 24.04 が必要です。Android アプリや Linux デスクトップインストーラーではなくサービスアーカイブです。",
+    "Start Ragent in Termux before connecting the Android app. Android may suspend the service in the background.": "Android アプリから接続する前に Termux で Ragent を起動してください。Android はバックグラウンドでサービスを一時停止する場合があります。"
   },
   "ko": {
     "1. Get the host": "1. 호스트 설치",
@@ -691,7 +696,12 @@
     "Get Ragent on Google Play or GitHub Releases, then pair a trusted phone with your computer using the available pairing flow.": "Google Play 또는 GitHub Releases에서 Ragent를 다운로드한 뒤, 페어링 절차에 따라 신뢰할 수 있는 휴대폰과 컴퓨터를 연결하세요.",
     "Privacy": "개인정보 처리방침",
     "Account deletion": "계정 및 데이터 삭제",
-    "Discord": "Discord"
+    "Discord": "Discord",
+    "Android local runtime": "Android 로컬 런타임",
+    "Android local runtime · ARM64": "Android 로컬 런타임 · ARM64",
+    "Installation instructions ↗": "설치 안내 ↗",
+    "Requires an ARM64 Android device, Termux, proot-distro and Ubuntu 24.04. This is a service archive, not an Android app or Linux desktop installer.": "ARM64 Android 기기, Termux, proot-distro 및 Ubuntu 24.04가 필요합니다. Android 앱이나 Linux 데스크톱 설치 프로그램이 아닌 서비스 아카이브입니다.",
+    "Start Ragent in Termux before connecting the Android app. Android may suspend the service in the background.": "Android 앱을 연결하기 전에 Termux에서 Ragent를 시작하세요. Android가 백그라운드에서 서비스를 일시 중지할 수 있습니다."
   },
   "fr": {
     "1. Get the host": "1. Installer l’hôte",
@@ -862,7 +872,12 @@
     "Get Ragent on Google Play or GitHub Releases, then pair a trusted phone with your computer using the available pairing flow.": "Obtenez Ragent sur Google Play ou GitHub Releases, puis associez un téléphone de confiance à votre ordinateur.",
     "Privacy": "Confidentialité",
     "Account deletion": "Suppression du compte",
-    "Discord": "Discord"
+    "Discord": "Discord",
+    "Android local runtime": "Exécution locale Android",
+    "Android local runtime · ARM64": "Exécution locale Android · ARM64",
+    "Installation instructions ↗": "Instructions d’installation ↗",
+    "Requires an ARM64 Android device, Termux, proot-distro and Ubuntu 24.04. This is a service archive, not an Android app or Linux desktop installer.": "Nécessite un appareil Android ARM64, Termux, proot-distro et Ubuntu 24.04. Archive de service, et non application Android ou installeur Linux.",
+    "Start Ragent in Termux before connecting the Android app. Android may suspend the service in the background.": "Démarrez Ragent dans Termux avant de connecter l’application Android. Android peut suspendre le service en arrière-plan."
   },
   "es": {
     "1. Get the host": "1. Instala el equipo anfitrión",
@@ -1033,6 +1048,11 @@
     "Get Ragent on Google Play or GitHub Releases, then pair a trusted phone with your computer using the available pairing flow.": "Obtén Ragent en Google Play o GitHub Releases y vincula un teléfono de confianza con tu ordenador mediante el flujo de emparejamiento.",
     "Privacy": "Privacidad",
     "Account deletion": "Eliminación de cuenta",
-    "Discord": "Discord"
+    "Discord": "Discord",
+    "Android local runtime": "Entorno local de Android",
+    "Android local runtime · ARM64": "Entorno local de Android · ARM64",
+    "Installation instructions ↗": "Instrucciones de instalación ↗",
+    "Requires an ARM64 Android device, Termux, proot-distro and Ubuntu 24.04. This is a service archive, not an Android app or Linux desktop installer.": "Requiere un dispositivo Android ARM64, Termux, proot-distro y Ubuntu 24.04. Es un archivo de servicio, no una app de Android ni un instalador de escritorio Linux.",
+    "Start Ragent in Termux before connecting the Android app. Android may suspend the service in the background.": "Inicia Ragent en Termux antes de conectar la aplicación Android. Android puede suspender el servicio en segundo plano."
   }
 }

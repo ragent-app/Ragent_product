@@ -1,5 +1,6 @@
 package com.andysagent.ragent.core.designsystem
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -63,10 +65,32 @@ fun AgentoAlertDialog(
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
         CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides configuration) {
             AgentoModalBackgroundDim(amount = if (isDark) 0.20f else 0.16f)
-            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(16.dp),
-                contentAlignment = Alignment.Center) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(16.dp)
+                    .then(
+                        if (properties.dismissOnClickOutside) {
+                            Modifier.pointerInput(onDismissRequest) {
+                                detectTapGestures { onDismissRequest() }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
                 AgentoFrostedGlassBox(
-                    modifier = modifier.fillMaxWidth().widthIn(max = 560.dp).heightIn(max = 700.dp),
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .heightIn(max = 700.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { }
+                        },
                     shape = RoundedCornerShape(28.dp),
                     surface = AgentoGlassSurface.Neutral,
                     blurRadius = AgentoFrostedTokens.BlurNavigation,

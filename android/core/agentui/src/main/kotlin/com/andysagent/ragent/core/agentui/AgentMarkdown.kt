@@ -986,13 +986,14 @@ fun MarkdownBlockRenderer(
                                             modifier = Modifier.width(AgentoMarkdownTokens.ListMarkerWidth),
                                             contentAlignment = Alignment.TopEnd,
                                         ) {
+                                            val isLightCanvas = colors.canvas.red >= 0.5f
                                             Surface(
                                                 modifier = Modifier
                                                     .padding(top = 2.dp)
                                                     .size(16.dp),
                                                 shape = RoundedCornerShape(4.dp),
-                                                color = if (item.checked) LocalRagentColors.current.actionPrimary else Ragentolors.SurfaceLevel2,
-                                                border = null,
+                                                color = if (item.checked) colors.actionPrimary else if (isLightCanvas) colors.surfaceHigh else Ragentolors.SurfaceLevel2,
+                                                border = if (!item.checked && isLightCanvas) BorderStroke(1.dp, colors.subtleOutline) else null,
                                             ) {
                                                 if (item.checked) {
                                                     Box(contentAlignment = Alignment.Center) {

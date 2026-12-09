@@ -75,6 +75,11 @@ const enhanceRenderedContentLinksSource = extractFunctionSource(sessionHttpHelpe
 
 const apiLink = createLink('/api/assets/fasset_demo/download');
 const externalLink = createLink('https://example.com/docs');
+const apiImage = {
+  attributes: { src: '/api/assets/fasset_demo/raw' },
+  getAttribute(name) { return this.attributes[name] || null; },
+  setAttribute(name, value) { this.attributes[name] = String(value); },
+};
 const context = {
   console,
   window: {
@@ -97,8 +102,9 @@ vm.runInNewContext(
 
 context.enhanceRenderedContentLinks({
   querySelectorAll(selector) {
-    assert.equal(selector, 'a[href]', 'link enhancer should only inspect anchor hrefs');
-    return [apiLink, externalLink];
+    if (selector === 'a[href]') return [apiLink, externalLink];
+    if (selector === 'img[src]') return [apiImage];
+    assert.fail(`unexpected selector: ${selector}`);
   },
 });
 
@@ -106,6 +112,11 @@ assert.equal(
   apiLink.href,
   '/trial6/api/assets/fasset_demo/download',
   'product-local links in rendered markdown should inherit the current product prefix',
+);
+assert.equal(
+  apiImage.getAttribute('src'),
+  '/trial6/api/assets/fasset_demo/raw',
+  'product-local images in rendered markdown should inherit the current product prefix',
 );
 assert.equal(apiLink.target, '', 'product-local links should stay same-tab');
 assert.equal(apiLink.rel, '', 'product-local links should not force external rel flags');

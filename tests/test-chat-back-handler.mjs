@@ -92,8 +92,8 @@ assert.match(
 );
 assert.match(
   decisionSheetSource,
-  /if \(!hostEl\.hidden && renderedApprovalId === evtId && !hostEl\.classList\.contains\("is-closing"\)\) return;/,
-  'renderSheet should stay idempotent for the already-visible approval, but win over an in-flight collapse',
+  /if \(!hostEl\.hidden && hostEl\.dataset\.state !== "collapsed" && renderedApprovalId === evtId && !hostEl\.classList\.contains\("is-closing"\)\) return;/,
+  'renderSheet should stay idempotent for the already-visible approval, but allow reopening from collapsed or winning over an in-flight collapse',
 );
 assert.match(
   liveStatusSource,

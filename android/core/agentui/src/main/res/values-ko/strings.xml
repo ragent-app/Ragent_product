@@ -100,4 +100,16 @@
     <string name="agentui_risk_mode_conservative_auto_desc">네트워크는 허용하되 작업 공간 내 쓰기만 허용하며 범위 밖 요청은 자동 거부합니다.</string>
     <string name="agentui_risk_mode_full_auto_desc">작업 공간 제한 없이 자동 실행하며 시스템 레드라인만 차단합니다.</string>
     <string name="agentui_sources_count">출처 (%1$d)</string>
+    <string name="agentui_start_voice_input">음성 입력 시작</string>
+    <string name="agentui_stop_voice_input">음성 입력 중지</string>
+    <string name="agentui_cancel_voice_input">음성 입력 취소</string>
+    <string name="agentui_voice_waveform">음성 파형</string>
+    <string name="agentui_voice_processing">음성 변환 중</string>
+    <string name="agentui_plan">Plan</string>
+    <string name="agentui_close_plan">Plan 모드 닫기</string>
+    <string name="agentui_slash_kind_app">앱</string>
+    <string name="agentui_goal_placeholder">목표를 설정하세요…</string>
+    <string name="agentui_goal_cancel_cd">목표 취소</string>
+    <string name="agentui_goal_cancel">취소</string>
+    <string name="agentui_goal_set">목표 설정</string>
 </resources>

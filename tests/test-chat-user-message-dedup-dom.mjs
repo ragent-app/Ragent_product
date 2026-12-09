@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
+const helpersSource = readFileSync(new URL('../static/chat/session-http-helpers.js', import.meta.url), 'utf8');
 const uiSource = readFileSync(new URL('../static/chat/ui.js', import.meta.url), 'utf8');
 const markedSource = readFileSync(new URL('../static/marked.min.js', import.meta.url), 'utf8');
 
@@ -14,6 +15,7 @@ try {
   const page = await browser.newPage();
   await page.setContent('<!doctype html><html><body><div id="messages"></div></body></html>');
   await page.addScriptTag({ content: markedSource });
+  await page.addScriptTag({ content: helpersSource });
   await page.addScriptTag({
     content: `
       window.t = () => '';

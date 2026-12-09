@@ -190,7 +190,6 @@
   max-width: var(--live-bar-capsule-size);
   height: var(--live-bar-capsule-size);
   min-height: var(--live-bar-capsule-size);
-  aspect-ratio: 1;
   border-radius: 999px;
   gap: 0;
   cursor: pointer;

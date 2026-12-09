@@ -78,7 +78,7 @@ fun ResultOutputsScreen(state: ResultOutputsUiState, onEvent: (ResultOutputsEven
                     Text("${resource.mimeType} · ${resource.sizeBytes ?: 0} B", color = colors.secondaryContent)
                     if (!resource.available) Text(stringResource(R.string.api_outputs_unavailable), color = colors.secondaryContent)
                     else AgentoButton(stringResource(R.string.api_outputs_download), { onEvent(ResultOutputsEvent.Download(resource.resourceId)) },
-                        enabled = state.canAct && snapshot.files.none { it.resourceId == resource.resourceId && it.manifestRevision == manifest.revision },
+                        enabled = state.canAct && snapshot.files.none { it.resourceId == resource.resourceId && it.manifestRevision == manifest.revision && it.state != ResultOutputState.DELETED },
                         labelMaxLines = Int.MAX_VALUE, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("outputs-download-${resource.resourceId}"))
                   }

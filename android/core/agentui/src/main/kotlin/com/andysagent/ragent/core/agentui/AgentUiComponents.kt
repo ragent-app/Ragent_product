@@ -468,7 +468,7 @@ fun UserMessage(
                             text = timestamp,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.5.sp,
-                            color = Ragentolors.TextTertiary,
+                            color = colors.textTertiary,
                             modifier = Modifier.align(Alignment.End),
                         )
                     }
@@ -2006,8 +2006,11 @@ fun AgentComposer(
     val composerVoiceProcessing = voiceProcessing
     val composerVoiceRecording = voiceRecording || (voiceActive && !composerVoiceProcessing)
     val composerVoiceActive = onVoiceClick != null && (composerVoiceRecording || composerVoiceProcessing)
+    val goalPlaceholder = stringResource(R.string.agentui_goal_placeholder)
+    val goalCancelCd = stringResource(R.string.agentui_goal_cancel_cd)
+    val goalSetCd = stringResource(R.string.agentui_goal_set)
     val placeholderText = if (composerVoiceActive && value.isEmpty()) ""
-        else if (isCreatingGoal) "设定你的目标..." else composerPlaceholder(enabled, disabledPlaceholder)
+        else if (isCreatingGoal) goalPlaceholder else composerPlaceholder(enabled, disabledPlaceholder)
     val composerContentDescription = stringResource(R.string.agentui_message_composer)
     val approvalPendingDescription = stringResource(R.string.agentui_resolve_approval)
     val fullscreenEditDescription = stringResource(R.string.agentui_fullscreen_edit)
@@ -2710,12 +2713,12 @@ fun AgentComposer(
                                             .padding(horizontal = 14.dp)
                                             .semantics {
                                                 role = Role.Button
-                                                contentDescription = "取消目标"
+                                                contentDescription = goalCancelCd
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = "取消",
+                                            text = stringResource(R.string.agentui_goal_cancel),
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontWeight = FontWeight.Medium,
                                                 fontSize = 13.5.sp,
@@ -2756,7 +2759,7 @@ fun AgentComposer(
                                         .animateContentSize(spring(dampingRatio = 0.82f, stiffness = 420f))
                                         .semantics {
                                             role = Role.Button
-                                            contentDescription = "设定目标"
+                                            contentDescription = goalSetCd
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -2789,7 +2792,7 @@ fun AgentComposer(
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Spacer(Modifier.width(5.dp))
                                                 Text(
-                                                    text = "设定目标",
+                                                    text = stringResource(R.string.agentui_goal_set),
                                                     style = MaterialTheme.typography.labelMedium.copy(
                                                         fontWeight = FontWeight.SemiBold,
                                                         fontSize = 13.5.sp,
@@ -3417,14 +3420,16 @@ fun ToolCallCard(
                     brush = if (isDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
                 )
             }
+            val isCommandTerm = state.kind == AgentOperationKind.Command
+            val termText = Color(0xFFE6EDF3)
             val clipboardManager = LocalClipboardManager.current
             val copyScope = rememberCoroutineScope()
             var copiedDetail by remember(state.id) { mutableStateOf(false) }
             Surface(
-                color = if (state.kind == AgentOperationKind.Command) termBg else (if (isDark) AgentoFrostedTokens.SurfaceLevel1 else AgentoFrostedTokens.LightSurfaceLevel1),
+                color = if (isCommandTerm) termBg else (if (isDark) AgentoFrostedTokens.SurfaceLevel1 else AgentoFrostedTokens.LightSurfaceLevel1),
                 shape = RoundedCornerShape(12.dp),
                 border = termBorder,
-                contentColor = colors.primaryContent,
+                contentColor = if (isCommandTerm) termText else colors.primaryContent,
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -3439,7 +3444,7 @@ fun ToolCallCard(
                             .background(
                                 when {
                                     isFailed -> colors.error.copy(alpha = 0.72f)
-                                    state.kind == AgentOperationKind.Command -> LocalRagentColors.current.accentPrimary.copy(alpha = 0.6f)
+                                    isCommandTerm -> LocalRagentColors.current.accentPrimary.copy(alpha = 0.6f)
                                     else -> colors.primaryContent.copy(alpha = 0.15f)
                                 },
                                 RoundedCornerShape(1.dp),
@@ -3458,7 +3463,7 @@ fun ToolCallCard(
                                         line.startsWith("+") -> colors.statusSuccess
                                         line.startsWith("-") -> colors.statusError
                                         line.startsWith("@@") -> colors.statusRunning
-                                        else -> colors.primaryContent
+                                        else -> if (isCommandTerm) termText else colors.primaryContent
                                     }
                                     val lineBg = when {
                                         line.startsWith("+") -> colors.statusSuccess.copy(alpha = 0.1f)

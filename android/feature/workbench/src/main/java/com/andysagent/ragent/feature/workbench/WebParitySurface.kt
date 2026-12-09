@@ -48,7 +48,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +69,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import java.io.File
@@ -301,26 +306,77 @@ internal fun SettingsContentCard(modifier: Modifier = Modifier, content: @Compos
 @Composable
 private fun FileDetailSurface(state: WebParityUiState, onEvent: (WebParityEvent) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val shareTitle = stringResource(R.string.sp_share_file)
     val payload = state.filePayload
+    var fileActionError by remember(payload) { mutableStateOf<String?>(null) }
+    var openingOrSharing by remember(payload) { mutableStateOf(false) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(payload?.mimeType ?: "application/octet-stream")) { uri: Uri? ->
         if (uri != null && payload != null) runCatching {
             context.contentResolver.openOutputStream(uri)?.use { it.write(payload.bytes) }
         }
     }
-    fun sharedUri(): Uri? = payload?.let {
-        val directory = File(context.cacheDir, "shared").apply { mkdirs() }
-        val file = File(directory, it.name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
-        file.writeBytes(it.bytes)
-        FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    suspend fun writeSharedUri(): Uri? = payload?.let { item ->
+        withContext(Dispatchers.IO) {
+            val directory = File(context.cacheDir, "shared").apply { mkdirs() }
+            val file = File(directory, item.name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            file.writeBytes(item.bytes)
+            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        }
     }
     fun shareFile() {
-        val uri = sharedUri() ?: return
-        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-            type = payload?.mimeType ?: "application/octet-stream"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }, shareTitle))
+        if (openingOrSharing) return
+        openingOrSharing = true
+        fileActionError = null
+        scope.launch {
+            try {
+                val uri = runCatching { writeSharedUri() }.getOrElse { err ->
+                    fileActionError = err.localizedMessage ?: "Failed to prepare file."
+                    return@launch
+                } ?: return@launch
+                val intent = Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                    type = payload?.mimeType ?: "application/octet-stream"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, shareTitle)
+                runCatching { context.startActivity(intent) }.onFailure { err ->
+                    fileActionError = err.localizedMessage ?: "No app available to share this file."
+                }
+            } finally {
+                openingOrSharing = false
+            }
+        }
+    }
+    fun openFile() {
+        if (openingOrSharing) return
+        openingOrSharing = true
+        fileActionError = null
+        scope.launch {
+            try {
+                val uri = runCatching { writeSharedUri() }.getOrElse { err ->
+                    fileActionError = err.localizedMessage ?: "Failed to prepare file."
+                    return@launch
+                } ?: return@launch
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, payload?.mimeType ?: "application/octet-stream")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val resolved = context.packageManager?.let { intent.resolveActivity(it) } != null
+                if (!resolved) {
+                    fileActionError = "No app installed to open ${payload?.mimeType ?: "this file"}."
+                    return@launch
+                }
+                try {
+                    context.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    fileActionError = "No app installed to open ${payload?.mimeType ?: "this file"}."
+                } catch (err: Exception) {
+                    fileActionError = err.localizedMessage ?: "Unable to open file."
+                }
+            } finally {
+                openingOrSharing = false
+            }
+        }
     }
     Column(
         modifier = Modifier
@@ -338,10 +394,11 @@ private fun FileDetailSurface(state: WebParityUiState, onEvent: (WebParityEvent)
             Text("${payload.name} · ${payload.mimeType} · ${payload.bytes.size} bytes", style = MaterialTheme.typography.bodySmall)
             Text(stringResource(R.string.sp_binary_file_ready), style = MaterialTheme.typography.bodySmall)
         }
+        fileActionError?.let { AgentoErrorText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
             AgentoButton(stringResource(R.string.sp_save_file), { payload?.let { saveLauncher.launch(it.name) } }, enabled = payload != null, secondary = true, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.File, null) })
-            AgentoButton(stringResource(R.string.sp_share), { shareFile() }, enabled = payload != null, secondary = true, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Share, null) })
-            AgentoButton(stringResource(R.string.sp_open), { sharedUri()?.let { uri -> context.startActivity(Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, payload?.mimeType); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }) } }, enabled = payload != null, secondary = true)
+            AgentoButton(stringResource(R.string.sp_share), { shareFile() }, enabled = payload != null && !openingOrSharing, secondary = true, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Share, null) })
+            AgentoButton(stringResource(R.string.sp_open), { openFile() }, enabled = payload != null && !openingOrSharing, secondary = true)
         }
     }
 }

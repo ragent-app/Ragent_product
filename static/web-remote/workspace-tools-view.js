@@ -297,7 +297,11 @@ export function renderAgentsPage({
     mount.appendChild(card);
   }
 
+  const capturedMountToken = mount?.dataset?.detailToken || '';
+  const isMountStale = () => Boolean(capturedMountToken && mount?.dataset?.detailToken !== capturedMountToken);
+
   async function loadAndRender() {
+    if (isMountStale()) return;
     const seq = ++renderSeq;
     mount.replaceChildren(buildSkeletonCard());
     try {
@@ -305,14 +309,14 @@ export function renderAgentsPage({
         apiJson(transport, '/api/agents', { method: 'GET' }),
         apiJson(transport, '/api/tools', { method: 'GET' }).catch(() => ({ tools: [] })),
       ]);
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isMountStale()) return;
       agents = Array.isArray(agentsRes?.agents) ? agentsRes.agents : [];
       const rawTools = Array.isArray(toolsRes?.tools) ? toolsRes.tools : [];
       const ids = rawTools.map((x) => (typeof x === 'string' ? x : String(x?.id || x?.name || ''))).filter(Boolean);
       if (ids.length) tools = ids;
       renderList();
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isMountStale()) return;
       mount.replaceChildren(buildErrorCard(err?.message, () => { void loadAndRender(); }));
     }
   }
@@ -569,8 +573,12 @@ export function renderConnectorsMcpPage({
                 body: '{}',
               });
               const authUrl = res?.authUrl || res?.url || '';
-              if (authUrl) window.open(authUrl, '_blank', 'noopener,noreferrer');
-              showToast(t('ws.connectors.auth_opened'));
+              if (authUrl) {
+                window.open(authUrl, '_blank', 'noopener,noreferrer');
+                showToast(t('ws.connectors.auth_opened'));
+              } else {
+                showToast(res?.message || t('providers.action_failed'));
+              }
             } catch (err) {
               showToast(err?.message || t('providers.action_failed'));
             } finally {
@@ -615,7 +623,11 @@ export function renderConnectorsMcpPage({
     );
   }
 
+  const capturedConnMountToken = mount?.dataset?.detailToken || '';
+  const isConnMountStale = () => Boolean(capturedConnMountToken && mount?.dataset?.detailToken !== capturedConnMountToken);
+
   async function loadAndRender() {
+    if (isConnMountStale()) return;
     const seq = ++renderSeq;
     mount.replaceChildren(buildSkeletonCard());
     try {
@@ -626,7 +638,7 @@ export function renderConnectorsMcpPage({
         apiJson(transport, '/api/claude/mcp-servers', { method: 'GET' }).catch(() => ({ servers: [] })),
         apiJson(transport, '/api/codex/mcp-servers', { method: 'GET' }).catch(() => ({ servers: [] })),
       ]);
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isConnMountStale()) return;
       const list = [];
       if (ghRes) {
         const ready = Boolean(ghRes.connected || ghRes.authenticated || ghRes.login);
@@ -672,7 +684,7 @@ export function renderConnectorsMcpPage({
       codexServers = Array.isArray(codexRes?.servers) ? codexRes.servers : [];
       renderList();
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isConnMountStale()) return;
       mount.replaceChildren(buildErrorCard(err?.message, () => { void loadAndRender(); }));
     }
   }
@@ -786,13 +798,24 @@ export function renderWorkspaceFilesPage({
       homeOpt.textContent = t('ws.files.home_dir');
       if (selectedWorkspace === '~') homeOpt.selected = true;
       sel.appendChild(homeOpt);
+      let matchedOption = selectedWorkspace === '~';
       for (const proj of projects) {
         if (!proj.folder) continue;
         const opt = document.createElement('option');
         opt.value = proj.folder;
         opt.textContent = `${proj.name} (${proj.folder})`;
-        if (selectedWorkspace === proj.folder) opt.selected = true;
+        if (selectedWorkspace === proj.folder) {
+          opt.selected = true;
+          matchedOption = true;
+        }
         sel.appendChild(opt);
+      }
+      if (!matchedOption && selectedWorkspace) {
+        const extraOpt = document.createElement('option');
+        extraOpt.value = selectedWorkspace;
+        extraOpt.textContent = selectedWorkspace;
+        extraOpt.selected = true;
+        sel.appendChild(extraOpt);
       }
       sel.addEventListener('change', () => {
         selectedWorkspace = sel.value;
@@ -887,20 +910,24 @@ export function renderWorkspaceFilesPage({
     mount.appendChild(card);
   }
 
+  const capturedFilesMountToken = mount?.dataset?.detailToken || '';
+  const isFilesMountStale = () => Boolean(capturedFilesMountToken && mount?.dataset?.detailToken !== capturedFilesMountToken);
+
   async function loadDirectory(relPath = '') {
+    if (isFilesMountStale()) return;
     const seq = ++renderSeq;
     currentRelDir = relPath;
     mount.replaceChildren(buildSkeletonCard());
     try {
       const qs = relPath ? `${buildScopeQs()}&path=${encodeURIComponent(relPath)}` : buildScopeQs();
       const data = await apiJson(transport, `/api/workspace-files?${qs}`, { method: 'GET' });
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isFilesMountStale()) return;
       resolvedRoot = String(data?.root || data?.workspace || selectedWorkspace || '');
       directories = Array.isArray(data?.directories) ? data.directories : [];
       files = Array.isArray(data?.files) ? data.files : [];
       renderView();
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isFilesMountStale()) return;
       mount.replaceChildren(buildErrorCard(err?.message, () => { void loadDirectory(relPath); }));
     }
   }
@@ -1170,16 +1197,20 @@ export function renderTriggersPage({
     mount.appendChild(card);
   }
 
+  const capturedTrigMountToken = mount?.dataset?.detailToken || '';
+  const isTrigMountStale = () => Boolean(capturedTrigMountToken && mount?.dataset?.detailToken !== capturedTrigMountToken);
+
   async function loadAndRender() {
+    if (isTrigMountStale()) return;
     const seq = ++renderSeq;
     mount.replaceChildren(buildSkeletonCard());
     try {
       const res = await apiJson(transport, '/api/triggers', { method: 'GET' });
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isTrigMountStale()) return;
       triggers = Array.isArray(res?.triggers) ? res.triggers : [];
       renderList();
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isTrigMountStale()) return;
       mount.replaceChildren(buildErrorCard(err?.message, () => { void loadAndRender(); }));
     }
   }

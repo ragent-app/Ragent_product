@@ -126,7 +126,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -407,7 +407,7 @@ fun WorkbenchScreen(
         return
     }
     if (googleSignInSuccess != null) {
-        val successAccount = accountsViewModel?.state?.collectAsState()?.value
+        val successAccount = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
         BackHandler(onBack = onGoogleSignInSuccessBack)
         GoogleSignInSuccessScreen(
             action = when (googleSignInSuccess) {
@@ -421,6 +421,12 @@ fun WorkbenchScreen(
             },
             modifier = modifier,
         )
+        return
+    }
+
+    if (subscriptionInfoOpen) {
+        BackHandler { onCloseSubscriptionInfo() }
+        SubscriptionInfoScreen(onBack = onCloseSubscriptionInfo)
         return
     }
 
@@ -438,7 +444,8 @@ fun WorkbenchScreen(
     val temporaryPairingAtWelcome = pairingOnboardingState?.temporaryPairing == true && showWelcomeAtLaunch
     if (fullScreenOnboarding != null || showWelcomeAtLaunch || scannerErrorReturningToWelcome || temporaryPairingAtWelcome) {
         if (fullScreenOnboarding?.step == PairingOnboardingStep.Welcome &&
-            welcomeSignedIn && welcomeComputerLookup == null) {
+            (welcomeSignedIn && welcomeComputerLookup == null || fullScreenOnboarding.mode != PairingOnboardingMode.SignIn)
+        ) {
             BackHandler { onPairingOnboardingEvent(PairingOnboardingEvent.Dismiss) }
         }
         if (fullScreenOnboarding?.step == PairingOnboardingStep.GoogleRequired ||
@@ -510,7 +517,7 @@ fun WorkbenchScreen(
         return
     }
 
-    val organizationAccount = accountsViewModel?.state?.collectAsState()?.value
+    val organizationAccount = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
     val organizationOfflineScope = organizationAccount?.takeIf {
         it.hasVerifiedAccountSession && !verifiedOrganizationTargetId.isNullOrBlank() &&
             !verifiedOrganizationAccountId.isNullOrBlank() && it.accountId == verifiedOrganizationAccountId &&
@@ -544,12 +551,12 @@ fun WorkbenchScreen(
     BackHandler(enabled = organizationOpen) { organizationOpen = false }
     val predictiveBackProgress = remember { Animatable(0f) }
     val backProgress = predictiveBackProgress.value
-    val parityState = webParityViewModel?.state?.collectAsState()?.value ?: WebParityUiState()
+    val parityState = webParityViewModel?.state?.collectAsStateWithLifecycle()?.value ?: WebParityUiState()
     val parityEvent: (WebParityEvent) -> Unit = remember(webParityViewModel) {
         { event -> webParityViewModel?.onEvent(event) }
     }
     val detailParityViewModel = chatWebParityViewModel ?: webParityViewModel
-    val detailParityState = detailParityViewModel?.state?.collectAsState()?.value ?: WebParityUiState()
+    val detailParityState = detailParityViewModel?.state?.collectAsStateWithLifecycle()?.value ?: WebParityUiState()
     val detailParityEvent: (WebParityEvent) -> Unit = remember(detailParityViewModel) {
         { event -> detailParityViewModel?.onEvent(event) }
     }
@@ -682,6 +689,10 @@ fun WorkbenchScreen(
         )
     }
 
+    val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val minDetailWidth = 320.dp
+    val isDualPane = windowSizeClass == AgentoWindowSizeClass.Expanded && (screenWidthDp - RagentSizes.PhoneShell >= minDetailWidth)
+
     val backLayer = when {
         subscriptionInfoOpen -> WorkbenchBackLayer.SubscriptionInfo
         selectedDiffFile != null -> WorkbenchBackLayer.DiffViewer
@@ -690,6 +701,10 @@ fun WorkbenchScreen(
         connectorPanelOpen -> WorkbenchBackLayer.ConnectorPanel
         state.goalDialogOpen -> WorkbenchBackLayer.GoalDialog
         composerActionSheetOpen -> WorkbenchBackLayer.ComposerActionSheet
+        isDualPane && parityState.selectedFile != null -> WorkbenchBackLayer.File
+        isDualPane && state.agentOpen -> WorkbenchBackLayer.Agent
+        isDualPane && state.projectSessionsOpen -> WorkbenchBackLayer.ProjectSessions
+        isDualPane && state.destination == AgentoDestination.Settings && state.settingsPage != SettingsPage.Overview -> WorkbenchBackLayer.SettingsPage
         state.chatOpen -> WorkbenchBackLayer.Chat
         parityState.selectedFile != null -> WorkbenchBackLayer.File
         state.agentOpen -> WorkbenchBackLayer.Agent
@@ -729,11 +744,6 @@ fun WorkbenchScreen(
                     }
                 },
         ) {
-            val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-            val screenWidthDp = configuration.screenWidthDp.dp
-            val minDetailWidth = 320.dp
-            val isDualPane = windowSizeClass == AgentoWindowSizeClass.Expanded && (screenWidthDp - RagentSizes.PhoneShell >= minDetailWidth)
-
             if (isDualPane) {
             val phoneState = if (!navigationState.chatOpen) {
                 navigationState.copy(
@@ -888,7 +898,7 @@ fun WorkbenchScreen(
         }
         if (state.chatOpen && state.sessionId != null && organizationTransport != null) {
             if (organizationOpen) {
-                val offlineAccount = accountsViewModel?.state?.collectAsState()?.value
+                val offlineAccount = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
                 val offlineTarget = verifiedOrganizationTargetId
                 val offlineScope = offlineAccount?.takeIf {
                     it.hasVerifiedAccountSession &&
@@ -5990,7 +6000,7 @@ private fun SettingsSurface(
     modifier: Modifier,
 ) {
     val pageBackProgress = if (parityState.selectedFile != null) 0f else backProgress
-    val accountState = accountsViewModel?.state?.collectAsState()?.value
+    val accountState = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
     val accountSessionResolved = accountsViewModel == null || accountState?.accountSessionResolved == true
     var outgoingPage by remember { mutableStateOf<SettingsPage?>(null) }
     SideEffect { if (state.settingsPage != SettingsPage.Overview) outgoingPage = state.settingsPage }
@@ -6089,7 +6099,7 @@ private fun SettingsOverviewContent(
     onEvent: (WorkbenchEvent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val account = accountsViewModel?.state?.collectAsState()?.value
+    val account = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
     val colors = LocalRagentColors.current
     val target = state.remoteTargets.firstOrNull { it.instanceId == state.activeRemoteTargetId }
     val bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateBottomPadding()
@@ -6641,7 +6651,7 @@ private fun SettingsDetailSurface(
     onEvent: (WorkbenchEvent) -> Unit,
     modifier: Modifier,
 ) {
-    val accountState = accountsViewModel?.state?.collectAsState()?.value
+    val accountState = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
     val title = when (page) {
         SettingsPage.Account -> stringResource(R.string.account_data_title)
         SettingsPage.PermissionMode -> stringResource(R.string.settings_permission_mode)
@@ -6738,7 +6748,7 @@ private fun SettingsDetailSurface(
                     SettingsPage.PermissionMode -> {
                         item(key = "account-permission-mode") {
                             AccountPermissionPolicySettings(
-                                accountState = accountsViewModel?.state?.collectAsState()?.value,
+                                accountState = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value,
                                 connected = state.connection == AgentConnectionStatus.Connected,
                                 onSelect = { accountsViewModel?.onEvent(AccountsEvent.SetAccountPermissionPolicy(it)) },
                                 currentSessionId = state.sessionId,
@@ -7201,7 +7211,7 @@ private fun SettingsAccountHeader(
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
 ) {
     val colors = LocalRagentColors.current
-    val accountState by accountsViewModel?.state?.collectAsState() ?: remember {
+    val accountState by accountsViewModel?.state?.collectAsStateWithLifecycle() ?: remember {
         mutableStateOf(com.andysagent.ragent.feature.workbench.accounts.GoogleAccountUiState())
     }
     LaunchedEffect(accountsViewModel) {
@@ -7286,7 +7296,7 @@ private fun SettingsGoogleAccountManagement(
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
 ) {
     if (accountsViewModel == null) return
-    val accountsState by accountsViewModel.state.collectAsState()
+    val accountsState by accountsViewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(accountsViewModel) {
         accountsViewModel.onEvent(AccountsEvent.Refresh)
     }

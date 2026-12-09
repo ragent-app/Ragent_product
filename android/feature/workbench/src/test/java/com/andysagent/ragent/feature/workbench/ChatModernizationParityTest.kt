@@ -699,7 +699,7 @@ class ChatModernizationParityTest {
             assertNotNull(viewModel.state.value.activeDecision)
             val decisionId = viewModel.state.value.activeDecision!!.id
 
-            // Select recommended option 0 and add a custom note
+            // On single-select questions, typing a write-in note replaces option selection.
             viewModel.onEvent(ChatEvent.SelectDecisionOption(decisionId, 0))
             viewModel.onEvent(ChatEvent.DecisionWriteInChanged(decisionId, "Run staging first"))
 
@@ -709,8 +709,7 @@ class ChatModernizationParityTest {
 
             assertTrue(viewModel.state.value.activeDecision!!.isSubmitted)
             assertEquals(1, repository.runtimeDecisionCalls.size)
-            // The runtime protocol resolves option indexes against the original question.
-            assertEquals(listOf("0"), repository.runtimeDecisionCalls.single().choices)
+            assertEquals(emptyList(), repository.runtimeDecisionCalls.single().choices)
             assertEquals("Run staging first", repository.runtimeDecisionCalls.single().customAnswer)
         } finally {
             Dispatchers.resetMain()

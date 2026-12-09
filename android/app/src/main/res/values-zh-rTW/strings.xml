@@ -52,4 +52,12 @@
     <string name="computer_connection_quota_reached">此帳號已達使用中連線上限。請釋出一個連線名額後重試。</string>
     <string name="computer_connection_reauthorize">此帳號工作階段需要重新授權，請登入後重試。</string>
     <string name="computer_connection_confirm">確定</string>
+    <string name="browser_sign_in_waiting_title">請在瀏覽器中完成登入</string>
+    <string name="browser_sign_in_waiting_body">請在剛開啟的瀏覽器中完成 Google 登入，然後返回 Ragent。此手機會自動完成連線。</string>
+    <string name="browser_sign_in_reopen">重新開啟瀏覽器</string>
+    <string name="browser_sign_in_try_again">重試</string>
+    <string name="browser_sign_in_start_over">重新開始</string>
+    <string name="pairing_qr_camera_permission_required">需要相機權限才能掃描配對 QR Code。</string>
+    <string name="pairing_qr_decode_failed">無法辨識 QR Code，請調整距離與角度。</string>
+    <string name="pairing_qr_camera_start_failed">無法啟動相機：%1$s</string>
 </resources>

@@ -288,7 +288,9 @@ internal fun computerConnectionFailureUi(error: Throwable): ComputerConnectionFa
 class MainActivity : ComponentActivity() {
     private lateinit var pairingScannerLauncher: androidx.activity.result.ActivityResultLauncher<Intent>
     private var activePairingOnboarding: PairingOnboardingViewModel? = null
-    private var scannerReturnToWelcomeOnFailure = false
+    private var scannerReturnToWelcomeOnFailure by mutableStateOf(false)
+    private var pendingScanOutcome by mutableStateOf<Pair<Int, Intent?>?>(null)
+    private var browserSignInLaunchFailed by mutableStateOf(false)
     private val initialContentGate = InitialContentGate()
     // 配对深链: 相机/其他 App 识别 ragent://pair 后唤起本 App 时携带的 URI。
     private var pendingPairingUri by mutableStateOf<String?>(null)
@@ -380,8 +382,13 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState?.containsKey("ragent.setup.fromWelcome") == true) {
             pendingPairingScanFromWelcome = savedInstanceState.getBoolean("ragent.setup.fromWelcome")
         }
+        scannerReturnToWelcomeOnFailure = savedInstanceState?.getBoolean("ragent.setup.scannerReturnToWelcome") == true
         pairingScannerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val onboarding = activePairingOnboarding ?: return@registerForActivityResult
+            val onboarding = activePairingOnboarding
+            if (onboarding == null) {
+                pendingScanOutcome = result.resultCode to result.data
+                return@registerForActivityResult
+            }
             when (result.resultCode) {
                 RESULT_OK -> result.data?.getStringExtra(PairingQrScannerActivity.EXTRA_RAW_VALUE)
                     ?.takeIf(String::isNotBlank)
@@ -471,6 +478,24 @@ class MainActivity : ComponentActivity() {
                 AppTheme.System, AppTheme.Monet -> isSystemInDarkTheme()
             }
             RagentTheme(darkTheme = isDark, themeVariant = appTheme.value) {
+                LaunchedEffect(appLanguage, appLanguageLoaded) {
+                    if (!appLanguageLoaded) return@LaunchedEffect
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val localeManager = getSystemService(android.app.LocaleManager::class.java)
+                        val targetLocales = if (appLanguage.tag.isBlank()) {
+                            android.os.LocaleList.getEmptyLocaleList()
+                        } else {
+                            android.os.LocaleList.forLanguageTags(appLanguage.tag)
+                        }
+                        if (localeManager?.applicationLocales != targetLocales) {
+                            localeManager?.applicationLocales = targetLocales
+                        }
+                    }
+                }
+                val localizedContext = remember(appLanguage, appLanguageLoaded) {
+                    localizedContextFor(this@MainActivity, appLanguage)
+                }
+                CompositionLocalProvider(LocalContext provides localizedContext) {
                 val runtimeScope = rememberCoroutineScope()
                 var localSetupOpen by remember { mutableStateOf(false) }
                 val localLinkDirectory by app.runtime.configStore.directory.collectAsStateWithLifecycle(initialValue = com.andysagent.ragent.core.datastore.ComputerDirectory())
@@ -521,22 +546,22 @@ class MainActivity : ComponentActivity() {
                             localImportCompleted = true
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (error: com.andysagent.ragent.core.network.ApiException) {
-                            requestError = getString(if (error.statusCode == 401 || error.statusCode == 403) R.string.local_runtime_expired else R.string.local_runtime_import_failed)
+                            requestError = localizedContext.getString(if (error.statusCode == 401 || error.statusCode == 403) R.string.local_runtime_expired else R.string.local_runtime_import_failed)
                         }
-                        catch (_: Exception) { requestError = getString(R.string.local_runtime_import_failed) }
+                        catch (_: Exception) { requestError = localizedContext.getString(R.string.local_runtime_import_failed) }
                     }
                 }
                 if (localSetupOpen) AlertDialog(
                     onDismissRequest = { localSetupOpen = false },
-                    title = { Text(getString(R.string.local_runtime_title)) },
+                    title = { Text(localizedContext.getString(R.string.local_runtime_title)) },
                     text = {
                         Column {
-                            Text(getString(R.string.local_runtime_instructions))
-                            if (localRevocationsPending) Text(getString(R.string.local_link_revocation_pending))
+                            Text(localizedContext.getString(R.string.local_runtime_instructions))
+                            if (localRevocationsPending) Text(localizedContext.getString(R.string.local_link_revocation_pending))
                             localLinkDirectory.computers.filter { it.localRuntime }.forEach { target ->
                                 val state = localLinkStates[target.instanceId]
-                                if (state != null) Text(getString(R.string.local_link_device, target.label.ifBlank { getString(R.string.local_runtime_title) }))
-                                if (state != null) Text(getString(when (state) {
+                                if (state != null) Text(localizedContext.getString(R.string.local_link_device, target.label.ifBlank { localizedContext.getString(R.string.local_runtime_title) }))
+                                if (state != null) Text(localizedContext.getString(when (state) {
                                     "active" -> R.string.local_link_active
                                     "signed_out" -> R.string.local_link_signed_out
                                     "conflict" -> R.string.local_link_conflict
@@ -550,10 +575,10 @@ class MainActivity : ComponentActivity() {
                                             val url = app.runtime.beginLocalInstanceAccountLogin(target.instanceId)
                                             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                         } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { requestError = getString(R.string.local_link_failed) }
+                                        catch (_: Exception) { requestError = localizedContext.getString(R.string.local_link_failed) }
                                         finally { localLinkBusy = false }
                                     }
-                                }) { Text(getString(R.string.local_link_instance_sign_in)) }
+                                }) { Text(localizedContext.getString(R.string.local_link_instance_sign_in)) }
                                 TextButton(enabled = !localLinkBusy, onClick = {
                                     localLinkBusy = true
                                     runtimeScope.launch {
@@ -563,15 +588,15 @@ class MainActivity : ComponentActivity() {
                                             localLinkReview = status
                                             localSetupOpen = false
                                         } catch (cancelled: CancellationException) { throw cancelled }
-                                        catch (_: Exception) { requestError = getString(R.string.local_link_unavailable) }
+                                        catch (_: Exception) { requestError = localizedContext.getString(R.string.local_link_unavailable) }
                                         finally { localLinkBusy = false }
                                     }
-                                }) { Text(getString(if (state in setOf("pending", "unavailable", "conflict")) R.string.local_link_check_status else R.string.local_link_entry)) }
+                                }) { Text(localizedContext.getString(if (state in setOf("pending", "unavailable", "conflict")) R.string.local_link_check_status else R.string.local_link_entry)) }
                             }
                         }
                     },
-                    confirmButton = { TextButton(onClick = { localFilePicker.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text(getString(R.string.local_runtime_import)) } },
-                    dismissButton = { TextButton(onClick = { localSetupOpen = false }) { Text(getString(android.R.string.cancel)) } },
+                    confirmButton = { TextButton(onClick = { localFilePicker.launch(arrayOf("application/json", "text/plain", "*/*")) }) { Text(localizedContext.getString(R.string.local_runtime_import)) } },
+                    dismissButton = { TextButton(onClick = { localSetupOpen = false }) { Text(localizedContext.getString(android.R.string.cancel)) } },
                 )
                 localLinkReview?.let { review ->
                     val phone = localLinkPhoneAccount
@@ -579,12 +604,12 @@ class MainActivity : ComponentActivity() {
                     val conflict = (review.ownerAuthority == "unavailable" && !(review.state == "signed_out" && phone != null && phone == review.accountId)) ||
                         (phone != null && owner != null && phone != owner) || (phone == null && owner == null)
                     fun masked(value: String?): String = value?.let { if (it.length > 16) it.take(9) + "…" + it.takeLast(6) else it }
-                        ?: getString(R.string.local_link_none)
+                        ?: localizedContext.getString(R.string.local_link_none)
                     AlertDialog(
                         onDismissRequest = { if (!localLinkBusy) localLinkReview = null },
-                        title = { Text(getString(R.string.local_link_title)) },
-                        text = { Text(getString(R.string.local_link_review, masked(review.instanceId), masked(phone), masked(owner)) +
-                            "\n\n" + getString(if (conflict) R.string.local_link_cannot_confirm else R.string.local_link_consent)) },
+                        title = { Text(localizedContext.getString(R.string.local_link_title)) },
+                        text = { Text(localizedContext.getString(R.string.local_link_review, masked(review.instanceId), masked(phone), masked(owner)) +
+                            "\n\n" + localizedContext.getString(if (conflict) R.string.local_link_cannot_confirm else R.string.local_link_consent)) },
                         confirmButton = { TextButton(enabled = !conflict && !localLinkBusy, onClick = {
                             localLinkBusy = true
                             runtimeScope.launch {
@@ -592,16 +617,16 @@ class MainActivity : ComponentActivity() {
                                     app.runtime.authorizeLocalAccountLink(review.instanceId, phone, owner)
                                     localLinkReview = null
                                 } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { requestError = getString(R.string.local_link_failed) }
+                                catch (_: Exception) { requestError = localizedContext.getString(R.string.local_link_failed) }
                                 finally { localLinkBusy = false }
                             }
-                        }) { Text(getString(R.string.local_link_confirm)) } },
+                        }) { Text(localizedContext.getString(R.string.local_link_confirm)) } },
                         dismissButton = { Row {
                             if (phone != null && owner != null && phone != owner) TextButton(enabled = !localLinkBusy, onClick = {
                                 localUnbindReview = review
                                 localLinkReview = null
-                            }) { Text(getString(R.string.local_link_unbind_action)) }
-                            TextButton(enabled = !localLinkBusy, onClick = { localLinkReview = null }) { Text(getString(android.R.string.cancel)) }
+                            }) { Text(localizedContext.getString(R.string.local_link_unbind_action)) }
+                            TextButton(enabled = !localLinkBusy, onClick = { localLinkReview = null }) { Text(localizedContext.getString(android.R.string.cancel)) }
                         } },
                     )
                 }
@@ -610,8 +635,8 @@ class MainActivity : ComponentActivity() {
                     fun masked(value: String): String = if (value.length > 16) value.take(9) + "…" + value.takeLast(6) else value
                     AlertDialog(
                         onDismissRequest = { if (!localLinkBusy) localUnbindReview = null },
-                        title = { Text(getString(R.string.local_link_unbind_title)) },
-                        text = { Text(getString(R.string.local_link_unbind_review, masked(review.ownerAccountId.orEmpty()), masked(phone.orEmpty()))) },
+                        title = { Text(localizedContext.getString(R.string.local_link_unbind_title)) },
+                        text = { Text(localizedContext.getString(R.string.local_link_unbind_review, masked(review.ownerAccountId.orEmpty()), masked(phone.orEmpty()))) },
                         confirmButton = { TextButton(enabled = !localLinkBusy && phone != null && review.ownerAccountId != null, onClick = {
                             localLinkBusy = true
                             runtimeScope.launch {
@@ -619,11 +644,11 @@ class MainActivity : ComponentActivity() {
                                     app.runtime.unbindLocalAccount(review.instanceId, requireNotNull(review.ownerAccountId), requireNotNull(phone))
                                     localUnbindReview = null
                                 } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { requestError = getString(R.string.local_link_unbind_pending) }
+                                catch (_: Exception) { requestError = localizedContext.getString(R.string.local_link_unbind_pending) }
                                 finally { localLinkBusy = false }
                             }
-                        }) { Text(getString(R.string.local_link_unbind_confirm)) } },
-                        dismissButton = { TextButton(enabled = !localLinkBusy, onClick = { localUnbindReview = null }) { Text(getString(android.R.string.cancel)) } },
+                        }) { Text(localizedContext.getString(R.string.local_link_unbind_confirm)) } },
+                        dismissButton = { TextButton(enabled = !localLinkBusy, onClick = { localUnbindReview = null }) { Text(localizedContext.getString(android.R.string.cancel)) } },
                     )
                 }
                 LaunchedEffect(addComputerChoiceOpen, showLocalRuntime) {
@@ -634,29 +659,11 @@ class MainActivity : ComponentActivity() {
                 }
                 if (addComputerChoiceOpen && showLocalRuntime) AlertDialog(
                     onDismissRequest = { addComputerChoiceOpen = false },
-                    title = { Text(getString(R.string.local_runtime_add_title)) },
-                    confirmButton = { TextButton(onClick = { addComputerChoiceOpen = false; localSetupOpen = true }) { Text(getString(R.string.local_runtime_title)) } },
-                    dismissButton = { TextButton(onClick = { addComputerChoiceOpen = false; addRemoteRequested = true }) { Text(getString(R.string.local_runtime_remote)) } },
+                    title = { Text(stringResource(R.string.local_runtime_add_title)) },
+                    confirmButton = { TextButton(onClick = { addComputerChoiceOpen = false; localSetupOpen = true }) { Text(stringResource(R.string.local_runtime_title)) } },
+                    dismissButton = { TextButton(onClick = { addComputerChoiceOpen = false; addRemoteRequested = true }) { Text(stringResource(R.string.local_runtime_remote)) } },
                 )
                 val voiceController = remember(app) { LocalVoiceController(app, runtimeScope) }
-                LaunchedEffect(appLanguage, appLanguageLoaded) {
-                    if (!appLanguageLoaded) return@LaunchedEffect
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val localeManager = getSystemService(android.app.LocaleManager::class.java)
-                        val targetLocales = if (appLanguage.tag.isBlank()) {
-                            android.os.LocaleList.getEmptyLocaleList()
-                        } else {
-                            android.os.LocaleList.forLanguageTags(appLanguage.tag)
-                        }
-                        if (localeManager?.applicationLocales != targetLocales) {
-                            localeManager?.applicationLocales = targetLocales
-                        }
-                    }
-                }
-                val localizedContext = remember(appLanguage, appLanguageLoaded) {
-                    localizedContextFor(this@MainActivity, appLanguage)
-                }
-                CompositionLocalProvider(LocalContext provides localizedContext) {
                 val windowSizeClass = calculateWindowSizeClass(this@MainActivity)
                 val googleSignInHelper = remember(app) {
                     GoogleSignInHelper(this@MainActivity, getString(R.string.google_server_client_id))
@@ -900,6 +907,22 @@ class MainActivity : ComponentActivity() {
                         },
                     ),
                 )
+                LaunchedEffect(pendingScanOutcome, pairingOnboarding) {
+                    val outcome = pendingScanOutcome ?: return@LaunchedEffect
+                    pendingScanOutcome = null
+                    when (outcome.first) {
+                        RESULT_OK -> outcome.second?.getStringExtra(PairingQrScannerActivity.EXTRA_RAW_VALUE)
+                            ?.takeIf(String::isNotBlank)
+                            ?.let { pairingOnboarding.onEvent(PairingOnboardingEvent.PairingUriReceived(it)) }
+                            ?: pairingOnboarding.onEvent(PairingOnboardingEvent.ScannerFailed(returnToWelcome = scannerReturnToWelcomeOnFailure))
+                        RESULT_FIRST_USER -> pairingOnboarding.onEvent(
+                            PairingOnboardingEvent.ScannerFailed(
+                                message = outcome.second?.getStringExtra(PairingQrScannerActivity.EXTRA_ERROR),
+                                returnToWelcome = scannerReturnToWelcomeOnFailure,
+                            ),
+                        )
+                    }
+                }
                 LaunchedEffect(googleSignInToLaunch) {
                     val request = googleSignInToLaunch ?: return@LaunchedEffect
                     val preferAuthorizedAccount = request == GoogleSignInRequest.ManageDevices &&
@@ -924,7 +947,7 @@ class MainActivity : ComponentActivity() {
                                 } catch (cancelled: CancellationException) { throw cancelled }
                                 catch (error: Exception) {
                                     signInVoiceConsentPending = false
-                                    requestError = getString(WorkbenchR.string.voice_cloud_unavailable)
+                                    requestError = localizedContext.getString(WorkbenchR.string.voice_cloud_unavailable)
                                 }
                             }
                             when (request) {
@@ -1016,7 +1039,7 @@ class MainActivity : ComponentActivity() {
                             challenge = app.runtime.createAccountGoogleChallenge(app.runtime.accountDeviceAlias)
                             // Save before launching Chrome; the activity may be reclaimed in the background.
                             browserSignInChallenge = challenge
-                            val base = getString(R.string.accounts_directory_base_url).trimEnd('/')
+                            val base = localizedContext.getString(R.string.accounts_directory_base_url).trimEnd('/')
                             val page = Uri.parse(base).buildUpon()
                                 .appendPath("owner")
                                 .appendPath("google")
@@ -1024,8 +1047,10 @@ class MainActivity : ComponentActivity() {
                                 .appendQueryParameter("tx", challenge.transactionId)
                                 .appendQueryParameter("ticket", challenge.browserTicket)
                                 .build()
+                            browserSignInLaunchFailed = false
                             runCatching { startActivity(Intent(Intent.ACTION_VIEW, page)) }
                                 .onFailure { error ->
+                                    browserSignInLaunchFailed = true
                                     browserSignInError = error.message ?: "No browser is available to finish sign-in."
                                     break
                                 }
@@ -1041,7 +1066,7 @@ class MainActivity : ComponentActivity() {
                                 } catch (cancelled: CancellationException) { throw cancelled }
                                 catch (error: Exception) {
                                     signInVoiceConsentPending = false
-                                    requestError = getString(WorkbenchR.string.voice_cloud_unavailable)
+                                    requestError = localizedContext.getString(WorkbenchR.string.voice_cloud_unavailable)
                                 }
                             }
                             challenge = null
@@ -1181,7 +1206,7 @@ class MainActivity : ComponentActivity() {
                     if (granted) {
                         startVoiceCapture()
                     } else {
-                        voiceController.setMessage(getString(WorkbenchR.string.voice_error_microphone_permission))
+                        voiceController.setMessage(localizedContext.getString(WorkbenchR.string.voice_error_microphone_permission))
                     }
                 }
                 LaunchedEffect(chatState.sessionId) { voiceController.loadSession(chatState.sessionId) }
@@ -1238,14 +1263,14 @@ class MainActivity : ComponentActivity() {
                 }
                 if (showNotificationSettings) AlertDialog(
                     onDismissRequest = { showNotificationSettings = false },
-                    title = { Text(getString(R.string.push_permission_title)) },
-                    text = { Text(getString(R.string.push_permission_detail)) },
+                    title = { Text(localizedContext.getString(R.string.push_permission_title)) },
+                    text = { Text(localizedContext.getString(R.string.push_permission_detail)) },
                     confirmButton = { TextButton(onClick = {
                         showNotificationSettings = false
                         startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                             .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
-                    }) { Text(getString(R.string.push_open_settings)) } },
-                    dismissButton = { TextButton(onClick = { showNotificationSettings = false }) { Text(getString(R.string.push_not_now)) } },
+                    }) { Text(localizedContext.getString(R.string.push_open_settings)) } },
+                    dismissButton = { TextButton(onClick = { showNotificationSettings = false }) { Text(localizedContext.getString(R.string.push_not_now)) } },
                 )
                 if (showPushDiagnostics) {
                     val status = runCatching { app.runtime.pushDiagnostics() }.getOrNull()
@@ -1254,7 +1279,7 @@ class MainActivity : ComponentActivity() {
                         pushDiagnosticLabels = paired.map { computer ->
                             val name = computer.label.ifBlank { computer.instanceId }
                             val registered = status?.first == true && computer.instanceId in status.second
-                            getString(if (registered) R.string.push_status_computer_registered else R.string.push_status_computer_unregistered, name)
+                            localizedContext.getString(if (registered) R.string.push_status_computer_registered else R.string.push_status_computer_unregistered, name)
                         }
                     }
                     val enabled = androidx.core.app.NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
@@ -1263,22 +1288,22 @@ class MainActivity : ComponentActivity() {
                         .any { manager.getNotificationChannel(it)?.importance == android.app.NotificationManager.IMPORTANCE_NONE }
                     AlertDialog(
                         onDismissRequest = { showPushDiagnostics = false },
-                        title = { Text(getString(R.string.push_status_title)) },
+                        title = { Text(localizedContext.getString(R.string.push_status_title)) },
                         text = { Column {
-                            Text(getString(if (enabled) R.string.push_status_enabled else R.string.push_status_disabled))
-                            Text(if (status?.first == true) getString(R.string.push_status_registered, status.second.size) else getString(R.string.push_status_pending))
+                            Text(localizedContext.getString(if (enabled) R.string.push_status_enabled else R.string.push_status_disabled))
+                            Text(if (status?.first == true) localizedContext.getString(R.string.push_status_registered, status.second.size) else localizedContext.getString(R.string.push_status_pending))
                             pushDiagnosticLabels.forEach { Text(it) }
-                            if (channelDisabled) Text(getString(R.string.push_status_channel_off))
-                            Text(getString(R.string.push_status_scope))
-                            Text(getString(R.string.push_status_explanation))
-                            TextButton(onClick = { PushRegistrationSchedule.request(this@MainActivity); showPushDiagnostics = false }) { Text(getString(R.string.push_retry)) }
+                            if (channelDisabled) Text(localizedContext.getString(R.string.push_status_channel_off))
+                            Text(localizedContext.getString(R.string.push_status_scope))
+                            Text(localizedContext.getString(R.string.push_status_explanation))
+                            TextButton(onClick = { PushRegistrationSchedule.request(this@MainActivity); showPushDiagnostics = false }) { Text(localizedContext.getString(R.string.push_retry)) }
                         } },
                         confirmButton = { TextButton(onClick = {
                             showPushDiagnostics = false
                             startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
-                        }) { Text(getString(R.string.push_open_settings)) } },
-                        dismissButton = { TextButton(onClick = { showPushDiagnostics = false }) { Text(getString(R.string.push_not_now)) } },
+                        }) { Text(localizedContext.getString(R.string.push_open_settings)) } },
+                        dismissButton = { TextButton(onClick = { showPushDiagnostics = false }) { Text(localizedContext.getString(R.string.push_not_now)) } },
                     )
                 }
                 // A separate first() coroutine can finish before the state collector
@@ -1316,9 +1341,9 @@ class MainActivity : ComponentActivity() {
                     runtimeConnectionState in setOf(RuntimeConnectionState.Error, RuntimeConnectionState.AuthenticationRequired) && !localErrorAcknowledged) {
                     AlertDialog(
                         onDismissRequest = { localErrorAcknowledged = true },
-                        title = { Text(getString(R.string.local_runtime_title)) },
-                        text = { Text(getString(if (runtimeConnectionState == RuntimeConnectionState.AuthenticationRequired) R.string.local_runtime_expired else R.string.local_runtime_offline)) },
-                        confirmButton = { TextButton(onClick = { localErrorAcknowledged = true }) { Text(getString(android.R.string.ok)) } },
+                        title = { Text(localizedContext.getString(R.string.local_runtime_title)) },
+                        text = { Text(localizedContext.getString(if (runtimeConnectionState == RuntimeConnectionState.AuthenticationRequired) R.string.local_runtime_expired else R.string.local_runtime_offline)) },
+                        confirmButton = { TextButton(onClick = { localErrorAcknowledged = true }) { Text(localizedContext.getString(android.R.string.ok)) } },
                     )
                 }
                 LaunchedEffect(targetTurnQuotaFailures, currentWorkbenchTargetId) {
@@ -1524,7 +1549,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val accountRemoteTargets = accountDirectoryDevices.toRemoteTargets(computerDirectory.computers)
                 val visibleRemoteTargets = if (temporaryControlTargetId != null) listOf(RemoteTarget(
-                    instanceId = temporaryControlTargetId, label = getString(R.string.temporary_control_computer), endpoint = "",
+                    instanceId = temporaryControlTargetId, label = localizedContext.getString(R.string.temporary_control_computer), endpoint = "",
                     accessState = RemoteTargetAccessState.Connected,
                 )) else deviceSurfaceTargets(
                     hasVerifiedAccountSession = accountsState.hasVerifiedAccountSession,
@@ -1722,7 +1747,7 @@ class MainActivity : ComponentActivity() {
                         runtimeScope.launch {
                             try { app.runtime.logoutAccountSession() }
                             catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                            catch (_: Exception) { requestError = getString(WorkbenchR.string.demo_connection_sign_out_failed) }
+                            catch (_: Exception) { requestError = localizedContext.getString(WorkbenchR.string.demo_connection_sign_out_failed) }
                             finally { accounts.onEvent(AccountsEvent.Refresh) }
                         }
                     },
@@ -2146,7 +2171,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "prepare_session",
                                 entityId = event.sessionId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_session_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_session_target_changed),
                                 event = ChatEvent.PrepareListedSessionAction(event.sessionId),
                             )
                             is WorkbenchEvent.RenameListedSession -> listActions.dispatchListedActionForTarget(
@@ -2154,7 +2179,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "rename_session",
                                 entityId = event.sessionId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_session_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_session_target_changed),
                                 event = ChatEvent.RenameListedSession(event.sessionId, event.name),
                             )
                             is WorkbenchEvent.DeleteListedSession -> listActions.dispatchListedActionForTarget(
@@ -2162,7 +2187,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "delete_session",
                                 entityId = event.sessionId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_session_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_session_target_changed),
                                 event = ChatEvent.DeleteListedSession(event.sessionId),
                             )
                             is WorkbenchEvent.PinListedSession -> listActions.dispatchListedActionForTarget(
@@ -2170,7 +2195,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "pin_session",
                                 entityId = event.sessionId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_session_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_session_target_changed),
                                 event = ChatEvent.PinListedSession(event.sessionId, event.pinned),
                             )
                             is WorkbenchEvent.PrepareListedProjectAction -> listActions.dispatchListedActionForTarget(
@@ -2178,7 +2203,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "prepare_project",
                                 entityId = event.projectId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_project_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_project_target_changed),
                                 event = ChatEvent.PrepareListedProjectAction(event.projectId),
                             )
                             is WorkbenchEvent.RenameListedProject -> listActions.dispatchListedActionForTarget(
@@ -2186,7 +2211,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "rename_project",
                                 entityId = event.projectId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_project_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_project_target_changed),
                                 event = ChatEvent.RenameListedProject(event.projectId, event.name),
                             )
                             is WorkbenchEvent.PinListedProject -> listActions.dispatchListedActionForTarget(
@@ -2194,7 +2219,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "pin_project",
                                 entityId = event.projectId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_project_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_project_target_changed),
                                 event = ChatEvent.PinListedProject(event.projectId, event.pinned),
                             )
                             is WorkbenchEvent.DeleteListedProject -> listActions.dispatchListedActionForTarget(
@@ -2202,7 +2227,7 @@ class MainActivity : ComponentActivity() {
                                 currentTargetId = currentWorkbenchTargetId,
                                 actionName = "delete_project",
                                 entityId = event.projectId,
-                                mismatchMessage = getString(WorkbenchR.string.list_action_project_target_changed),
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_project_target_changed),
                                 event = ChatEvent.DeleteListedProject(event.projectId, event.deleteSessions),
                             )
                             WorkbenchEvent.CompactSession -> chat.onEvent(ChatEvent.CompactSession)
@@ -2383,13 +2408,13 @@ class MainActivity : ComponentActivity() {
                         errorText = browserSignInError,
                         canResumeChallenge = browserSignInChallenge != null,
                         onReopenBrowser = {
-                            val wasRetryingCompletion = browserSignInError != null
+                            val wasRetryingCompletion = browserSignInError != null && !browserSignInLaunchFailed
                             browserSignInError = null
                             val challenge = browserSignInChallenge
                             val expiry = challenge?.expiresAt?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
                             if (challenge != null && expiry?.isAfter(java.time.Instant.now()) == true) {
                                 if (!wasRetryingCompletion) {
-                                    val base = getString(R.string.accounts_directory_base_url).trimEnd('/')
+                                    val base = localizedContext.getString(R.string.accounts_directory_base_url).trimEnd('/')
                                     val page = Uri.parse(base).buildUpon()
                                         .appendPath("owner")
                                         .appendPath("google")
@@ -2397,10 +2422,15 @@ class MainActivity : ComponentActivity() {
                                         .appendQueryParameter("tx", challenge.transactionId)
                                         .appendQueryParameter("ticket", challenge.browserTicket)
                                         .build()
+                                    browserSignInLaunchFailed = false
                                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, page)) }
-                                        .onFailure { error -> browserSignInError = error.message ?: "No browser is available to resume sign-in." }
+                                        .onFailure { error ->
+                                            browserSignInLaunchFailed = true
+                                            browserSignInError = error.message ?: "No browser is available to resume sign-in."
+                                        }
                                 }
                             } else {
+                                browserSignInLaunchFailed = false
                                 browserSignInChallenge = null
                             }
                             browserSignInRetryTick += 1
@@ -2428,7 +2458,7 @@ class MainActivity : ComponentActivity() {
                 requestError?.let { message ->
                     AgentoDialog(
                         title = stringResource(R.string.request_failed_title),
-                        confirmLabel = "OK",
+                        confirmLabel = stringResource(R.string.computer_connection_confirm),
                         onConfirm = { requestError = null },
                         onDismiss = { requestError = null },
                         actionLayout = AgentoDialogActionLayout.PrimaryOnly,
@@ -2515,6 +2545,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("ragent.signin.voiceConsentPending", signInVoiceConsentPending)
+        outState.putBoolean("ragent.setup.scannerReturnToWelcome", scannerReturnToWelcomeOnFailure)
         pendingPairingScanFromWelcome?.let { outState.putBoolean("ragent.setup.fromWelcome", it) }
         outState.putStringArrayList("ragent.navigation.consumed", ArrayList(consumedNotificationKeys))
         navigationIntakeKey?.let { outState.putString("ragent.navigation.intakeKey", it) }
@@ -2611,12 +2642,11 @@ private fun BrowserSignInWaitingOverlay(
     AlertDialog(
         onDismissRequest = onCancel,
         modifier = modifier,
-        title = { Text("Finish sign-in in your browser") },
+        title = { Text(stringResource(R.string.browser_sign_in_waiting_title)) },
         text = {
             Column {
                 Text(
-                    "Complete Google sign-in in the browser that just opened, then come back to Ragent. " +
-                        "This phone finishes the connection automatically.",
+                    stringResource(R.string.browser_sign_in_waiting_body),
                     color = colors.secondaryContent,
                 )
                 if (errorText != null) {
@@ -2631,11 +2661,19 @@ private fun BrowserSignInWaitingOverlay(
         },
         confirmButton = {
             TextButton(onClick = onReopenBrowser) {
-                Text(if (errorText == null) "Reopen browser" else if (canResumeChallenge) "Try again" else "Start over")
+                Text(
+                    stringResource(
+                        when {
+                            errorText == null -> R.string.browser_sign_in_reopen
+                            canResumeChallenge -> R.string.browser_sign_in_try_again
+                            else -> R.string.browser_sign_in_start_over
+                        },
+                    ),
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = onCancel) { Text(stringResource(WorkbenchR.string.demo_sign_in_cancel)) }
         },
         titleContentColor = colors.primaryContent,
         textContentColor = colors.secondaryContent,

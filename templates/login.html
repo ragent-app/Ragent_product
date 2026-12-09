@@ -193,7 +193,7 @@
 
     <div class="error {{ERROR_CLASS}}" data-i18n="login.error">Invalid credentials. Please try again.</div>
     <div class="error hidden" id="join-error" data-i18n="login.joinInvalid">This device switch link has expired. Start the switch again.</div>
-    <div class="error hidden" id="google-error">Google sign-in failed, or this Google account is not bound to this instance.</div>
+    <div class="error hidden" id="google-error" data-i18n="login.googleError">Google sign-in failed, or this Google account is not bound to this instance.</div>
 
     <!-- Password form -->
     <form id="pw-form" method="POST" action="login">
@@ -225,7 +225,7 @@
 
     <!-- Google owner login (cross-device owner credential); shown when configured and bound -->
     <div id="google-auth" class="hidden" style="margin-top:18px;border-top:1px solid var(--border);padding-top:18px;">
-      <button type="button" class="btn" id="google-login-btn" style="width:100%;">Sign in with Google</button>
+      <button type="button" class="btn" id="google-login-btn" data-i18n="login.signInWithGoogle" style="width:100%;">Sign in with Google</button>
       <div id="google-login-status" class="hidden" role="status" aria-live="polite" style="margin-top:10px;color:var(--text-secondary);font-size:13px;"></div>
     </div>
 
@@ -273,8 +273,15 @@
     var googleAuth = document.getElementById('google-auth');
     var googleBtn = document.getElementById('google-login-btn');
     var googleStatus = document.getElementById('google-login-status');
+    function resolveLoginPath(relPath) {
+      try {
+        return new URL(relPath, document.baseURI).toString();
+      } catch (e) {
+        return '/' + String(relPath || '').replace(/^\/+/, '');
+      }
+    }
     if (googleAuth && googleBtn) {
-      fetch('/api/auth/google/status', { method: 'GET' })
+      fetch(resolveLoginPath('api/auth/google/status'), { method: 'GET' })
         .then(function (r) { return r.json(); })
         .then(function (s) {
           if (s && s.enabled && s.bound) {
@@ -284,11 +291,14 @@
         .catch(function () {});
       googleBtn.addEventListener('click', function () {
         googleBtn.disabled = true;
-        // Open the Accounts page inside the user gesture. The current tab
-        // stays on the local login page so it can receive the session cookie
-        // from the safe instance status endpoint.
-        var authWindow = window.open('about:blank', '_blank', 'noopener,noreferrer');
-        fetch('/api/auth/google/login', { method: 'POST' })
+        // Open the Accounts page inside the user gesture without `noopener` so
+        // `authWindow` retains a handle for `location.replace(d.authUrl)`, then
+        // clear `opener` manually.
+        var authWindow = window.open('about:blank', '_blank');
+        if (authWindow) {
+          try { authWindow.opener = null; } catch (e) {}
+        }
+        fetch(resolveLoginPath('api/auth/google/login'), { method: 'POST' })
           .then(function (r) { return r.json(); })
           .then(function (d) {
             if (d && d.authUrl && d.deliveryMode === 'instance_poll' && d.transactionId) {
@@ -305,7 +315,7 @@
                 googleStatus.textContent = '请在新窗口用手机完成 Google 登录；本页会自动继续。';
                 googleStatus.classList.remove('hidden');
               }
-              var endpoint = '/api/auth/google/transactions/' + encodeURIComponent(d.transactionId);
+              var endpoint = resolveLoginPath('api/auth/google/transactions/' + encodeURIComponent(d.transactionId));
               var poll = function () {
                 fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' })
                   .then(function (r) {
@@ -317,7 +327,7 @@
                   .then(function (state) {
                     if (state.status === 'completed') {
                       if (authWindow && !authWindow.closed) authWindow.close();
-                      location.replace('/');
+                      location.replace(resolveLoginPath('.'));
                       return;
                     }
                     if (state.status === 'failed' || state.status === 'expired') {

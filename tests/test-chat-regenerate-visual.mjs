@@ -201,7 +201,7 @@ try {
     }
     if (scenario.hoverLatest) {
       assert.equal(m.metaVisibility, 'visible', `${scenario.name}: hovering the latest reply reveals its meta`);
-      assert.ok(m.regBtnH === 24 && m.regBtnW === 24, `${scenario.name}: desktop regenerate must be a 24px meta icon (got ${m.regBtnW}x${m.regBtnH})`);
+      assert.ok(m.regBtnH === 28 && m.regBtnW === 28, `${scenario.name}: desktop regenerate must be a 28px meta icon (got ${m.regBtnW}x${m.regBtnH})`);
     }
     if (scenario.mobile) {
       // Permanent meta row: regenerate sits next to copy, never behind a

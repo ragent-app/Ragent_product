@@ -148,6 +148,11 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.30),
     0 2px 8px rgba(16, 21, 39, 0.10);
   --frost-tint: rgba(255, 255, 255, 0.15);
+  --surface: var(--bg-secondary);
+  --border-subtle: var(--border);
+  --color-action: var(--notice);
+  --text-primary: var(--text);
+  --m3-state-pressed: color-mix(in srgb, var(--text) 10%, transparent);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -195,6 +200,11 @@
     --shadow-card-quiet:
       inset 0 1px 0 rgba(255, 255, 255, 0.12),
       0 4px 12px rgba(0, 0, 0, 0.30);
+    --surface: var(--bg-secondary);
+    --border-subtle: var(--border);
+    --color-action: var(--notice);
+    --text-primary: var(--text);
+    --m3-state-pressed: color-mix(in srgb, var(--text) 12%, transparent);
   }
 }
 
@@ -242,6 +252,11 @@
   --shadow-card-quiet:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
     0 4px 12px rgba(0, 0, 0, 0.30);
+  --surface: var(--bg-secondary);
+  --border-subtle: var(--border);
+  --color-action: var(--notice);
+  --text-primary: var(--text);
+  --m3-state-pressed: color-mix(in srgb, var(--text) 12%, transparent);
 }
 
 @font-face {

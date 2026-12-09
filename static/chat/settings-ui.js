@@ -27,9 +27,16 @@ function isAgentScopedModeFromUi() {
     : false;
 }
 
+function setSettingsEmptyText(container, message) {
+  if (!container) return;
+  const el = document.createElement("div");
+  el.className = "settings-app-empty";
+  el.textContent = String(message || "");
+  container.replaceChildren(el);
+}
+
 function showSettingsAgentsMessage(message) {
-  if (!settingsAgentsList) return;
-  settingsAgentsList.innerHTML = `<div class="settings-app-empty">${message}</div>`;
+  setSettingsEmptyText(settingsAgentsList, message);
 }
 
 function resolveSettingsAppKind(app) {
@@ -279,7 +286,7 @@ async function renderSettingsAgentsPanel({ force = false } = {}) {
         void refreshInlineAgentPicker({ force: true });
       }
     } catch (error) {
-      settingsAgentsList.innerHTML = `<div class="settings-app-empty">${error?.message || t("settings.apps.loadingFailed")}</div>`;
+      setSettingsEmptyText(settingsAgentsList, error?.message || t("settings.apps.loadingFailed"));
       return;
     }
   }
@@ -553,7 +560,7 @@ function openChangePasswordDialog() {
   overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:1200;";
   const box = document.createElement("div");
   box.className = "settings-password-dialog";
-  box.style.cssText = "background:var(--surface,#fff);border-radius:12px;padding:20px;width:min(92vw,360px);box-shadow:0 8px 30px rgba(0,0,0,.25);";
+  box.style.cssText = "background:var(--bg-secondary,var(--surface,#fff));color:var(--text,#1f1f23);border:1px solid var(--border,rgba(0,0,0,.08));border-radius:12px;padding:20px;width:min(92vw,360px);box-shadow:0 8px 30px rgba(0,0,0,.25);";
   const title = document.createElement("div");
   title.textContent = t("settings.password.title");
   title.style.cssText = "font-weight:600;margin-bottom:14px;font-size:15px;";
@@ -571,26 +578,26 @@ function openChangePasswordDialog() {
     const input = document.createElement("input");
     input.type = "password";
     input.autocomplete = autocomplete;
-    input.style.cssText = "width:100%;padding:8px 10px;border:1px solid var(--border,#ddd);border-radius:8px;font-size:14px;box-sizing:border-box;";
+    input.style.cssText = "width:100%;padding:8px 10px;border:1px solid var(--border,#ddd);background:var(--bg,#f7f7f8);color:var(--text,#1f1f23);border-radius:8px;font-size:14px;box-sizing:border-box;";
     wrap.appendChild(labelEl);
     wrap.appendChild(input);
     box.appendChild(wrap);
     inputs[key] = input;
   }
   const err = document.createElement("div");
-  err.style.cssText = "color:#d33;font-size:12px;margin:8px 0;min-height:14px;";
+  err.style.cssText = "color:var(--error,#d33);font-size:12px;margin:8px 0;min-height:14px;";
   box.appendChild(err);
   const buttons = document.createElement("div");
   buttons.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:12px;";
   const cancelBtn = document.createElement("button");
   cancelBtn.type = "button";
   cancelBtn.textContent = t("action.cancel");
-  cancelBtn.style.cssText = "padding:8px 14px;border:1px solid var(--border,#ddd);background:transparent;border-radius:8px;font-size:14px;cursor:pointer;";
+  cancelBtn.style.cssText = "padding:8px 14px;border:1px solid var(--border,#ddd);background:transparent;color:var(--text,#1f1f23);border-radius:8px;font-size:14px;cursor:pointer;";
   cancelBtn.addEventListener("click", () => overlay.remove());
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.textContent = t("settings.password.change");
-  saveBtn.style.cssText = "padding:8px 14px;border:none;background:var(--accent,#2d6cdf);color:#fff;border-radius:8px;font-size:14px;cursor:pointer;";
+  saveBtn.style.cssText = "padding:8px 14px;border:none;background:var(--notice,#2563eb);color:#fff;border-radius:8px;font-size:14px;cursor:pointer;";
   saveBtn.addEventListener("click", async () => {
     const currentPassword = inputs.currentPassword.value || "";
     const newPassword = inputs.newPassword.value || "";
@@ -754,8 +761,10 @@ function buildConnectorSurfaceCard(surface) {
   openBtn.addEventListener("click", () => {
     const targetUrl = resolveConnectorSurfaceUrl(surface?.entryUrl);
     if (!targetUrl) return;
-    const opened = window.open(targetUrl, "_blank", "noopener,noreferrer");
-    if (!opened) {
+    const opened = window.open(targetUrl, "_blank");
+    if (opened) {
+      try { opened.opener = null; } catch {}
+    } else {
       window.location.href = targetUrl;
     }
   });
@@ -808,7 +817,7 @@ async function renderSettingsConnectorsPanel({ force = false } = {}) {
     try {
       await fetchConnectorSurfaces({ forceFresh: force });
     } catch (error) {
-      settingsConnectorsList.innerHTML = `<div class="settings-app-empty">${error?.message || t("settings.connectors.loadingFailed")}</div>`;
+      setSettingsEmptyText(settingsConnectorsList, error?.message || t("settings.connectors.loadingFailed"));
       return;
     }
   }
@@ -962,9 +971,7 @@ void renderSettingsAgentsPanel();
 if (createAgentBtn && createAgentBtn.dataset.bound !== "true") {
   createAgentBtn.addEventListener("click", () => {
     void createAgentBuilderSession().catch((error) => {
-      if (settingsAgentsList) {
-        settingsAgentsList.innerHTML = `<div class="settings-app-empty">${error?.message || t("settings.apps.openFailed")}</div>`;
-      }
+      setSettingsEmptyText(settingsAgentsList, error?.message || t("settings.apps.openFailed"));
     });
   });
   createAgentBtn.dataset.bound = "true";
@@ -997,7 +1004,9 @@ window.addEventListener("ragent:localechange", () => {
   syncThemeSelect();
   syncThinkingBlockDisplaySelect();
   renderInstallSettingsPanel();
-  renderP2PSettingsStatus();
+  if (typeof renderP2PSettingsStatus === "function") {
+    renderP2PSettingsStatus();
+  }
   void renderSettingsConnectorsPanel();
   renderSettingsSessionPresentationPanel();
   void renderSettingsAgentsPanel();

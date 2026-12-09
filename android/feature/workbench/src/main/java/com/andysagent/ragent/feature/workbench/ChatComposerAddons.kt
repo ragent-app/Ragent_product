@@ -1890,6 +1890,8 @@ fun AgentPanelModalBottomSheet(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
+    val cardSurface = if (isDark) Ragentolors.SurfaceLevel1 else colors.surfaceLow
+    val chipSurface = if (isDark) Ragentolors.SurfaceLevel2 else colors.surfaceHigh
 
     AgentoFrostedModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1969,7 +1971,7 @@ fun AgentPanelModalBottomSheet(
                     },
                     interactionSource = defaultPress,
                     shape = AgentoShapes.SquircleS,
-                    color = if (isDefaultSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.08f) else Ragentolors.SurfaceLevel1,
+                    color = if (isDefaultSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.08f) else cardSurface,
                     contentColor = colors.primaryContent,
                     border = if (isDefaultSelected) {
                         BorderStroke(1.dp, LocalRagentColors.current.accentPrimary.copy(alpha = 0.35f))
@@ -1995,7 +1997,7 @@ fun AgentPanelModalBottomSheet(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(if (isDefaultSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.18f) else Ragentolors.SurfaceLevel2),
+                                    .background(if (isDefaultSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.18f) else chipSurface),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AgentoWebIcon(
@@ -2049,7 +2051,7 @@ fun AgentPanelModalBottomSheet(
                         },
                         interactionSource = agentPress,
                         shape = AgentoShapes.SquircleS,
-                        color = if (isSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.08f) else Ragentolors.SurfaceLevel1,
+                        color = if (isSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.08f) else cardSurface,
                         contentColor = colors.primaryContent,
                         border = if (isSelected) {
                             BorderStroke(1.dp, LocalRagentColors.current.accentPrimary.copy(alpha = 0.35f))
@@ -2075,7 +2077,7 @@ fun AgentPanelModalBottomSheet(
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(CircleShape)
-                                        .background(if (isSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.18f) else Ragentolors.SurfaceLevel2),
+                                        .background(if (isSelected) LocalRagentColors.current.accentPrimary.copy(alpha = 0.18f) else chipSurface),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AgentoWebIcon(
@@ -2098,7 +2100,7 @@ fun AgentPanelModalBottomSheet(
                                         if (agent.tool.isNotBlank()) {
                                             Surface(
                                                 shape = RoundedCornerShape(4.dp),
-                                                color = Ragentolors.SurfaceLevel2,
+                                                color = chipSurface,
                                                 modifier = Modifier.padding(horizontal = 2.dp),
                                             ) {
                                                 Text(
@@ -2166,7 +2168,7 @@ fun AgentPanelModalBottomSheet(
                 },
                 interactionSource = manageAgentsPress,
                 shape = AgentoShapes.SquircleS,
-                color = Ragentolors.SurfaceLevel2,
+                color = chipSurface,
                 contentColor = colors.primaryContent,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2228,6 +2230,8 @@ fun ConnectorPanelModalBottomSheet(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
+    val cardSurface = if (isDark) Ragentolors.SurfaceLevel1 else colors.surfaceLow
+    val chipSurface = if (isDark) Ragentolors.SurfaceLevel2 else colors.surfaceHigh
     val scrollState = rememberScrollState()
 
     AgentoFrostedModalBottomSheet(
@@ -2395,7 +2399,7 @@ fun ConnectorPanelModalBottomSheet(
                     for (server in mcpServers) {
                         Surface(
                             shape = AgentoShapes.SquircleS,
-                            color = Ragentolors.SurfaceLevel1,
+                            color = cardSurface,
                             contentColor = colors.primaryContent,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -2415,7 +2419,7 @@ fun ConnectorPanelModalBottomSheet(
                                         modifier = Modifier
                                             .size(32.dp)
                                             .clip(CircleShape)
-                                            .background(Ragentolors.SurfaceLevel2),
+                                            .background(chipSurface),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         AgentoWebIcon(
@@ -2437,7 +2441,7 @@ fun ConnectorPanelModalBottomSheet(
                                             )
                                             Surface(
                                                 shape = RoundedCornerShape(4.dp),
-                                                color = Ragentolors.SurfaceLevel2,
+                                                color = chipSurface,
                                             ) {
                                                 Text(
                                                     text = server.family,
@@ -2500,7 +2504,7 @@ fun ConnectorPanelModalBottomSheet(
                 },
                 interactionSource = manageConnectorsPress,
                 shape = AgentoShapes.SquircleS,
-                color = Ragentolors.SurfaceLevel2,
+                color = chipSurface,
                 contentColor = colors.primaryContent,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2556,10 +2560,12 @@ private fun ConnectorStatusCard(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
+    val cardSurface = if (isDark) Ragentolors.SurfaceLevel1 else colors.surfaceLow
+    val chipSurface = if (isDark) Ragentolors.SurfaceLevel2 else colors.surfaceHigh
 
     Surface(
         shape = AgentoShapes.SquircleS,
-        color = Ragentolors.SurfaceLevel1,
+        color = cardSurface,
         contentColor = colors.primaryContent,
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -2579,7 +2585,7 @@ private fun ConnectorStatusCard(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(CircleShape)
-                        .background(if (isReady) LocalRagentColors.current.accentPrimary.copy(alpha = 0.12f) else Ragentolors.SurfaceLevel2),
+                        .background(if (isReady) LocalRagentColors.current.accentPrimary.copy(alpha = 0.12f) else chipSurface),
                     contentAlignment = Alignment.Center,
                 ) {
                     AgentoWebIcon(

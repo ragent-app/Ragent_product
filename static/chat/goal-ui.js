@@ -348,7 +348,7 @@
     if (dom.playPauseBtn) {
       dom.playPauseBtn.classList.toggle('is-pause', isChasing);
       dom.playPauseBtn.classList.toggle('is-play', !isChasing);
-      const actionTitle = isChasing ? '暂停自动继续' : '开始自动继续';
+      const actionTitle = isChasing ? tr('goal.action.pause') : tr('goal.action.start');
       dom.playPauseBtn.title = actionTitle;
       dom.playPauseBtn.setAttribute('aria-label', actionTitle);
     }
@@ -362,13 +362,13 @@
     if (dom.modalStatusRow) {
       if (isChasing) {
         dom.modalStatusRow.dataset.tone = 'chasing';
-        if (dom.modalStatusText) dom.modalStatusText.textContent = '自动继续中 (Auto-continuing)';
+        if (dom.modalStatusText) dom.modalStatusText.textContent = tr('goal.modalStatus.chasing');
       } else if (hasText) {
         dom.modalStatusRow.dataset.tone = 'ready';
-        if (dom.modalStatusText) dom.modalStatusText.textContent = '目标已就绪，将在任务执行时自动追踪';
+        if (dom.modalStatusText) dom.modalStatusText.textContent = tr('goal.modalStatus.ready');
       } else {
         dom.modalStatusRow.dataset.tone = 'idle';
-        if (dom.modalStatusText) dom.modalStatusText.textContent = '未设定目标：发送下一条消息将自动作为目标并开启自动继续';
+        if (dom.modalStatusText) dom.modalStatusText.textContent = tr('goal.modalStatus.idle');
       }
     }
   }

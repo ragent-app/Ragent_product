@@ -53,5 +53,12 @@
     <string name="windows_broker_decision_expired">此 Windows Broker 请求已过期。</string>
     <string name="windows_broker_already_completed">此 Windows Broker 请求已处理完毕。</string>
     <string name="windows_broker_denial_conflict">拒绝后 Broker 却报告成功，请在电脑上核对原请求。</string>
-
+    <string name="browser_sign_in_waiting_title">请在浏览器中完成登录</string>
+    <string name="browser_sign_in_waiting_body">请在刚打开的浏览器中完成 Google 登录，然后返回 Ragent。此手机会自动完成连接。</string>
+    <string name="browser_sign_in_reopen">重新打开浏览器</string>
+    <string name="browser_sign_in_try_again">重试</string>
+    <string name="browser_sign_in_start_over">重新开始</string>
+    <string name="pairing_qr_camera_permission_required">需要相机权限才能扫描配对二维码。</string>
+    <string name="pairing_qr_decode_failed">无法识别二维码，请调整距离和角度。</string>
+    <string name="pairing_qr_camera_start_failed">无法启动相机：%1$s</string>
 </resources>

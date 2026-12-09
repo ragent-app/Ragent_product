@@ -100,4 +100,16 @@
     <string name="agentui_risk_mode_conservative_auto_desc">鎖定僅工作區內寫入，允許聯網；越界請求不彈窗、直接自動拒絕</string>
     <string name="agentui_risk_mode_full_auto_desc">無工作區限制，常規與工具自動執行；僅攔截系統硬紅線（不彈窗）</string>
     <string name="agentui_sources_count">參考來源 (%1$d)</string>
+    <string name="agentui_start_voice_input">開始語音輸入</string>
+    <string name="agentui_stop_voice_input">停止語音輸入</string>
+    <string name="agentui_cancel_voice_input">取消錄音</string>
+    <string name="agentui_voice_waveform">語音波形</string>
+    <string name="agentui_voice_processing">正在轉寫語音</string>
+    <string name="agentui_plan">Plan</string>
+    <string name="agentui_close_plan">關閉 Plan 模式</string>
+    <string name="agentui_slash_kind_app">應用程式</string>
+    <string name="agentui_goal_placeholder">設定你的目標…</string>
+    <string name="agentui_goal_cancel_cd">取消目標</string>
+    <string name="agentui_goal_cancel">取消</string>
+    <string name="agentui_goal_set">設定目標</string>
 </resources>

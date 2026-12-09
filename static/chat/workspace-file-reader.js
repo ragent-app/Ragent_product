@@ -233,7 +233,12 @@
       return;
     }
     if (root.marked?.parse) {
-      container.innerHTML = root.marked.parse(String(markdown || ""));
+      const rendered = root.marked.parse(String(markdown || ""));
+      if (typeof root.ragentRenderSanitizedHtml === "function") {
+        root.ragentRenderSanitizedHtml(container, rendered);
+      } else {
+        container.textContent = String(markdown || "");
+      }
       if (typeof root.enhanceRenderedContentLinks === "function") {
         root.enhanceRenderedContentLinks(container);
       }

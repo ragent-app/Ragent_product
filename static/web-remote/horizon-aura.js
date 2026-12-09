@@ -208,33 +208,60 @@ export function mountHorizonAura(containerEl) {
     }
   }
 
-  function frame(now) {
-    if (destroyed || !gl || !uniforms) return;
-    if (!document.hidden && containerEl.offsetWidth > 0 && containerEl.offsetHeight > 0) {
-      resizeCanvas();
-      const preset = PHASE_PRESETS[phase] || PHASE_PRESETS.idle;
-      const dark = isDarkScheme();
-      const pal = dark ? preset.dark : preset.light;
-      currentActive += (preset.active - currentActive) * 0.08;
-      const elapsed = (now - startMs) * 0.001;
-
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.uniform2f(uniforms.res, canvas.width, canvas.height);
-      gl.uniform1f(uniforms.time, elapsed);
-      gl.uniform1f(uniforms.active, currentActive);
-      gl.uniform1f(uniforms.dark, dark ? 1.0 : 0.0);
-      gl.uniform3fv(uniforms.primary, pal.primary);
-      gl.uniform3fv(uniforms.accent, pal.accent);
-      gl.uniform3fv(uniforms.iris, pal.iris);
-      gl.uniform3fv(uniforms.cyan, pal.cyan);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  let isVisible = true;
+  let io = null;
+  function shouldRun() {
+    return !destroyed && !document.hidden && isVisible && containerEl.offsetWidth > 0 && containerEl.offsetHeight > 0;
+  }
+  function scheduleFrame() {
+    if (!rafId && gl && uniforms && shouldRun()) {
+      rafId = requestAnimationFrame(frame);
     }
+  }
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    } else {
+      scheduleFrame();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  if (typeof IntersectionObserver === 'function') {
+    io = new IntersectionObserver((entries) => {
+      const entry = entries[0];
+      isVisible = !entry || entry.isIntersecting;
+      if (isVisible) scheduleFrame();
+      else if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    }, { threshold: 0 });
+    io.observe(containerEl);
+  }
+
+  function frame(now) {
+    rafId = 0;
+    if (!shouldRun()) return;
+    resizeCanvas();
+    const preset = PHASE_PRESETS[phase] || PHASE_PRESETS.idle;
+    const dark = isDarkScheme();
+    const pal = dark ? preset.dark : preset.light;
+    currentActive += (preset.active - currentActive) * 0.08;
+    const elapsed = (now - startMs) * 0.001;
+
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform2f(uniforms.res, canvas.width, canvas.height);
+    gl.uniform1f(uniforms.time, elapsed);
+    gl.uniform1f(uniforms.active, currentActive);
+    gl.uniform1f(uniforms.dark, dark ? 1.0 : 0.0);
+    gl.uniform3fv(uniforms.primary, pal.primary);
+    gl.uniform3fv(uniforms.accent, pal.accent);
+    gl.uniform3fv(uniforms.iris, pal.iris);
+    gl.uniform3fv(uniforms.cyan, pal.cyan);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     rafId = requestAnimationFrame(frame);
   }
 
   if (gl && uniforms) {
-    rafId = requestAnimationFrame(frame);
+    scheduleFrame();
   }
 
   return {
@@ -243,9 +270,12 @@ export function mountHorizonAura(containerEl) {
       if (phase === normalized && containerEl.dataset.phase === normalized) return;
       phase = normalized;
       containerEl.dataset.phase = normalized;
+      scheduleFrame();
     },
     destroy() {
       destroyed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (io) { try { io.disconnect(); } catch {} io = null; }
       if (rafId) cancelAnimationFrame(rafId);
       rafId = 0;
     },

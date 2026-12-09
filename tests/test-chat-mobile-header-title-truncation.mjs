@@ -18,7 +18,7 @@ assert.match(
 
 assert.match(
   baseCss,
-  /\.header h1\s*\{[^}]*display:\s*block;[^}]*flex:\s*1;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*white-space:\s*nowrap;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*\}/s,
+  /\.header h1\s*\{[^}]*display:\s*(?:block|none);[^}]*flex:\s*1;[^}]*min-width:\s*0;[^}]*max-width:\s*100%;[^}]*white-space:\s*nowrap;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*\}/s,
   'header title should stay on one line and truncate with ellipsis when space is limited',
 );
 

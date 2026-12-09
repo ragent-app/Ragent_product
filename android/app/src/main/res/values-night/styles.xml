@@ -1,4 +1,8 @@
 <resources>
+    <style name="Theme.Ragent" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window_canvas</item>
+    </style>
+
     <!-- Night variant of Theme.Ragent.Splash: resource configs replace wholesale, so
          the splash items are restated with dark-appropriate bar-icon appearance. -->
     <style name="Theme.Ragent.Splash" parent="Theme.SplashScreen">

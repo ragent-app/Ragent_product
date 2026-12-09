@@ -1559,7 +1559,12 @@
       return;
     }
     if (root.marked?.parse) {
-      reader.content.innerHTML = root.marked.parse(source);
+      const rendered = root.marked.parse(source);
+      if (typeof root.ragentRenderSanitizedHtml === "function") {
+        root.ragentRenderSanitizedHtml(reader.content, rendered);
+      } else {
+        reader.content.textContent = source;
+      }
       if (typeof root.enhanceRenderedContentLinks === "function") {
         root.enhanceRenderedContentLinks(reader.content);
       }

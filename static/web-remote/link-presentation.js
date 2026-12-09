@@ -160,6 +160,10 @@ export function buildStandaloneLinkCardElement(url, meta = null, onToast = null)
         return tail || url;
       })();
 
+  const wrap = document.createElement('div');
+  wrap.className = 'md-link-card-wrap';
+  wrap.dataset.url = url;
+
   const card = document.createElement('a');
   card.className = 'md-link-card';
   card.href = url;
@@ -179,6 +183,12 @@ export function buildStandaloneLinkCardElement(url, meta = null, onToast = null)
   subEl.className = 'md-link-card-sub';
   subEl.textContent = secondarySubtitle;
   textCol.append(titleEl, subEl);
+
+  const ext = document.createElement('span');
+  ext.className = 'md-link-card-ext';
+  ext.appendChild(createIconSvg('external-link', 14));
+
+  card.append(badge, textCol, ext);
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
@@ -201,12 +211,8 @@ export function buildStandaloneLinkCardElement(url, meta = null, onToast = null)
     } catch {}
   });
 
-  const ext = document.createElement('span');
-  ext.className = 'md-link-card-ext';
-  ext.appendChild(createIconSvg('external-link', 14));
-
-  card.append(badge, textCol, copyBtn, ext);
-  return card;
+  wrap.append(card, copyBtn);
+  return wrap;
 }
 
 export function enhanceRenderedLinks(container, { linkMetadata = null, isStreaming = false, onToast = null } = {}) {
@@ -248,7 +254,8 @@ export function enhanceRenderedLinks(container, { linkMetadata = null, isStreami
 
 export function applyLinkMetadataToRenderedDom(container, metadataMap, onToast = null) {
   if (!container || !(metadataMap instanceof Map) || metadataMap.size === 0) return;
-  for (const card of container.querySelectorAll('.md-link-card[data-url]')) {
+  for (const card of container.querySelectorAll('.md-link-card-wrap[data-url], a.md-link-card[data-url]')) {
+    if (card.matches('a.md-link-card') && card.parentElement?.classList.contains('md-link-card-wrap')) continue;
     const url = card.dataset.url;
     const meta = metadataMap.get(url);
     if (!meta) continue;

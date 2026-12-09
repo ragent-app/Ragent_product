@@ -442,18 +442,25 @@ class AttentionCenterViewModelTest {
         ))
         repository.privilegedUncertain = true
         val viewModel = AttentionCenterViewModel(repository)
-        runCurrent()
-        val id = AttentionReducer.approvalItemId("s1", "b")
-        viewModel.onEvent(AttentionEvent.ResolvePrivilegedCategory(id, "privileged_other", setOf("o")))
-        runCurrent()
-        assertEquals(id, viewModel.state.value.resolvingItemId)
-        viewModel.onEvent(AttentionEvent.ResolvePrivilegedCategory(id, "privileged_other", setOf("o")))
-        runCurrent()
-        assertEquals(1, repository.privilegedCalls.size)
-        repository.approvalState.value = emptyList()
-        advanceTimeBy(2_000)
-        runCurrent()
-        assertNull(viewModel.state.value.resolvingItemId)
+        val store = ViewModelStore().apply { put("attention", viewModel) }
+        try {
+            runCurrent()
+            val id = AttentionReducer.approvalItemId("s1", "b")
+            viewModel.onEvent(AttentionEvent.ResolvePrivilegedCategory(id, "privileged_other", setOf("o")))
+            runCurrent()
+            assertNull(viewModel.state.value.resolvingItemId)
+            assertEquals("Approval submitted; waiting to confirm the result.", viewModel.state.value.error)
+            viewModel.onEvent(AttentionEvent.ResolvePrivilegedCategory(id, "privileged_other", setOf("o")))
+            runCurrent()
+            assertEquals(1, repository.privilegedCalls.size)
+            repository.approvalState.value = emptyList()
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertNull(viewModel.state.value.resolvingItemId)
+            assertTrue(viewModel.state.value.items.isEmpty())
+        } finally {
+            store.clear()
+        }
     }
 
     @Test
@@ -529,18 +536,25 @@ class AttentionCenterViewModelTest {
         ))
         repository.actionUncertain = true
         val viewModel = AttentionCenterViewModel(repository)
-        runCurrent()
-        val id = AttentionReducer.approvalItemId("s1", "b")
-        viewModel.onEvent(AttentionEvent.ResolveActionBatch(id, setOf("a")))
-        runCurrent()
-        assertEquals(id, viewModel.state.value.resolvingItemId)
-        viewModel.onEvent(AttentionEvent.ResolveActionBatch(id, setOf("a")))
-        runCurrent()
-        assertEquals(1, repository.actionCalls)
-        repository.approvalState.value = emptyList()
-        advanceTimeBy(2_000)
-        runCurrent()
-        assertNull(viewModel.state.value.resolvingItemId)
+        val store = ViewModelStore().apply { put("attention", viewModel) }
+        try {
+            runCurrent()
+            val id = AttentionReducer.approvalItemId("s1", "b")
+            viewModel.onEvent(AttentionEvent.ResolveActionBatch(id, setOf("a")))
+            runCurrent()
+            assertNull(viewModel.state.value.resolvingItemId)
+            assertEquals("Approval submitted; waiting to confirm the result.", viewModel.state.value.error)
+            viewModel.onEvent(AttentionEvent.ResolveActionBatch(id, setOf("a")))
+            runCurrent()
+            assertEquals(1, repository.actionCalls)
+            repository.approvalState.value = emptyList()
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertNull(viewModel.state.value.resolvingItemId)
+            assertTrue(viewModel.state.value.items.isEmpty())
+        } finally {
+            store.clear()
+        }
     }
 
     @Test

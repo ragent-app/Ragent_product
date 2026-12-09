@@ -153,27 +153,38 @@ export function createFloatingDockController({
     if (e.pointerId === pointerId) finishDrag(true);
   });
 
-  // Mobile software keyboard detection via visualViewport
-  let baselineHeight = window.innerHeight || 0;
+  // Mobile software keyboard detection via visualViewport.
+  // Because index.html uses `interactive-widget=resizes-content`, window.innerHeight
+  // shrinks together with visualViewport.height when the keyboard opens. Preserve the
+  // non-keyboard baseline height across resizes unless viewport width changes (rotation)
+  // or height grows past the current baseline.
+  let baselineHeight = Math.max(window.innerHeight || 0, document.documentElement?.clientHeight || 0);
+  let lastViewportWidth = window.innerWidth || 0;
   function handleViewportResize() {
     const vv = window.visualViewport;
     if (!vv) return;
-    if (window.innerWidth >= 1140) {
+    const curWidth = window.innerWidth || 0;
+    const curHeight = Math.max(window.innerHeight || 0, document.documentElement?.clientHeight || 0);
+    if (curWidth >= 1140) {
+      baselineHeight = curHeight;
+      lastViewportWidth = curWidth;
       keyboardOpen = false;
       updateVisibility();
       return;
     }
-    if (window.innerHeight > baselineHeight) baselineHeight = window.innerHeight;
-    const shrink = (window.innerHeight || baselineHeight) - vv.height;
+    if (Math.abs(curWidth - lastViewportWidth) > 40) {
+      baselineHeight = curHeight;
+      lastViewportWidth = curWidth;
+    } else if (curHeight > baselineHeight) {
+      baselineHeight = curHeight;
+    }
+    const shrink = Math.max(curHeight, baselineHeight) - vv.height;
     keyboardOpen = shrink > 140;
     updateVisibility();
   }
 
   window.visualViewport?.addEventListener('resize', handleViewportResize);
-  window.addEventListener('resize', () => {
-    baselineHeight = window.innerHeight || baselineHeight;
-    handleViewportResize();
-  });
+  window.addEventListener('resize', handleViewportResize);
 
   // Initial position
   applyVisualSlot(activeIndex, activeIndex);

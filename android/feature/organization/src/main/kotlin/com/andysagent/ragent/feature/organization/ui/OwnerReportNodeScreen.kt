@@ -1,6 +1,7 @@
 package com.andysagent.ragent.feature.organization.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -114,7 +115,7 @@ fun OwnerReportNodeScreen(repo: FactoryWorkflowRepository, organizationId: Strin
     val efforts = models?.strings("effortLevels").orEmpty()
     val support = catalog?.get("readOnlySupport") as? JsonObject
     val readOnlyAvailable = (support?.get("available") as? JsonPrimitive)?.booleanOrNull == true
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().background(LocalRagentColors.current.canvas).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         AgentoTopBar(title = stringResource(R.string.owner_node_title), navigationIcon = { TextButton(onClick = onBack) { Text(stringResource(R.string.owner_node_back)) } })
         Text(stringResource(R.string.owner_node_intro), color = colors.secondaryContent)
         if (!stableAccountScope) Text(stringResource(R.string.owner_node_owner_required), color = colors.error)

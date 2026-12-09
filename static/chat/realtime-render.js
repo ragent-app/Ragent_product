@@ -1208,6 +1208,9 @@ function showEmpty() {
   streamingBlockStableEnd = 0;
   streamingBlockPrefixNode = null;
   streamingBlockSuffixNode = null;
+  streamingPlainFrontier = null;
+  resetStreamingPacingState();
+  streamingUserScrollDetached = false;
   if (typeof syncSessionTemplateControls === "function") {
     syncSessionTemplateControls();
   }

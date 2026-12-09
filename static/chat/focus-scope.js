@@ -77,6 +77,7 @@
     if (!scope.modal || !scope.containmentRoot?.children) return;
     for (const sibling of Array.from(scope.containmentRoot.children)) {
       if (sibling === scope.root) continue;
+      if (scope.allowExternal && scope.allowExternal(sibling)) continue;
       scope.previousSiblings.set(sibling, {
         inertProperty: "inert" in sibling ? sibling.inert === true : null,
         inertAttribute: sibling.hasAttribute("inert"),
@@ -114,6 +115,7 @@
       initialFocus: options.initialFocus,
       restoreFocus: options.restoreFocus,
       onEscape: options.onEscape,
+      allowExternal: typeof options.allowExternal === "function" ? options.allowExternal : null,
       previousFocus: documentRef.activeElement,
       previousSiblings: new Map(),
       previousRootAriaHidden: scopeRoot.getAttribute("aria-hidden"),
@@ -162,6 +164,7 @@
     function onFocusIn(event) {
       if (!scope.active || topScope() !== scope || !scope.modal) return;
       if (scope.root.contains(event.target)) return;
+      if (scope.allowExternal && scope.allowExternal(event.target)) return;
       focusInitial();
     }
 

@@ -2,12 +2,15 @@
 // Visual + geometry fixture for the rebuilt One UI notification surface.
 // It uses the real notification source and CSS with synthetic events only.
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
-const repoRoot = resolve(new URL('..', import.meta.url).pathname);
-const outputDir = resolve(process.env.RAGENT_VISUAL_OUTPUT_DIR || '/var/lib/ragent/workspace/visual-ui-reviews/attention-popup');
+const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+const requestedOutputDir = String(process.env.RAGENT_VISUAL_OUTPUT_DIR || '').trim();
+const outputDir = requestedOutputDir ? resolve(requestedOutputDir) : mkdtempSync(join(tmpdir(), 'ragent-attention-popup-visual-'));
 mkdirSync(outputDir, { recursive: true });
 
 const fs = await import('node:fs/promises');

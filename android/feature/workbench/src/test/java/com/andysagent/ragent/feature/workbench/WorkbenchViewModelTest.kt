@@ -33,6 +33,7 @@ import com.andysagent.ragent.core.domain.RuntimeSelection
 import com.andysagent.ragent.core.domain.SessionInvalidation
 import com.andysagent.ragent.core.domain.SessionRepository
 import com.andysagent.ragent.core.domain.SessionRepositoryException
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
@@ -120,12 +121,15 @@ class WorkbenchViewModelTest {
         Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
         try {
             val task = Session("a", "Running", status = SessionStatus.Working)
-            val repo = FakeSessionRepository(sessions = listOf(task))
+            val repo = FakeSessionRepository(sessions = listOf(task)).apply {
+                setRunActivity("a", buildJsonObject { put("runId", JsonPrimitive("run-a")); put("state", JsonPrimitive("working")) })
+            }
             val vm = ChatViewModel(repo); advanceUntilIdle()
             vm.onEvent(ChatEvent.CancelRun); vm.onEvent(ChatEvent.CancelRun); runCurrent()
             assertEquals(listOf("a"), repo.cancelledSessions)
             assertEquals(StopRequestState.AwaitingConfirmation, vm.state.value.stopRequest)
             assertEquals(com.andysagent.ragent.core.agentui.AgentRunStatus.Working, vm.state.value.runStatus)
+            repo.setRunActivity("a", null)
             repo.setSessions(listOf(task.copy(status = SessionStatus.Cancelled))); advanceUntilIdle()
             assertEquals(StopRequestState.None, vm.state.value.stopRequest)
             assertEquals(com.andysagent.ragent.core.agentui.AgentRunStatus.Cancelled, vm.state.value.runStatus)
@@ -137,20 +141,31 @@ class WorkbenchViewModelTest {
         Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
         try {
             val gate = CompletableDeferred<Unit>()
-            val a = FakeSessionRepository(sessions = listOf(Session("same", "A", status = SessionStatus.Working)), cancelGate = gate)
-            val b = FakeSessionRepository(sessions = listOf(Session("same", "B", status = SessionStatus.Working)))
+            val a = FakeSessionRepository(sessions = listOf(Session("same", "A", status = SessionStatus.Working)), cancelGate = gate).apply {
+                setRunActivity("same", buildJsonObject { put("runId", JsonPrimitive("run-a")); put("state", JsonPrimitive("working")) })
+                loadRunProjectionImpl = { runId -> buildJsonObject { put("id", JsonPrimitive(runId)); put("state", JsonPrimitive("working")) } }
+            }
+            val b = FakeSessionRepository(sessions = listOf(Session("same", "B", status = SessionStatus.Working))).apply {
+                setRunActivity("same", buildJsonObject { put("runId", JsonPrimitive("run-b")); put("state", JsonPrimitive("working")) })
+            }
             val switching = com.andysagent.ragent.core.domain.SwitchingSessionRepository(backgroundScope)
             switching.switchTo(a)
-            val vm = ChatViewModel(switching); advanceUntilIdle()
-            vm.onEvent(ChatEvent.CancelRun); advanceUntilIdle()
-            switching.switchTo(b); advanceUntilIdle()
-            gate.complete(Unit); runCurrent()
-            assertEquals(listOf("same"), a.cancelledSessions)
-            assertTrue(b.cancelledSessions.isEmpty())
-            assertEquals(StopRequestState.None, vm.state.value.stopRequest)
-            switching.switchTo(a); runCurrent()
-            assertEquals(StopRequestState.AwaitingConfirmation, vm.state.value.stopRequest)
-            advanceUntilIdle()
+            val vm = ChatViewModel(switching)
+            val store = ViewModelStore().apply { put("chat", vm) }
+            try {
+                advanceUntilIdle()
+                vm.onEvent(ChatEvent.CancelRun); advanceUntilIdle()
+                switching.switchTo(b); advanceUntilIdle()
+                gate.complete(Unit); runCurrent()
+                assertEquals(listOf("same"), a.cancelledSessions)
+                assertTrue(b.cancelledSessions.isEmpty())
+                assertEquals(StopRequestState.None, vm.state.value.stopRequest)
+                switching.switchTo(a); advanceTimeBy(1_000); runCurrent()
+                assertEquals(StopRequestState.AwaitingConfirmation, vm.state.value.stopRequest)
+            } finally {
+                store.clear()
+                advanceUntilIdle()
+            }
         } finally { Dispatchers.resetMain() }
     }
 
@@ -158,7 +173,9 @@ class WorkbenchViewModelTest {
     fun `acknowledged stop without terminal state becomes recoverable without resending`() = runTest {
         Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
         try {
-            val repo = FakeSessionRepository(sessions = listOf(Session("a", "A", status = SessionStatus.Working)))
+            val repo = FakeSessionRepository(sessions = listOf(Session("a", "A", status = SessionStatus.Working))).apply {
+                setRunActivity("a", buildJsonObject { put("runId", JsonPrimitive("run-a")); put("state", JsonPrimitive("working")) })
+            }
             val vm = ChatViewModel(repo); advanceUntilIdle()
             vm.onEvent(ChatEvent.CancelRun); runCurrent()
             assertEquals(StopRequestState.AwaitingConfirmation, vm.state.value.stopRequest)
@@ -175,11 +192,15 @@ class WorkbenchViewModelTest {
         Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
         try {
             val task = Session("a", "A", status = SessionStatus.Working)
-            val repo = FakeSessionRepository(sessions = listOf(task))
+            val repo = FakeSessionRepository(sessions = listOf(task)).apply {
+                setRunActivity("a", buildJsonObject { put("runId", JsonPrimitive("run-a1")); put("state", JsonPrimitive("working")) })
+            }
             val vm = ChatViewModel(repo); advanceUntilIdle()
             vm.onEvent(ChatEvent.CancelRun); runCurrent()
+            repo.setRunActivity("a", null)
             repo.setSessions(listOf(task.copy(status = SessionStatus.Cancelled))); runCurrent()
             advanceTimeBy(1_000)
+            repo.setRunActivity("a", buildJsonObject { put("runId", JsonPrimitive("run-a2")); put("state", JsonPrimitive("working")) })
             repo.setSessions(listOf(task)); runCurrent()
             vm.onEvent(ChatEvent.CancelRun); runCurrent()
             advanceTimeBy(14_000); runCurrent()
@@ -195,7 +216,9 @@ class WorkbenchViewModelTest {
         Dispatchers.setMain(kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
         try {
             val repo = FakeSessionRepository(sessions = listOf(Session("a", "A", status = SessionStatus.Working)),
-                cancelFailure = java.io.IOException("Lost response"))
+                cancelFailure = java.io.IOException("Lost response")).apply {
+                setRunActivity("a", buildJsonObject { put("runId", JsonPrimitive("run-a")); put("state", JsonPrimitive("working")) })
+            }
             val vm = ChatViewModel(repo); advanceUntilIdle()
             vm.onEvent(ChatEvent.CancelRun); advanceUntilIdle()
             assertEquals(StopRequestState.OutcomeUnknown, vm.state.value.stopRequest)
@@ -580,6 +603,7 @@ class WorkbenchViewModelTest {
             assertEquals(PendingTurnState.Sending, pending?.state)
             assertEquals("", viewModel.state.value.composerText)
             assertEquals(com.andysagent.ragent.core.agentui.AgentRunStatus.Working, viewModel.state.value.runStatus)
+            advanceUntilIdle()
         } finally {
             Dispatchers.resetMain()
         }
@@ -1827,7 +1851,7 @@ class WorkbenchViewModelTest {
             repository.setProjects(listOf(Project("project-1", "Operations", "/work/operations")))
             val viewModel = ProjectsViewModel(repository)
             advanceUntilIdle()
-            assertTrue(viewModel.state.value.sessions.isEmpty(), "an empty session is hidden until its first message is accepted")
+            assertEquals(listOf("new-session"), viewModel.state.value.sessions.map { it.id })
 
             repository.acceptFirstTurn("new-session")
             advanceUntilIdle()
@@ -2410,6 +2434,7 @@ private class FakeSessionRepository(
     var loadRuntimeCatalogImpl: (suspend () -> RuntimeCatalog)? = null
     var lastSyncedSeqValue: Long? = null
     private val authoritativeIdleSeqStates = mutableMapOf<String, MutableStateFlow<Long>>()
+    private val runActivityStates = mutableMapOf<String, MutableStateFlow<JsonObject?>>()
     var projectsRefreshGate: CompletableDeferred<Unit>? = null
     var sessionsRefreshGate: CompletableDeferred<Unit>? = null
     private val folders = mutableMapOf(
@@ -2438,6 +2463,8 @@ private class FakeSessionRepository(
 
     fun setAuthoritativeIdleAtSeq(id: String, seq: Long) { authoritativeIdleSeqStates.getOrPut(id) { MutableStateFlow(0L) }.value = seq }
 
+    fun setRunActivity(id: String, activity: JsonObject?) { runActivityStates.getOrPut(id) { MutableStateFlow(null) }.value = activity }
+
     fun setConnection(connection: RuntimeConnectionState) {
         connectionStateValue.value = connection
     }
@@ -2447,6 +2474,7 @@ private class FakeSessionRepository(
     override fun observeSessions(): Flow<List<Session>> = sessionState
     override fun observeAcceptedFirstTurnSessionIds(): Flow<Set<String>> = acceptedFirstTurnIds
     override fun observeSession(sessionId: String): Flow<Session?> = MutableStateFlow(sessionState.value.firstOrNull { it.id == sessionId })
+    override fun observeRunActivity(sessionId: String): Flow<JsonObject?> = runActivityStates.getOrPut(sessionId) { MutableStateFlow(null) }
     override fun observeAuthoritativeIdleAtSeq(sessionId: String): Flow<Long> = authoritativeIdleSeqStates.getOrPut(sessionId) { MutableStateFlow(0L) }
     override suspend fun lastSyncedSeq(sessionId: String): Long? = lastSyncedSeqValue
     override fun observeMessages(sessionId: String): Flow<List<Message>> = messageState
@@ -2560,6 +2588,9 @@ private class FakeSessionRepository(
         cancelledSessions += sessionId
         cancelGate?.await()
         cancelFailure?.let { throw it }
+    }
+    override suspend fun cancelRun(sessionId: String, runId: String) {
+        cancelSession(sessionId)
     }
     override suspend fun decideConfirmation(sessionId: String, confirmationId: String, decision: String, requestId: String) = Unit
     override suspend fun resolveApproval(runId: String, batchId: String, decisionsJson: String, requestId: String) = Unit

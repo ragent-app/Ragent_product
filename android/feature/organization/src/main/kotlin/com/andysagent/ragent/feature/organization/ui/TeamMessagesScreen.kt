@@ -1,10 +1,14 @@
 package com.andysagent.ragent.feature.organization.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -31,6 +35,13 @@ fun TeamMessagesScreen(transport: RagentTransport, organizationId: String, nodes
     var status by remember(organizationId) { mutableStateOf("Choose a recipient. Messages are informational only.") }
     var pending by remember(organizationId) { mutableStateOf<JsonObject?>(null) }
     var pendingEscalation by remember(organizationId) { mutableStateOf<Pair<String, String>?>(null) }
+    var sending by remember(organizationId) { mutableStateOf(false) }
+    BackHandler(enabled = recipient != null) {
+        recipient = null
+        messages = null
+        pending = null
+        pendingEscalation = null
+    }
     suspend fun request(nodeId: String, command: JsonObject? = null): JsonObject {
         val path = "/api/organizations/${Uri.encode(organizationId)}/factory/nodes/${Uri.encode(nodeId)}/messages"
         val response = transport.execute(ApiRequest(method = if (command == null) "GET" else "POST", path = path,
@@ -44,9 +55,15 @@ fun TeamMessagesScreen(transport: RagentTransport, organizationId: String, nodes
             .onFailure { messages = null; status = "Messages unavailable: ${it.message}" }
     }
     suspend fun submit(nodeId: String, command: JsonObject) {
+        if (sending) return
+        sending = true
         pending = command; status = "Sending…"
-        runCatching { request(nodeId, command) }.onSuccess { pending = null; body = ""; refresh(nodeId); status = "Message queued: ${it["message"]?.jsonObject?.get("deliveryState")}" }
-            .onFailure { status = "Not confirmed: ${it.message}. Retry uses the same message ID." }
+        try {
+            runCatching { request(nodeId, command) }.onSuccess { pending = null; body = ""; refresh(nodeId); status = "Message queued: ${it["message"]?.jsonObject?.get("deliveryState")}" }
+                .onFailure { status = "Not confirmed: ${it.message}. Retry uses the same message ID." }
+        } finally {
+            sending = false
+        }
     }
     suspend fun escalate(nodeId: String, messageId: String, key: String) {
         pendingEscalation = messageId to key; status = "Submitting escalation…"
@@ -60,7 +77,7 @@ fun TeamMessagesScreen(transport: RagentTransport, organizationId: String, nodes
         }.onSuccess { pendingEscalation = null; refresh(nodeId); status = "Escalation ${it["message"]?.jsonObject?.get("deliveryState")}; original request remains unanswered." }
             .onFailure { status = "Escalation not confirmed: ${it.message}. Retry uses the same request." }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState())) {
         TextButton(onClick = { if (recipient != null) { recipient = null; messages = null; pending = null; pendingEscalation = null } else onBack() }) { Text("Back") }
         Text("Team messages")
         Text(status)
@@ -81,19 +98,19 @@ fun TeamMessagesScreen(transport: RagentTransport, organizationId: String, nodes
                 AgentoTextField(value = workItemId, onValueChange = { if (it.length <= 255) workItemId = it }, label = "Work item ID (optional)", showLabelWhenFilled = true)
                 AgentoTextField(value = deadline, onValueChange = { if (it.length <= 40) deadline = it }, label = "Reply deadline UTC (YYYY-MM-DDTHH:MM:SS.sssZ, optional)", showLabelWhenFilled = true)
             }
-            TextButton(onClick = {
+            TextButton(enabled = !sending, onClick = {
                 if (body.isNotBlank()) {
                     val command = buildJsonObject { put("body", body); put("requestType", "information"); put("idempotencyKey", UUID.randomUUID().toString()); if(workItemId.isNotBlank()) put("workItemId",workItemId.trim()) }
                     scope.launch { submit(selected.id, command) }
                 }
             }) { Text("Send information") }
-            TextButton(onClick = {
+            TextButton(enabled = !sending, onClick = {
                 if (body.isNotBlank()) {
                     val command = buildJsonObject { put("body", body); put("requestType", "required_response"); put("idempotencyKey", UUID.randomUUID().toString()); if(workItemId.isNotBlank()) put("workItemId",workItemId.trim()); if(deadline.isNotBlank()) put("respondBy",deadline.trim()) }
                     scope.launch { submit(selected.id, command) }
                 }
             }) { Text("Request a reply") }
-            if (pending != null) TextButton(onClick = { pending?.let { scope.launch { submit(selected.id, it) } } }) { Text("Retry same message") }
+            if (pending != null) TextButton(enabled = !sending, onClick = { pending?.let { scope.launch { submit(selected.id, it) } } }) { Text("Retry same message") }
             pendingEscalation?.let { (messageId,key) -> TextButton(onClick = { scope.launch { escalate(selected.id,messageId,key) } }) { Text("Retry same escalation") } }
             TextButton(onClick = { scope.launch { refresh(selected.id) } }) { Text("Refresh") }
         }

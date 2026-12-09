@@ -323,7 +323,8 @@
 
   function batchEndpoint(runId, batchId, category, extra = "") {
     const enc = (value) => encodeURIComponent(String(value || "").trim());
-    return `/api/runs/${enc(runId)}/privileged-batches/${enc(batchId)}/categories/${enc(category)}${extra}`;
+    const raw = `/api/runs/${enc(runId)}/privileged-batches/${enc(batchId)}/categories/${enc(category)}${extra}`;
+    return typeof root.ragentResolveProductPath === "function" ? root.ragentResolveProductPath(raw) : raw;
   }
 
   // Get the currently checked op ids for one category group from the DOM.
@@ -1291,7 +1292,12 @@
       input.style.height = "auto";
       input.style.height = `${Math.min(180, Math.max(48, input.scrollHeight))}px`;
       const submit = hostEl?.querySelector?.('.oneui-notification__action[data-approval-decision="approve"]');
-      if (submit && input.value.trim()) submit.disabled = false;
+      if (submit) {
+        const hasOption = Boolean(hostEl?.querySelector?.(".runtime-approval-card__option.is-selected"));
+        const hasPromptCustom = Array.from(hostEl?.querySelectorAll?.(".oneui-notification__custom-input") || [])
+          .some((node) => Boolean(String(node?.value || "").trim()));
+        submit.disabled = !(Boolean(input.value.trim()) || hasOption || hasPromptCustom);
+      }
     });
     wrap.appendChild(input);
     parent.appendChild(wrap);
@@ -1545,7 +1551,8 @@
   // ---- render --------------------------------------------------------------
   function approvedActionEndpoint(evt, suffix = "") {
     const enc = (value) => encodeURIComponent(String(value || "").trim());
-    return `/api/runs/${enc(evt?.runId)}/approved-actions/${enc(evt?.batchId)}${suffix}`;
+    const raw = `/api/runs/${enc(evt?.runId)}/approved-actions/${enc(evt?.batchId)}${suffix}`;
+    return typeof root.ragentResolveProductPath === "function" ? root.ragentResolveProductPath(raw) : raw;
   }
 
   function checkedApprovedActionIds(container = hostEl) {
@@ -1810,7 +1817,7 @@
     const evtId = String(evt?.approvalId || "");
     // Idempotent for the already-visible approval, unless it is mid-collapse:
     // a reopen during the close animation must win and re-expand.
-    if (!hostEl.hidden && renderedApprovalId === evtId && !hostEl.classList.contains("is-closing")) return;
+    if (!hostEl.hidden && hostEl.dataset.state !== "collapsed" && renderedApprovalId === evtId && !hostEl.classList.contains("is-closing")) return;
     if (hostEl.hidden) rememberReturnFocus();
     const shouldCrossfade = !hostEl.hidden
       && Boolean(renderedApprovalId)

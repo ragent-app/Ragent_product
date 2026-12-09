@@ -1362,7 +1362,7 @@
           : Array.from(card?.querySelectorAll("input[data-approved-action-id]:checked") || []).map((node) => node.value).filter(Boolean);
         ok = typeof root.RagentDecisionSheet?.submitApprovedActionDecision === "function"
           && await root.RagentDecisionSheet.submitApprovedActionDecision(event, button, decision === "deny" ? "deny" : "approve", ids);
-      } else if (item.kind === "plan") {
+      } else if (item.kind === "plan" && String(event?.planEventRef?.planId || event?.planId || "")) {
         const planId = String(event?.planEventRef?.planId || event?.planId || "");
         ok = typeof root.dispatchAction === "function" && await root.dispatchAction({ action: "plan_action", sessionId: item.sessionId, planId, planAction: "execute", requestId: `oneui-${Date.now()}` });
       } else if (typeof root.dispatchAction === "function") {
@@ -1575,6 +1575,8 @@
       // generic approve/submit pair has no place on an ask-user card.
       if (item._isExplicitQuestionMode) {
         card.classList.add("oneui-notification--detailed");
+        card.dataset.state = "detailed";
+        card.setAttribute("aria-expanded", "true");
         addAction(actions, tr("attention.action.deny"), item, "deny", "oneui-notification__action--quiet");
       } else {
         footer.appendChild(buildAnswerForm(item));
@@ -1593,6 +1595,8 @@
       item._pendingFooterElicitationPatch(actions);
       delete item._pendingFooterElicitationPatch;
       card.classList.add("oneui-notification--detailed");
+      card.dataset.state = "detailed";
+      card.setAttribute("aria-expanded", "true");
     }
     if (typeof item._pendingFooterQuestionPatch === "function") {
       item._pendingFooterQuestionPatch(actions);

@@ -52,4 +52,12 @@
     <string name="computer_connection_quota_reached">Ce compte a atteint sa limite de connexions actives. Libérez un emplacement de connexion, puis réessayez.</string>
     <string name="computer_connection_reauthorize">La session du compte doit être réautorisée. Connectez-vous et réessayez.</string>
     <string name="computer_connection_confirm">OK</string>
+    <string name="browser_sign_in_waiting_title">Terminez la connexion dans votre navigateur</string>
+    <string name="browser_sign_in_waiting_body">Terminez la connexion Google dans le navigateur qui vient de s’ouvrir, puis revenez dans Ragent. Ce téléphone termine la connexion automatiquement.</string>
+    <string name="browser_sign_in_reopen">Rouvrir le navigateur</string>
+    <string name="browser_sign_in_try_again">Réessayer</string>
+    <string name="browser_sign_in_start_over">Recommencer</string>
+    <string name="pairing_qr_camera_permission_required">L’autorisation d’accès à la caméra est requise pour scanner le QR code d’association.</string>
+    <string name="pairing_qr_decode_failed">Impossible de lire le QR code. Ajustez la distance et l’angle.</string>
+    <string name="pairing_qr_camera_start_failed">Impossible de démarrer la caméra : %1$s</string>
 </resources>

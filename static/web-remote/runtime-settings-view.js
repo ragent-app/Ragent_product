@@ -297,6 +297,7 @@ export function renderModelProvidersPage({
             ? t('providers.edit_title')
             : t('providers.add_title'),
       subtitle: existingProvider?.displayName || t('settings.models_sub'),
+      onClose: cleanupJob,
       renderBody(body) {
         const form = document.createElement('div');
         form.className = 'sheet-form-stack';
@@ -512,6 +513,7 @@ export function renderModelProvidersPage({
             renderOAuthJobState(job);
             if (job.status === 'completed' || job.status === 'succeeded') {
               activeJobId = '';
+              closed = true;
               showToast(t('providers.saved'));
               closeSheet();
               onRuntimeChanged?.();
@@ -816,7 +818,11 @@ export function renderModelProvidersPage({
     }
   }
 
+  const capturedMountToken = mount?.dataset?.detailToken || '';
+  const isMountStale = () => Boolean(capturedMountToken && mount?.dataset?.detailToken !== capturedMountToken);
+
   async function loadAndRender() {
+    if (isMountStale()) return;
     const seq = ++renderSeq;
     mount.replaceChildren(buildSkeletonCard());
     try {
@@ -824,7 +830,7 @@ export function renderModelProvidersPage({
         apiJson(transport, '/api/native-providers', { method: 'GET' }),
         apiJson(transport, '/api/harnesses', { method: 'GET' }).catch(() => ({ harnesses: [] })),
       ]);
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isMountStale()) return;
       providers = Array.isArray(provRes?.providers) ? provRes.providers : [];
       harnesses = Array.isArray(harnRes?.harnesses) ? harnRes.harnesses : [];
       for (const p of providers) {
@@ -838,16 +844,17 @@ export function renderModelProvidersPage({
       const needQuota = providers.filter((p) => p?.id && p?.credentialOk && !quotaById.has(p.id));
       if (needQuota.length) {
         void Promise.all(needQuota.map(async (p) => {
+          if (seq !== renderSeq || isMountStale()) return;
           try {
             const qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(p.id)}/quota`, { method: 'GET' });
             if (qRes?.quota) quotaById.set(p.id, qRes.quota);
           } catch {}
         })).then(() => {
-          if (seq === renderSeq) renderList();
+          if (seq === renderSeq && !isMountStale()) renderList();
         });
       }
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isMountStale()) return;
       mount.replaceChildren();
       const errCard = document.createElement('div');
       errCard.className = 'grouped-card quiet-card-body';
@@ -1097,16 +1104,20 @@ export function renderHarnessesPage({
     }
   }
 
+  const capturedMountToken = mount?.dataset?.detailToken || '';
+  const isMountStale = () => Boolean(capturedMountToken && mount?.dataset?.detailToken !== capturedMountToken);
+
   async function loadAndRender({ force = false } = {}) {
+    if (isMountStale()) return;
     const seq = ++renderSeq;
     mount.replaceChildren(buildSkeletonCard());
     try {
       const res = await apiJson(transport, force ? '/api/harnesses?refresh=1' : '/api/harnesses', { method: 'GET' });
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isMountStale()) return;
       harnesses = Array.isArray(res?.harnesses) ? res.harnesses : [];
       renderList();
     } catch (err) {
-      if (seq !== renderSeq) return;
+      if (seq !== renderSeq || isMountStale()) return;
       mount.replaceChildren();
       const errCard = document.createElement('div');
       errCard.className = 'grouped-card quiet-card-body';

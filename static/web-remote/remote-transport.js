@@ -18,8 +18,17 @@ const DEFAULT_RENEWAL_LEAD_MS = 90_000;
 const FETCH_RECOVERY_WAIT_MS = 12_000;
 const NON_RETRYABLE_CODES = new Set([
   'auth_required',
+  'owner_auth_failed',
+  'web_csrf_invalid',
   'device_revoked',
   'turn_connection_quota_exceeded',
+]);
+
+const AUTH_RECOVERY_CODES = new Set([
+  'auth_required',
+  'owner_auth_failed',
+  'web_csrf_invalid',
+  'device_revoked',
 ]);
 
 function selectLane(method, path) {
@@ -288,8 +297,16 @@ export class RemoteWebTransportController {
       throw new DOMException('Aborted', 'AbortError');
     }
     if (rendezvous.result?.error?.code === 'turn_connection_quota_exceeded') {
-      throw Object.assign(new Error('当前账号同时在线的远程中继连接数已达上限，请先关闭其他页面或设备后重试。'), {
+      const msg = globalThis.ragentWebRemoteI18n?.t?.('transport.turn_quota_exceeded')
+        || 'This account has reached its concurrent remote relay connection limit. Close another tab or device and try again.';
+      throw Object.assign(new Error(msg), {
         code: 'turn_connection_quota_exceeded',
+      });
+    }
+    if (rendezvous.result?.error) {
+      const errObj = rendezvous.result.error;
+      throw Object.assign(new Error(errObj.message || errObj.code || 'Rendezvous failed'), {
+        code: errObj.code || 'rendezvous_failed',
       });
     }
     const bootstrap = rendezvous.result?.bootstrap || null;
@@ -364,7 +381,7 @@ export class RemoteWebTransportController {
   }
 
   async connectInstance(targetInstance, { signal = null, onStage = null } = {}) {
-    this.disconnect({ releaseTurn: true });
+    this.disconnect({ releaseTurn: true, silent: true });
     const generation = ++this._connectGeneration;
     this.activeInstance = { ...targetInstance };
     this.reconnectAttempt = 0;
@@ -573,7 +590,23 @@ export class RemoteWebTransportController {
           return false;
         }
         if (isNonRetryableError(error)) {
-          if (error?.code === 'auth_required' || error?.code === 'device_revoked') {
+          if (AUTH_RECOVERY_CODES.has(error?.code) || error?.status === 401 || error?.status === 403) {
+            if (error?.code !== 'device_revoked' && this.cloudAuth?.session?.credential?.credentialId && this.deviceIdentity && !this._sessionRefreshedThisRecovery) {
+              this._sessionRefreshedThisRecovery = true;
+              try {
+                await this.cloudAuth.refreshSession({ deviceIdentity: this.deviceIdentity });
+                const refreshed = await this._connectViaRendezvous(target, { makeBeforeBreak: makeBeforeBreak && hadReadyClient, generation });
+                this._sessionRefreshedThisRecovery = false;
+                if (generation === this._connectGeneration && refreshed) {
+                  this.reconnectAttempt = 0;
+                  const pathInfo = await refreshed.getConnectionPathInfo();
+                  this._emitState({ status: 'ready', pathInfo, recovered: !makeBeforeBreak, renewed: makeBeforeBreak });
+                  return true;
+                }
+              } catch {
+                this._sessionRefreshedThisRecovery = false;
+              }
+            }
             this.onAuthRequired?.(error);
           }
           this._emitState({
@@ -705,6 +738,10 @@ export class RemoteWebTransportController {
     try {
       return await execRequest();
     } catch (error) {
+      if (AUTH_RECOVERY_CODES.has(error?.code) || error?.status === 401 || error?.status === 403) {
+        this.onAuthRequired?.(error);
+        throw error;
+      }
       if (isIdempotentRequest(method, mergedHeaders) && isTransientTransportError(error) && !signal?.aborted) {
         const recovered = await this._waitForReadyForFetch(signal);
         if (recovered && this.client?.ready) {
@@ -781,7 +818,7 @@ export class RemoteWebTransportController {
     this.blobUrlCache.clear();
   }
 
-  disconnect({ releaseTurn = true } = {}) {
+  disconnect({ releaseTurn = true, silent = false } = {}) {
     this._connectGeneration += 1;
     this._cancelBackgroundTimers();
     this._notifyReadyWaiters(false);
@@ -797,7 +834,7 @@ export class RemoteWebTransportController {
     this.capabilities = null;
     this.revokeAllBlobUrls();
     if (this.client) {
-      this.client.close();
+      this.client.close({ silent });
       this.client = null;
     }
     this.activeInstance = null;

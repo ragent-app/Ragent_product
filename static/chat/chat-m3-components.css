@@ -1608,7 +1608,7 @@
 }
 
 .sidebar .sidebar-new-chat-btn {
-  border-radius: 9999px !important;
+  border-radius: var(--mx-r-button-52) !important;
 }
 
 /* Text-bearing controls use their actual touch tier. These declarations are

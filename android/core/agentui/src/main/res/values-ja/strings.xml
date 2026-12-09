@@ -100,4 +100,16 @@
     <string name="agentui_risk_mode_conservative_auto_desc">書き込みはワークスペース内に制限（通信可）。範囲外は確認せず自動拒否します。</string>
     <string name="agentui_risk_mode_full_auto_desc">ワークスペース制限なく自動実行し、システム境界のみ確認なしでブロックします。</string>
     <string name="agentui_sources_count">情報源 (%1$d)</string>
+    <string name="agentui_start_voice_input">音声入力を開始</string>
+    <string name="agentui_stop_voice_input">音声入力を停止</string>
+    <string name="agentui_cancel_voice_input">音声入力をキャンセル</string>
+    <string name="agentui_voice_waveform">音声波形</string>
+    <string name="agentui_voice_processing">音声を文字起こし中</string>
+    <string name="agentui_plan">Plan</string>
+    <string name="agentui_close_plan">Plan モードを閉じる</string>
+    <string name="agentui_slash_kind_app">アプリ</string>
+    <string name="agentui_goal_placeholder">目標を設定…</string>
+    <string name="agentui_goal_cancel_cd">目標をキャンセル</string>
+    <string name="agentui_goal_cancel">キャンセル</string>
+    <string name="agentui_goal_set">目標を設定</string>
 </resources>

@@ -297,7 +297,7 @@ try {
       assert.equal(metrics.newChat.height, 52, 'primary project/session control should be 52px tall');
       if (scenario.viewport.width <= 767) {
         assert.ok(Math.abs(parseFloat(metrics.newChatRadius) - (52 * 0.5)) < 0.5, 'mobile primary project/session control should use the capsule ratio');
-        assert.ok(Math.abs(parseFloat(metrics.activeSessionRadius) - (52 * 0.5)) < 0.5, 'mobile selected session should use the capsule ratio');
+        assert.equal(parseFloat(metrics.activeSessionRadius), 10, 'mobile selected session keeps compact 10px row radius');
       }
       assert.equal(metrics.filter.height, 48, 'Settings control should be 48px tall');
         assert.equal(metrics.account.height, 48, 'Account control should be 48px tall');

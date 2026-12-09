@@ -216,6 +216,7 @@ fun ChatContextBar(
                             )
                         }
                         status == AgentRunStatus.WaitingApproval -> {
+                            val approvalAmber = if (isDark) Color(0xFFF59E0B) else Color(0xFFB45309)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "·",
@@ -227,7 +228,7 @@ fun ChatContextBar(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFFF59E0B)),
+                                    .background(approvalAmber),
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
@@ -236,7 +237,7 @@ fun ChatContextBar(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                 ),
-                                color = Color(0xFFF59E0B),
+                                color = approvalAmber,
                                 maxLines = 1,
                             )
                         }

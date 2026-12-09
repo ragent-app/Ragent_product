@@ -42,9 +42,20 @@
     --accent-dim: #232C48;
     --notice: #8EA8FF;
   }
+
+  :root:not([data-theme]) body.ragent-web-remote .input-wrapper {
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.45),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.14) !important;
+  }
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+:root[data-theme="blue"],
+:root[data-theme="purple"],
+:root[data-theme="green"],
+:root[data-theme="rose"],
+:root[data-theme="teal"] {
   --m3-surface: #000000;
   --m3-surface-container-lowest: #000000;
   --m3-surface-container-low: #121214;
@@ -61,6 +72,17 @@
   --accent: #8EA8FF;
   --accent-dim: #232C48;
   --notice: #8EA8FF;
+}
+
+:root[data-theme="dark"] body.ragent-web-remote .input-wrapper,
+:root[data-theme="blue"] body.ragent-web-remote .input-wrapper,
+:root[data-theme="purple"] body.ragent-web-remote .input-wrapper,
+:root[data-theme="green"] body.ragent-web-remote .input-wrapper,
+:root[data-theme="rose"] body.ragent-web-remote .input-wrapper,
+:root[data-theme="teal"] body.ragent-web-remote .input-wrapper {
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.45),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.14) !important;
 }
 
 /* 2. Reading Rhythm — Android 15.5px / 25px (450 weight) */

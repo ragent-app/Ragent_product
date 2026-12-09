@@ -1461,8 +1461,9 @@ fun AgentoRowSurface(
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRagentColors.current
+    val isDark = colors.canvas.red < 0.5f
     val rowModifier = modifier.defaultMinSize(minHeight = AgentoSpacing.MinTouchTarget)
-    val rowColor = if (selected) Ragentolors.SurfaceLevel3 else Color.Transparent
+    val rowColor = if (selected) (if (isDark) Ragentolors.SurfaceLevel3 else colors.surfaceHigh) else Color.Transparent
     if (onClick == null) {
         Surface(
             modifier = rowModifier,

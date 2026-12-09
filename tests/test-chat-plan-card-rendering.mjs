@@ -223,6 +223,10 @@ const context = {
   },
   window: {
     setTimeout() {},
+    ragentRenderSanitizedHtml(node, html) {
+      node.innerHTML = html;
+      return true;
+    },
     RagentIcons: {
       render() {
         return '';

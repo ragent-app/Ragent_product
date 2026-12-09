@@ -108,4 +108,8 @@
     <string name="agentui_risk_mode_conservative_auto_desc">Workspace-only writes with network enabled; denies out-of-scope requests.</string>
     <string name="agentui_risk_mode_full_auto_desc">Full access across workspace and tools; only blocks system redlines without asking.</string>
     <string name="agentui_sources_count">Sources (%1$d)</string>
+    <string name="agentui_goal_placeholder">Set your goal…</string>
+    <string name="agentui_goal_cancel_cd">Cancel goal</string>
+    <string name="agentui_goal_cancel">Cancel</string>
+    <string name="agentui_goal_set">Set goal</string>
 </resources>

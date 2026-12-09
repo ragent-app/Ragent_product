@@ -27,6 +27,125 @@ function redirectToLogin() {
 
 const PRODUCT_LOCAL_HREF_RE = /^\/(?:api|share|share-asset|agent|visitor|login|logout|m)(?:[/?#]|$)/i;
 
+const R_SAFE_HTML_ALLOWED_TAGS = new Set([
+  "P", "BR", "STRONG", "B", "EM", "I", "U", "S", "DEL", "CODE", "PRE",
+  "KBD", "SUB", "SUP", "BLOCKQUOTE", "UL", "OL", "LI",
+  "H1", "H2", "H3", "H4", "H5", "H6",
+  "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD", "HR",
+  "A", "IMG", "DIV", "SPAN", "DETAILS", "SUMMARY", "INPUT",
+]);
+
+const R_SAFE_HTML_DROP_TAGS = new Set([
+  "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH",
+  "FORM", "TEXTAREA", "SELECT", "BUTTON", "LINK", "META", "BASE",
+  "NOSCRIPT", "TEMPLATE",
+]);
+
+function isSafeSanitizedHref(rawValue) {
+  const compact = String(rawValue || "").replace(/[\u0000-\u0020\u007f]+/g, "").trim();
+  if (!compact) return false;
+  if (compact.startsWith("#")) return true;
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  if (/^(https?:|mailto:|tel:)/i.test(compact)) return true;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(compact) && !compact.startsWith("//")) return true;
+  return false;
+}
+
+function isSafeSanitizedImgSrc(rawValue) {
+  const compact = String(rawValue || "").replace(/[\u0000-\u0020\u007f]+/g, "").trim();
+  if (!compact) return false;
+  if (/^data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,/i.test(compact)) return true;
+  if (compact.startsWith("/") && !compact.startsWith("//")) return true;
+  if (/^(https?:|blob:)/i.test(compact)) return true;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(compact) && !compact.startsWith("//")) return true;
+  return false;
+}
+
+function ragentSanitizeHtmlNodes(containerNode, doc) {
+  for (const child of Array.from(containerNode.childNodes)) {
+    if (child.nodeType !== 1) continue;
+    const tag = child.tagName.toUpperCase();
+    if (!R_SAFE_HTML_ALLOWED_TAGS.has(tag)) {
+      if (R_SAFE_HTML_DROP_TAGS.has(tag)) {
+        child.remove();
+      } else {
+        ragentSanitizeHtmlNodes(child, doc);
+        const frag = doc.createDocumentFragment();
+        for (const grandChild of Array.from(child.childNodes)) {
+          frag.appendChild(doc.importNode(grandChild, true));
+        }
+        child.replaceWith(frag);
+      }
+      continue;
+    }
+    if (tag === "INPUT") {
+      const inputType = String(child.getAttribute("type") || "").trim().toLowerCase();
+      if (inputType !== "checkbox") {
+        child.remove();
+        continue;
+      }
+      const isChecked = child.hasAttribute("checked");
+      for (const attr of Array.from(child.attributes)) {
+        child.removeAttribute(attr.name);
+      }
+      child.setAttribute("type", "checkbox");
+      child.setAttribute("disabled", "");
+      if (isChecked) child.setAttribute("checked", "");
+      continue;
+    }
+    for (const attr of Array.from(child.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || name === "style" || name === "srcdoc" || name === "formaction" || name === "xlink:href") {
+        child.removeAttribute(attr.name);
+        continue;
+      }
+      if (tag === "A" && name === "href") {
+        const val = attr.value.trim();
+        if (!isSafeSanitizedHref(val)) child.removeAttribute("href");
+        else if (/^(https?:|mailto:|tel:)/i.test(val)) {
+          child.setAttribute("target", "_blank");
+          child.setAttribute("rel", "noopener noreferrer");
+        }
+      } else if (tag === "IMG" && name === "src") {
+        if (!isSafeSanitizedImgSrc(attr.value.trim())) child.removeAttribute("src");
+      } else if (
+        name !== "class"
+        && name !== "alt"
+        && name !== "title"
+        && !(tag === "A" && (name === "download" || name === "target" || name === "rel"))
+        && !((tag === "TH" || tag === "TD") && (name === "align" || name === "colspan" || name === "rowspan"))
+        && !(tag === "OL" && name === "start")
+        && !(tag === "DETAILS" && name === "open")
+      ) {
+        child.removeAttribute(attr.name);
+      }
+    }
+    ragentSanitizeHtmlNodes(child, doc);
+  }
+}
+
+function ragentRenderSanitizedHtml(targetNode, rawHtml) {
+  if (!targetNode) return false;
+  const html = String(rawHtml || "");
+  if (typeof DOMParser === "function" && typeof document !== "undefined") {
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(html, "text/html");
+    ragentSanitizeHtmlNodes(parsed.body, document);
+    const frag = document.createDocumentFragment();
+    for (const child of Array.from(parsed.body.childNodes)) {
+      frag.appendChild(document.importNode(child, true));
+    }
+    targetNode.replaceChildren(frag);
+    return true;
+  }
+  targetNode.textContent = html;
+  return true;
+}
+
+if (typeof window !== "undefined") {
+  window.ragentRenderSanitizedHtml = ragentRenderSanitizedHtml;
+}
+
 function enhanceRenderedContentLinks(root) {
   if (!root) return;
   const remoteTransport = typeof window !== "undefined" && window.RagentTransport?.mode === "remote"

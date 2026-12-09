@@ -1863,6 +1863,7 @@
   function show() {
     if (!panel) return;
     if (!backdrop) return;
+    window.RagentComposerMenuPortal?.syncSheet?.(panel, backdrop, true);
     trigger?.setAttribute("aria-expanded", "true");
     panel.setAttribute("aria-modal", "true");
     if (backdropHideTimer) clearTimeout(backdropHideTimer);
@@ -1929,6 +1930,7 @@
     panel.style.transform = "";
     panel.style.transition = "";
     if (backdrop) backdrop.style.opacity = "";
+    window.RagentComposerMenuPortal?.syncSheet?.(panel, backdrop, false, { delayMs: 210 });
   }
 
   function focusFirstItem() {

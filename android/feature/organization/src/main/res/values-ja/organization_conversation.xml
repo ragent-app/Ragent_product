@@ -27,4 +27,11 @@
     <string name="organization_native_root">ルート会話</string>
     <string name="organization_native_member">メンバー</string>
     <string name="organization_native_conversation_unavailable">このメンバーの会話は利用できません。</string>
+    <string name="butler_voice_new_session">新しいセッション</string>
+    <string name="butler_voice_active_badge">使用中</string>
+    <string name="butler_voice_asr_engine">音声認識エンジン</string>
+    <string name="butler_voice_reasoner">推論モデル</string>
+    <string name="butler_voice_tts_engine">音声合成エンジン</string>
+    <string name="butler_voice_mic_denied">音声操作にはマイク権限が必要です。アプリ設定から許可してください。</string>
+    <string name="butler_voice_open_settings">設定を開く</string>
 </resources>

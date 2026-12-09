@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.serialization.json.contentOrNull
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
@@ -103,7 +104,7 @@ fun ConnectedOrganizationScreen(transport: RagentTransport, sessionId: String, t
             override fun <T : ViewModel> create(modelClass: Class<T>): T = OrganizationViewModel(repository) as T
         }
     }
-    val transportKey = remember(transport) { java.util.UUID.randomUUID().toString() }
+    val transportKey = rememberSaveable(targetId, sessionId, scopeKey) { java.util.UUID.randomUUID().toString() }
     val organizationViewModel: OrganizationViewModel = viewModel(key = "organization:${targetId.orEmpty()}:$sessionId:$scopeKey:$transportKey", factory = factory)
     val localDemoReplay = LocalOrganizationDemoBirthReplay.current
     val localDemoReplaySequence = localDemoReplay?.sequence
@@ -541,8 +542,10 @@ fun ConnectedOrganizationScreen(transport: RagentTransport, sessionId: String, t
         onHasCollaboratorsChanged(hasCollaborators)
     }
     if (!embedded) {
-        BackHandler(enabled = workOpen) { workOpen = false }
-        BackHandler(enabled = messagesOpen) { messagesOpen = false }
+        val offlineWorkVisible = loaded && connection != RuntimeConnectionState.AuthenticationRequired && cachedAt != null && offlineScope != null
+        val onlineSubpageVisible = loaded && connection == RuntimeConnectionState.Connected && organizationId != null
+        BackHandler(enabled = workOpen && (offlineWorkVisible || onlineSubpageVisible)) { workOpen = false }
+        BackHandler(enabled = messagesOpen && (offlineWorkVisible || onlineSubpageVisible)) { messagesOpen = false }
     }
     CompositionLocalProvider(LocalContentColor provides LocalRagentColors.current.primaryContent) {
     Box(modifier.fillMaxSize()) {

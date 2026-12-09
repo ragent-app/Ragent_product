@@ -271,14 +271,19 @@ class OrganizationLayoutEngine {
         val rootPosition = calculatedPositions.getValue(rootId)
         val rootRadius = nodePositions.getValue(rootId).radius * fit
         val rootSafety = max(56f * d, (max(rootRadius, 32f) + 8f) * d)
-        val shiftY = if (fitted.height <= viewportHeight * .86f) {
-            viewportHeight / 2f - (fitted.minY + fitted.maxY) / 2f
-        } else {
-            rootSafety.coerceAtMost(84f * d) - rootPosition.y * fit
-        }
+        val shiftY = rootSafety.coerceAtMost(84f * d) - rootPosition.y * fit
+        val pinnedAnchor = previousPositions[rootId]
+        val fittedRoot = EdgePoint(rootPosition.x * fit + shiftX, rootPosition.y * fit + shiftY)
+        val anchorDeltaX = if (pinnedAnchor != null) pinnedAnchor.x - fittedRoot.x else 0f
+        val anchorDeltaY = if (pinnedAnchor != null) pinnedAnchor.y - fittedRoot.y else 0f
         calculatedPositions.keys.toList().forEach { id ->
-            val point = calculatedPositions.getValue(id)
-            calculatedPositions[id] = EdgePoint(point.x * fit + shiftX, point.y * fit + shiftY)
+            val saved = previousPositions[id]
+            if (saved != null) {
+                calculatedPositions[id] = saved
+            } else {
+                val point = calculatedPositions.getValue(id)
+                calculatedPositions[id] = EdgePoint(point.x * fit + shiftX + anchorDeltaX, point.y * fit + shiftY + anchorDeltaY)
+            }
         }
         nodePositions.keys.toList().forEach { id ->
             val point = calculatedPositions.getValue(id)
