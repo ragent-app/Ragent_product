@@ -226,6 +226,48 @@ class RunActionFormatterTest {
         assertEquals("command", RunActionFormatter.forOperation(preambleOnly).presentationSubject)
     }
 
+    @Test
+    fun historicalOperationRowPrefersActionSummaryAndNativeDescription() {
+        val withSummary = TimelineItem.Operation(
+            id = "hist-1",
+            seq = 10,
+            kind = TimelineOperationKind.Command,
+            title = "Command",
+            detail = "pwsh -Command \"git status\"",
+            status = TimelineOperationStatus.Completed,
+            actionSummary = "检查工作区状态",
+            actionSummarySource = "ai_action_summary",
+            activityDescription = "Fallback native description",
+            activityDescriptionSource = "provider_title",
+        )
+        assertEquals("检查工作区状态", RunActionFormatter.forOperation(withSummary).sentence)
+
+        val withNativeDesc = withSummary.copy(
+            id = "hist-2",
+            actionSummary = null,
+            actionSummarySource = null,
+        )
+        assertEquals("Fallback native description", RunActionFormatter.forOperation(withNativeDesc).sentence)
+    }
+
+    @Test
+    fun codexSummaryTitleNarratesLowConfidenceActiveToolWhenNativeDescriptionAbsent() {
+        val json = kotlinx.serialization.json.Json
+        val lowConfidenceActivity = json.parseToJsonElement(
+            """{"state":"working","kind":"command","subject":"PowerShell command","actionConfidence":"low","operationId":"op-1","runId":"run-1","providerTurnId":"turn-1","turnProgress":{"source":"codex_summary_title","text":"Inspecting release build logs","runId":"run-1","turnId":"turn-1","itemId":"item-1","sourceSeq":5}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        assertEquals(
+            "Inspecting release build logs",
+            RunActionFormatter.project(
+                RunActionFormatter.RunActionStatus.Working,
+                null,
+                emptyList(),
+                lowConfidenceActivity,
+                "run-1",
+            )?.sentence,
+        )
+    }
+
     private fun format(command: String): RunActionUiState? = RunActionFormatter.forRun(
         status = RunActionFormatter.RunActionStatus.Working,
         phase = null,

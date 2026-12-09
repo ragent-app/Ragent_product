@@ -231,8 +231,23 @@ assert.equal(legacyProjection.operations.length, 1, 'legacy events without provi
 assert.equal(legacyProjection.operations[0].state, 'completed');
 
 assert.equal('tier' in projection.operations[0], false, 'activity projection must not recompute risk');
-assert.equal('providerItemId' in claudeProjection.operations[0], false, 'provider correlation ids stay inside the reducer');
-assert.equal('providerToolUseId' in claudeProjection.operations[0], false, 'provider correlation ids stay inside the reducer');
+assert.equal('_correlationKeys' in claudeProjection.operations[0], false, 'internal reducer keys stay inside the reducer');
+assert.equal(claudeProjection.operations[0].providerToolUseId, 'tool-edit');
+
+const summaryBaseProjection = buildOperationProjection([
+  { seq: 30, type: 'tool_use', toolName: 'Bash', toolInput: 'npm test', providerToolUseId: 'sum-1', operationLifecycle: 'started' },
+  { seq: 31, type: 'tool_result', toolName: 'Bash', providerToolUseId: 'sum-1', output: 'ok', exitCode: 0, operationLifecycle: 'completed' },
+]);
+const sumTargetOpId = summaryBaseProjection.operations[0].operationId;
+const summaryPrecedenceProjection = buildOperationProjection([
+  { seq: 30, type: 'tool_use', toolName: 'Bash', toolInput: 'npm test', providerToolUseId: 'sum-1', operationLifecycle: 'started' },
+  { seq: 31, type: 'tool_result', toolName: 'Bash', providerToolUseId: 'sum-1', output: 'ok', exitCode: 0, operationLifecycle: 'completed' },
+  { seq: 32, type: 'tool_summary', targetOperationId: sumTargetOpId, summary: 'AI generated summary', summarySource: 'ai_action_summary' },
+  { seq: 33, type: 'tool_summary', precedingToolUseIds: ['sum-1'], summary: 'Native provider summary', summarySource: 'provider_tool_summary' },
+  { seq: 34, type: 'tool_summary', targetOperationId: sumTargetOpId, summary: 'Lower priority AI summary', summarySource: 'ai_action_summary' },
+]);
+assert.equal(summaryPrecedenceProjection.operations[0].actionSummary, 'Native provider summary');
+assert.equal(summaryPrecedenceProjection.operations[0].actionSummarySource, 'provider_tool_summary');
 
 const replayResilienceProjection = buildOperationProjection([
   { seq: 43, type: 'tool_result', toolName: 'Bash', providerItemId: 'cmd-replay', output: 'done', operationLifecycle: 'completed' },

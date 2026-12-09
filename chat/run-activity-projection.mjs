@@ -90,6 +90,15 @@ function withPresentation(activity, events, sourceEvent = null) {
     ...(formatted?.activityDescriptionSource ? { activityDescriptionSource: formatted.activityDescriptionSource } : {}),
     ...(Number.isInteger(formatted?.activityDescriptionSeq) && formatted.activityDescriptionSeq > 0
       ? { activityDescriptionSeq: formatted.activityDescriptionSeq } : {}),
+    ...(formatted?.actionSummary
+      ? { actionSummary: formatted.actionSummary }
+      : (activity?.actionSummary ? { actionSummary: activity.actionSummary } : {})),
+    ...(formatted?.actionSummarySource
+      ? { actionSummarySource: formatted.actionSummarySource }
+      : (activity?.actionSummarySource ? { actionSummarySource: activity.actionSummarySource } : {})),
+    ...(formatted?.actionConfidence
+      ? { actionConfidence: formatted.actionConfidence }
+      : (activity?.actionConfidence ? { actionConfidence: activity.actionConfidence } : {})),
     ...(formatted?.group ? { group: formatted.group } : {}),
     sourceSeq,
     outputBoundarySeq,
@@ -387,6 +396,11 @@ export function buildRunActivityProjection(displayEvents = [], options = {}) {
       operationState: operation.state,
       ...(operation.webAction ? { webAction: operation.webAction } : {}),
       ...(operation.operationProgress ? { operationProgress: operation.operationProgress } : {}),
+      ...(operation.actionSummary ? { actionSummary: operation.actionSummary } : {}),
+      ...(operation.actionSummarySource ? { actionSummarySource: operation.actionSummarySource } : {}),
+      ...((operation.action?.confidence || operation.presentation?.actionConfidence || operation.actionConfidence)
+        ? { actionConfidence: operation.action?.confidence || operation.presentation?.actionConfidence || operation.actionConfidence }
+        : {}),
       ...Object.fromEntries(['toolCallId', 'providerItemId', 'providerToolUseId', 'providerThreadId', 'providerTurnId'].filter((key) => trimString(operation[key])).map((key) => [key, operation[key]])),
       ...(Number.isInteger(operation.startSeq) && operation.startSeq > 0 ? { startSeq: operation.startSeq } : {}),
       since,

@@ -200,6 +200,7 @@ import {
 import {
   isProviderRunCompletionEvent,
   isProviderSuccessfulTerminalPayload,
+  deriveAcpPrematureCompletionFailure,
   providerRequiresTerminalEvidence,
 } from './run-terminal-signals.mjs';
 import {
@@ -6970,7 +6971,17 @@ async function syncDetachedRunUnlocked(sessionId, runId) {
       terminalProjection?.preview || projection.preview,
     )
     : null;
-  const structuredRuntimeFailureReason = zeroStructuredOutputReason || providerErrorReason;
+  const acpPrematureFailureReason = (
+    isStructuredRuntime
+    && inferredState === 'completed'
+  )
+    ? deriveAcpPrematureCompletionFailure(
+      run,
+      terminalProjection?.normalizedEvents || [],
+      terminalProjection?.preview || projection.preview,
+    )
+    : null;
+  const structuredRuntimeFailureReason = zeroStructuredOutputReason || providerErrorReason || acpPrematureFailureReason;
 
   // Classify terminal failures for the auth-recovery state machine. Only
   // explicit auth classes annotate the run; everything else stays untouched.

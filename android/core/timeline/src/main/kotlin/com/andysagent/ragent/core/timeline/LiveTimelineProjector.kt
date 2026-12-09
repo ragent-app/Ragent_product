@@ -317,6 +317,40 @@ class LiveTimelineProjector {
             }
             return
         }
+        if (event.type == "tool_summary") {
+            val summaryText = event.summary?.takeIf { it.isNotBlank() }
+                ?: event.actionSummary?.takeIf { it.isNotBlank() }
+                ?: return
+            val summarySource = event.summarySource?.takeIf { it.isNotBlank() }
+                ?: event.actionSummarySource?.takeIf { it.isNotBlank() }
+                ?: "provider_tool_summary"
+            val incomingRank = if (summarySource == "provider_tool_summary") 2 else 1
+            val opIds = (listOfNotNull(event.targetOperationId, event.operationId) + event.operationIds)
+                .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val toolIds = (listOfNotNull(event.providerToolUseId) + event.precedingToolUseIds)
+                .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            renderedEvents.entries.toList().forEach { (key, existing) ->
+                if (existing.operationKind == null) return@forEach
+                val inRun = event.runId.isNullOrBlank() || existing.runId.isNullOrBlank() || existing.runId == event.runId
+                if (!inRun) return@forEach
+                val matches = existing.id in opIds ||
+                    existing.providerItemId?.let { it in opIds } == true ||
+                    existing.providerToolUseId?.let { it in toolIds || it in opIds } == true
+                if (!matches) return@forEach
+                val currentRank = when {
+                    existing.actionSummary.isNullOrBlank() -> 0
+                    existing.actionSummarySource == "provider_tool_summary" -> 2
+                    else -> 1
+                }
+                if (incomingRank >= currentRank) {
+                    renderedEvents[key] = existing.copy(
+                        actionSummary = summaryText,
+                        actionSummarySource = summarySource,
+                    )
+                }
+            }
+            return
+        }
         if (statusError || event.type in setOf("status", "usage", "run_started", "run_completed", "run_failed", "run_cancelled", "run_terminal", "provider_turn_started", "provider_turn_completed", "codex_summary_title")) return
         if (event.isTimelineMessage()) {
             val id = event.messageProjectionId()
@@ -559,6 +593,20 @@ class LiveTimelineProjector {
         val useCandidate = reliableDescriptionIdentity && !candidateDescription.isNullOrBlank() && sourceRank.containsKey(candidateSource) &&
             (sourceRank[candidateSource] ?: 0) >= (sourceRank[previous?.activityDescriptionSource] ?: 0) &&
             (candidateSeq == null || previous?.activityDescriptionSeq == null || candidateSeq >= previous.activityDescriptionSeq)
+        val topActionSummary = event.actionSummary?.takeIf { it.isNotBlank() }
+        val topActionSummarySource = event.actionSummarySource?.takeIf { it.isNotBlank() }
+        val presentationActionSummary = (event.presentation?.get("actionSummary") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val presentationActionSummarySource = (event.presentation?.get("actionSummarySource") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val candidateActionSummary = topActionSummary ?: presentationActionSummary
+        val candidateActionSummarySource = if (topActionSummary != null) topActionSummarySource ?: "provider_tool_summary"
+            else presentationActionSummarySource ?: "provider_tool_summary"
+        val summaryRankMap = mapOf("ai_action_summary" to 1, "provider_tool_summary" to 2)
+        val incomingSummaryRank = if (candidateActionSummary.isNullOrBlank()) 0 else (summaryRankMap[candidateActionSummarySource] ?: 1)
+        val previousSummaryRank = if (previous?.actionSummary.isNullOrBlank()) 0 else (summaryRankMap[previous?.actionSummarySource] ?: 1)
+        val useSummaryCandidate = !candidateActionSummary.isNullOrBlank() && incomingSummaryRank >= previousSummaryRank
+        val candidateConfidence = event.actionConfidence?.takeIf { it.isNotBlank() }
+            ?: (event.presentation?.get("actionConfidence") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: previous?.actionConfidence
         return TimelineEvent(
             id = event.dedupeKey() ?: "live:${event.boundarySeq()}",
             seq = renderSeq,
@@ -577,6 +625,12 @@ class LiveTimelineProjector {
             activityDescription = if (useCandidate) candidateDescription else previous?.activityDescription,
             activityDescriptionSource = if (useCandidate) candidateSource else previous?.activityDescriptionSource,
             activityDescriptionSeq = if (useCandidate) candidateSeq else previous?.activityDescriptionSeq,
+            actionSummary = if (useSummaryCandidate) candidateActionSummary else previous?.actionSummary,
+            actionSummarySource = if (useSummaryCandidate) candidateActionSummarySource else previous?.actionSummarySource,
+            actionConfidence = candidateConfidence,
+            operationProgress = event.operationProgress?.takeIf { it.isNotBlank() } ?: previous?.operationProgress,
+            operationProgressSeq = if (!event.operationProgress.isNullOrBlank()) event.boundarySeq().takeIf { it > 0L } ?: previous?.operationProgressSeq else previous?.operationProgressSeq,
+            webAction = event.webAction?.takeIf { it in setOf("search", "open", "find", "mixed", "generic") } ?: previous?.webAction,
             durableStartSeq = previous?.durableStartSeq ?: event.startingSeq().takeIf { it > 0L },
             requiresApproval = requiresApproval,
             toolName = toolName,
@@ -584,9 +638,6 @@ class LiveTimelineProjector {
             outputJson = outputJson,
             exitCode = exitCode,
             durationMs = event.durationMs ?: previous?.durationMs,
-            operationProgress = event.operationProgress?.takeIf { it.isNotBlank() } ?: previous?.operationProgress,
-            operationProgressSeq = if (!event.operationProgress.isNullOrBlank()) event.boundarySeq().takeIf { it > 0L } ?: previous?.operationProgressSeq else previous?.operationProgressSeq,
-            webAction = event.webAction?.takeIf { it in setOf("search", "open", "find", "mixed", "generic") } ?: previous?.webAction,
             beforeAssistantAtSameSeq = event.beforeAssistantAtSameSeq || previous?.beforeAssistantAtSameSeq == true,
             options = options,
             isMultiSelect = isMultiSelect,

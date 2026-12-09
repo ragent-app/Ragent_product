@@ -11,6 +11,7 @@ import {
   isSuggestionKindEnabled,
   triggerSessionMergedSuggestion,
 } from './summarizer.mjs';
+import { scheduleRunActionSummaries } from './action-summary-fallback.mjs';
 import {
   shouldContinueGoal,
   buildGoalContinuationPrompt,
@@ -1000,6 +1001,15 @@ export function createSessionTurnCompletionHelpers(services) {
     }
 
     if (allowCompletionEffects) {
+      scheduleRunActionSummaries({
+        session,
+        run: finalizedRun,
+        manifest,
+        isInternalSession,
+        loadHistory: services.loadRecentTurnHistory || services.loadHistory,
+        appendEvent,
+        broadcastSessionInvalidation,
+      });
       const taskCardSession = await maybeApplyAssistantTaskCard(sessionId, finalizedRun.id, session, getTaskCardFollowupServices());
       if (taskCardSession) {
         session = taskCardSession;

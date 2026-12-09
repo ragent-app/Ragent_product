@@ -100,10 +100,9 @@
     return value && value !== key ? String(value).trim() : "";
   }
 
-  function trustedActivityDescription(activity) {
+  function historicalActivityDescription(activity) {
     if (!activity || activity.actionRequired === true || activity.state === "queued"
-      || activity.state === "waiting_user" || normalizeActivityKind(activity) === "approval"
-      || normalizeActivityLifecycle(activity.operationState || activity.state) !== "running") return "";
+      || activity.state === "waiting_user" || normalizeActivityKind(activity) === "approval") return "";
     if (!["operationId", "toolCallId", "providerItemId", "providerToolUseId"].some((key) => String(activity[key] || "").trim())) return "";
     for (const candidate of [activity, activity.presentation]) {
       if (!["tool_input_description", "provider_title"].includes(candidate?.activityDescriptionSource)) continue;
@@ -113,13 +112,38 @@
     return "";
   }
 
-  function descriptionFields(event) {
-    for (const candidate of [event, event?.presentation]) {
-      if (!["tool_input_description", "provider_title"].includes(candidate?.activityDescriptionSource)) continue;
-      if (typeof candidate.activityDescription !== "string" || !candidate.activityDescription.trim()) continue;
-      return { activityDescription: candidate.activityDescription, activityDescriptionSource: candidate.activityDescriptionSource };
+  function trustedActivityDescription(activity) {
+    if (!activity || normalizeActivityLifecycle(activity.operationState || activity.state) !== "running") return "";
+    return historicalActivityDescription(activity);
+  }
+
+  function actionSummaryForActivity(activity) {
+    if (!activity || activity.actionRequired === true || activity.state === "queued"
+      || activity.state === "waiting_user" || normalizeActivityKind(activity) === "approval") return "";
+    for (const candidate of [activity, activity.presentation]) {
+      const text = typeof candidate?.actionSummary === "string" ? candidate.actionSummary.trim() : "";
+      if (text) return text;
     }
-    return { activityDescription: "", activityDescriptionSource: "" };
+    return "";
+  }
+
+  function descriptionFields(event) {
+    const descCandidate = [event, event?.presentation].find((candidate) =>
+      ["tool_input_description", "provider_title"].includes(candidate?.activityDescriptionSource)
+      && typeof candidate.activityDescription === "string" && candidate.activityDescription.trim());
+    const summaryCandidate = [event, event?.presentation].find((candidate) =>
+      typeof candidate?.actionSummary === "string" && candidate.actionSummary.trim());
+    const confidenceCandidate = [event, event?.presentation].find((candidate) =>
+      typeof candidate?.actionConfidence === "string" && candidate.actionConfidence.trim());
+    return {
+      activityDescription: descCandidate ? descCandidate.activityDescription : "",
+      activityDescriptionSource: descCandidate ? descCandidate.activityDescriptionSource : "",
+      ...(summaryCandidate ? {
+        actionSummary: summaryCandidate.actionSummary.trim(),
+        actionSummarySource: summaryCandidate.actionSummarySource || "provider_tool_summary",
+      } : {}),
+      ...(confidenceCandidate ? { actionConfidence: confidenceCandidate.actionConfidence.trim() } : {}),
+    };
   }
 
   function webActionForActivity(activity) {
@@ -155,13 +179,30 @@
       && activity.providerTurnId && activity.providerTurnId === progress.turnId);
   }
 
+  function isLowConfidenceOperation(activity) {
+    if (!activity) return false;
+    const confidence = activity.actionConfidence || activity.presentation?.actionConfidence;
+    if (confidence === "low") return true;
+    const kind = normalizeActivityKind(activity);
+    if (["other", "mcp", "execute_composite"].includes(kind)) return true;
+    const subject = String(activity.subject || subjectForActivity(activity) || "").trim();
+    return subject === "PowerShell command" || subject === "shell command";
+  }
+
   function currentTurnProgress(activity) {
     if (!validTurnProgress(activity) || !["working", "running"].includes(activity.state)
-      || activity.actionRequired === true || !["thinking", "think", "working"].includes(normalizeActivityKind(activity))
+      || activity.actionRequired === true
       || normalizeActivityLifecycle(activity.operationState || activity.state) !== "running"
-      || webActionForActivity(activity) || subjectForActivity(activity) || activity.group
-      || hasActiveOperationIdentity(activity)) return "";
-    return clip(activity.turnProgress.text, 72);
+      || activity.group || trustedActivityDescription(activity) || operationProgressForActivity(activity)
+      || webActionForActivity(activity)) return "";
+    const kind = normalizeActivityKind(activity);
+    if (["thinking", "think", "working"].includes(kind) && !subjectForActivity(activity) && !hasActiveOperationIdentity(activity)) {
+      return clip(activity.turnProgress.text, 72);
+    }
+    if (isLowConfidenceOperation(activity)) {
+      return clip(activity.turnProgress.text, 72);
+    }
+    return "";
   }
 
   function formatOperationActivity(activity = {}, { trailing = false } = {}) {
@@ -174,8 +215,15 @@
     if (lifecycle === "running" && description) return description;
     const progress = lifecycle === "running" ? operationProgressForActivity(activity) : "";
     if (progress) return progress;
+    const actionSummary = actionSummaryForActivity(activity);
+    if (activity.preferHistoricalSummary === true && lifecycle !== "waiting_approval") {
+      if (actionSummary) return actionSummary;
+      const historicalDesc = historicalActivityDescription(activity);
+      if (historicalDesc) return historicalDesc;
+    }
     const title = currentTurnProgress(activity);
     if (title) return title;
+    if (lifecycle === "running" && actionSummary) return actionSummary;
     const webAction = webActionForActivity(activity);
     const webText = webAction ? translatedActivityText(`activity.web.${webAction}`) : "";
     if (lifecycle === "running" && webText) return webText;
@@ -213,7 +261,8 @@
     const livenessLabel = waitingForOutput
       ? trOrFallback("activity.status.awaitingProviderOutput", "waiting for provider output")
       : "";
-    const nativeDescription = trustedActivityDescription(activity) || operationProgressForActivity(activity) || currentTurnProgress(activity);
+    const nativeDescription = trustedActivityDescription(activity) || operationProgressForActivity(activity)
+      || currentTurnProgress(activity) || actionSummaryForActivity(activity);
     return `${text}${livenessLabel ? ` · ${livenessLabel}` : ""}${!nativeDescription && (text || livenessLabel) ? "…" : ""}`;
   }
 

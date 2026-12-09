@@ -4,6 +4,14 @@ import { join } from 'node:path';
 import { CODEX_CONTROL_HOME_DIR, CONFIG_DIR } from '../lib/config.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
 import { buildToolProcessEnv } from '../lib/user-shell-env.mjs';
+import {
+  acpSessionIdFromResponse,
+  buildAcpCloseSessionInput,
+  buildAcpPromptInput,
+  buildAcpSessionInput,
+  buildAcpStartInput,
+  isAcpInitializeAccepted,
+} from './adapters/acp-stdio.mjs';
 import { createToolInvocation, resolveCommandSpawnSpec } from './process-runner.mjs';
 import { spawnManagedProviderProcess, terminateProviderProcessTree } from '../lib/windows-managed-spawn.mjs';
 import { applyManagedRuntimeEnv } from './runtime-policy.mjs';
@@ -221,7 +229,15 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
         console.error(`[detached-assistant] Failed to release Codex OAuth lock: ${error.message}`);
       }
     };
-    proc.stdin.end(typeof invocation.input === 'string' ? invocation.input : '');
+    const isAcpTransport = invocation.acp === true || invocation.adapter?.capabilities?.transport === 'json-rpc-stdio';
+    const acpState = isAcpTransport
+      ? { initialized: false, sessionId: '', promptSent: false, closeSent: false }
+      : null;
+    if (isAcpTransport) {
+      proc.stdin.write(buildAcpStartInput());
+    } else {
+      proc.stdin.end(typeof invocation.input === 'string' ? invocation.input : '');
+    }
 
     // stderr is piped so the caller can keep the provider isolated, but it
     // must still be drained. Leaving this pipe unread lets a noisy harness
@@ -258,6 +274,33 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     rl.on('line', (line) => {
       if (settled) return;
       try {
+        if (acpState) {
+          let payload = null;
+          try { payload = JSON.parse(String(line || '').trim()); } catch {}
+          if (payload) {
+            if (!acpState.initialized && isAcpInitializeAccepted(payload)) {
+              acpState.initialized = true;
+              proc.stdin.write(buildAcpSessionInput({ cwd: resolvedFolder.cwd }));
+            } else if (acpState.initialized && !acpState.sessionId) {
+              const sid = acpSessionIdFromResponse(payload);
+              if (sid) {
+                acpState.sessionId = sid;
+                acpState.promptSent = true;
+                proc.stdin.write(buildAcpPromptInput(sid, prompt, 'ragent-prompt'));
+              } else if (payload.error && !acpState.closeSent) {
+                acpState.closeSent = true;
+                try { proc.stdin.end(); } catch {}
+              }
+            } else if (acpState.promptSent && !acpState.closeSent && (payload.id === 'ragent-prompt' || payload.error)) {
+              acpState.closeSent = true;
+              const closeLine = acpState.sessionId ? buildAcpCloseSessionInput(acpState.sessionId) : '';
+              if (closeLine) {
+                try { proc.stdin.write(closeLine); } catch {}
+              }
+              try { proc.stdin.end(); } catch {}
+            }
+          }
+        }
         const events = invocation.adapter.parseLine(line);
         for (const evt of events || []) {
           if (evt.type === 'message' && evt.role === 'assistant') {
@@ -322,6 +365,14 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
             effort: options.effort ?? effort,
             ...options.usageTracking,
           }, code === 0 ? 'completed' : 'failed');
+        }
+        const flushedEvents = typeof invocation.adapter?.flush === 'function' ? invocation.adapter.flush() : [];
+        for (const evt of flushedEvents || []) {
+          if (evt?.type === 'message' && evt.role === 'assistant' && typeof evt.content === 'string') {
+            textParts.push(evt.content);
+          } else if (evt?.type === 'usage') {
+            latestUsageEvent = evt;
+          }
         }
         const raw = textParts.join('\n').trim();
         if (code !== 0 && !raw) {

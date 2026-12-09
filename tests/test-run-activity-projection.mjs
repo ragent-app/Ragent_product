@@ -247,4 +247,19 @@ assert.equal(acceptedActivity.kind, 'starting');
 assert.equal(acceptedActivity.runId, 'run-accepted-1');
 assert.equal(acceptedActivity.requestId, 'req-accepted-1');
 
+const summaryActivity = buildRunActivityProjection([
+  {
+    type: 'operation',
+    operationId: 'operation:run:sum',
+    kind: 'command',
+    state: 'running',
+    actionSummary: 'Verify release build prerequisites',
+    actionSummarySource: 'provider_tool_summary',
+    startSeq: 20,
+    endSeq: 21,
+  },
+], { sessionRunning: true });
+assert.equal(summaryActivity.actionSummary, 'Verify release build prerequisites');
+assert.equal(summaryActivity.actionSummarySource, 'provider_tool_summary');
+
 console.log('test-run-activity-projection: ok');

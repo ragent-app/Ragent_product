@@ -38,6 +38,7 @@ const labels = {
   'activity.action.waiting_approval.approval': '等待审批：{subject}',
   'activity.action.waiting_approval.command': '等待审批运行 {subject}',
   'activity.action.waiting_approval.execute': '等待审批运行 {subject}',
+  'operation.state.completed': '已完成',
   'activity.status.awaitingProviderOutput': '等待 AgY 输出',
   'plan.progress.label': '执行进度',
   'plan.progress.summary': '{completed}/{total} · {current}',
@@ -232,6 +233,74 @@ api.setActivity({
   inlineEligible: true,
 });
 assert.equal(api.getPresentation().text, '正在修改 ui.js…');
+
+// Codex summary title may narrate low-confidence/generic running tools lacking a native description.
+api.setActivity({
+  state: 'working',
+  kind: 'command',
+  labelKind: 'command',
+  subject: 'PowerShell command',
+  operationId: 'op-ps',
+  runId: 'run-ps',
+  providerTurnId: 'turn-ps',
+  turnProgress: {
+    source: 'codex_summary_title',
+    text: 'Inspecting project release scripts',
+    runId: 'run-ps',
+    turnId: 'turn-ps',
+    itemId: 'item-ps',
+    sourceSeq: 5,
+  },
+  inlineEligible: true,
+});
+assert.equal(api.getPresentation().text, 'Inspecting project release scripts');
+
+// High-confidence specific operation keeps its exact subject instead of codex_summary_title.
+api.setActivity({
+  state: 'working',
+  kind: 'read',
+  labelKind: 'read',
+  subject: 'app.js',
+  operationId: 'op-read',
+  runId: 'run-ps',
+  providerTurnId: 'turn-ps',
+  turnProgress: {
+    source: 'codex_summary_title',
+    text: 'Inspecting project release scripts',
+    runId: 'run-ps',
+    turnId: 'turn-ps',
+    itemId: 'item-ps',
+    sourceSeq: 5,
+  },
+  inlineEligible: true,
+});
+assert.equal(api.getPresentation().text, '正在读取文件 app.js…');
+
+// Historical timeline rows render actionSummary (then activityDescription) without breaking completed live bar status.
+assert.equal(
+  api.formatOperationActivity({
+    state: 'completed',
+    operationState: 'completed',
+    kind: 'command',
+    operationId: 'op-hist-1',
+    actionSummary: '检查工作区未提交修改',
+    actionSummarySource: 'ai_action_summary',
+    preferHistoricalSummary: true,
+  }),
+  '检查工作区未提交修改',
+);
+assert.equal(
+  api.formatOperationActivity({
+    state: 'completed',
+    operationState: 'completed',
+    kind: 'command',
+    operationId: 'op-hist-2',
+    activityDescription: 'Check repository status',
+    activityDescriptionSource: 'tool_input_description',
+    preferHistoricalSummary: false,
+  }),
+  '已完成',
+);
 
 api.reset();
 assert.equal(api.getPresentation().text, '');

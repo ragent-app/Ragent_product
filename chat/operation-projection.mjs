@@ -173,6 +173,8 @@ function createOperation(event, correlationKeys = [], { orphan = false } = {}) {
     executionPlatform: classified.executionPlatform || '',
     shellKind: classified.shellKind || '',
     action: classified.action || null,
+    actionSummary: '',
+    actionSummarySource: '',
     startedAt: timestamp,
     completedAt: null,
     durationMs: null,
@@ -556,6 +558,10 @@ function toDisplayOperation(operation) {
     ...(operation.detail ? { detail: operation.detail } : {}),
     ...(operation.command ? { command: operation.command } : {}),
     ...(operation.action ? { action: operation.action } : {}),
+    ...(operation.actionSummary ? {
+      actionSummary: operation.actionSummary,
+      actionSummarySource: operation.actionSummarySource || 'provider_tool_summary',
+    } : {}),
     ...(operation.cwd ? { cwd: operation.cwd } : {}),
     ...(operation.executionPlatform ? { executionPlatform: operation.executionPlatform } : {}),
     ...(operation.shellKind ? { shellKind: operation.shellKind } : {}),
@@ -756,6 +762,47 @@ export function buildOperationProjection(events = [], options = {}) {
         }
       }
       updateTerminalMetadata(operation, event);
+      if (seq > 0) sourceSeqs.add(seq);
+      continue;
+    }
+
+    if (event.type === 'tool_summary') {
+      const summary = safeActivityDescription(event.summary);
+      if (!summary) continue;
+      const targets = new Set();
+      for (const candidateOpId of [event.targetOperationId, event.operationId, ...(Array.isArray(event.operationIds) ? event.operationIds : [])]) {
+        const opId = trimString(candidateOpId);
+        if (!opId) continue;
+        const found = operations.find((candidate) => candidate.operationId === opId);
+        if (found) targets.add(found);
+      }
+      const runScope = readRunScope(event);
+      for (const candidateToolId of [
+        event.providerToolUseId,
+        event.providerItemId,
+        event.toolCallId,
+        ...(Array.isArray(event.precedingToolUseIds) ? event.precedingToolUseIds : []),
+      ]) {
+        const id = trimString(candidateToolId);
+        if (!id) continue;
+        const found = operationByCorrelationKey.get(`${runScope}\0provider:${id}`);
+        if (found) targets.add(found);
+      }
+      if (targets.size === 0) {
+        const fallbackOp = resolveOperation(event, { create: false });
+        if (fallbackOp) targets.add(fallbackOp);
+      }
+      if (targets.size === 0) continue;
+      const source = trimString(event.summarySource) || 'provider_tool_summary';
+      // Prefer provider-native summaries over background AI summaries if both exist.
+      const incomingRank = source === 'provider_tool_summary' ? 2 : 1;
+      for (const operation of targets) {
+        const currentRank = operation.actionSummarySource === 'provider_tool_summary' ? 2 : (operation.actionSummary ? 1 : 0);
+        if (incomingRank >= currentRank) {
+          operation.actionSummary = summary;
+          operation.actionSummarySource = source;
+        }
+      }
       if (seq > 0) sourceSeqs.add(seq);
       continue;
     }

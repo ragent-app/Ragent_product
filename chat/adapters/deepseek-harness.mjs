@@ -32,7 +32,7 @@ export function createDeepSeekHarnessAdapter() {
         provider: 'deepseek-harness', runtimeFamily: DEEPSEEK_HARNESS_RUNTIME_FAMILY,
       })];
     },
-    flush() { parser.reset(); return []; },
+    flush() { return typeof parser.flush === 'function' ? parser.flush() : (parser.reset(), []); },
   };
 }
 

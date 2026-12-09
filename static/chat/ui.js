@@ -5449,6 +5449,8 @@ function getOperationActivitySummary(evt) {
   const description = [evt, presentation].find((candidate) =>
     ["tool_input_description", "provider_title"].includes(candidate?.activityDescriptionSource)
       && typeof candidate.activityDescription === "string" && candidate.activityDescription.trim()) || {};
+  const summary = [evt, presentation].find((candidate) =>
+    typeof candidate?.actionSummary === "string" && candidate.actionSummary.trim()) || {};
   const state = normalizeOperationState(getOperationLifecycle(evt));
   const activity = {
     state,
@@ -5467,6 +5469,10 @@ function getOperationActivitySummary(evt) {
     operationProgress: evt?.operationProgress || presentation.operationProgress || "",
     activityDescription: description.activityDescription || "",
     activityDescriptionSource: description.activityDescriptionSource || "",
+    actionSummary: summary.actionSummary ? summary.actionSummary.trim() : "",
+    actionSummarySource: summary.actionSummarySource || "",
+    actionConfidence: evt?.actionConfidence || presentation.actionConfidence || "",
+    preferHistoricalSummary: state !== "running",
   };
   const live = globalThis?.RagentRunActivity?.getActivity?.();
   const sameOperation = ["operationId", "toolCallId", "providerItemId", "providerToolUseId"]
@@ -5475,6 +5481,10 @@ function getOperationActivitySummary(evt) {
     if (!activity.activityDescription && live.activityDescription) {
       activity.activityDescription = live.activityDescription;
       activity.activityDescriptionSource = live.activityDescriptionSource;
+    }
+    if (!activity.actionSummary && live.actionSummary) {
+      activity.actionSummary = live.actionSummary;
+      activity.actionSummarySource = live.actionSummarySource || "";
     }
     activity.operationProgress ||= live.operationProgress || "";
     activity.webAction ||= live.webAction || "";

@@ -52,6 +52,51 @@ export function isProviderRunCompletionEvent(event, runtimeFamily = '', expected
 // Keep this deliberately stricter than the display adapters: only an explicit
 // provider success edge can veto a replay. Diagnostic stderr, partial text and
 // generic "done" wording are never sufficient.
+const ACP_RUNTIME_FAMILIES = new Set([
+  'agy-acp',
+  'qwen-code-acp',
+  'kimi-code-acp',
+  'hermes-acp',
+]);
+const ACP_TERMINAL_TOOL_LIFECYCLES = new Set(['completed', 'failed', 'cancelled', 'canceled', 'declined']);
+const ACP_UPSTREAM_FATAL_RE = /(?:transport error|NOT_FOUND\s*\(code\s*404\)|Requested entity was not found|agent executor error)/i;
+
+export function deriveAcpPrematureCompletionFailure(run, events = [], previewText = '') {
+  const family = typeof run?.runtimeFamily === 'string' ? run.runtimeFamily.trim() : '';
+  if (!ACP_RUNTIME_FAMILIES.has(family)) return null;
+  const list = Array.isArray(events) ? events : [];
+  const hasAssistantReply = list.some((event) => (
+    event?.type === 'message'
+    && event.role === 'assistant'
+    && typeof event.content === 'string'
+    && event.content.trim().length > 0
+  ));
+  if (hasAssistantReply) return null;
+
+  const startedToolIds = new Set();
+  const terminalToolIds = new Set();
+  for (const event of list) {
+    const toolId = typeof event?.providerToolUseId === 'string' ? event.providerToolUseId.trim() : '';
+    if (!toolId) continue;
+    if (event.type === 'tool_use') {
+      startedToolIds.add(toolId);
+    } else if (event.type === 'tool_result') {
+      const lifecycle = typeof event.operationLifecycle === 'string' ? event.operationLifecycle.trim().toLowerCase() : '';
+      if (!lifecycle || ACP_TERMINAL_TOOL_LIFECYCLES.has(lifecycle) || Number.isInteger(event.exitCode)) {
+        terminalToolIds.add(toolId);
+      }
+    }
+  }
+  const hasDanglingTool = [...startedToolIds].some((id) => !terminalToolIds.has(id));
+  const preview = typeof previewText === 'string' ? previewText.replace(/\s+/g, ' ').trim() : '';
+  const hasFatalPreview = Boolean(preview && ACP_UPSTREAM_FATAL_RE.test(preview));
+  if (!hasDanglingTool && !hasFatalPreview) return null;
+
+  return hasFatalPreview
+    ? `ACP provider ended prematurely without a reply: ${preview.slice(0, 240)}`
+    : 'ACP provider ended prematurely with an unfinished tool call and no assistant reply';
+}
+
 export function isProviderSuccessfulTerminalPayload(payload, runtimeFamily = '', expectedProviderTurnId = '') {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
   const family = typeof runtimeFamily === 'string' ? runtimeFamily.trim() : '';

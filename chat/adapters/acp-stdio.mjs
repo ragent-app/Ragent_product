@@ -11,7 +11,7 @@ import {
 } from '../normalizer.mjs';
 import { explanationForApproval } from '../risk-explanation.mjs';
 import { readRememberableMcpApprovalTarget } from '../mcp-trust-policy.mjs';
-import { acpTitleDescription } from '../provider-activity-description.mjs';
+import { acpInputDescription, acpTitleDescription } from '../provider-activity-description.mjs';
 import {
   normalizeProviderToolLifecycle,
   readProviderToolCallId,
@@ -328,13 +328,38 @@ function finiteNonNegativeNumber(value) {
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 ? number : undefined;
 }
-function contentOf(update) {
-  const content = update?.content || update?.message || update?.text;
+function rawChunkPartText(part) {
+  if (typeof part === 'string') return part;
+  if (!part || typeof part !== 'object') return '';
+  if (typeof part.text === 'string') return part.text;
+  if (typeof part.thinking === 'string') return part.thinking;
+  if (typeof part.content === 'string') return part.content;
+  return '';
+}
+function rawContentOf(update) {
+  const content = update?.content ?? update?.message ?? update?.text;
   if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content.map((part) => (typeof part === 'string' ? part : text(part?.text || part?.thinking || part?.content))).join('');
-  }
-  return text(content?.text || content?.thinking || content?.content);
+  if (Array.isArray(content)) return content.map(rawChunkPartText).join('');
+  return rawChunkPartText(content);
+}
+function flushBufferedAcpMessage(messageState, fields, extra = {}) {
+  if (!messageState || !messageState.text) return [];
+  const content = messageState.text;
+  const providerMessageId = messageState.activeMessageId;
+  const providerSessionId = extra.providerSessionId || messageState.activeSessionId;
+  messageState.text = '';
+  messageState.activeMessageId = '';
+  messageState.deltaOrdinal = 0;
+  if (!content.trim()) return [];
+  return [messageEvent('assistant', content, undefined, {
+    ...fields,
+    ...(providerSessionId ? { providerSessionId } : {}),
+    ...(providerMessageId ? { providerMessageId } : {}),
+    providerContentBlockIndex: 0,
+    providerSnapshot: true,
+    providerSnapshotComplete: true,
+    ...extra,
+  })];
 }
 function normalizeAcpUsageFields(usage) {
   if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
@@ -365,6 +390,7 @@ export function parseAcpEvent(line, {
   toolCalls = null,
   autoApprovedIds = null,
   recentAutoDenials = null,
+  messageState = null,
 } = {}) {
   let payload;
   try { payload = JSON.parse(String(line || '').trim()); } catch { return []; }
@@ -432,14 +458,19 @@ export function parseAcpEvent(line, {
         ? { explanation: explanationForApproval({ command: details.command, cwd: details.cwd, providerDescription: details.reason }) }
         : {}),
     });
+    const flushedBeforePerm = flushBufferedAcpMessage(
+      messageState,
+      fields,
+      permissionReq.sessionId ? { providerSessionId: permissionReq.sessionId, messagePhase: 'commentary' } : { messagePhase: 'commentary' },
+    );
     return requestEvent
-      ? [{ ...requestEvent, ...fields, ...(permissionReq.sessionId ? { providerSessionId: permissionReq.sessionId } : {}) }]
-      : [];
+      ? [...flushedBeforePerm, { ...requestEvent, ...fields, ...(permissionReq.sessionId ? { providerSessionId: permissionReq.sessionId } : {}) }]
+      : flushedBeforePerm;
   }
   const paramsSessionId = text(payload.params?.sessionId || payload.params?.session_id);
   if (payload.method === 'session/update') {
     const update = payload.params?.update || payload.params || {};
-    const content = contentOf(update);
+    const rawContent = rawContentOf(update);
     const toolCallId = readProviderToolCallId(update) || text(update.id);
     const messageId = text(update.messageId || update.message_id || update.id);
     const identity = {
@@ -448,8 +479,32 @@ export function parseAcpEvent(line, {
       ...(toolCallId ? { providerToolUseId: toolCallId } : {}),
       ...(messageId ? { providerMessageId: messageId } : {}),
     };
-    if (update.sessionUpdate === 'agent_message_chunk' && content) return [textDeltaEvent(0, content, identity)];
-    if (update.sessionUpdate === 'agent_thought_chunk' && content) return [reasoningEvent(content, {
+    if (update.sessionUpdate === 'agent_message_chunk' && rawContent) {
+      if (!messageState) return [textDeltaEvent(0, rawContent, identity)];
+      const emitted = [];
+      if (messageState.text && messageId && messageState.activeMessageId && messageId !== messageState.activeMessageId) {
+        emitted.push(...flushBufferedAcpMessage(messageState, fields));
+      }
+      if (!messageState.text) {
+        messageState.blockOrdinal += 1;
+        messageState.deltaOrdinal = 0;
+        messageState.activeMessageId = messageId || `acp-msg:${messageState.blockOrdinal}`;
+        messageState.activeSessionId = paramsSessionId || messageState.activeSessionId;
+      } else if (paramsSessionId && !messageState.activeSessionId) {
+        messageState.activeSessionId = paramsSessionId;
+      }
+      messageState.text += rawContent;
+      messageState.deltaOrdinal += 1;
+      emitted.push(textDeltaEvent(0, rawContent, {
+        ...identity,
+        providerMessageId: messageState.activeMessageId,
+        messageBlockIndex: 0,
+        providerContentBlockIndex: 0,
+        providerEventId: `${messageState.activeMessageId}:text:${messageState.deltaOrdinal}`,
+      }));
+      return emitted;
+    }
+    if (update.sessionUpdate === 'agent_thought_chunk' && rawContent) return [reasoningEvent(rawContent, {
       ...identity,
       providerBlockId: messageId || 'thinking:0',
       blockIndex: 0,
@@ -471,6 +526,11 @@ export function parseAcpEvent(line, {
       })];
     }
     if (update.sessionUpdate === 'tool_call') {
+      const flushedBeforeTool = flushBufferedAcpMessage(
+        messageState,
+        fields,
+        { ...(paramsSessionId ? { providerSessionId: paramsSessionId } : {}), messagePhase: 'commentary' },
+      );
       const explicitName = text(update.name || update.toolName || update.tool_name);
       const explicitTitle = text(update.title);
       const toolName = explicitName || explicitTitle || 'tool';
@@ -479,10 +539,12 @@ export function parseAcpEvent(line, {
       if (toolCallId && toolCalls instanceof Map) {
         toolCalls.set(toolCallId, { toolName, explicitName, title: explicitTitle, kind, input });
       }
-      return [toolUseEvent(toolName, input, {
+      const inputDesc = acpInputDescription(input, explicitName || toolName);
+      const titleDesc = acpTitleDescription(explicitTitle, explicitName);
+      return [...flushedBeforeTool, toolUseEvent(toolName, input, {
         ...identity,
         ...(explicitTitle ? { providerTitle: explicitTitle, operationTitle: explicitTitle } : {}),
-        ...acpTitleDescription(explicitTitle, explicitName),
+        ...(inputDesc.activityDescription ? inputDesc : titleDesc),
         ...(kind ? { providerToolKind: kind } : {}),
         operationLifecycle: 'started',
       })];
@@ -515,10 +577,12 @@ export function parseAcpEvent(line, {
       const outputText = autoDenial
         ? `[Ragent auto-denied (${[autoDenial.riskMode, autoDenial.reasonCode].filter(Boolean).join(' / ') || 'unattended'})] ${autoDenial.reason || 'Denied by execution policy'}${rawOutputText ? `\n${rawOutputText}` : ''}`
         : rawOutputText;
+      const inputDesc = acpInputDescription(input, explicitName || known?.explicitName || toolName);
+      const titleDesc = acpTitleDescription(lifecycle === 'delta' ? explicitTitle : title, explicitName || known?.explicitName || '');
       return [toolResultEvent(toolName, outputText, failed ? 1 : (lifecycle === 'completed' ? 0 : undefined), {
         ...identity,
         ...(title ? { providerTitle: title, operationTitle: title } : {}),
-        ...acpTitleDescription(lifecycle === 'delta' ? explicitTitle : title, explicitName || known?.explicitName || ''),
+        ...(inputDesc.activityDescription ? inputDesc : titleDesc),
         ...(changedInput != null ? { toolInput: serializeProviderToolValue(changedInput), providerInputUpdate: true } : {}),
         ...(kind ? { providerToolKind: kind } : {}),
         ...(autoDenial ? {
@@ -533,9 +597,17 @@ export function parseAcpEvent(line, {
     }
     return [];
   }
-  if (payload.error) return [statusEvent(`error: ${text(payload.error.message) || 'ACP request failed'}`, { ...fields, runState: 'failed' })];
+  if (payload.error) {
+    return [
+      ...flushBufferedAcpMessage(messageState, fields),
+      statusEvent(`error: ${text(payload.error.message) || 'ACP request failed'}`, { ...fields, runState: 'failed' }),
+    ];
+  }
   if ((payload.id === 'ragent-session-new' || payload.id === 'ragent-session-load') && !payload.error) {
     const responseSessionId = acpSessionIdFromResponse(payload);
+    if (responseSessionId && messageState && !messageState.activeSessionId) {
+      messageState.activeSessionId = responseSessionId;
+    }
     return [statusEvent(payload.id === 'ragent-session-load' ? 'ACP session resumed' : 'ACP session started', {
       ...fields,
       ...(responseSessionId ? { providerSessionId: responseSessionId } : {}),
@@ -557,6 +629,10 @@ export function parseAcpEvent(line, {
     const normalizedStop = stopReason.toLowerCase();
     const cancelled = normalizedStop === 'cancelled' || normalizedStop === 'canceled';
     const incompleteStop = ['refusal', 'max_tokens', 'max_turn_requests', 'error', 'failed', 'aborted', 'interrupted', 'timeout'].includes(normalizedStop);
+    events.push(...flushBufferedAcpMessage(messageState, fields, {
+      ...(paramsSessionId ? { providerSessionId: paramsSessionId } : {}),
+      ...(!incompleteStop && !cancelled ? { messagePhase: 'final_answer' } : {}),
+    }));
     const content = cancelled ? 'cancelled' : incompleteStop ? `error: ACP turn stopped (${stopReason})` : 'completed';
     const runState = cancelled ? 'cancelled' : incompleteStop ? 'failed' : 'completed';
     events.push(statusEvent(content, {
@@ -574,9 +650,16 @@ export function createAcpEventParser({ provider = 'external-harness', runtimeFam
   const toolCalls = new Map();
   const autoApprovedIds = new Set();
   const recentAutoDenials = [];
+  const messageState = {
+    blockOrdinal: 0,
+    deltaOrdinal: 0,
+    activeSessionId: '',
+    activeMessageId: '',
+    text: '',
+  };
   return {
     parseLine(line) {
-      return parseAcpEvent(line, { provider, runtimeFamily, toolCalls, autoApprovedIds, recentAutoDenials });
+      return parseAcpEvent(line, { provider, runtimeFamily, toolCalls, autoApprovedIds, recentAutoDenials, messageState });
     },
     seedAutoApprovedIds(ids = []) {
       for (const id of Array.isArray(ids) ? ids : []) {
@@ -584,8 +667,17 @@ export function createAcpEventParser({ provider = 'external-harness', runtimeFam
         if (trimmed) autoApprovedIds.add(trimmed);
       }
     },
+    flush() {
+      toolCalls.clear();
+      return flushBufferedAcpMessage(messageState, { provider, runtimeFamily });
+    },
     reset() {
       toolCalls.clear();
+      messageState.blockOrdinal = 0;
+      messageState.deltaOrdinal = 0;
+      messageState.activeSessionId = '';
+      messageState.activeMessageId = '';
+      messageState.text = '';
     },
   };
 }

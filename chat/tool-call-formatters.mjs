@@ -159,6 +159,10 @@ export function formatToolCall(toolCall = {}, source = {}) {
       activityDescriptionSource: source.activityDescriptionSource,
       ...(source.activityDescriptionSeq ? { activityDescriptionSeq: source.activityDescriptionSeq } : {}),
     } : {}),
+    ...(source.actionSummary ? {
+      actionSummary: source.actionSummary,
+      actionSummarySource: source.actionSummarySource || 'provider_tool_summary',
+    } : {}),
     ...(safeOutputPreview(source.outputPreview) ? { outputPreview: safeOutputPreview(source.outputPreview) } : {}),
     ...(safeFileChanges(source.fileChanges).length > 0 ? { fileChanges: safeFileChanges(source.fileChanges) } : {}),
   };

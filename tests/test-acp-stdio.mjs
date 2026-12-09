@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import {
+  deriveAcpPrematureCompletionFailure,
+} from '../chat/run-terminal-signals.mjs';
+import {
   acpAvailableModelsFromResponse,
   acpAvailableModesFromResponse,
   acpConfigOptionValue,
@@ -438,5 +441,109 @@ assert.deepEqual(agyParser.parseLine(JSON.stringify({
     options: [{ optionId: 'allow-once', kind: 'allow_once' }],
   },
 })), [], 'seedAutoApprovedIds should suppress pre-seeded ACP approval ids');
+
+// Materialize streamed agent_message_chunk deltas into durable assistant
+// message events (preserving leading/trailing whitespace, splitting around
+// tool calls, and flushing on ragent-prompt or flush()).
+const agyMsgParser = createAcpEventParser({ provider: 'agy', runtimeFamily: 'agy-acp' });
+const chunk1 = agyMsgParser.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  method: 'session/update',
+  params: {
+    sessionId: 'agy-msg-sess',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Checking ' } },
+  },
+}));
+assert.equal(chunk1[0]?.type, 'text_delta');
+assert.equal(chunk1[0]?.text, 'Checking ');
+const chunk2 = agyMsgParser.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  method: 'session/update',
+  params: {
+    sessionId: 'agy-msg-sess',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'files\n' } },
+  },
+}));
+assert.equal(chunk2[0]?.type, 'text_delta');
+assert.equal(chunk2[0]?.text, 'files\n');
+assert.equal(chunk2[0]?.providerMessageId, chunk1[0]?.providerMessageId);
+
+const toolAfterChunk = agyMsgParser.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  method: 'session/update',
+  params: {
+    sessionId: 'agy-msg-sess',
+    update: {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_msg_1',
+      name: 'read_file',
+      title: 'File README.md',
+      kind: 'read',
+      status: 'in_progress',
+    },
+  },
+}));
+assert.equal(toolAfterChunk[0]?.type, 'message');
+assert.equal(toolAfterChunk[0]?.content, 'Checking files\n');
+assert.equal(toolAfterChunk[0]?.messagePhase, 'commentary');
+assert.equal(toolAfterChunk[0]?.providerMessageId, chunk1[0]?.providerMessageId);
+assert.equal(toolAfterChunk[1]?.type, 'tool_use');
+
+const finalChunk = agyMsgParser.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  method: 'session/update',
+  params: {
+    sessionId: 'agy-msg-sess',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '<summary>Done</summary>' } },
+  },
+}));
+assert.notEqual(finalChunk[0]?.providerMessageId, chunk1[0]?.providerMessageId);
+const finalDone = agyMsgParser.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  id: 'ragent-prompt',
+  result: { stopReason: 'end_turn' },
+}));
+assert.equal(finalDone[0]?.type, 'message');
+assert.equal(finalDone[0]?.content, '<summary>Done</summary>');
+assert.equal(finalDone[0]?.messagePhase, 'final_answer');
+assert.equal(finalDone[0]?.providerMessageId, finalChunk[0]?.providerMessageId);
+assert.equal(finalDone[1]?.type, 'status');
+assert.equal(finalDone[1]?.content, 'completed');
+assert.deepEqual(agyMsgParser.flush(), [], 'prompt completion already flushed buffered message');
+
+// Fallback flush() when process exits without ragent-prompt response.
+agyMsgParser.parseLine(JSON.stringify({
+  jsonrpc: '2.0',
+  method: 'session/update',
+  params: {
+    sessionId: 'agy-msg-sess',
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Partial tail' } },
+  },
+}));
+const flushedTail = agyMsgParser.flush();
+assert.equal(flushedTail.length, 1);
+assert.equal(flushedTail[0]?.type, 'message');
+assert.equal(flushedTail[0]?.content, 'Partial tail');
+
+// Premature ACP completion detection (e.g. 404 drop / unfinished tool + no assistant reply).
+assert.ok(deriveAcpPrematureCompletionFailure(
+  { runtimeFamily: 'agy-acp' },
+  [{ type: 'tool_use', providerToolUseId: 'call_41' }],
+  '',
+));
+assert.ok(deriveAcpPrematureCompletionFailure(
+  { runtimeFamily: 'agy-acp' },
+  [{ type: 'tool_use', providerToolUseId: 'call_41' }, { type: 'tool_result', providerToolUseId: 'call_41', operationLifecycle: 'completed', exitCode: 0 }],
+  'agent executor error: NOT_FOUND (code 404): Requested entity was not found.',
+));
+assert.equal(deriveAcpPrematureCompletionFailure(
+  { runtimeFamily: 'agy-acp' },
+  [
+    { type: 'tool_use', providerToolUseId: 'call_41' },
+    { type: 'tool_result', providerToolUseId: 'call_41', operationLifecycle: 'completed', exitCode: 0 },
+    { type: 'message', role: 'assistant', content: 'Final reply' },
+  ],
+  '',
+), null);
 
 console.log('ACP stdio transport tests passed');

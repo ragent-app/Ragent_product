@@ -8,7 +8,7 @@ import { annotateProviderError, getProviderCapabilities } from '../provider-cont
 import { getHarnessAdapterCompatibility } from '../harness-compatibility.mjs';
 import { lookupModelContextWindowTokens } from '../model-context-windows.mjs';
 import { createClaudeFinalizedAssistantReplayFingerprint } from '../provider-event-dedup.mjs';
-import { claudeShellDescription } from '../provider-activity-description.mjs';
+import { claudeToolDescription, safeActivityDescription } from '../provider-activity-description.mjs';
 
 const CLAUDE_FILE_EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const MAX_FILE_DIFF_CELLS = 1_000_000;
@@ -368,7 +368,7 @@ export function createClaudeAdapter() {
                   toolInput,
                   frameProviderFields({
                     ...(block.id ? { providerToolUseId: block.id } : {}),
-                    ...claudeShellDescription(block.name, block.input),
+                    ...claudeToolDescription(block.name, block.input),
                     operationLifecycle: 'started',
                   }),
                 ));
@@ -525,6 +525,25 @@ export function createClaudeAdapter() {
           }
           hasFinalizedTurnContent = false;
           break;
+
+        case 'tool_use_summary': {
+          const summary = safeActivityDescription(obj.summary);
+          const precedingIds = Array.isArray(obj.preceding_tool_use_ids) ? obj.preceding_tool_use_ids : [];
+          if (summary && precedingIds.length > 0) {
+            for (const rawId of precedingIds) {
+              const toolUseId = typeof rawId === 'string' ? rawId.trim() : '';
+              if (!toolUseId) continue;
+              events.push({
+                type: 'tool_summary',
+                providerToolUseId: toolUseId,
+                summary,
+                summarySource: 'provider_tool_summary',
+                ...frameProviderFields(),
+              });
+            }
+          }
+          break;
+        }
 
         case 'stream_event': {
           const evt = obj.event;

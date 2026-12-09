@@ -365,8 +365,7 @@ export function createAgyAcpAdapter() {
       return parser.parseLine(line);
     },
     flush() {
-      parser.reset();
-      return [];
+      return typeof parser.flush === 'function' ? parser.flush() : (parser.reset(), []);
     },
   };
 }

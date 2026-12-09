@@ -12,7 +12,7 @@ export function createKimiCodeAdapter() {
     parseLine(line) {
       return parser.parseLine(line);
     },
-    flush() { parser.reset(); return []; },
+    flush() { return typeof parser.flush === 'function' ? parser.flush() : (parser.reset(), []); },
   };
 }
 

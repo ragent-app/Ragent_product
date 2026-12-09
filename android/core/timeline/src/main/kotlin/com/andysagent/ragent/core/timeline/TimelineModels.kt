@@ -94,6 +94,9 @@ sealed interface TimelineItem {
         val activityDescription: String? = null,
         val activityDescriptionSource: String? = null,
         val activityDescriptionSeq: Long? = null,
+        val actionSummary: String? = null,
+        val actionSummarySource: String? = null,
+        val actionConfidence: String? = null,
         val operationProgress: String? = null,
         val operationProgressSeq: Long? = null,
         val webAction: String? = null,
@@ -274,6 +277,9 @@ data class TimelineEvent(
     val activityDescription: String? = null,
     val activityDescriptionSource: String? = null,
     val activityDescriptionSeq: Long? = null,
+    val actionSummary: String? = null,
+    val actionSummarySource: String? = null,
+    val actionConfidence: String? = null,
     val operationProgress: String? = null,
     val operationProgressSeq: Long? = null,
     val webAction: String? = null,
@@ -551,6 +557,9 @@ class TimelineEngine {
                 activityDescription = event.activityDescription,
                 activityDescriptionSource = event.activityDescriptionSource,
                 activityDescriptionSeq = event.activityDescriptionSeq,
+                actionSummary = event.actionSummary,
+                actionSummarySource = event.actionSummarySource,
+                actionConfidence = event.actionConfidence,
                 operationProgress = event.operationProgress,
                 operationProgressSeq = event.operationProgressSeq,
                 webAction = event.webAction,
@@ -877,6 +886,11 @@ private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): T
         val otherRank = descriptionRank(other)
         val descriptionOwner = if (otherRank > newerRank || (otherRank > 0 && otherRank == newerRank &&
                 (other.activityDescriptionSeq ?: 0L) > (newer.activityDescriptionSeq ?: 0L))) other else newer
+        fun summaryRank(item: TimelineItem.Operation): Int = if (item.actionSummary.isNullOrBlank()) 0 else when (item.actionSummarySource) {
+            "provider_tool_summary" -> 2
+            else -> 1
+        }
+        val summaryOwner = if (summaryRank(other) > summaryRank(newer)) other else newer
         return newer.copy(
             seq = minOf(current.seq, incoming.seq),
             toolName = newer.toolName ?: other.toolName,
@@ -889,6 +903,9 @@ private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): T
             activityDescription = descriptionOwner.activityDescription.takeIf { descriptionRank(descriptionOwner) > 0 },
             activityDescriptionSource = descriptionOwner.activityDescriptionSource.takeIf { descriptionRank(descriptionOwner) > 0 },
             activityDescriptionSeq = descriptionOwner.activityDescriptionSeq.takeIf { descriptionRank(descriptionOwner) > 0 },
+            actionSummary = summaryOwner.actionSummary.takeIf { summaryRank(summaryOwner) > 0 },
+            actionSummarySource = summaryOwner.actionSummarySource.takeIf { summaryRank(summaryOwner) > 0 },
+            actionConfidence = newer.actionConfidence ?: other.actionConfidence,
             operationProgress = if ((other.operationProgressSeq ?: 0L) > (newer.operationProgressSeq ?: 0L)) other.operationProgress else newer.operationProgress ?: other.operationProgress,
             operationProgressSeq = maxOf(newer.operationProgressSeq ?: 0L, other.operationProgressSeq ?: 0L).takeIf { it > 0L },
             webAction = newer.webAction ?: other.webAction,

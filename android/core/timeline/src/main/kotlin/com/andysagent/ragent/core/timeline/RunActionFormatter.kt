@@ -63,6 +63,10 @@ object RunActionFormatter {
         }
         val genericSubject = (activity?.get("subject") as? JsonPrimitive)?.contentOrNull.orEmpty().trim().lowercase()
             .substringAfterLast("__").substringAfterLast('/')
+        val presentationObj = activity?.get("presentation") as? JsonObject
+        val actionConfidence = activityValue("actionConfidence").ifBlank {
+            (presentationObj?.get("actionConfidence") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        }.ifBlank { active?.actionConfidence.orEmpty() }
         val genericTool = canonical?.kind in setOf("tool", "mcp", "other") && genericSubject in setOf("execute", "exec", "tool", "other", "unknown")
         val livePreferred = active != null && (canonical == null || liveToolIsNewer || (genericTool && canonical.operationId == null) ||
             (!active.isReasoning && canonical.kind in setOf("working", "thinking", "think") &&
@@ -71,17 +75,30 @@ object RunActionFormatter {
         val selected = (if (livePreferred) active?.let(::fromActiveOperation) else null)
             ?: (if (genericActivity) fromProgressPlan(items, runId) else null)
             ?: canonical ?: fromProgressPlan(items, runId) ?: forRun(status, phase, items, runId) ?: return null
-        // Only a scoped Codex summary title may supply a generic running status;
+        // Only a scoped Codex summary title may supply a generic running status
+        // or a low-confidence generic tool operation lacking a native description;
         // legacy turnProgress is commentary and belongs in the transcript.
         val progress = activity?.get("turnProgress") as? JsonObject
         fun progressValue(key: String) = (progress?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
         val currentRun = runId?.takeIf { it.isNotBlank() } ?: activityValue("runId").takeIf { it.isNotBlank() }
         val title = progressValue("text")
-        return if ((active == null || active.isReasoning) && canonical?.kind in setOf("working", "thinking", "think") &&
+        val thinkingProgressEligible = (active == null || active.isReasoning) &&
+            canonical?.kind in setOf("working", "thinking", "think") &&
             (listOf("operationId", "toolCallId", "providerItemId", "providerToolUseId").all { activityValue(it).isBlank() } ||
                 (canonical?.kind in setOf("thinking", "think") && activityValue("providerItemId").isNotBlank() &&
                     activityValue("providerItemId") == progressValue("itemId"))) &&
-            selected.kind in setOf("working", "thinking", "think") &&
+            selected.kind in setOf("working", "thinking", "think")
+        val lowConfidenceToolEligible = (actionConfidence == "low" ||
+            canonical?.kind in setOf("other", "mcp", "execute_composite") ||
+            genericSubject in setOf("powershell command", "shell command") ||
+            genericTool) &&
+            activityValue("activityDescription").isBlank() &&
+            activityValue("operationProgress").isBlank() &&
+            activityValue("webAction").isBlank() &&
+            active?.activityDescription.isNullOrBlank() &&
+            active?.operationProgress.isNullOrBlank() &&
+            active?.webAction.isNullOrBlank()
+        return if ((thinkingProgressEligible || lowConfidenceToolEligible) &&
             activityState in setOf("running", "working", "started", "in_progress") && !actionRequired &&
             activityValue("operationState") !in setOf("completed", "complete", "done", "success", "succeeded", "failed", "error", "declined", "denied", "interrupted", "cancelled", "canceled") &&
             currentRun != null && progressValue("runId") == currentRun &&
@@ -146,9 +163,11 @@ object RunActionFormatter {
         val waiting = (liveness?.get("phase") as? JsonPrimitive)?.contentOrNull == "awaiting_provider_output"
             && kind !in setOf("approval", "responding", "waiting")
         val groupedExploration = (group?.get("kind") as? JsonPrimitive)?.contentOrNull == "exploring" && count > 1
-        val modelDescription = (value("activityDescription").takeIf { it.isNotBlank() && value("activityDescriptionSource") in setOf("tool_input_description", "provider_title") } ?: value("operationProgress")).takeIf {
+        val modelDescription = (value("activityDescription").takeIf { it.isNotBlank() && value("activityDescriptionSource") in setOf("tool_input_description", "provider_title") }
+            ?: value("operationProgress").takeIf { it.isNotBlank() }
+            ?: value("actionSummary")).takeIf {
             lifecycle in setOf("running", "working", "started", "in_progress") && it.isNotBlank() &&
-                (value("operationProgress").isNotBlank() || value("activityDescriptionSource") in setOf("tool_input_description", "provider_title")) &&
+                (value("operationProgress").isNotBlank() || value("actionSummary").isNotBlank() || value("activityDescriptionSource") in setOf("tool_input_description", "provider_title")) &&
                 listOf("operationId", "toolCallId", "providerItemId", "providerToolUseId").any { key -> value(key).isNotBlank() } &&
                 value("state") !in setOf("queued", "waiting_user", "waiting_approval", "approval_requested") &&
                 value("actionRequired") != "true" && kind !in setOf("approval", "thinking", "think")
@@ -233,7 +252,19 @@ object RunActionFormatter {
     enum class RunActionStatus { Working, WaitingApproval, Other }
 
     /** Historical rows describe their own operation regardless of lifecycle. */
-    fun forOperation(operation: TimelineItem.Operation): RunActionUiState = fromOperation(operation)
+    fun forOperation(operation: TimelineItem.Operation): RunActionUiState {
+        val base = fromOperation(operation)
+        if (operation.isReasoning) return base
+        val summary = operation.actionSummary?.takeIf { it.isNotBlank() }
+        if (summary != null) {
+            return base.copy(sentence = summary.safeDisplay(), presentationVerb = null, presentationSubject = "")
+        }
+        val description = operation.activityDescription?.takeIf { it.isNotBlank() }
+        if (description != null && operation.activityDescriptionSource in setOf("provider_title", "tool_input_description")) {
+            return base.copy(sentence = description.safeDisplay(), presentationVerb = null, presentationSubject = "")
+        }
+        return base
+    }
 
     private fun fromActiveOperation(operation: TimelineItem.Operation): RunActionUiState {
         val fallback = fromOperation(operation)
@@ -242,6 +273,7 @@ object RunActionFormatter {
         return if (description != null && operation.activityDescriptionSource in setOf("provider_title", "tool_input_description"))
             fallback.copy(sentence = description.safeDisplay(), presentationVerb = null, presentationSubject = "")
         else if (!operation.operationProgress.isNullOrBlank()) fallback.copy(sentence = operation.operationProgress.safeDisplay(), presentationVerb = null, presentationSubject = "")
+        else if (!operation.actionSummary.isNullOrBlank()) fallback.copy(sentence = operation.actionSummary.safeDisplay(), presentationVerb = null, presentationSubject = "")
         else operation.webAction?.takeIf { it in setOf("search", "open", "find", "mixed", "generic") }
             ?.let { fallback.copy(presentationVerb = "web_$it", presentationSubject = "") } ?: fallback
     }

@@ -188,6 +188,15 @@ export function getProviderEventDedupKey(event) {
       readEventBody(event, ['toolInput']),
     ]);
   }
+  if (event?.type === 'tool_summary' && (providerToolUseId || trimString(event?.targetOperationId))) {
+    return JSON.stringify([
+      runId,
+      'tool_summary',
+      providerToolUseId || trimString(event.targetOperationId),
+      trimString(event.summarySource),
+      trimString(event.summary),
+    ]);
+  }
   if (event?.type === 'file_change' && providerToolUseId) {
     return JSON.stringify([
       runId,

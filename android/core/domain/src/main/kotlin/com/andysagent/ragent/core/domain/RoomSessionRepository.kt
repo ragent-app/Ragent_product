@@ -3238,6 +3238,8 @@ class RoomSessionRepository(
                 operationLifecycle = event.operationLifecycle, exitCode = event.exitCode,
                 activityDescription = event.activityDescription, activityDescriptionSource = event.activityDescriptionSource,
                 activityDescriptionSeq = event.activityDescriptionSeq,
+                actionSummary = event.actionSummary, actionSummarySource = event.actionSummarySource,
+                actionConfidence = event.actionConfidence,
                 operationProgress = event.operationProgress, webAction = event.webAction,
             )
             val fact = existing ?: DurableToolFact(safeEvent).also { facts[key] = it; changed = true }
