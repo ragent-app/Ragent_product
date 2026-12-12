@@ -850,9 +850,67 @@ export function buildOperationProjection(events = [], options = {}) {
     }
   }
 
+  const terminalStateByRunScope = new Map();
+  if (options?.terminalRunStates instanceof Map) {
+    for (const [scope, state] of options.terminalRunStates.entries()) {
+      if (scope && state) terminalStateByRunScope.set(scope, state);
+    }
+  } else if (options?.terminalRunStates && typeof options.terminalRunStates === 'object') {
+    for (const [scope, state] of Object.entries(options.terminalRunStates)) {
+      if (scope && state) terminalStateByRunScope.set(scope, state);
+    }
+  }
+  const seenRunScopesInOrder = [];
+  for (const event of Array.isArray(events) ? events : []) {
+    if (!event || typeof event !== 'object') continue;
+    const scope = readRunScope(event);
+    if (scope && (seenRunScopesInOrder.length === 0 || seenRunScopesInOrder[seenRunScopesInOrder.length - 1] !== scope)) {
+      seenRunScopesInOrder.push(scope);
+    }
+    if (event.type === 'status' && scope) {
+      const content = trimString(event.content).toLowerCase();
+      if (content === 'completed' || content === 'done') {
+        terminalStateByRunScope.set(scope, 'completed');
+      } else if (content === 'cancelled' || content === 'canceled' || content === 'interrupted') {
+        terminalStateByRunScope.set(scope, 'cancelled');
+      } else if (content === 'failed' || content.startsWith('error:')) {
+        terminalStateByRunScope.set(scope, 'failed');
+      }
+    }
+  }
+  const activeRunId = trimString(options?.activeRunId);
+  const lastSeenRunScope = seenRunScopesInOrder.length > 0 ? seenRunScopesInOrder[seenRunScopesInOrder.length - 1] : '';
+  for (const scope of seenRunScopesInOrder) {
+    if (scope && scope !== 'global' && (scope !== lastSeenRunScope || (activeRunId && scope !== activeRunId)) && !terminalStateByRunScope.has(scope)) {
+      terminalStateByRunScope.set(scope, 'completed');
+    }
+  }
+
   for (const operation of operations) {
     if (!TERMINAL_STATES.has(operation.state) && operation.state !== 'waiting_approval') {
       addDiagnostic(diagnostics, operation, {}, 'missing_terminal_event');
+    }
+    if (!TERMINAL_STATES.has(operation.state)) {
+      const scope = operation._runScope;
+      const runTerminalState = (scope && terminalStateByRunScope.get(scope)) || '';
+      const otherRunEnded = Boolean(activeRunId && operation.runId && operation.runId !== activeRunId);
+      const shouldConverge = options?.sessionRunning === false || Boolean(runTerminalState) || otherRunEnded;
+      if (shouldConverge) {
+        if (operation.state === 'waiting_approval') {
+          operation.state = 'cancelled';
+          operation.isError = true;
+          if (!operation.output) operation.output = 'Approval closed because run ended';
+        } else {
+          operation.state = runTerminalState === 'cancelled' ? 'cancelled' : 'failed';
+          operation.isError = true;
+          if (!operation.output) {
+            operation.output = operation.state === 'cancelled'
+              ? 'Operation cancelled before completion'
+              : 'Operation terminated before tool result arrived';
+          }
+        }
+        operation.lifecycleSource ||= 'projection-terminal-convergence';
+      }
     }
   }
 

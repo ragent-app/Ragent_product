@@ -186,10 +186,15 @@ export function buildClaudeBidiArgs(options = {}) {
   } else if (options.continue) {
     args.push('--continue');
   }
-  if (Array.isArray(options.allowedTools) && options.allowedTools.length > 0) {
-    args.push('--allowedTools', ...options.allowedTools);
+  const noToolsAllowed = Array.isArray(options.allowedTools) && options.allowedTools.length === 0;
+  if (Array.isArray(options.allowedTools)) {
+    if (options.allowedTools.length > 0) {
+      args.push('--allowedTools', ...options.allowedTools);
+    } else {
+      args.push('--tools', '');
+    }
   }
-  if (typeof options.mcpConfigPath === 'string' && options.mcpConfigPath.trim()) {
+  if (!noToolsAllowed && typeof options.mcpConfigPath === 'string' && options.mcpConfigPath.trim()) {
     args.push('--mcp-config', options.mcpConfigPath.trim());
   }
   if (options.forceClaudeCommandGate === true) {

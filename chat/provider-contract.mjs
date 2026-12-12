@@ -576,6 +576,14 @@ export function hasProviderCapability(input, capabilityName) {
   return resolveProviderCapabilities(input)?.[key] === true;
 }
 
+export function isStructuredProviderRuntime(input) {
+  const caps = resolveProviderCapabilities(input);
+  if (!caps) return false;
+  return caps.supportsToolEvents === true
+    || caps.supportsTextDelta === true
+    || caps.rawEventPersistence === true;
+}
+
 export function getProviderPermissionModes(input) {
   const capabilities = resolveProviderCapabilities(input);
   return Array.isArray(capabilities?.permissionModes)

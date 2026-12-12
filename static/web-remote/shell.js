@@ -401,6 +401,24 @@ function stopActiveQrStream() {
   }
 }
 
+function syncUrlSessionState(sessionId = '') {
+  try {
+    const url = new URL(window.location.href);
+    const normalized = String(sessionId || '').trim();
+    if (normalized) {
+      url.searchParams.set('session', normalized);
+      url.searchParams.delete('intent');
+    } else {
+      url.searchParams.delete('session');
+    }
+    const nextSearch = url.search;
+    if (nextSearch !== window.location.search) {
+      window.history.replaceState(window.history.state, '', `${url.pathname}${nextSearch}${url.hash}`);
+    }
+  } catch {
+  }
+}
+
 function ensureChatController() {
   if (chatController) return chatController;
   chatController = createNativeChatController({
@@ -411,7 +429,12 @@ function ensureChatController() {
     getProjects: () => state.projects,
     getLinkPreviewEnabled: () => readLinkPreviewEnabled(),
     onSessionStateChange: (info) => {
-      if (info.sessionId !== undefined) state.activeSessionId = info.sessionId;
+      if (info.sessionId !== undefined) {
+        state.activeSessionId = info.sessionId;
+        if (state.chatOpen || isDesktop()) {
+          syncUrlSessionState(info.sessionId || '');
+        }
+      }
       if (info.title) state.activeSessionTitle = info.title;
       if (info.projectName !== undefined) state.activeProjectName = info.projectName;
       if (info.runStatus) state.activeRunStatus = info.runStatus;
@@ -419,6 +442,14 @@ function ensureChatController() {
       updateHorizonAura();
       if (state.islandExpanded) renderRunIslandBody();
       if (state.tab === 'sessions') renderSessionsSurface();
+    },
+    onSessionError: ({ sessionId, status } = {}) => {
+      if (status === 404 || status === 403) {
+        if (!sessionId || state.activeSessionId === sessionId) {
+          state.activeSessionId = '';
+        }
+        syncUrlSessionState('');
+      }
     },
     onCatalogDirty: () => scheduleRemoteCatalogRefresh(),
     onToast: (msg) => showToast(msg),
@@ -984,17 +1015,20 @@ function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, 
     state.explicitNewChat = false;
     state.activeSessionId = sessionId;
     if (sessionTitle) state.activeSessionTitle = sessionTitle;
+    syncUrlSessionState(sessionId);
     void ctrl.openSession(sessionId);
   } else if (startNew) {
     state.explicitNewChat = true;
     state.activeSessionId = '';
     state.activeSessionTitle = t('chat.new_conversation');
+    syncUrlSessionState('');
     ctrl.startNewSession();
   } else if (!state.activeSessionId && !state.explicitNewChat && state.sessions.length > 0) {
     const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
     if (latest) {
       state.activeSessionId = latest.id;
       state.activeSessionTitle = latest.title;
+      syncUrlSessionState(latest.id);
       void ctrl.openSession(latest.id);
     }
   }
@@ -1011,6 +1045,7 @@ function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, 
 function exitChatOverlay({ fromPopstate = false } = {}) {
   if (!state.chatOpen) return;
   state.chatOpen = false;
+  syncUrlSessionState('');
   syncAppShellAttributes();
   if (!fromPopstate && state.connStatus === 'ready') {
     void refreshRemoteCatalog({ silent: true });
@@ -1222,7 +1257,7 @@ async function ensureTransport() {
   return state.transport;
 }
 
-async function connectToComputer(computer, { silent = false, openChatAfter = false, startNew = false } = {}) {
+async function connectToComputer(computer, { silent = false, openChatAfter = false, startNew = false, initialSessionId = '' } = {}) {
   if (!computer?.instanceId) return;
   state.connectAbort?.abort();
   const connGen = ++state.connectGeneration;
@@ -1288,8 +1323,11 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     updateHorizonAura();
     syncAppShellAttributes();
 
+    const explicitInitialSessionId = !startNew ? String(initialSessionId || '').trim() : '';
+
     void refreshRemoteCatalog({ silent: false }).then(() => {
       if (connGen !== state.connectGeneration) return;
+      if (explicitInitialSessionId) return;
       if (!state.activeSessionId && !state.explicitNewChat && state.sessions.length > 0) {
         const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
         if (latest) {
@@ -1298,7 +1336,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
           void ctrl.openSession(latest.id);
           updateConnectionIndicators();
         }
-      } else if (!state.sessions.length || state.explicitNewChat) {
+      } else if ((!state.activeSessionId && !state.sessions.length) || state.explicitNewChat) {
         ctrl.startNewSession();
       }
     });
@@ -1306,7 +1344,11 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
 
     if (!silent) showToast(t('connect.connected_toast', { name: computer.alias || computer.instanceId }));
     if (openChatAfter) {
-      openChatOverlay({ sessionId: state.activeSessionId, sessionTitle: state.activeSessionTitle, startNew: Boolean(startNew) });
+      openChatOverlay({
+        sessionId: explicitInitialSessionId || state.activeSessionId,
+        sessionTitle: explicitInitialSessionId ? '' : state.activeSessionTitle,
+        startNew: Boolean(startNew),
+      });
     }
   } catch (error) {
     if (connGen !== state.connectGeneration) return;
@@ -4304,10 +4346,7 @@ async function enterSignedInApp({ autoConnectLast = true } = {}) {
         silent: !wantsNewChat,
         openChatAfter: wantsNewChat || Boolean(requestedSessionId),
         startNew: wantsNewChat,
-      }).then(() => {
-        if (requestedSessionId && !wantsNewChat) {
-          openChatOverlay({ sessionId: requestedSessionId });
-        }
+        initialSessionId: wantsNewChat ? '' : requestedSessionId,
       });
     }
   }
@@ -4327,6 +4366,7 @@ async function handleLogout() {
   state.activeSessionId = '';
   state.activeSessionTitle = '';
   state.chatOpen = false;
+  syncUrlSessionState('');
   state.settingsPage = null;
   try { sessionStorage.removeItem(LAST_INSTANCE_KEY); } catch {}
   await cloudAuth.logout().catch(() => {});

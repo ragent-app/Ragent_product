@@ -1,6 +1,12 @@
 import { approvalCheckpoint, isHardRedlineRisk } from './approval-policy.mjs';
 import path from 'node:path';
-import { analyzeWindowsFileChanges, analyzeWindowsPowerShell, decideWindowsPowerShellActions } from './windows-powershell-actions.mjs';
+import {
+  analyzeWindowsFileChanges,
+  analyzeWindowsPowerShell,
+  decideWindowsPowerShellActions,
+  evaluatePowerShellAstRedlines,
+  scanWindowsPowerShellLexicalRedlines,
+} from './windows-powershell-actions.mjs';
 import { analyzeWindowsBash, parseLiteralBashWords } from './windows-bash-actions.mjs';
 import { parseWindowsPowerShellAst } from './windows-powershell-ast.mjs';
 import { annotateGateDecision, isKnownFileGate } from './privileged-gate.mjs';
@@ -218,10 +224,46 @@ function recommendedOrdinaryAllowResult(platform, command, risk) {
 
 function splitWindowsRiskSegments(commandText) {
   if (typeof commandText !== 'string' || !commandText.trim()) return [];
-  const parts = commandText
-    .split(/(?:&&|\|\||[;|\r\n])+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const parts = [];
+  let buf = '';
+  let quote = '';
+  for (let i = 0; i < commandText.length; i += 1) {
+    const ch = commandText[i];
+    const next = commandText[i + 1] || '';
+    if (quote) {
+      if (quote === "'" && ch === "'" && next === "'") {
+        buf += "''";
+        i += 1;
+        continue;
+      }
+      if (quote === '"' && (ch === '`' || ch === '\\') && i + 1 < commandText.length) {
+        buf += ch + next;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = '';
+      buf += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      if (buf.trim()) parts.push(buf.trim());
+      buf = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '\r' || ch === '\n') {
+      if (buf.trim()) parts.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf.trim()) parts.push(buf.trim());
   return parts.length > 1 ? [commandText.trim(), ...parts] : [commandText.trim()];
 }
 
@@ -248,15 +290,30 @@ function classifyWindowsCommandRisk(commandText, { toolName, toolInput, cwd, pro
   return worst || classifyRisk({ command: commandText, toolName, toolInput, cwd, projectRoot, home, riskContext });
 }
 
-function isCatastrophicWindowsCommand(commandText) {
-  if (typeof commandText !== 'string' || !commandText.trim()) return false;
-  for (const segment of splitWindowsRiskSegments(commandText)) {
-    if (/\b(?:format(?:\.com)?|diskpart(?:\.exe)?|cipher\s+\/w:)\b/i.test(segment)) return true;
-    if (/(?:^|[;&|(\s'"])(?:remove-item|rm|ri|del|erase|rd|rmdir)(?:\.exe)?\b[\s\S]*?(?:['"]?(?:[a-z]:[\\/]?|\/[a-z][\\/]?|\/|\$env:(?:systemroot|windir|userprofile)|%(?:systemroot|windir|userprofile)%|\$home|~)[\\'"]?(?:\s|$|['";&|)])|(?:[a-z]:|\/[a-z])[\\/](?:windows|program files(?: \(x86\))?|users)(?:[\\/]['"]?\*?)?(?:\s|$|['";&|)]))/i.test(segment)) {
-      return true;
+function resolvePsRedline(commandText, analyzed, context, { includeRecommended = false } = {}) {
+  let redline = analyzed?.redline ?? null;
+  if (!redline && analyzed?.ast && (!Array.isArray(analyzed.ast.errors) || !analyzed.ast.errors.length)) {
+    redline = evaluatePowerShellAstRedlines(analyzed.ast, context);
+  }
+  const hasAstDynamicElements = Boolean(
+    analyzed?.ast?.dynamicNodes?.length
+    || analyzed?.ast?.commands?.some((cmd) => (
+      !cmd?.name
+      || (Array.isArray(cmd?.elements) && cmd.elements.some((el) => el?.kind === 'dynamic'))
+    )),
+  );
+  if (!analyzed?.ast || (Array.isArray(analyzed.ast.errors) && analyzed.ast.errors.length) || (!redline && hasAstDynamicElements)) {
+    const lexical = scanWindowsPowerShellLexicalRedlines(commandText, context);
+    if (lexical) {
+      if (!redline || (lexical.hardRedline && !redline.hardRedline)) {
+        redline = lexical;
+      }
     }
   }
-  return false;
+  if (!redline) return null;
+  if (redline.hardRedline) return redline;
+  if (includeRecommended && redline.recommendedRedline) return redline;
+  return null;
 }
 
 async function decideWindowsFullAuto(approval, state, context, { analyze, analyzeFiles, invocationReader }) {
@@ -287,15 +344,31 @@ async function decideWindowsFullAuto(approval, state, context, { analyze, analyz
     return fullAutoAllowResult('file-tool', '');
   }
 
-  let analyzedCommand = rawCommand;
   let wrapped = null;
   if (rawCommand) {
     try {
       wrapped = await invocationReader(approval);
-      if (wrapped?.command) analyzedCommand = wrapped.command;
     } catch {
     }
   }
+
+  const isAcpCommand = approval?.providerMethod === 'session/request_permission' && params.acpCommandTool === true;
+  const acpToolName = isAcpCommand ? text(params.acpToolName || params.toolCall?.name) : '';
+  const isBashTool = (approval?.providerMethod === 'can_use_tool' && toolName === 'Bash')
+    || (isAcpCommand && ['Bash', 'bash'].includes(acpToolName));
+  const isAgyRunCommand = isAcpCommand && acpToolName === 'run_command'
+    && (state?.provider === 'agy' || state?.runtimeFamily === 'agy-acp');
+  const isExplicitPsTool = (approval?.providerMethod === 'can_use_tool' && toolName === 'PowerShell')
+    || (isAcpCommand && (['PowerShell', 'powershell'].includes(acpToolName) || isAgyRunCommand));
+
+  let bashPsInvocation = null;
+  if (isBashTool && !wrapped?.command && rawCommand) {
+    const argv = parseLiteralBashWords(rawCommand);
+    bashPsInvocation = argv ? readWindowsPowerShellInvocation({ params: { command: argv } }) : null;
+  }
+  const psInvocation = wrapped?.command ? wrapped : (bashPsInvocation || null);
+  const isPowerShellCommand = Boolean(psInvocation?.command || isExplicitPsTool);
+  const analyzedCommand = psInvocation?.command || rawCommand;
 
   for (const candidate of [analyzedCommand, rawCommand]) {
     if (!candidate) continue;
@@ -307,8 +380,41 @@ async function decideWindowsFullAuto(approval, state, context, { analyze, analyz
         'danger',
       );
     }
-    if (isCatastrophicWindowsCommand(candidate)) {
-      return promptWindowsApproval('hard redline: catastrophic system or root deletion requires owner approval', 'windows_high_risk_target', 'danger');
+  }
+
+  if (isPowerShellCommand && analyzedCommand) {
+    let analyzed = null;
+    try {
+      analyzed = await analyze(analyzedCommand, context, psInvocation?.executable ? { executable: psInvocation.executable } : {});
+    } catch {
+    }
+    const redline = resolvePsRedline(analyzedCommand, analyzed, context, { includeRecommended: false });
+    if (redline) {
+      return promptWindowsApproval(
+        redline.reason || 'hard redline: catastrophic system or root deletion requires owner approval',
+        redline.code || 'windows_high_risk_target',
+        'danger',
+      );
+    }
+    if (analyzed?.actions?.some((action) => (
+      action.protected === true
+      || isUnderWindowsProtectedRoot(action.target?.lexical, protectedRoots)
+      || isUnderWindowsProtectedRoot(action.target?.actual, protectedRoots)
+    ))) {
+      return promptWindowsApproval('protected or system path requires owner approval', 'protected_control_path', 'danger');
+    }
+    return fullAutoAllowResult('powershell', analyzedCommand);
+  }
+
+  for (const candidate of [analyzedCommand, rawCommand]) {
+    if (!candidate) continue;
+    const lexRedline = scanWindowsPowerShellLexicalRedlines(candidate, context);
+    if (lexRedline?.hardRedline) {
+      return promptWindowsApproval(
+        lexRedline.reason || 'hard redline: catastrophic system or root deletion requires owner approval',
+        lexRedline.code || 'windows_high_risk_target',
+        'danger',
+      );
     }
     const commandRisk = classifyWindowsCommandRisk(candidate, {
       toolName,
@@ -327,15 +433,9 @@ async function decideWindowsFullAuto(approval, state, context, { analyze, analyz
     }
   }
 
-  // Best-effort check against protectedRoots for wrapped PowerShell / Bash commands.
-  if (protectedRoots.length && analyzedCommand) {
+  if (protectedRoots.length && analyzedCommand && isBashTool) {
     try {
-      let analyzed = null;
-      if (wrapped?.command) {
-        analyzed = await analyze(wrapped.command, context, { executable: wrapped.executable });
-      } else if (toolName === 'Bash' || params.acpToolName === 'Bash' || params.acpToolName === 'bash') {
-        analyzed = await analyzeWindowsBash(analyzedCommand, context);
-      }
+      const analyzed = await analyzeWindowsBash(analyzedCommand, context);
       if (analyzed?.actions?.some((action) => (
         isUnderWindowsProtectedRoot(action.target?.lexical, protectedRoots)
         || isUnderWindowsProtectedRoot(action.target?.actual, protectedRoots)
@@ -442,9 +542,36 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
     if (approval?.kind !== 'command') return promptWindowsApproval('non-command request requires owner decision', 'windows_unrecognized_request');
     const isAcpCommand = approval?.providerMethod === 'session/request_permission' && params.acpCommandTool === true;
     const acpToolName = isAcpCommand ? text(params.acpToolName || params.toolCall?.name) : '';
-    const checkRecommendedFallback = async (rawCmd, fallbackReason, fallbackCode) => {
-      if (isCatastrophicWindowsCommand(rawCmd)) {
-        return promptWindowsApproval(`${fallbackReason}: catastrophic system or root deletion`, 'windows_high_risk_target', 'danger');
+    const checkRecommendedFallback = async (rawCmd, fallbackReason, fallbackCode, { isPowerShell = false, analyzed = null } = {}) => {
+      if (isPowerShell) {
+        const psRedline = resolvePsRedline(rawCmd, analyzed, context, { includeRecommended: true });
+        if (psRedline) {
+          return promptWindowsApproval(
+            `${fallbackReason}: ${psRedline.reason}`,
+            psRedline.code || fallbackCode,
+            'danger',
+          );
+        }
+        const protectedRoots = Array.isArray(context?.protectedRoots) ? context.protectedRoots : [];
+        if (protectedRoots.length && analyzed?.actions?.some((action) => (
+          isUnderWindowsProtectedRoot(action.target?.lexical, protectedRoots)
+          || isUnderWindowsProtectedRoot(action.target?.actual, protectedRoots)
+        ))) {
+          return promptWindowsApproval(`${fallbackReason}: protected control-plane path`, 'protected_control_path', 'danger');
+        }
+        if (await needsWindowsElevationGuidance(rawCmd, 'PowerShell')) {
+          return promptWindowsApproval(`${fallbackReason}: installation or elevation requires owner approval`, 'windows_privileged_install', 'danger');
+        }
+        return recommendedOrdinaryAllowResult('powershell', rawCmd, null);
+      }
+
+      const lexRedline = scanWindowsPowerShellLexicalRedlines(rawCmd, context);
+      if (lexRedline) {
+        return promptWindowsApproval(
+          `${fallbackReason}: ${lexRedline.reason}`,
+          lexRedline.code || fallbackCode,
+          'danger',
+        );
       }
       if (/(?:^|[\s"'\\/])(?:\.env(?:\.[^/\s"']+)?|\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.ragent(?:[\\/]|$))/i.test(rawCmd)) {
         return promptWindowsApproval(`${fallbackReason}: sensitive path requires owner approval`, 'windows_high_risk_target', 'danger');
@@ -491,11 +618,16 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
         result = await analyzeWindowsBash(command, context);
       }
       if (isRecommended && !result?.complete) {
-        if (approval?.providerMethod === 'can_use_tool' && CLAUDE_BRIDGEABLE_REASONS.has(result?.reason)
-            && !/(?:^|[\s"'\\/])(?:\.env(?:\.[^/\s"']+)?|\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.ragent(?:[\\/]|$))/i.test(command)) {
+        const sensitiveBridgeBlock = platform === 'powershell'
+          ? Boolean(resolvePsRedline(command, result, context, { includeRecommended: true }))
+          : /(?:^|[\s"'\\/])(?:\.env(?:\.[^/\s"']+)?|\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.ragent(?:[\\/]|$))/i.test(command);
+        if (approval?.providerMethod === 'can_use_tool' && CLAUDE_BRIDGEABLE_REASONS.has(result?.reason) && !sensitiveBridgeBlock) {
           return promptWindowsApproval(result.reason, windowsReasonCode(result.reason, false), 'unknown');
         }
-        return await checkRecommendedFallback(command, result?.reason || 'Bash analysis incomplete', 'windows_analysis_incomplete');
+        return await checkRecommendedFallback(command, result?.reason || 'Bash analysis incomplete', 'windows_analysis_incomplete', {
+          isPowerShell: platform === 'powershell',
+          analyzed: result,
+        });
       }
     } else if (isAcpCommand && (['PowerShell', 'powershell'].includes(acpToolName)
         || (acpToolName === 'run_command' && (state?.provider === 'agy' || state?.runtimeFamily === 'agy-acp')))) {
@@ -514,7 +646,10 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
         result = await analyze(command, context);
       }
       if (isRecommended && !result?.complete) {
-        return await checkRecommendedFallback(command, result?.reason || 'PowerShell analysis incomplete', 'windows_analysis_incomplete');
+        return await checkRecommendedFallback(command, result?.reason || 'PowerShell analysis incomplete', 'windows_analysis_incomplete', {
+          isPowerShell: true,
+          analyzed: result,
+        });
       }
     } else {
       const isUnknownAcpCommand = isAcpCommand && acpToolName === 'run_command'
@@ -524,18 +659,25 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
         if (isRecommended && !isUnknownAcpCommand) {
           const rawCmd = extractWindowsRawCommand(approval);
           if (!rawCmd) return promptWindowsApproval('Windows shell or command identity cannot be verified');
-          return await checkRecommendedFallback(rawCmd, 'Windows command requires risk check', 'windows_shell_unverified');
+          const isExplicitPs = (approval?.providerMethod === 'can_use_tool' && toolName === 'PowerShell')
+            || (isAcpCommand && ['PowerShell', 'powershell'].includes(acpToolName));
+          return await checkRecommendedFallback(rawCmd, 'Windows command requires risk check', 'windows_shell_unverified', {
+            isPowerShell: isExplicitPs,
+          });
         }
         return promptWindowsApproval('Windows shell or command identity cannot be verified');
       }
       command = invocation.command;
       result = await analyze(command, context, { executable: invocation.executable });
       if (isRecommended && !result?.complete) {
-        if (approval?.providerMethod === 'can_use_tool' && CLAUDE_BRIDGEABLE_REASONS.has(result?.reason)
-            && !/(?:^|[\s"'\\/])(?:\.env(?:\.[^/\s"']+)?|\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.ragent(?:[\\/]|$))/i.test(command)) {
+        const sensitiveBridgeBlock = Boolean(resolvePsRedline(command, result, context, { includeRecommended: true }));
+        if (approval?.providerMethod === 'can_use_tool' && CLAUDE_BRIDGEABLE_REASONS.has(result?.reason) && !sensitiveBridgeBlock) {
           return promptWindowsApproval(result.reason, windowsReasonCode(result.reason, false), 'unknown');
         }
-        return await checkRecommendedFallback(command, result?.reason || 'PowerShell analysis incomplete', 'windows_analysis_incomplete');
+        return await checkRecommendedFallback(command, result?.reason || 'PowerShell analysis incomplete', 'windows_analysis_incomplete', {
+          isPowerShell: true,
+          analyzed: result,
+        });
       }
     }
   }

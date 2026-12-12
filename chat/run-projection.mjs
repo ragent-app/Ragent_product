@@ -1,4 +1,5 @@
 import { buildProviderContractFields, hasProviderCapability } from './provider-contract.mjs';
+import { toolResultEvent } from './normalizer.mjs';
 import { registerCache, registerLruOrMap } from './memory-registry.mjs';
 import { getAdaptiveConcurrencyBudget } from './adaptive-concurrency-registry.mjs';
 import { createProviderNativeDelegationMapper } from './provider-native-delegation-mapper.mjs';
@@ -485,13 +486,34 @@ export function createRunProjectionService({
           }
         }
       }
-      let parsedEvents = intermediateFrame && nativeProvider === 'agy'
-        ? []
-        : decorateSpoolRecordEvents(
+      let parsedEvents = payload?.type === 'ragent.synthetic_tool_result'
+        ? decorateSpoolRecordEvents(
           record,
-          adapter.parseLine(adapterLine),
+          [toolResultEvent(
+            typeof payload.toolName === 'string' ? payload.toolName : '',
+            typeof payload.content === 'string' ? payload.content : '',
+            Number.isInteger(payload.exitCode) ? payload.exitCode : (payload.isError === true ? 1 : undefined),
+            {
+              ...(typeof payload.providerToolUseId === 'string' && payload.providerToolUseId ? { providerToolUseId: payload.providerToolUseId } : {}),
+              ...(typeof payload.toolCallId === 'string' && payload.toolCallId ? { toolCallId: payload.toolCallId } : {}),
+              ...(typeof payload.providerItemId === 'string' && payload.providerItemId ? { providerItemId: payload.providerItemId } : {}),
+              operationLifecycle: typeof payload.operationLifecycle === 'string' && payload.operationLifecycle
+                ? payload.operationLifecycle
+                : 'failed',
+              ...(payload.isError === true ? { isError: true } : {}),
+              synthetic: true,
+              source: typeof payload.source === 'string' && payload.source ? payload.source : 'sidecar-terminal-closure',
+            },
+          )],
           stableTimestamp,
-        );
+        )
+        : (intermediateFrame && nativeProvider === 'agy'
+          ? []
+          : decorateSpoolRecordEvents(
+            record,
+            adapter.parseLine(adapterLine),
+            stableTimestamp,
+          ));
       let normalized = normalizeRunEvents(projectionRun, parsedEvents);
       // Pending records are produced by the gate; provider frames are not a
       // source of internal policy explanations. Preserve old events when no

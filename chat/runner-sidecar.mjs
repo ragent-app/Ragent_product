@@ -14,7 +14,7 @@ import { MAC_CLEANUP_SPOOL_TYPE, macCancellationCleanupStatus, readMacCleanupNot
 import { evaluateRunBoundCodexWindowsHook } from './codex-run-bound-windows-hook.mjs';
 import { buildSharedCodexWindowsHook } from './codex-shared-windows-hook.mjs';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { createToolInvocation, prependAttachmentPaths, resolveCommandSpawnSpec } from './process-runner.mjs';
+import { buildRuntimeInvocation, createToolInvocation, prependAttachmentPaths, resolveCommandSpawnSpec } from './process-runner.mjs';
 import { readPiTerminalOutcome } from './adapters/pi.mjs';
 import { buildCodexAppServerProjectTrustArgs } from './adapters/codex-app-server.mjs';
 import {
@@ -59,7 +59,7 @@ import {
   acpResponseError,
 } from './adapters/acp-stdio.mjs';
 import { parseScopedCodexModel, readPreferredCodexModelFromConfig } from './models.mjs';
-import { access, lstat, open, readFile, realpath } from 'fs/promises';
+import { access, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'fs/promises';
 import {
   buildMacSandboxedSpawn,
   buildSandboxedSpawn,
@@ -136,7 +136,7 @@ import {
 } from './claude-bidi-protocol.mjs';
 import { CHAT_PORT } from '../lib/config.mjs';
 import { isManagedLearningProfileWrite } from './managed-memory-gate.mjs';
-import { hasProviderCapability, supportsOrganizationControlMcp } from './provider-contract.mjs';
+import { hasProviderCapability, isStructuredProviderRuntime, supportsOrganizationControlMcp } from './provider-contract.mjs';
 import {
   PRIVILEGED_GATE_DECISION,
   decidePrivilegedGate,
@@ -183,6 +183,7 @@ import {
   readRunSessionControlRenewalToken,
   runSessionControlRenewalCapabilityPath,
   readRunSpoolRecords,
+  materializeRunSpoolLine,
   streamRunSpoolRecords,
   sessionBrowserProfileDir,
   runDir,
@@ -279,7 +280,10 @@ import {
   hasPendingRuntimeApproval,
   hasPendingPrivilegedBatch,
 } from './runner-idle-policy.mjs';
-import { providerRequiresTerminalEvidence } from './run-terminal-signals.mjs';
+import {
+  evaluateTerminalRunDeliverablesAndOperations,
+  providerRequiresTerminalEvidence,
+} from './run-terminal-signals.mjs';
 import { waitForApprovedActionResolution } from './approved-action-wait.mjs';
 import { waitForPrivilegedShimResolution } from './privileged-shim-wait.mjs';
 import { shouldFallbackClaudeBidi } from './claude-bidi-fallback.mjs';
@@ -563,6 +567,7 @@ const DEFAULT_CODEX_MCP_STARTUP_FALLBACK_MS = 1500;
 const CODEX_APP_SERVER_TURN_RETRY_LIMIT = 3; // 空输出/上游错误自动重发 turn 的上限
 const CODEX_APP_SERVER_TURN_RETRY_BACKOFF_BASE_MS = 3000; // 退避基数：第 n 次重试前等待 3*2^(n-1) 秒
 let fatalSidecarTerminationInFlight = false;
+let activeSignalTerminationCleanup = null;
 let nativeOAuthLockHandle = null;
 let nativeOAuthLockReleasePromise = null;
 let activeManagedMcpOverlay = null;
@@ -1024,8 +1029,13 @@ function normalizeErrorMessage(error, fallback = 'Unknown sidecar error') {
 // classes once in the common sidecar so Codex, Claude, ACP, and service
 // harnesses expose the same durable error contract.
 export function classifyHarnessFailure(error) {
+  if (error && typeof error === 'object' && typeof error.code === 'string') {
+    const code = error.code.trim();
+    if (code === 'RUNNER_TERMINATED_BY_SIGNAL') return 'RUNNER_TERMINATED_BY_SIGNAL';
+  }
   const message = normalizeErrorMessage(error, '').toLowerCase();
   if (!message) return '';
+  if (/\bdetached runner (?:terminated|cancelled) by signal\b/.test(message)) return 'RUNNER_TERMINATED_BY_SIGNAL';
   if (message.includes('readline was closed') || message.includes('closed stdin')) return 'HARNESS_STREAM_CLOSED';
   if (
     message.includes('before an accepted terminal')
@@ -1376,10 +1386,185 @@ async function persistRunTerminalState(runId, result, nextState, options = {}) {
   }
 }
 
+async function auditAndCloseSpoolToolsOnExit({
+  runId,
+  runtimeFamily,
+  permissionMode,
+  model,
+  acp,
+  tool,
+  capabilities,
+  current,
+  waitingForUser = false,
+  auditedFailureReason = '',
+  effectiveExitCode = 1,
+  providerErrorPreview = '',
+  providerProtocolErrorPreview = '',
+  skipDeliverableAudit = false,
+} = {}) {
+  try {
+    await flushRunSpool(runId);
+    const spoolRecords = await readRunSpoolRecords(runId);
+    let auditAdapter = null;
+    try {
+      auditAdapter = buildRuntimeInvocation(runtimeFamily, '', {
+        permissionMode,
+        model,
+        deepSeekHarnessAcp: acp,
+      }, tool)?.adapter || null;
+    } catch {
+      auditAdapter = null;
+    }
+    const normalizedSpoolEvents = [];
+    if (auditAdapter && typeof auditAdapter.parseLine === 'function') {
+      for (const record of spoolRecords || []) {
+        if (record?.stream !== 'stdout') continue;
+        const line = await materializeRunSpoolLine(runId, record);
+        if (!line) continue;
+        let payload = record?.json && typeof record.json === 'object' ? record.json : null;
+        if (!payload && line.startsWith('{')) {
+          try {
+            const parsedLine = JSON.parse(line);
+            if (parsedLine && typeof parsedLine === 'object') payload = parsedLine;
+          } catch {}
+        }
+        if (payload?.type === 'ragent.synthetic_tool_result') {
+          normalizedSpoolEvents.push({
+            type: 'tool_result',
+            providerToolUseId: payload.providerToolUseId || '',
+            toolCallId: payload.toolCallId || '',
+            providerItemId: payload.providerItemId || '',
+            toolName: payload.toolName || '',
+            operationLifecycle: payload.operationLifecycle || 'failed',
+            isError: payload.isError === true,
+            exitCode: Number.isInteger(payload.exitCode) ? payload.exitCode : undefined,
+            content: payload.content || '',
+            synthetic: true,
+          });
+          continue;
+        }
+        if (payload?.type === 'ragent.approval_response') {
+          const respDecision = String(payload.decision || '').trim().toLowerCase();
+          const respStatus = String(payload.status || '').trim().toLowerCase();
+          if (
+            payload.autoDenied === true
+            || payload.denied === true
+            || ['denied', 'declined', 'reject', 'decline'].includes(respDecision)
+            || ['denied', 'declined'].includes(respStatus)
+          ) {
+            normalizedSpoolEvents.push({
+              type: 'approval_response',
+              approvalId: payload.approvalId || '',
+              decision: respDecision,
+              status: respStatus,
+              autoDenied: payload.autoDenied === true,
+              denied: true,
+              reason: payload.reason || payload.reasonCode || payload.decisionSource || '',
+              reasonCode: payload.reasonCode || '',
+            });
+          }
+        }
+        const parsedEvents = auditAdapter.parseLine(line);
+        if (Array.isArray(parsedEvents) && parsedEvents.length) {
+          normalizedSpoolEvents.push(...parsedEvents);
+        }
+      }
+      if (typeof auditAdapter.flush === 'function') {
+        const flushed = auditAdapter.flush();
+        if (Array.isArray(flushed) && flushed.length) {
+          normalizedSpoolEvents.push(...flushed);
+        }
+      }
+    }
+    const pendingTools = new Map();
+    const anonymousTools = [];
+    for (const ev of normalizedSpoolEvents) {
+      if (!ev || typeof ev !== 'object') continue;
+      const corrId = String(ev.providerToolUseId || ev.toolCallId || ev.providerItemId || '').trim();
+      if (ev.type === 'tool_use') {
+        if (corrId) {
+          pendingTools.set(corrId, {
+            providerToolUseId: typeof ev.providerToolUseId === 'string' ? ev.providerToolUseId.trim() : '',
+            toolCallId: typeof ev.toolCallId === 'string' ? ev.toolCallId.trim() : '',
+            providerItemId: typeof ev.providerItemId === 'string' ? ev.providerItemId.trim() : '',
+            toolName: typeof ev.toolName === 'string' ? ev.toolName.trim() : '',
+          });
+        } else {
+          anonymousTools.push({
+            toolName: typeof ev.toolName === 'string' ? ev.toolName.trim() : '',
+          });
+        }
+      } else if (ev.type === 'tool_result') {
+        const lc = typeof ev.operationLifecycle === 'string' ? ev.operationLifecycle.trim().toLowerCase() : '';
+        const isTerminal = !lc || ['completed', 'failed', 'cancelled', 'canceled', 'declined', 'denied'].includes(lc)
+          || Number.isInteger(ev.exitCode) || ev.isError === true;
+        if (isTerminal) {
+          if (corrId) pendingTools.delete(corrId);
+          else if (anonymousTools.length) anonymousTools.shift();
+        }
+      }
+    }
+    if (!skipDeliverableAudit && !waitingForUser && !auditedFailureReason && effectiveExitCode === 0 && current?.cancelRequested !== true) {
+      const isStructured = isStructuredProviderRuntime({ runtimeFamily, providerCapabilities: capabilities })
+        || providerRequiresTerminalEvidence(runtimeFamily, { acp });
+      if (isStructured) {
+        const auditReason = evaluateTerminalRunDeliverablesAndOperations(current, normalizedSpoolEvents, {
+          previewText: providerErrorPreview || providerProtocolErrorPreview,
+          stderrText: providerErrorPreview,
+          waitingForUser,
+          structuredRuntime: true,
+        });
+        if (auditReason) {
+          auditedFailureReason = auditReason;
+          effectiveExitCode = 1;
+          await logSidecarDiagnostic(runId, 'Sidecar terminal deliverable/operation audit failed run', {
+            reason: auditReason,
+            runtimeFamily,
+            danglingTools: pendingTools.size + anonymousTools.length,
+          });
+        }
+      }
+    }
+    if (!waitingForUser && (pendingTools.size > 0 || anonymousTools.length > 0)) {
+      const syntheticLifecycle = current?.cancelRequested === true ? 'cancelled' : 'failed';
+      const syntheticContent = current?.cancelRequested === true
+        ? 'Operation cancelled before completion'
+        : 'Operation terminated before tool result arrived';
+      for (const info of [...pendingTools.values(), ...anonymousTools]) {
+        await appendRunSpoolRecord(runId, {
+          ts: nowIso(),
+          stream: 'stdout',
+          json: {
+            type: 'ragent.synthetic_tool_result',
+            ...(info.providerToolUseId ? { providerToolUseId: info.providerToolUseId } : {}),
+            ...(info.toolCallId ? { toolCallId: info.toolCallId } : {}),
+            ...(info.providerItemId ? { providerItemId: info.providerItemId } : {}),
+            ...(info.toolName ? { toolName: info.toolName } : {}),
+            operationLifecycle: syntheticLifecycle,
+            isError: true,
+            ...(syntheticLifecycle === 'cancelled' ? {} : { exitCode: 1 }),
+            content: syntheticContent,
+            source: 'sidecar-terminal-closure',
+          },
+        });
+      }
+      await flushRunSpool(runId);
+    }
+  } catch (auditErr) {
+    await logSidecarDiagnostic(runId, 'Sidecar terminal audit warning', {
+      error: normalizeErrorMessage(auditErr),
+    });
+  }
+  return { auditedFailureReason, effectiveExitCode };
+}
+
 async function persistRunFailure(runId, error, options = {}) {
   const cancelled = options.cancelled === true;
   const message = normalizeErrorMessage(error);
   const errorCode = classifyHarnessFailure(error);
+  const resolvedSignal = typeof options.signal === 'string' && options.signal
+    ? options.signal
+    : (typeof error?.signal === 'string' && error.signal ? error.signal : null);
   if (options.logMessage !== false) {
     await logSidecarDiagnostic(
       runId,
@@ -1394,7 +1579,7 @@ async function persistRunFailure(runId, error, options = {}) {
   const result = {
     completedAt: nowIso(),
     exitCode: Number.isInteger(options.exitCode) ? options.exitCode : 1,
-    signal: typeof options.signal === 'string' && options.signal ? options.signal : null,
+    signal: resolvedSignal,
     cancelled,
     ...(cancelled ? {} : { error: message }),
     ...(errorCode ? { errorCode } : {}),
@@ -3446,6 +3631,29 @@ export async function trackCodexAppServerApprovalRequest(runId, state, parsed, p
   if (state.autoApprovedMcpRequestIds instanceof Set && state.autoApprovedMcpRequestIds.has(approval.approvalId)) {
     return null;
   }
+  if (state.noToolsAllowed === true) {
+    const declineMessage = buildCodexAppServerApprovalResponseMessage(approval, 'decline');
+    if (declineMessage && writeCodexAppServerMessage(proc, declineMessage)) {
+      state.autoApprovedMcpRequestIds.add(approval.approvalId);
+      await appendRunSpoolRecord(runId, {
+        ts: nowIso(),
+        stream: 'stdout',
+        json: {
+          type: 'ragent.approval_response',
+          approvalId: approval.approvalId,
+          provider: 'codex',
+          decision: 'declined',
+          status: 'denied',
+          providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
+          providerMethod: approval.providerMethod || '',
+          autoDenied: true,
+          reasonCode: 'allowed_tools_empty',
+          reason: 'Tool execution is disabled for allowedTools: [] run',
+        },
+      });
+    }
+    return null;
+  }
   const managedMcp = readCodexAppServerManagedMcpRequest(parsed);
   if (managedMcp && !expandsPermissions
     && state.mcpRequired === true && isAutoApprovedMcpServer(state, managedMcp.mcpServerName)
@@ -3692,6 +3900,35 @@ export async function trackClaudeBidiApprovalRequest(runId, state, parsed, proc,
     return state.pendingApprovals.get(approval.approvalId) || null;
   }
   if (state.autoApprovedMcpRequestIds instanceof Set && state.autoApprovedMcpRequestIds.has(approval.approvalId)) {
+    return null;
+  }
+  if (state.noToolsAllowed === true) {
+    const denyMessage = buildClaudeBidiApprovalResponseMessage(
+      approval,
+      'deny',
+      'Tool execution is disabled for this internal summary or compaction run',
+    );
+    if (denyMessage && writeClaudeBidiMessage(proc, denyMessage)) {
+      state.autoApprovedMcpRequestIds.add(approval.approvalId);
+      await appendRunSpoolRecord(runId, {
+        ts: nowIso(),
+        stream: 'stdout',
+        json: {
+          type: 'ragent.approval_response',
+          approvalId: approval.approvalId,
+          provider: 'claude',
+          decision: 'denied',
+          status: 'denied',
+          providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
+          providerMethod: approval.providerMethod || '',
+          autoDenied: true,
+          reasonCode: 'allowed_tools_empty',
+          reason: 'Tool execution is disabled for allowedTools: [] run',
+          toolName: String(approval.params?.tool_name || ''),
+          providerToolUseId: String(approval.params?.tool_use_id || ''),
+        },
+      });
+    }
     return null;
   }
   const managedMcp = readClaudeBidiManagedMcpRequest(parsed);
@@ -4793,14 +5030,16 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
     providerMethod: 'session/request_permission',
   };
 
-  if (!state.approvalGated) {
+  if (!state.approvalGated || state.noToolsAllowed === true) {
     const denial = buildAcpUnattendedPermissionDenial(parsed, state.sessionId);
     if (!denial || !writeAcpJsonLine(proc, denial.line)) {
       return { fatal: true, reason: 'ACP permission request could not be safely denied' };
     }
     await emitAcpApprovalResponseSpoolRecord(runId, state, minimalApproval, denial.cancelled ? 'cancelled' : 'denied', {
       autoDenied: true,
-      reason: 'ACP unattended or non-gated runtime denied reverse-RPC permission request',
+      reason: state.noToolsAllowed === true
+        ? 'ACP tool execution is disabled for allowedTools: [] run'
+        : 'ACP unattended or non-gated runtime denied reverse-RPC permission request',
     });
     await logDiagnosticImpl(runId, 'ACP permission request automatically denied', {
       phase: 'acp-permission',
@@ -5353,6 +5592,9 @@ async function abortSidecarFromFatal(error, label) {
     details.stack = error.stack;
   }
   try {
+    if (typeof activeSignalTerminationCleanup === 'function') {
+      await activeSignalTerminationCleanup({ cancelled: false }).catch(() => {});
+    }
     await persistRunFailure(runId, error, {
       logLabel: label,
       details,
@@ -5373,6 +5615,49 @@ process.on('unhandledRejection', (reason) => {
 process.on('uncaughtException', (error) => {
   void abortSidecarFromFatal(error, 'Detached runner crashed with an uncaught exception');
 });
+
+async function handleSidecarSignalTermination(signalName) {
+  if (fatalSidecarTerminationInFlight || !runId) return;
+  fatalSidecarTerminationInFlight = true;
+  try {
+    const current = await getRun(runId).catch(() => null);
+    if (!current || current.state === 'completed' || current.state === 'failed' || current.state === 'cancelled') {
+      return;
+    }
+    const cancelled = current.cancelRequested === true;
+    if (typeof activeSignalTerminationCleanup === 'function') {
+      await activeSignalTerminationCleanup({ cancelled, current }).catch(() => {});
+    }
+    const signalError = Object.assign(
+      new Error(cancelled ? `Detached runner cancelled by signal ${signalName}` : `Detached runner terminated by signal ${signalName}`),
+      { code: 'RUNNER_TERMINATED_BY_SIGNAL', signal: signalName },
+    );
+    await persistRunFailure(runId, signalError, {
+      cancelled,
+      signal: signalName,
+      logLabel: `Detached runner received ${signalName}`,
+      details: { signal: signalName, phase: 'signal-handler' },
+    });
+  } catch (persistError) {
+    console.error(`[sidecar] Failed to persist signal termination (${signalName}) for run ${runId}: ${normalizeErrorMessage(persistError)}`);
+  } finally {
+    await cleanupActiveManagedMcpOverlay();
+    await releaseNativeOAuthLock();
+    process.exit(1);
+  }
+}
+
+if (isMainEntry) {
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGBREAK']) {
+    try {
+      process.on(sig, () => {
+        void handleSidecarSignalTermination(sig);
+      });
+    } catch {
+      // SIGBREAK may be unsupported on non-Windows platforms.
+    }
+  }
+}
 
 async function main() {
   if (!runId) process.exit(1);
@@ -5566,10 +5851,11 @@ async function main() {
     || (typeof run?.agyAppDataRelDir === 'string' ? run.agyAppDataRelDir.trim() : '')
     || (typeof run?.providerPreparation?.agyAppDataDir === 'string' ? run.providerPreparation.agyAppDataDir.trim() : '')
     || (typeof process.env[AGY_APP_DATA_DIR_ENV] === 'string' ? process.env[AGY_APP_DATA_DIR_ENV].trim() : '');
-  const preparedAgySessionStorageDir = typeof run?.providerPreparation?.agySessionStorageDir === 'string'
-    ? run.providerPreparation.agySessionStorageDir.trim()
-    : '';
-  const agyStorage = agyRequested && (effectiveAgyHomeDir || explicitAgyGeminiDir || explicitAgyAppData)
+  const preparedAgySessionStorageDir =
+    (typeof run?.providerPreparation?.agySessionStorageDir === 'string' ? run.providerPreparation.agySessionStorageDir.trim() : '')
+    || (typeof run?.agySessionStorageDir === 'string' ? run.agySessionStorageDir.trim() : '')
+    || (typeof process.env.RAGENT_AGY_SESSION_STORAGE_DIR === 'string' ? process.env.RAGENT_AGY_SESSION_STORAGE_DIR.trim() : '');
+  const agyStorage = agyRequested && (effectiveAgyHomeDir || explicitAgyGeminiDir || explicitAgyAppData || preparedAgySessionStorageDir)
     ? await ensureAgySessionStorage({
       homeDir: effectiveAgyHomeDir,
       geminiDir: explicitAgyGeminiDir,
@@ -5577,6 +5863,10 @@ async function main() {
       sessionId: manifest.sessionId || runId,
     })
     : null;
+  const persistentAgyStorageDir = preparedAgySessionStorageDir || agyStorage?.appDataDir || '';
+  const effectiveAllowedTools = Array.isArray(manifest.options?.allowedTools)
+    ? manifest.options.allowedTools
+    : (['context_compaction', 'context_compaction_worker'].includes(manifest.internalOperation) ? [] : undefined);
   const {
     command: initialCommand,
     args: initialArgs,
@@ -5595,6 +5885,7 @@ async function main() {
     isPiFamily,
     keepStdinOpen,
     acp,
+    createAdapter,
   } = await createToolInvocation(manifest.tool, forceFreshCodexRecovery ? freshRecoveryPrompt : prompt, {
     dangerouslySkipPermissions: true,
     // The runner env policy strips RAGENT_CONFIG_DIR/HOME, so the sidecar
@@ -5645,6 +5936,7 @@ async function main() {
       : {}),
     ...(manifest.options?.multiTurn === true ? { multiTurn: true } : {}),
     ...(manifest.options?.keepStdinOpen === true ? { keepStdinOpen: true } : {}),
+    ...(Array.isArray(effectiveAllowedTools) ? { allowedTools: effectiveAllowedTools } : {}),
     interactionMode: manifest.options?.interactionMode,
     permissionMode: manifest.options?.permissionMode,
     riskMode: manifest.options?.riskMode,
@@ -5672,7 +5964,7 @@ async function main() {
       ...(effectiveAgyHomeDir ? { agyHomeDir: effectiveAgyHomeDir } : {}),
       agyGeminiDir: agyStorage.geminiDir,
       agyAppDataRelDir: agyStorage.appDataRelDir,
-      agySessionStorageDir: preparedAgySessionStorageDir || agyStorage.appDataDir,
+      agySessionStorageDir: persistentAgyStorageDir || agyStorage.appDataDir,
     } : {}),
   }));
 
@@ -5885,6 +6177,9 @@ async function main() {
   if (claudeBidiState) {
     // The scoped CLI bridge must not replace a command unless this child
     // actually has a complete capability for its own run and session.
+    claudeBidiState.noToolsAllowed = (Array.isArray(manifest.options?.allowedTools) && manifest.options.allowedTools.length === 0)
+      || manifest.internalOperation === 'context_compaction'
+      || manifest.internalOperation === 'context_compaction_worker';
     claudeBidiState.sessionControlReadAvailable = Boolean(spawnEnv.RAGENT_SESSION_CONTROL_TOKEN &&
       spawnEnv.RAGENT_SESSION_CONTROL_RUN_ID === runId &&
       spawnEnv.RAGENT_SESSION_CONTROL_SESSION_ID === manifest.sessionId &&
@@ -5892,6 +6187,9 @@ async function main() {
     claudeBidiState.sessionControlReadRunId = claudeBidiState.sessionControlReadAvailable ? runId : '';
   }
   if (appServerState) {
+    appServerState.noToolsAllowed = (Array.isArray(manifest.options?.allowedTools) && manifest.options.allowedTools.length === 0)
+      || manifest.internalOperation === 'context_compaction'
+      || manifest.internalOperation === 'context_compaction_worker';
     appServerState.sessionControlReadAvailable = Boolean(spawnEnv.RAGENT_SESSION_CONTROL_TOKEN &&
       spawnEnv.RAGENT_SESSION_CONTROL_RUN_ID === runId &&
       spawnEnv.RAGENT_SESSION_CONTROL_SESSION_ID === manifest.sessionId &&
@@ -6092,12 +6390,16 @@ async function main() {
   if (organizationMcpRequested) spawnEnv.RAGENT_ORGANIZATION_TOOL_SCOPE = manifest.options?.sessionControlChannel?.scope ? 'node' : 'root';
   let managedMcpOverlay = null;
   let acpMcpServers = [];
+  const noToolsAllowed = (Array.isArray(manifest.options?.allowedTools) && manifest.options.allowedTools.length === 0)
+    || manifest.internalOperation === 'context_compaction'
+    || manifest.internalOperation === 'context_compaction_worker';
   const pendingAcpMcpState = acp === true ? {
     readOnlyRequested,
+    noToolsAllowed,
     projectShadowedMcpNames,
     alwaysApprovedMcpKeys: persistedAlwaysApprovedKeys,
   } : null;
-  const externalAgyMcpResolution = isAgyAcpFamily
+  const externalAgyMcpResolution = (isAgyAcpFamily && !noToolsAllowed)
     ? await resolveAgyExternalMcpServersForRun(
       manifest,
       effectiveAgyHomeDir || runnerAgyHomeDir,
@@ -6111,7 +6413,7 @@ async function main() {
     throw error;
   }
   const externalAgyMcpServers = externalAgyMcpResolution.servers || [];
-  if (pendingAcpMcpState && !WORKBENCH_EXECUTION_POLICY && !readOnlyRequested && !protectedDelegatedRun) {
+  if (pendingAcpMcpState && !noToolsAllowed && !WORKBENCH_EXECUTION_POLICY && !readOnlyRequested && !protectedDelegatedRun) {
     const agyTrust = await discoverAuthorizedAgyPluginMcpServers({
       agyHomeDir: effectiveAgyHomeDir || runnerAgyHomeDir || '',
       authorizedExternalMcpNames: externalAgyMcpServers.map((srv) => srv?.name).filter(Boolean),
@@ -6148,12 +6450,14 @@ async function main() {
     spawnEnv.RAGENT_WINDOWS_BROKER_TURN_ID = windowsBrokerChannel.turnId || manifest.requestId || runId;
   }
 
-  const shouldPrepareManagedMcp = sessionHistoryMcpRequested
+  const shouldPrepareManagedMcp = !noToolsAllowed && (
+    sessionHistoryMcpRequested
     || managedActionMcpRequested
     || windowsBrokerMcpRequested
     || organizationMcpRequested
     || (browserMcpRequested && (acp !== true || isAgyAcpFamily))
-    || externalAgyMcpServers.length > 0;
+    || externalAgyMcpServers.length > 0
+  );
   if (shouldPrepareManagedMcp) {
     const preparingMcp = {
       state: 'preparing',
@@ -6767,6 +7071,7 @@ async function main() {
     await releaseNativeOAuthLock();
     return;
   }
+  let agySyncBackPromise = Promise.resolve();
   try {
     if (activeWindowsOwnerHost && process.platform === 'win32' && !codexAppServerBrokered) {
       await assertRunLaunchBoundary(runId);
@@ -6774,6 +7079,8 @@ async function main() {
       let providerHomeSubdir = '';
       let providerHomeFiles = null;
       let providerHomeEnvVars = [];
+      let ownerAgyAppDataRelDir = '';
+      let ownerSyncAgyTargets = [];
       if (claudeConfigDir) {
         const claudeFiles = await readStagedProviderFiles(claudeConfigDir, ['settings.json', '.claude.json']);
         if (Object.keys(claudeFiles).length > 0) {
@@ -6790,23 +7097,60 @@ async function main() {
             if (buf.length > 0) agyFiles[relPath] = { b64: buf.toString('base64') };
           } catch {}
         };
+        const packDirectory = async (absDir, relPrefix, state = { count: 0, bytes: 0 }) => {
+          if (!absDir || state.count >= 500 || state.bytes >= 16 * 1024 * 1024) return;
+          const entries = await readdir(absDir, { withFileTypes: true }).catch(() => []);
+          for (const entry of entries) {
+            if (state.count >= 500 || state.bytes >= 16 * 1024 * 1024) break;
+            if (entry.name === '.' || entry.name === '..') continue;
+            const childAbs = join(absDir, entry.name);
+            const childRel = `${relPrefix}/${entry.name}`;
+            if (entry.isDirectory()) {
+              await packDirectory(childAbs, childRel, state);
+            } else if (entry.isFile()) {
+              const info = await stat(childAbs).catch(() => null);
+              if (!info || info.size <= 0 || info.size > 8 * 1024 * 1024) continue;
+              const buf = await readFile(childAbs).catch(() => null);
+              if (!buf || buf.length === 0) continue;
+              state.count += 1;
+              state.bytes += buf.length;
+              agyFiles[childRel] = { b64: buf.toString('base64') };
+            }
+          }
+        };
         const sourceAgyHome = effectiveAgyHomeDir || runnerAgyHomeDir || providerSpawnEnv?.RAGENT_AGY_HOME_DIR || '';
         const sourceGeminiDir = agyStorage?.geminiDir || providerSpawnEnv?.[AGY_GEMINI_DIR_ENV] || (sourceAgyHome ? join(sourceAgyHome, '.gemini') : '');
         const relAppData = agyStorage?.appDataRelDir || providerSpawnEnv?.[AGY_APP_DATA_DIR_ENV] || 'antigravity-cli';
+        const normRel = relAppData.replace(/\\/g, '/');
         if (sourceGeminiDir) {
           await addBinary(join(sourceGeminiDir, 'antigravity-cli', 'antigravity-oauth-token'), '.gemini/antigravity-cli/antigravity-oauth-token');
           await addBinary(join(sourceGeminiDir, 'settings.json'), '.gemini/settings.json');
           await addBinary(join(sourceGeminiDir, 'config', 'config.json'), '.gemini/config/config.json');
-          await addBinary(join(sourceGeminiDir, 'config', 'mcp_config.json'), '.gemini/config/mcp_config.json');
-          const normRel = relAppData.replace(/\\/g, '/');
+          if (!noToolsAllowed) {
+            await addBinary(join(sourceGeminiDir, 'config', 'mcp_config.json'), '.gemini/config/mcp_config.json');
+          }
           await addBinary(join(sourceGeminiDir, ...normRel.split('/'), 'antigravity-oauth-token'), `.gemini/${normRel}/antigravity-oauth-token`);
           await addBinary(join(sourceGeminiDir, ...normRel.split('/'), 'settings.json'), `.gemini/${normRel}/settings.json`);
         }
+        const stageSourceAppData = persistentAgyStorageDir || (sourceGeminiDir ? join(sourceGeminiDir, ...normRel.split('/')) : '');
+        if (stageSourceAppData) {
+          await addBinary(join(stageSourceAppData, 'antigravity-oauth-token'), `.gemini/${normRel}/antigravity-oauth-token`);
+          await addBinary(join(stageSourceAppData, 'settings.json'), `.gemini/${normRel}/settings.json`);
+          await addBinary(join(stageSourceAppData, 'conversation_summaries.db'), `.gemini/${normRel}/conversation_summaries.db`);
+          await packDirectory(join(stageSourceAppData, 'conversations'), `.gemini/${normRel}/conversations`);
+          await packDirectory(join(stageSourceAppData, 'brain'), `.gemini/${normRel}/brain`);
+        }
         if (Object.keys(agyFiles).length > 0) {
           const profileKey = String(manifest.options?.providerProfile || run?.agyProviderProfileId || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
-          providerHomeSubdir = `agy-${profileKey}`;
+          const sessionKey = createHash('sha256')
+            .update(String(manifest.sessionId || runId))
+            .digest('hex')
+            .slice(0, 16);
+          providerHomeSubdir = `agy-${profileKey}-${sessionKey}`;
           providerHomeFiles = agyFiles;
           providerHomeEnvVars = ['HOME', 'USERPROFILE', 'RAGENT_AGY_HOME_DIR'];
+          ownerAgyAppDataRelDir = normRel;
+          ownerSyncAgyTargets = ['conversations', 'brain', 'conversation_summaries.db'];
         }
       }
       proc = spawnOwnerChild(activeWindowsOwnerHost, {
@@ -6818,7 +7162,13 @@ async function main() {
           ? { file: spawnCommand, args: spawnArgs, shell: spawnShell, windowsVerbatimArguments: spawnWindowsVerbatimArguments }
           : null,
         ...(providerHomeSubdir && providerHomeFiles && Object.keys(providerHomeFiles).length
-          ? { providerHomeSubdir, providerHomeFiles, providerHomeEnvVars }
+          ? {
+            providerHomeSubdir,
+            providerHomeFiles,
+            providerHomeEnvVars,
+            ...(ownerAgyAppDataRelDir ? { agyAppDataRelDir: ownerAgyAppDataRelDir } : {}),
+            ...(ownerSyncAgyTargets.length ? { syncAgyStateTargets: ownerSyncAgyTargets } : {}),
+          }
           : {}),
         sandbox: {
           enabled: !providerReadOnly && (Boolean(readOnlyWorkspace) || conservativeSandboxBackend === 'windows-workspace'),
@@ -6827,6 +7177,33 @@ async function main() {
           workspaceRoot: resolvedFolder.cwd,
         },
       });
+      if (ownerSyncAgyTargets.length && persistentAgyStorageDir) {
+        proc.on('synced_files', (files) => {
+          agySyncBackPromise = (async () => {
+            if (!files || typeof files !== 'object') return;
+            for (const [relPath, payload] of Object.entries(files)) {
+              const clean = typeof relPath === 'string' ? relPath.replace(/\\/g, '/') : '';
+              const segs = clean.split('/').filter(Boolean);
+              if (!clean || clean.startsWith('/') || /^[A-Za-z]:/.test(clean)
+                  || segs.length === 0 || segs.some((s) => s === '.' || s === '..')) {
+                continue;
+              }
+              if (!payload || typeof payload !== 'object' || typeof payload.b64 !== 'string') continue;
+              const dest = join(persistentAgyStorageDir, ...segs);
+              const tmp = `${dest}.tmp.${process.pid}.${Date.now()}`;
+              await mkdir(dirname(dest), { recursive: true, mode: 0o770 }).catch(() => {});
+              try {
+                await writeFile(tmp, Buffer.from(payload.b64, 'base64'), { mode: 0o640 });
+                await rename(tmp, dest).catch(async () => {
+                  await writeFile(dest, Buffer.from(payload.b64, 'base64'), { mode: 0o640 }).catch(() => {});
+                });
+              } finally {
+                await unlink(tmp).catch(() => {});
+              }
+            }
+          })().catch(() => {});
+        });
+      }
     } else {
       let effectiveWindowsEnv = providerSpawnEnv;
       if (process.platform === 'win32' && !codexAppServerBrokered
@@ -7477,6 +7854,7 @@ async function main() {
         const sessionInput = buildAcpSessionInput({
           cwd: resolvedFolder.cwd,
           mcpServers: acpMcpServers,
+          allowedTools: effectiveAllowedTools,
           ...((runtimeFamily === 'hermes-acp' || isAgyAcpFamily) && acpState.requestedSessionId
             ? { resumeSessionId: acpState.requestedSessionId }
             : {}),
@@ -7518,6 +7896,40 @@ async function main() {
           || (parsed.id === 'ragent-session-load' ? acpState.requestedSessionId : '');
         const error = acpResponseError(parsed);
         if (error || !sessionId) {
+          const acpRebuildable = !factoryBudget
+            && !protectedDelegatedRun
+            && manifest.options?.requireExactResume !== true;
+          const isStaleResumeError = parsed.id === 'ragent-session-load'
+            && acpRebuildable
+            && !acpState.staleResumeFallbackTried
+            && !acpState.promptSent
+            && (!sessionId || /not\s*found|unknown\s+session|does\s+not\s+exist|invalid\s+session|no\s+such\s+session|expired|404/i.test(String(error || '')));
+          if (isStaleResumeError && proc.stdin?.writable) {
+            acpState.staleResumeFallbackTried = true;
+            acpState.requestedSessionId = '';
+            acpState.sessionId = '';
+            await updateRun(runId, (curr) => ({
+              ...curr,
+              agyConversationId: '',
+              providerResumeId: '',
+              staleAcpResumeDetected: true,
+            })).catch(() => null);
+            await logSidecarDiagnostic(runId, 'ACP session/load failed; falling back to fresh session/new', {
+              phase: 'acp-session-load-fallback',
+              error: error || 'missing session id',
+            });
+            const freshSessionInput = buildAcpSessionInput({
+              cwd: resolvedFolder.cwd,
+              mcpServers: acpMcpServers,
+              allowedTools: effectiveAllowedTools,
+              ...(acpState.additionalDirectories?.length
+                ? { additionalDirectories: acpState.additionalDirectories }
+                : {}),
+            });
+            if (writeAcpJsonLine(proc, freshSessionInput)) {
+              return;
+            }
+          }
           acpState.hadError = true;
           acpState.failureReason = error || 'ACP session start returned no session id';
           await logSidecarDiagnostic(runId, acpState.failureReason, { phase: 'acp-session' });
@@ -8823,6 +9235,55 @@ async function main() {
   // diagnosis. Persist a failed terminal outcome for callback failures unless
   // another path has already durably terminalized the Run.
   let terminalizationInFlight = false;
+  activeSignalTerminationCleanup = async ({ cancelled = false, current = null } = {}) => {
+    terminalizationInFlight = true;
+    for (const state of [appServerState, claudeBidiState, acpState]) {
+      if (state) { state.reviewStopped = true; state.activeReviewAbort?.abort(); }
+    }
+    clearInterval(cancelTimer);
+    clearInterval(idleTimer);
+    clearTimeout(appServerState?.idleTerminationGraceTimer);
+    clearTimeout(appServerState?.startupTimer);
+    appServerState?.accountModelCatalog?.cancel();
+    clearTimeout(appServerState?.turnRetryTimer);
+    clearTimeout(acpState?.startupTimer);
+    clearTimeout(acpState?.modeSwitchTimer);
+    clearTimeout(acpState?.configTimer);
+    clearTimeout(acpState?.closeTimer);
+    clearTimeout(acpState?.cancelGraceTimer);
+    clearTimeout(appServerState?.privilegedBatchTimer);
+    clearTimeout(appServerState?.mcpReadinessTimer);
+    clearTimeout(appServerState?.mcpStartupFallbackTimer);
+    clearTimeout(claudeBidiState?.privilegedBatchTimer);
+    stopRunnerHeartbeat();
+    stopProviderHeartbeat();
+    await terminateManagedProcess().catch(() => {});
+    await Promise.race([
+      waitForStdoutProcessing().catch(() => {}),
+      new Promise((resolveWait) => {
+        const t = setTimeout(resolveWait, 1500);
+        t.unref?.();
+      }),
+    ]);
+    await appServerState?.readOnlyEnvironmentSetup?.close().catch(() => {});
+    await windowsJob?.close().catch(() => {});
+    await agySyncBackPromise.catch(() => {});
+    const latestRun = current || await getRun(runId).catch(() => null) || run;
+    const waitingForUser = !cancelled
+      && (hasPendingApprovedAction(latestRun) || latestRun?.state === 'waiting_user' || latestRun?.waitingForUser === true);
+    await auditAndCloseSpoolToolsOnExit({
+      runId,
+      runtimeFamily,
+      permissionMode: manifest.options?.permissionMode || permissionMode,
+      model: manifest.options?.model,
+      acp,
+      tool: manifest.tool,
+      capabilities,
+      current: { ...latestRun, cancelRequested: cancelled },
+      waitingForUser,
+      skipDeliverableAudit: true,
+    });
+  };
   const failProviderLifecycleCallback = async (error, phase) => {
     const message = normalizeErrorMessage(error, `Provider lifecycle finalization failed (${phase})`);
     let processExitCode = 1;
@@ -9016,7 +9477,7 @@ async function main() {
   }
 
   const handleProcessError = (error) => {
-    if (terminalizationInFlight) return;
+    if (terminalizationInFlight || fatalSidecarTerminationInFlight) return;
     terminalizationInFlight = true;
     for (const state of [appServerState, claudeBidiState, acpState]) {
       if (state) { state.reviewStopped = true; state.activeReviewAbort?.abort(); }
@@ -9050,6 +9511,7 @@ async function main() {
       await windowsJob?.close();
       await waitForControlFlush();
       await waitForStdoutProcessing();
+      await agySyncBackPromise;
       await flushPendingClaudeThinkingTokens();
       if (appServerState?.confirmedSteerIds?.size) {
         await markCodexAppServerSteerSent(runId, [...appServerState.confirmedSteerIds]);
@@ -9078,7 +9540,7 @@ async function main() {
   };
 
   const handleProcessExit = (code, signal) => {
-    if (terminalizationInFlight) return;
+    if (terminalizationInFlight || fatalSidecarTerminationInFlight) return;
     terminalizationInFlight = true;
     for (const state of [appServerState, claudeBidiState, acpState]) {
       if (state) { state.reviewStopped = true; state.activeReviewAbort?.abort(); }
@@ -9111,6 +9573,7 @@ async function main() {
       await windowsJob?.close();
       await waitForControlFlush();
       await waitForStdoutProcessing();
+      await agySyncBackPromise;
       await flushPendingClaudeThinkingTokens();
       if (appServerState?.confirmedSteerIds?.size) {
         await markCodexAppServerSteerSent(runId, [...appServerState.confirmedSteerIds]);
@@ -9211,7 +9674,7 @@ async function main() {
                 : (terminalCode !== 0 && !controlledWindowsTerminalCleanup ? providerErrorPreview : '')
           );
       const rawExitCode = terminalCode ?? 1;
-      const effectiveExitCode = providerFailureReason
+      let effectiveExitCode = providerFailureReason
         ? 1
         : (appServerState?.terminalSeen && !appServerState?.hadError && (terminalCode === 0 || terminalSignal === 'SIGTERM' || controlledWindowsTerminalCleanup))
           || (claudeBidiState?.terminalSeen
@@ -9226,6 +9689,27 @@ async function main() {
           || (fallbackUsed && terminalCode === 0)
           ? 0
           : rawExitCode;
+
+      const waitingForUser = current.cancelRequested !== true
+        && (hasPendingApprovedAction(current) || current.state === 'waiting_user' || current.waitingForUser === true);
+      const auditResult = await auditAndCloseSpoolToolsOnExit({
+        runId,
+        runtimeFamily,
+        permissionMode: manifest.options?.permissionMode || permissionMode,
+        model: manifest.options?.model,
+        acp,
+        tool: manifest.tool,
+        capabilities,
+        current,
+        waitingForUser,
+        auditedFailureReason: providerFailureReason,
+        effectiveExitCode,
+        providerErrorPreview,
+        providerProtocolErrorPreview,
+      });
+      const auditedFailureReason = auditResult.auditedFailureReason;
+      effectiveExitCode = auditResult.effectiveExitCode;
+      const finalProviderFailureReason = auditedFailureReason;
       // stderr is a diagnostic channel. Providers legitimately use it for
       // recoverable auxiliary failures (for example Codex model-catalog refresh
       // returning 401) and may then complete the requested turn successfully.
@@ -9234,7 +9718,7 @@ async function main() {
       const authFailureClass = classifyTerminalRunAuthFailure({
         cancelled: current.cancelRequested === true,
         effectiveExitCode,
-        providerFailureReason,
+        providerFailureReason: finalProviderFailureReason,
         providerErrorPreview,
       });
       if (authFailureClass === 'auth-expired' && current.cancelRequested !== true) {
@@ -9253,7 +9737,7 @@ async function main() {
           return;
         }
       }
-      if (effectiveExitCode === 0 && !providerFailureReason && current.cancelRequested !== true) {
+      if (effectiveExitCode === 0 && !finalProviderFailureReason && current.cancelRequested !== true) {
         current = await waitForPrivilegedShimResolution(runId) || current;
       }
       stopRunnerHeartbeat();
@@ -9280,7 +9764,7 @@ async function main() {
         signal: terminalSignal || null,
         cancelled: current.cancelRequested === true,
         ...(cancellationCleanupStatus ? { cancellationCleanupStatus } : {}),
-        ...(providerFailureReason && rawExitCode !== effectiveExitCode
+        ...(finalProviderFailureReason && rawExitCode !== effectiveExitCode
           ? { providerExitCode: rawExitCode }
           : {}),
         ...(appServerState?.providerStage ? { providerStage: appServerState.providerStage } : {}),
@@ -9295,8 +9779,8 @@ async function main() {
                 : {}),
             }
           : {}),
-        ...(providerFailureReason ? { error: providerFailureReason } : {}),
-        ...(providerFailureReason && appServerState?.mcpFailureDetails
+        ...(finalProviderFailureReason ? { error: finalProviderFailureReason } : {}),
+        ...(finalProviderFailureReason && appServerState?.mcpFailureDetails
           ? { errorCode: appServerState.mcpFailureDetails.code, mcpFailure: appServerState.mcpFailureDetails }
           : {}),
       };
@@ -9317,15 +9801,15 @@ async function main() {
         result,
         current.cancelRequested
           ? 'cancelled'
-          : providerFailureReason
+          : finalProviderFailureReason
             ? 'failed'
           : effectiveExitCode === 0
             ? 'completed'
             : 'failed',
         {
           ...(cancellationCleanupStatus ? { cancellationCleanupStatus } : {}),
-          ...(providerFailureReason
-            ? { failureReason: providerFailureReason }
+          ...(finalProviderFailureReason
+            ? { failureReason: finalProviderFailureReason }
             : effectiveExitCode === 0
               ? { failureReason: '' }
               : {}),

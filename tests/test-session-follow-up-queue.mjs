@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'assert/strict';
+import { randomBytes } from 'crypto';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { delimiter, dirname, join } from 'path';
@@ -15,17 +16,20 @@ const binDir = join(home, '.local', 'bin');
 const fakeCodexPath = join(binDir, 'fake-codex');
 const fakeAgyPath = join(binDir, 'fake-agy');
 const fakeCodexThreadPath = join(home, 'fake-codex-thread-id');
+const fakeCodexDelayPath = join(home, 'fake-codex-delay');
+const fakeAgyDelayPath = join(home, 'fake-agy-delay');
 
 mkdirSync(configDir, { recursive: true });
 mkdirSync(memoryDir, { recursive: true });
 mkdirSync(workDir, { recursive: true });
 mkdirSync(binDir, { recursive: true });
+writeFileSync(join(binDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 
 writeFileSync(
   fakeCodexPath,
   `#!/usr/bin/env node
-const delay = Number(process.env.FAKE_CODEX_DELAY_MS || '120');
 const fs = require('fs');
+const delay = Number(fs.readFileSync(${JSON.stringify(fakeCodexDelayPath)}, 'utf8'));
 const threadFile = ${JSON.stringify(fakeCodexThreadPath)};
 const threadId = fs.existsSync(threadFile)
   ? fs.readFileSync(threadFile, 'utf8').trim() || 'thread-test'
@@ -50,7 +54,7 @@ chmodSync(fakeCodexPath, 0o755);
 writeFileSync(
   fakeAgyPath,
   `#!/usr/bin/env node
-const delay = Number(process.env.FAKE_AGY_DELAY_MS || '120');
+const delay = Number(require('fs').readFileSync(${JSON.stringify(fakeAgyDelayPath)}, 'utf8'));
 console.log(JSON.stringify({ event: 'init', conversation_id: 'agy-test-conversation' }));
 console.log(JSON.stringify({
   event: 'step_update',
@@ -71,6 +75,12 @@ setTimeout(() => {
 );
 chmodSync(fakeAgyPath, 0o755);
 
+if (process.platform === 'win32') {
+  for (const file of [fakeCodexPath, fakeAgyPath]) {
+    writeFileSync(`${file}.ps1`, `& '${process.execPath.replaceAll("'", "''")}' '${file.replaceAll("'", "''")}'\r\n` + 'exit $LASTEXITCODE\r\n', 'utf8');
+  }
+}
+
 writeFileSync(
   join(configDir, 'tools.json'),
   JSON.stringify(
@@ -78,8 +88,9 @@ writeFileSync(
       {
         id: 'fake-codex',
         name: 'Fake Codex',
-        command: fakeCodexPath,
+        command: process.platform === 'win32' ? `${fakeCodexPath}.ps1` : fakeCodexPath,
         runtimeFamily: 'codex-json',
+        promptMode: 'bare-user',
         models: [{ id: 'fake-model', label: 'Fake model' }],
         reasoning: {
           kind: 'enum',
@@ -91,7 +102,7 @@ writeFileSync(
       {
         id: 'fake-agy',
         name: 'Fake AgY',
-        command: fakeAgyPath,
+        command: process.platform === 'win32' ? `${fakeAgyPath}.ps1` : fakeAgyPath,
         runtimeFamily: 'agy-stream-json',
         models: [{ id: 'fake-agy-model', label: 'Fake AgY model' }],
         reasoning: {
@@ -109,15 +120,18 @@ writeFileSync(
 );
 
 process.env.RAGENT_INSTANCE_ROOT = home;
+process.env.RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES = '1';
 if (process.platform === 'win32') process.env.USERPROFILE = home;
 process.env.RAGENT_CONFIG_DIR = configDir;
 process.env.RAGENT_MEMORY_DIR = memoryDir;
 process.env.RAGENT_WORK_ROOT_DIR = workDir;
 process.env.RAGENT_DISABLE_SYSTEMD_DETACHED_RUNNER = '1';
-delete process.env.RAGENT_RUNNER_SUPERVISOR_SOCKET;
+process.env.RAGENT_RUNNER_SUPERVISOR_SOCKET = process.platform === 'win32'
+  ? `\\\\.\\pipe\\ragent-test-followup-${randomBytes(12).toString('hex')}` : '';
 delete process.env.RAGENT_RUNNER_SUPERVISOR_REQUIRED;
 process.env.PATH = `${binDir}${delimiter}${process.env.PATH}`;
-process.env.FAKE_CODEX_DELAY_MS = '120';
+writeFileSync(fakeCodexDelayPath, '120', 'utf8');
+writeFileSync(fakeAgyDelayPath, '120', 'utf8');
 writeFileSync(fakeCodexThreadPath, 'thread-test', 'utf8');
 
 const { AGY_AUTH_RELATIVE_PATH } = await import('../lib/agy-runtime.mjs');
@@ -142,6 +156,9 @@ const {
   updateSessionFollowUpQueue,
 } = sessionManager;
 const { findRunByRequest, getRunManifest } = await import('../chat/runs.mjs');
+const supervisor = process.platform === 'win32'
+  ? await (await import('../chat/runner-supervisor-daemon.mjs')).createRunnerSupervisorServer()
+  : null;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -174,6 +191,7 @@ async function waitFor(predicate, description, timeoutMs = 8000, intervalMs = 25
 
 try {
   const session = await createSession(home, 'fake-codex', 'Follow-up queue test', {
+    riskMode: 'conservative-auto',
     group: 'Tests',
     description: 'Verifies busy-session follow-up queue flushing',
   });
@@ -238,7 +256,7 @@ try {
         && messageEvents.length >= 6;
     },
     'queued follow-ups should auto-flush one turn at a time',
-    12000,
+    process.platform === 'win32' ? 45000 : 12000,
   );
 
   const history = await getHistory(session.id);
@@ -267,9 +285,10 @@ try {
     'initial run should reach a terminal state',
   );
 
-  process.env.FAKE_CODEX_DELAY_MS = '5000';
+  writeFileSync(fakeCodexDelayPath, '5000', 'utf8');
   writeFileSync(fakeCodexThreadPath, 'thread-test', 'utf8');
   const truncateSession = await createSession(home, 'fake-codex', 'Follow-up truncate test', {
+    riskMode: 'conservative-auto',
     group: 'Tests',
     description: 'Verifies editing an earlier queued follow-up cancels later queued items',
   });
@@ -313,6 +332,7 @@ try {
   );
 
   const steerSession = await createSession(home, 'fake-codex', 'Follow-up steer test', {
+    riskMode: 'conservative-auto',
     group: 'Tests',
     description: 'Verifies queued steer interrupts the active Codex run',
   });
@@ -337,7 +357,7 @@ try {
   });
   assert.equal(queuedSteer.queued, true, 'steer candidate should queue while the first run is active');
 
-  process.env.FAKE_CODEX_DELAY_MS = '120';
+  writeFileSync(fakeCodexDelayPath, '120', 'utf8');
   const steered = await steerQueuedFollowUp(steerSession.id, { requestId: 'req-steer-now' });
   assert.equal(steered.steered, true, 'steer should drain the queued follow-up into a new run');
   assert.equal(steered.queued, false, 'steer outcome should not remain queued after launch');
@@ -356,15 +376,21 @@ try {
     10000,
   );
 
-  process.env.FAKE_AGY_DELAY_MS = '5000';
-  const agySession = await createSession(home, 'fake-agy', 'Follow-up AgY queue test', {
+  writeFileSync(fakeAgyDelayPath, '5000', 'utf8');
+  // Windows cannot launch the legacy AgY stream runtime under its gated
+  // permission policy. Keep a supported fake Codex run busy, then queue the
+  // AgY request so the real queue's AgY rejection path remains exercised.
+  const agyInitialTool = process.platform === 'win32' ? 'fake-codex' : 'fake-agy';
+  if (process.platform === 'win32') writeFileSync(fakeCodexDelayPath, '5000', 'utf8');
+  const agySession = await createSession(home, agyInitialTool, 'Follow-up AgY queue test', {
     group: 'Tests',
     description: 'Verifies non-interactive AgY rejects steer but keeps queue mutations available',
+    ...(process.platform === 'win32' ? { riskMode: 'conservative-auto' } : {}),
   });
   const agyInitial = await submitHttpMessage(agySession.id, 'Long AgY first run', [], {
     requestId: 'req-agy-first',
-    tool: 'fake-agy',
-    model: 'fake-agy-model',
+    tool: agyInitialTool,
+    model: process.platform === 'win32' ? 'fake-model' : 'fake-agy-model',
     effort: 'low',
   });
   assert.ok(agyInitial.run?.id, 'AgY setup should start an initial run');
@@ -407,5 +433,6 @@ try {
 } finally {
   killAll();
   await sleep(250);
+  await supervisor?.close();
   await safeRm(home);
 }

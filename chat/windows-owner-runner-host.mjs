@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { mkdir, realpath, lstat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -64,7 +64,8 @@ async function stageFiles(targetDir, files) {
     const cleanRel = typeof name === 'string' ? name.replace(/\\/g, '/') : '';
     const segments = cleanRel.split('/').filter(Boolean);
     if (!cleanRel || cleanRel.startsWith('/') || /^[A-Za-z]:/.test(cleanRel)
-        || segments.length === 0 || segments.some((seg) => seg === '.' || seg === '..' || !/^[a-zA-Z0-9._-]+$/.test(seg))) {
+        || segments.length === 0
+        || segments.some((seg) => seg === '.' || seg === '..' || /[\\/:*?"<>|\0\r\n]/.test(seg) || !/^[a-zA-Z0-9._@ +()-]+$/.test(seg))) {
       throw new Error(`Invalid staged filename: ${name}`);
     }
     const targetPath = join(targetDir, ...segments);
@@ -299,6 +300,10 @@ export async function createWindowsOwnerRunnerHostServer({
         if (msg.op === 'spawn_child') {
           let stagedHomeDir = '';
           let stagedAgyGeminiDir = '';
+          let stagedAgyAppDataDir = '';
+          const syncTargets = Array.isArray(msg.syncAgyStateTargets)
+            ? msg.syncAgyStateTargets.filter((item) => typeof item === 'string' && /^[a-zA-Z0-9._-]+$/.test(item))
+            : [];
           const envOverrides = { ...(msg.envOverrides || {}) };
           if (msg.providerHomeSubdir) {
             stagedHomeDir = join(baseDataRoot, 'run-homes', safeSegment(msg.providerHomeSubdir));
@@ -310,6 +315,13 @@ export async function createWindowsOwnerRunnerHostServer({
             if (envVars.includes('RAGENT_AGY_HOME_DIR')) {
               stagedAgyGeminiDir = join(stagedHomeDir, '.gemini');
               envOverrides.RAGENT_AGY_GEMINI_DIR = stagedAgyGeminiDir;
+              const relSegments = typeof msg.agyAppDataRelDir === 'string' && msg.agyAppDataRelDir.trim()
+                ? msg.agyAppDataRelDir.replace(/\\/g, '/').split('/').filter((seg) => seg && seg !== '.' && seg !== '..' && !/[\\/:*?"<>|\0]/.test(seg))
+                : ['antigravity-cli'];
+              const safeRelAppData = relSegments.length ? relSegments.join('/') : 'antigravity-cli';
+              envOverrides.RAGENT_AGY_APP_DATA_DIR = safeRelAppData;
+              stagedAgyAppDataDir = join(stagedAgyGeminiDir, ...safeRelAppData.split('/'));
+              await mkdir(stagedAgyAppDataDir, { recursive: true, mode: 0o700 }).catch(() => {});
               envOverrides.APPDATA = join(stagedHomeDir, 'AppData', 'Roaming');
               envOverrides.LOCALAPPDATA = join(stagedHomeDir, 'AppData', 'Local');
             }
@@ -365,8 +377,42 @@ export async function createWindowsOwnerRunnerHostServer({
               exitDrainTimer = null;
             }
             activeChildren.delete(cleanupChild);
-            sendLine(socket, { type: 'exit', code: exitedPayload.code, signal: exitedPayload.signal });
-            socket.end();
+            void (async () => {
+              if (stagedAgyAppDataDir && syncTargets.length > 0) {
+                try {
+                  const syncedFiles = {};
+                  let totalBytes = 0;
+                  let fileCount = 0;
+                  const walkTarget = async (absTarget, relPath) => {
+                    if (fileCount >= 500 || totalBytes >= 16 * 1024 * 1024) return;
+                    const info = await stat(absTarget).catch(() => null);
+                    if (!info) return;
+                    if (info.isFile()) {
+                      if (info.size > 8 * 1024 * 1024) return;
+                      const buf = await readFile(absTarget).catch(() => null);
+                      if (!buf) return;
+                      totalBytes += buf.length;
+                      fileCount += 1;
+                      syncedFiles[relPath] = { b64: buf.toString('base64') };
+                    } else if (info.isDirectory()) {
+                      const entries = await readdir(absTarget, { withFileTypes: true }).catch(() => []);
+                      for (const entry of entries) {
+                        if (entry.name === '.' || entry.name === '..') continue;
+                        await walkTarget(join(absTarget, entry.name), `${relPath}/${entry.name}`);
+                      }
+                    }
+                  };
+                  for (const targetName of syncTargets) {
+                    await walkTarget(join(stagedAgyAppDataDir, targetName), targetName);
+                  }
+                  if (Object.keys(syncedFiles).length > 0) {
+                    sendLine(socket, { type: 'synced_files', files: syncedFiles });
+                  }
+                } catch {}
+              }
+              sendLine(socket, { type: 'exit', code: exitedPayload.code, signal: exitedPayload.signal });
+              socket.end();
+            })();
           };
           const maybeFlushExit = () => {
             if (exitedPayload && stdoutEnded && stderrEnded) flushExit();

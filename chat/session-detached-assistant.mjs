@@ -5,11 +5,13 @@ import { CODEX_CONTROL_HOME_DIR, CONFIG_DIR } from '../lib/config.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
 import { buildToolProcessEnv } from '../lib/user-shell-env.mjs';
 import {
+  acpResponseError,
   acpSessionIdFromResponse,
   buildAcpCloseSessionInput,
   buildAcpPromptInput,
   buildAcpSessionInput,
   buildAcpStartInput,
+  buildAcpUnattendedPermissionDenial,
   isAcpInitializeAccepted,
 } from './adapters/acp-stdio.mjs';
 import { createToolInvocation, resolveCommandSpawnSpec } from './process-runner.mjs';
@@ -117,8 +119,9 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     }
     return result.text;
   }
+  const noToolsAllowed = Array.isArray(options.allowedTools) && options.allowedTools.length === 0;
   const invocation = await createToolInvocation(tool, prompt, {
-    dangerouslySkipPermissions: options.dangerouslySkipPermissions !== false,
+    dangerouslySkipPermissions: !noToolsAllowed && options.dangerouslySkipPermissions !== false,
     model: resolvedModel,
     permissionMode: options.permissionMode,
     interactionMode: options.interactionMode,
@@ -270,6 +273,7 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     const textParts = [];
     let outputChars = 0;
     let latestUsageEvent = null;
+    let acpErrorMessage = '';
 
     rl.on('line', (line) => {
       if (settled) return;
@@ -278,9 +282,20 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
           let payload = null;
           try { payload = JSON.parse(String(line || '').trim()); } catch {}
           if (payload) {
+            if (payload.method === 'session/request_permission') {
+              const denial = buildAcpUnattendedPermissionDenial(payload, acpState.sessionId);
+              if (denial?.line && proc.stdin?.writable) {
+                try { proc.stdin.write(denial.line); } catch {}
+              }
+              return;
+            }
             if (!acpState.initialized && isAcpInitializeAccepted(payload)) {
               acpState.initialized = true;
-              proc.stdin.write(buildAcpSessionInput({ cwd: resolvedFolder.cwd }));
+              proc.stdin.write(buildAcpSessionInput({
+                cwd: resolvedFolder.cwd,
+                mcpServers: [],
+                allowedTools: options.allowedTools,
+              }));
             } else if (acpState.initialized && !acpState.sessionId) {
               const sid = acpSessionIdFromResponse(payload);
               if (sid) {
@@ -288,10 +303,14 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
                 acpState.promptSent = true;
                 proc.stdin.write(buildAcpPromptInput(sid, prompt, 'ragent-prompt'));
               } else if (payload.error && !acpState.closeSent) {
+                acpErrorMessage = acpResponseError(payload) || acpErrorMessage;
                 acpState.closeSent = true;
                 try { proc.stdin.end(); } catch {}
               }
             } else if (acpState.promptSent && !acpState.closeSent && (payload.id === 'ragent-prompt' || payload.error)) {
+              if (payload.error) {
+                acpErrorMessage = acpResponseError(payload) || acpErrorMessage;
+              }
               acpState.closeSent = true;
               const closeLine = acpState.sessionId ? buildAcpCloseSessionInput(acpState.sessionId) : '';
               if (closeLine) {
@@ -375,9 +394,10 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
           }
         }
         const raw = textParts.join('\n').trim();
-        if (code !== 0 && !raw) {
+        if (!raw && (code !== 0 || acpErrorMessage || options.rejectOnEmpty === true)) {
           const stderr = stderrPreview.trim();
-          reject(new Error(`${tool} exited with code ${code}${stderr ? `: ${stderr.slice(-500)}` : ''}`));
+          const reason = acpErrorMessage || (stderr ? stderr.slice(-500) : '') || `${tool} exited with code ${code}`;
+          reject(new Error(reason));
           return;
         }
         resolve(raw);

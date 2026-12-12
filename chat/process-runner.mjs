@@ -371,7 +371,9 @@ export function buildRuntimeInvocation(runtimeFamily, prompt, options = {}, tool
       sandbox: options.sandbox,
       addDirs: options.addDirs || options.additionalDirectories,
       agent: options.agent,
-      dangerouslySkipPermissions: allowDangerousPermissionSkip && permissionPolicy?.dangerouslySkipPermissions === true,
+      allowedTools: options.allowedTools,
+      dangerouslySkipPermissions: !(Array.isArray(options.allowedTools) && options.allowedTools.length === 0)
+        && allowDangerousPermissionSkip && permissionPolicy?.dangerouslySkipPermissions === true,
     });
   } else if (AGY_STREAM_RUNTIME_FAMILIES.has(normalizedRuntimeFamily)) {
     adapter = normalizedRuntimeFamily === AGY_STREAM_RUNTIME_FAMILY
@@ -396,6 +398,7 @@ export function buildRuntimeInvocation(runtimeFamily, prompt, options = {}, tool
       disableSlashCommands: options.disableSlashCommands,
       untrusted: options.untrusted,
       managed: options.managed,
+      allowedTools: options.allowedTools,
     });
   } else {
     throw new Error(`Tool "${toolId}" uses unsupported runtimeFamily "${normalizedRuntimeFamily}"`);

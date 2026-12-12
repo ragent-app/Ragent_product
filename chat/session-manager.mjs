@@ -30,6 +30,7 @@ import {
 import { buildRuntimeInvocation, createToolInvocation } from './process-runner.mjs';
 import {
   buildProviderContractFields,
+  isStructuredProviderRuntime,
   normalizeProviderPermissionMode,
   resolveProviderPermissionPolicy,
   requiresExplicitAcpAutoMode,
@@ -152,6 +153,7 @@ import {
   planEvent,
   planEventModeFields,
   statusEvent,
+  toolResultEvent,
 } from './normalizer.mjs';
 import { appendUsageLedgerRecord, buildUsageLedgerRecord } from './usage-ledger.mjs';
 import {
@@ -201,6 +203,7 @@ import {
   isProviderRunCompletionEvent,
   isProviderSuccessfulTerminalPayload,
   deriveAcpPrematureCompletionFailure,
+  evaluateTerminalRunDeliverablesAndOperations,
   providerRequiresTerminalEvidence,
 } from './run-terminal-signals.mjs';
 import {
@@ -440,6 +443,7 @@ import {
 } from './codex-session-metrics.mjs';
 import {
   applyCompactionWorkerResult,
+  applyDeterministicExtractiveCompaction,
   COMPACTION_LEVEL,
   getProgressiveCompactionLevel,
   INTERNAL_SESSION_ROLE_CONTEXT_COMPACTOR,
@@ -2255,8 +2259,23 @@ function sanitizeQueuedFollowUpOptions(options = {}) {
     next.authenticatedOwnerDevice = structuredClone(options.authenticatedOwnerDevice);
   }
   if (options.temporaryControlAuthority) next.temporaryControlAuthority = structuredClone(options.temporaryControlAuthority);
-  if (options.internalOperation === 'approved_action_resume') {
-    next.internalOperation = 'approved_action_resume';
+  if (['approved_action_resume', 'context_compaction', 'context_compaction_worker'].includes(options.internalOperation)) {
+    next.internalOperation = options.internalOperation;
+  }
+  if (Array.isArray(options.allowedTools)) {
+    next.allowedTools = options.allowedTools.map(trimString).filter(Boolean);
+  }
+  if (typeof options.compactionTargetSessionId === 'string' && options.compactionTargetSessionId.trim()) {
+    next.compactionTargetSessionId = options.compactionTargetSessionId.trim();
+  }
+  if (Number.isInteger(options.compactionSourceSeq)) {
+    next.compactionSourceSeq = options.compactionSourceSeq;
+  }
+  if (typeof options.compactionToolIndex === 'string') {
+    next.compactionToolIndex = options.compactionToolIndex;
+  }
+  if (typeof options.compactionReason === 'string' && options.compactionReason.trim()) {
+    next.compactionReason = options.compactionReason.trim();
   }
   if (options.recordUserMessage === false) next.recordUserMessage = false;
   if (options.userMessageAlreadyRecorded === true) next.userMessageAlreadyRecorded = true;
@@ -3557,6 +3576,7 @@ function buildSessionTimelineBundle(sessionMeta, run, timeline) {
   // sessionId 供 LLM 增强完成回调回推（broadcastSessionInvalidation）。
   const displayEvents = buildSessionDisplayEvents(timeline, {
     sessionRunning,
+    activeRunId: sessionRunning && run?.id ? run.id : '',
     projectRoot: sessionMeta?.folder || '',
     home: process.env.HOME || '',
   });
@@ -6700,7 +6720,10 @@ async function syncDetachedRunUnlocked(sessionId, runId) {
     ) || sessionChanged;
   }
 
-  const isStructuredRuntime = projection.runtimeInvocation.isClaudeFamily || projection.runtimeInvocation.isCodexFamily;
+  const isStructuredRuntime = isStructuredProviderRuntime({
+    runtimeFamily: run?.runtimeFamily || projection?.runtimeInvocation?.runtimeFamily,
+    providerCapabilities: run?.providerCapabilities || projection?.runtimeInvocation?.capabilities,
+  }) || projection.runtimeInvocation.isClaudeFamily || projection.runtimeInvocation.isCodexFamily;
   const approvedActionPaused = hasPendingApprovedActionPause(run);
   let result = await getRunResult(runId);
   // Provider-native delegation owns its own terminal barrier.  A provider
@@ -6974,12 +6997,22 @@ async function syncDetachedRunUnlocked(sessionId, runId) {
   const acpPrematureFailureReason = (
     isStructuredRuntime
     && inferredState === 'completed'
+    && !approvedActionPaused
   )
-    ? deriveAcpPrematureCompletionFailure(
+    ? (deriveAcpPrematureCompletionFailure(
       run,
       terminalProjection?.normalizedEvents || [],
       terminalProjection?.preview || projection.preview,
-    )
+    ) || evaluateTerminalRunDeliverablesAndOperations(
+      run,
+      terminalProjection?.normalizedEvents || [],
+      {
+        previewText: terminalProjection?.preview || projection.preview,
+        result,
+        waitingForUser: approvedActionPaused || run?.state === 'waiting_user' || run?.waitingForUser === true,
+        structuredRuntime: true,
+      },
+    ))
     : null;
   const structuredRuntimeFailureReason = zeroStructuredOutputReason || providerErrorReason || acpPrematureFailureReason;
 
@@ -9288,6 +9321,62 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
     }
   }
 
+  // Layer 2 dangling operation closure: close any remaining non-terminal
+  // tool_use operations from this terminal run so history and projections never
+  // leave spinning/running tools behind.
+  const openRunToolCalls = new Map();
+  const anonymousOpenToolCalls = [];
+  for (const event of Array.isArray(fullNormalizedEvents) ? fullNormalizedEvents : []) {
+    if (!event || typeof event !== 'object') continue;
+    if (event.runId && trimString(event.runId) !== run.id) continue;
+    const corrId = trimString(event.providerToolUseId || event.toolCallId || event.providerItemId);
+    if (event.type === 'tool_use') {
+      if (corrId) {
+        openRunToolCalls.set(corrId, event);
+      } else {
+        anonymousOpenToolCalls.push(event);
+      }
+    } else if (event.type === 'tool_result') {
+      const lc = trimString(event.operationLifecycle).toLowerCase();
+      const isTerminal = !lc
+        || ['completed', 'failed', 'cancelled', 'canceled', 'declined', 'denied'].includes(lc)
+        || Number.isInteger(event.exitCode)
+        || event.isError === true;
+      if (isTerminal) {
+        if (corrId) openRunToolCalls.delete(corrId);
+        else if (anonymousOpenToolCalls.length) anonymousOpenToolCalls.shift();
+      }
+    }
+  }
+  if (openRunToolCalls.size > 0 || anonymousOpenToolCalls.length > 0) {
+    const lifecycle = run.state === 'cancelled' ? 'cancelled' : 'failed';
+    const message = run.state === 'cancelled'
+      ? 'Operation cancelled before completion'
+      : 'Operation terminated before tool result arrived';
+    for (const openEvent of [...openRunToolCalls.values(), ...anonymousOpenToolCalls]) {
+      const syntheticResult = toolResultEvent(
+        trimString(openEvent.toolName),
+        message,
+        lifecycle === 'cancelled' ? undefined : 1,
+        {
+          ...(trimString(openEvent.providerToolUseId) ? { providerToolUseId: trimString(openEvent.providerToolUseId) } : {}),
+          ...(trimString(openEvent.toolCallId) ? { toolCallId: trimString(openEvent.toolCallId) } : {}),
+          ...(trimString(openEvent.providerItemId) ? { providerItemId: trimString(openEvent.providerItemId) } : {}),
+          operationLifecycle: lifecycle,
+          isError: true,
+          synthetic: true,
+          source: 'run-finalize',
+          ...(run.requestId ? { requestId: run.requestId } : {}),
+        },
+      );
+      await appendEvent(sessionId, {
+        ...syntheticResult,
+        runId: run.id,
+      });
+      historyChanged = true;
+    }
+  }
+
   if (compacting) {
     const targetRuntimeState = workerCompaction && compactionTargetSessionId
       ? sessionRuntimeStateById.get(compactionTargetSessionId)
@@ -9300,45 +9389,67 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
     }
 
     if (workerCompaction && compactionTargetSessionId) {
-      if (run.state === 'completed') {
-        if (await applyCompactionWorkerResult(compactionTargetSessionId, run, manifest, getCompactionServices())) {
-          // Continuity rebuild must scan every event for its state machine,
-          // but it does not need to materialize an unlimited transcript of
-          // external message bodies.  Reserve one aggregate body budget so a
-          // compaction completion cannot turn a very long session into a
-          // multi-gigabyte read/GC pause.
-          let continuityBodyBytesRemaining = 4 * 1024 * 1024;
-          const continuityBodyMaxBytes = 64 * 1024;
-          await rebuildContinuityCheckpoint({
-            sessionId: compactionTargetSessionId,
-            forEachEvent: (visit) => forEachStoredEvent(compactionTargetSessionId, async (event) => {
-              let hydrated = event;
-              if (event?.type === 'message'
-                && event.bodyAvailable
-                && event.bodyLoaded === false
-                && continuityBodyBytesRemaining > 0) {
-                const bodyBudget = Math.min(continuityBodyMaxBytes, continuityBodyBytesRemaining);
-                continuityBodyBytesRemaining -= bodyBudget;
-                const body = await readEventBody(compactionTargetSessionId, event.seq, {
-                  includeAssistantControlBlocks: true,
-                  maxBytes: bodyBudget,
-                }).catch(() => null);
-                if (body && typeof body.value === 'string') {
-                  hydrated = { ...event, [body.field]: body.value, bodyLoaded: true };
-                }
+      const rebuildCompactedContinuity = async () => {
+        let continuityBodyBytesRemaining = 4 * 1024 * 1024;
+        const continuityBodyMaxBytes = 64 * 1024;
+        await rebuildContinuityCheckpoint({
+          sessionId: compactionTargetSessionId,
+          forEachEvent: (visit) => forEachStoredEvent(compactionTargetSessionId, async (event) => {
+            let hydrated = event;
+            if (event?.type === 'message'
+              && event.bodyAvailable
+              && event.bodyLoaded === false
+              && continuityBodyBytesRemaining > 0) {
+              const bodyBudget = Math.min(continuityBodyMaxBytes, continuityBodyBytesRemaining);
+              continuityBodyBytesRemaining -= bodyBudget;
+              const body = await readEventBody(compactionTargetSessionId, event.seq, {
+                includeAssistantControlBlocks: true,
+                maxBytes: bodyBudget,
+              }).catch(() => null);
+              if (body && typeof body.value === 'string') {
+                hydrated = { ...event, [body.field]: body.value, bodyLoaded: true };
               }
-              return visit(hydrated);
-            }),
-          });
+            }
+            return visit(hydrated);
+          }),
+        });
+      };
+      const compactionServices = getCompactionServices();
+      let compactionApplied = false;
+      if (run.state === 'completed') {
+        compactionApplied = await applyCompactionWorkerResult(compactionTargetSessionId, run, manifest, compactionServices);
+        if (compactionApplied) {
+          await rebuildCompactedContinuity();
           historyChanged = true;
           sessionChanged = true;
         }
-      } else if (run.state === 'failed' && run.failureReason) {
-        await appendEvent(compactionTargetSessionId, statusEvent(`error: auto compress failed: ${run.failureReason}`));
-        historyChanged = true;
+      } else if (run.state === 'failed') {
+        if (targetRuntimeState) {
+          targetRuntimeState.compactionFailureCount = (targetRuntimeState.compactionFailureCount || 0) + 1;
+        }
+        if (run.failureReason) {
+          await appendEvent(compactionTargetSessionId, statusEvent(`error: auto compress failed: ${run.failureReason}`));
+          historyChanged = true;
+        }
       } else if (run.state === 'cancelled') {
         await appendEvent(compactionTargetSessionId, statusEvent('Auto Compress cancelled'));
         historyChanged = true;
+      }
+      if (!compactionApplied
+        && run.state !== 'cancelled'
+        && (targetRuntimeState?.compactionFailureCount || 0) >= 2) {
+        const appliedFallback = await applyDeterministicExtractiveCompaction(compactionTargetSessionId, null, {
+          automatic: manifest?.compactionReason === 'automatic',
+          reason: run.failureReason || 'Repeated compaction worker failure',
+          workerSessionId: run.sessionId || '',
+          contextInputTokens: run.contextInputTokens || null,
+          services: compactionServices,
+        });
+        if (appliedFallback) {
+          await rebuildCompactedContinuity();
+          historyChanged = true;
+          sessionChanged = true;
+        }
       }
     } else if (directCompaction && run.state === 'completed') {
       const workerEvent = await findLatestAssistantMessageForRun(sessionId, run.id);
@@ -11044,6 +11155,7 @@ export async function getSessionTimelinePage(sessionId, options = {}) {
     // turning a bounded endpoint into a full-history read.
     const partialDisplay = buildSessionDisplayEvents(rawEvents, {
       sessionRunning,
+      activeRunId: sessionRunning && run?.id ? run.id : '',
     });
     const partialCandidates = beforeSeq > 0
       ? partialDisplay.filter((event) => getEventStartSeq(event) < beforeSeq)
@@ -11117,6 +11229,7 @@ export async function getSessionTimelinePage(sessionId, options = {}) {
   }
   const displayEvents = buildSessionDisplayEvents(visibleSources, {
     sessionRunning,
+    activeRunId: sessionRunning && run?.id ? run.id : '',
     projectRoot: sessionMeta?.folder || '',
     home: process.env.HOME || '',
   });
@@ -13609,6 +13722,7 @@ function buildPreparingRunRecord({
     ...(options.skipSessionContinuation === true ? { skipSessionContinuation: true } : {}),
     ...(options.transientProviderContext === true ? { transientProviderContext: true } : {}),
     ...(options.browserMcpEnabled === true ? { browserMcpEnabled: true } : {}),
+    ...(Array.isArray(options.allowedTools) ? { allowedTools: options.allowedTools.map(trimString).filter(Boolean) } : {}),
     ...(requestedPlanAction ? { planAction: requestedPlanAction } : {}),
     ...(requestedPlanId ? { planId: requestedPlanId } : {}),
     ...(runtimeOptions.codexResume === true ? { codexResume: true } : {}),
@@ -14017,7 +14131,7 @@ const PREPARATION_OPTION_KEYS = Object.freeze([
   'harnessInstructions',
   'planAction', 'planId', 'sourceContext', 'templateId', 'agentId', 'browserMcpEnabled',
   'authenticatedPrincipalKind', 'authenticatedOwnerDevice', 'temporaryControlAuthority', 'internalOperation', 'collaborationCapability',
-  'compactionTargetSessionId', 'compactionSourceSeq', 'compactionToolIndex', 'compactionReason',
+  'compactionTargetSessionId', 'compactionSourceSeq', 'compactionToolIndex', 'compactionReason', 'allowedTools',
   'freshThread', 'skipSessionContinuation', 'transientProviderContext', 'codexResume',
   'skipDispatch', 'skipRunnerLaunch', 'skipPendingDispatchLookup', 'queueIfBusy', 'deferIfBusy', 'recordUserMessage',
   'replyPublicationRootRunId', 'replyPublicationResponseIds',

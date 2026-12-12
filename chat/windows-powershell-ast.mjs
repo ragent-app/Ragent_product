@@ -307,11 +307,22 @@ $commands = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Lang
   $command = $_
   $elements = @($command.CommandElements | ForEach-Object {
     if ($_ -is [System.Management.Automation.Language.CommandParameterAst]) {
-      $value = $null; $argumentType = $null
-      if ($null -ne $_.Argument) { $value = $_.Argument.Value; $argumentType = $_.Argument.GetType().Name }
+      $value = $null; $argumentType = $null; $variablePath = $null; $nestedVariables = $null
+      if ($null -ne $_.Argument) {
+        $value = $_.Argument.Value
+        $argumentType = $_.Argument.GetType().Name
+        if ($_.Argument -is [System.Management.Automation.Language.VariableExpressionAst] -and -not (Test-ConfirmFalseArgument $_.Argument) -and -not (Test-BoundPathVariable $_.Argument)) {
+          $variablePath = [string]$_.Argument.VariablePath.UserPath
+        } elseif ($_.Argument -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+          $nestedVariables = @($_.Argument.NestedExpressions | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] } | ForEach-Object { [string]$_.VariablePath.UserPath })
+        }
+      }
       if (Test-ConfirmFalseArgument $_.Argument) { $value = 'false'; $argumentType = 'StaticConfirmFalse' }
       if (Test-BoundPathVariable $_.Argument) { $value = $boundPaths[[string]$_.Argument.VariablePath.UserPath]; $argumentType = 'StringConstantExpressionAst' }
-      @{ kind = 'parameter'; name = $_.ParameterName; value = $value; argumentType = $argumentType }
+      $paramEntry = @{ kind = 'parameter'; name = $_.ParameterName; value = $value; argumentType = $argumentType }
+      if ($null -ne $variablePath) { $paramEntry.variablePath = $variablePath }
+      if ($null -ne $nestedVariables -and $nestedVariables.Count -gt 0) { $paramEntry.nestedVariables = $nestedVariables }
+      $paramEntry
     } elseif (Test-BoundPathVariable $_) {
       @{ kind = 'literal'; value = $boundPaths[[string]$_.VariablePath.UserPath] }
     } elseif ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $_ -is [System.Management.Automation.Language.ConstantExpressionAst]) {
@@ -326,6 +337,15 @@ $commands = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Lang
       @{ kind = 'literal'; value = 'safe-context-output' }
     } elseif (Test-SafeWhereBlock $_) {
       @{ kind = 'safe_where_predicate' }
+    } elseif ($_ -is [System.Management.Automation.Language.VariableExpressionAst]) {
+      @{ kind = 'dynamic'; node = $_.GetType().Name; variablePath = [string]$_.VariablePath.UserPath }
+    } elseif ($_ -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+      @{
+        kind = 'dynamic'
+        node = $_.GetType().Name
+        value = [string]$_.Value
+        nestedVariables = @($_.NestedExpressions | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] } | ForEach-Object { [string]$_.VariablePath.UserPath })
+      }
     } else {
       @{ kind = 'dynamic'; node = $_.GetType().Name }
     }

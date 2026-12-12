@@ -255,7 +255,18 @@ export function createDetachedRunReconciler({
         'runnerLaunchState', 'runnerLifecycleAcceptedAt', 'runnerLaunchAttempt', 'runnerHeartbeatAt']
         .some(key => (current[key] ?? null) !== (run?.[key] ?? null))) return current;
       cancelled = current.cancelRequested === true;
-      error = cancelled ? null : (current.failureReason || priorFailure || 'Detached runner disappeared before writing a result');
+      const cleanPreview = typeof preview === 'string'
+        ? preview
+          .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{20,})\b/g, '[redacted-token]')
+          .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[redacted]')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(-240)
+        : '';
+      const fallbackError = cleanPreview
+        ? `Detached runner disappeared before writing a result (${cleanPreview})`
+        : 'Detached runner disappeared before writing a result';
+      error = cancelled ? null : (current.failureReason || priorFailure || fallbackError);
       result = { completedAt, exitCode: 1, signal: null, cancelled, reconciledMissingResult: true,
         ...(error ? { error } : {}) };
       diagnostic.cancelRequested = cancelled;

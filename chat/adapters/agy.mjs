@@ -204,6 +204,20 @@ export function createAgyAdapter({
         return events;
       }
 
+      if (payload.event === 'message') {
+        providerSessionId = readConversationId(payload, null, null) || providerSessionId;
+        const role = payload.role === 'user' ? 'user' : 'assistant';
+        const content = typeof payload.content === 'string'
+          ? payload.content
+          : (typeof payload.text === 'string' ? payload.text : '');
+        if (content.trim()) {
+          events.push(messageEvent(role, content, undefined, providerFields(providerSessionId, normalizedRuntimeFamily, {
+            providerLifecycle: 'message',
+          })));
+        }
+        return events;
+      }
+
       if (payload.event === 'step_update') {
         const update = payload.step_update && typeof payload.step_update === 'object'
           ? payload.step_update
@@ -384,6 +398,7 @@ function normalizeAdditionalDirectories(dirs) {
 }
 
 export function buildAgyAcpArgs(options = {}) {
+  const noToolsAllowed = Array.isArray(options.allowedTools) && options.allowedTools.length === 0;
   const args = ['acp', '--stdio', '--process-per-session'];
   const geminiDir = typeof (options.geminiDir ?? options.agyGeminiDir) === 'string'
     ? String(options.geminiDir ?? options.agyGeminiDir).trim()
@@ -395,7 +410,9 @@ export function buildAgyAcpArgs(options = {}) {
   if (rawAppDataDir) {
     args.push('--app-data-dir', normalizeAgyAppDataRelDir(rawAppDataDir, { geminiDir }));
   }
-  if (typeof options.includeDefaultCustomizations === 'boolean') {
+  if (noToolsAllowed) {
+    args.push('--include-default-customizations=false');
+  } else if (typeof options.includeDefaultCustomizations === 'boolean') {
     args.push(`--include-default-customizations=${options.includeDefaultCustomizations ? 'true' : 'false'}`);
   }
   if (options.sandbox === true) args.push('--sandbox');
@@ -404,7 +421,7 @@ export function buildAgyAcpArgs(options = {}) {
   }
   const agent = typeof options.agent === 'string' ? options.agent.trim() : '';
   if (agent) args.push('--agent', agent);
-  if (options.dangerouslySkipPermissions === true) args.push('--dangerously-skip-permissions');
+  if (!noToolsAllowed && options.dangerouslySkipPermissions === true) args.push('--dangerously-skip-permissions');
   return args;
 }
 
@@ -420,7 +437,8 @@ function agyModelAcceptsEffortFlag(model) {
 }
 
 export function buildAgyArgs(_prompt, options = {}) {
-  const slashCommandsAllowed = (
+  const noToolsAllowed = Array.isArray(options.allowedTools) && options.allowedTools.length === 0;
+  const slashCommandsAllowed = !noToolsAllowed && (
     options.allowSlashCommands === true
     || options.enableSlashCommands === true
     || options.disableSlashCommands === false
@@ -436,7 +454,7 @@ export function buildAgyArgs(_prompt, options = {}) {
     '--print-timeout',
     String(options.printTimeout || DEFAULT_AGY_PRINT_TIMEOUT),
     ...(slashCommandsAllowed ? [] : ['--disable-slash-commands']),
-    ...(options.dangerouslySkipPermissions === false ? [] : ['--dangerously-skip-permissions']),
+    ...(!noToolsAllowed && options.dangerouslySkipPermissions !== false ? ['--dangerously-skip-permissions'] : []),
   ];
   // Session continuity: resume an existing agy conversation by id (preferred)
   // or fall back to --continue (most recent conversation) when no id is known

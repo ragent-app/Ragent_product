@@ -127,6 +127,8 @@ export function spawnOwnerChild(endpoint, {
   providerHomeSubdir = '',
   providerHomeFiles = null,
   providerHomeEnvVars = [],
+  agyAppDataRelDir = '',
+  syncAgyStateTargets = [],
   sandbox = null,
   connectImpl = connect,
 } = {}) {
@@ -206,6 +208,8 @@ export function spawnOwnerChild(endpoint, {
       providerHomeSubdir,
       providerHomeFiles,
       providerHomeEnvVars,
+      ...(agyAppDataRelDir ? { agyAppDataRelDir } : {}),
+      ...(Array.isArray(syncAgyStateTargets) && syncAgyStateTargets.length ? { syncAgyStateTargets } : {}),
       sandbox,
     });
   });
@@ -237,6 +241,8 @@ export function spawnOwnerChild(endpoint, {
         child.stdout.end();
         child.stderr.end();
         child.emit('error', err);
+      } else if (msg.type === 'synced_files' && msg.files && typeof msg.files === 'object') {
+        child.emit('synced_files', msg.files);
       } else if (msg.type === 'exit') {
         child.exitCode = msg.code ?? null;
         child.signalCode = msg.signal ?? null;

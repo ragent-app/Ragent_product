@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 import assert from 'assert/strict';
+import { randomBytes } from 'crypto';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { delimiter, dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const tempHome = mkdtempSync(join(tmpdir(), 'ragent-label-context-'));
 const tempBin = join(tempHome, 'bin');
-const configDir = join(tempHome, '.config', 'ragent');
-const memoryDir = join(tempHome, '.ragent', 'memory');
-const workDir = join(tempHome, '.ragent', 'workspace');
+const instanceRoot = join(tempHome, '.ragent');
+const configDir = join(instanceRoot, 'config');
+const memoryDir = join(instanceRoot, 'memory');
+const workDir = join(instanceRoot, 'workspace');
 const promptLogPath = join(tempHome, 'label-prompt.log');
 
 mkdirSync(tempBin, { recursive: true });
+writeFileSync(join(tempBin, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
 mkdirSync(configDir, { recursive: true });
 mkdirSync(memoryDir, { recursive: true });
 mkdirSync(workDir, { recursive: true });
@@ -44,12 +47,12 @@ writeFileSync(
   fakeCodexPath,
   `#!/usr/bin/env node
 const fs = require('fs');
-const prompt = process.argv[process.argv.length - 1] || '';
+const prompt = process.env.RAGENT_TEST_CODEX_PROMPT || process.argv[process.argv.length - 1] || '';
 const hasInlineLabels = prompt.includes('Session presentation metadata (hidden protocol)');
 const delayMs = 120;
 
-if (hasInlineLabels && process.env.PROMPT_LOG_FILE) {
-  fs.appendFileSync(process.env.PROMPT_LOG_FILE, prompt + String.fromCharCode(10) + '---PROMPT---' + String.fromCharCode(10), 'utf8');
+if (hasInlineLabels) {
+  fs.appendFileSync(${JSON.stringify(promptLogPath)}, prompt + String.fromCharCode(10) + '---PROMPT---' + String.fromCharCode(10), 'utf8');
 }
 
 const text = hasInlineLabels
@@ -74,6 +77,9 @@ setTimeout(() => process.exit(0), delayMs + 20);
 );
 chmodSync(fakeCodexPath, 0o755);
 
+if (process.platform === 'win32') {
+  writeFileSync(`${fakeCodexPath}.ps1`, '$env:RAGENT_TEST_CODEX_PROMPT = $args[-1]\r\n' + `& '${process.execPath.replaceAll("'", "''")}' '${fakeCodexPath.replaceAll("'", "''")}'\r\n` + 'exit $LASTEXITCODE\r\n', 'utf8');
+}
 writeFileSync(
   join(configDir, 'tools.json'),
   JSON.stringify(
@@ -81,7 +87,7 @@ writeFileSync(
       {
         id: 'fake-codex',
         name: 'Fake Codex',
-        command: fakeCodexPath,
+        command: process.platform === 'win32' ? `${fakeCodexPath}.ps1` : fakeCodexPath,
         runtimeFamily: 'codex-json',
         models: [{ id: 'fake-model', label: 'Fake model' }],
         reasoning: {
@@ -99,12 +105,16 @@ writeFileSync(
 );
 
 process.env.HOME = tempHome;
+process.env.RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES = '1';
+process.env.RAGENT_INSTANCE_ROOT = instanceRoot;
+if (process.platform === 'win32') process.env.USERPROFILE = tempHome;
 process.env.RAGENT_CONFIG_DIR = configDir;
 process.env.RAGENT_MEMORY_DIR = memoryDir;
 process.env.RAGENT_WORK_ROOT_DIR = workDir;
 process.env.RAGENT_DISABLE_SYSTEMD_DETACHED_RUNNER = '1';
-process.env.PATH = `${tempBin}:${process.env.PATH}`;
-process.env.PROMPT_LOG_FILE = promptLogPath;
+process.env.RAGENT_RUNNER_SUPERVISOR_SOCKET = process.platform === 'win32'
+  ? `\\\\.\\pipe\\ragent-label-test-${randomBytes(12).toString('hex')}` : '';
+process.env.PATH = `${tempBin}${delimiter}${process.env.PATH}`;
 
 const sessionManager = await import(
   pathToFileURL(join(repoRoot, 'chat', 'session-manager.mjs')).href
@@ -120,6 +130,9 @@ const {
   killAll,
 } = sessionManager;
 const { setContextHead } = history;
+const supervisor = process.platform === 'win32'
+  ? await (await import('../chat/runner-supervisor-daemon.mjs')).createRunnerSupervisorServer()
+  : null;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -159,7 +172,9 @@ try {
     description: 'Review edit decisions for the current draft.',
   });
 
-  const target = await createSession(tempHome, 'fake-codex', '');
+  const target = await createSession(tempHome, 'fake-codex', '', {
+    ...(process.platform === 'win32' ? { riskMode: 'conservative-auto' } : {}),
+  });
   await setContextHead(target.id, {
     mode: 'summary',
     summary: 'This conversation is about Ragent session grouping, rename prompts, and keeping related work under the same top-level project.',
@@ -173,6 +188,7 @@ try {
     tool: 'fake-codex',
     model: 'fake-model',
     effort: 'low',
+    ...(process.platform === 'win32' ? { contextBudget: { developerInstructions: 1000 } } : {}),
   });
 
   await waitFor(
@@ -203,5 +219,6 @@ try {
   console.log('test-session-label-prompt-context: ok');
 } finally {
   killAll();
+  await supervisor?.close();
   await safeRm(tempHome);
 }

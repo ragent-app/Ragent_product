@@ -24,6 +24,18 @@ function isUsableDescription(description, toolName = '') {
   return !GENERIC_ACTIVITY_PLACEHOLDER_RE.test(normalized);
 }
 
+export function needsActivityDescriptionLocalization(description, uiLanguage = '') {
+  const text = typeof description === 'string' ? description.trim() : '';
+  const lang = typeof uiLanguage === 'string' ? uiLanguage.trim().toLowerCase() : '';
+  if (!text || !lang) return false;
+  const hasLatinWords = /[A-Za-z]{2,}/.test(text);
+  if (!hasLatinWords) return false;
+  if (lang.startsWith('zh')) return !/[\u4e00-\u9fff]/.test(text);
+  if (lang.startsWith('ja')) return !/[\u3040-\u30ff\u4e00-\u9fff]/.test(text);
+  if (lang.startsWith('ko')) return !/[\uac00-\ud7af]/.test(text);
+  return false;
+}
+
 // Provider text is display data, never an execution or authorization signal.
 export function safeActivityDescription(value) {
   if (typeof value !== 'string') return '';

@@ -1296,17 +1296,33 @@ export function buildSessionBackgroundAiProjection(session) {
       retryAfterMs: gate?.retryAfterMs ?? null,
     };
   });
+  const actionSummaryEnabled = isEnvToggleEnabled(process.env.RAGENT_ACTION_SUMMARIES, { defaultValue: true });
+  const actionSummaryGate = provider ? aiCircuitBreaker.getGate(provider, 'action_summary_batch') : null;
+  gateInfo.push({
+    kind: 'action-summary',
+    operation: 'action_summary_batch',
+    enabled: actionSummaryEnabled,
+    throttled: false,
+    breakerState: actionSummaryGate?.state || 'closed',
+    retryAfterMs: actionSummaryGate?.retryAfterMs ?? null,
+  });
+  const features = Object.fromEntries(gateInfo.map((gate) => [gate.kind, gate]));
   const allDisabled = gateInfo.every((gate) => !gate.enabled);
-  const breakerProblem = gateInfo.find((gate) => gate.breakerState !== 'closed' && gate.breakerState !== 'half_open');
+  const breakerProblem = gateInfo.find((gate) => gate.enabled && gate.breakerState !== 'closed' && gate.breakerState !== 'half_open');
+  const queueHasActiveOrOutcome = Boolean(
+    queueStatus
+    && ['queued', 'running', 'succeeded', 'failed', 'skipped'].includes(queueStatus.status),
+  );
+  const queueOperationGate = queueStatus?.operation
+    ? gateInfo.find((gate) => gate.operation === queueStatus.operation)
+    : null;
   let status = 'idle';
-  if (allDisabled) {
-    status = 'disabled';
-  } else if (queueStatus && (queueStatus.status === 'queued' || queueStatus.status === 'running')) {
+  if (queueHasActiveOrOutcome && (!queueOperationGate || queueOperationGate.enabled)) {
     status = queueStatus.status;
+  } else if (allDisabled) {
+    status = 'disabled';
   } else if (breakerProblem) {
     status = breakerProblem.breakerState === 'open' ? 'cooldown' : breakerProblem.breakerState;
-  } else if (queueStatus && ['succeeded', 'failed', 'skipped'].includes(queueStatus.status)) {
-    status = queueStatus.status;
   }
   return {
     status,
@@ -1326,6 +1342,7 @@ export function buildSessionBackgroundAiProjection(session) {
           queueDepth: queueStatus.queueDepth,
         }
       : {}),
+    features,
     gates: gateInfo,
   };
 }

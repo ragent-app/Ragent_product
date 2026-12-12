@@ -720,6 +720,7 @@ export function createNativeChatController({
   getProjects,
   getLinkPreviewEnabled = () => true,
   onSessionStateChange,
+  onSessionError,
   onCatalogDirty,
   onToast,
   onOpenSheet,
@@ -2343,7 +2344,7 @@ export function createNativeChatController({
         );
         traces.push({
           title: String(title),
-          status: ev.status || 'completed',
+          status: ev.state || ev.status || 'completed',
           isTool: type === 'tool_use' || type === 'operation',
         });
       }
@@ -2436,7 +2437,12 @@ export function createNativeChatController({
         method: 'GET',
       });
       if (gen !== ctx.openGeneration) return;
-      if (!res.ok) throw new Error(`${t('chat.load_failed')} (${res.status})`);
+      if (!res.ok) {
+        if (res.status === 404 || res.status === 403) {
+          onSessionError?.({ sessionId: ctx.sessionId, status: res.status });
+        }
+        throw new Error(`${t('chat.load_failed')} (${res.status})`);
+      }
       const data = await res.json();
       if (gen !== ctx.openGeneration) return;
       ctx.loadingInitial = false;
@@ -2456,8 +2462,10 @@ export function createNativeChatController({
     const gen = ctx.openGeneration;
     if (!sessionId || !ctx.hasOlder || ctx.loadingOlder || !ctx.earliestSeq || !transport?.isRealtimeConnected?.()) return;
     ctx.loadingOlder = true;
+    renderTimeline();
     const prevHeight = timelineScroll.scrollHeight;
     const prevTop = timelineScroll.scrollTop;
+    let shouldRestoreScroll = false;
     try {
       const res = await transport.fetch(
         `/api/sessions/${encodeURIComponent(sessionId)}/events?filter=visible&direction=before&beforeSeq=${ctx.earliestSeq}&limit=40`,
@@ -2472,25 +2480,40 @@ export function createNativeChatController({
         const fresh = older.filter((e) => !seen.has(e.id || eventSeq(e)));
         ctx.events = [...fresh, ...ctx.events];
         ctx.earliestSeq = eventSeq(ctx.events[0]) || ctx.earliestSeq;
+        shouldRestoreScroll = fresh.length > 0;
       }
-      ctx.hasOlder = Boolean(data?.hasMore || data?.hasOlder || older.length >= 40);
-      renderTimeline();
-      requestAnimationFrame(() => {
-        if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
-        const deltaH = timelineScroll.scrollHeight - prevHeight;
-        timelineScroll.scrollTop = prevTop + Math.max(0, deltaH);
-      });
+      if (typeof data?.pagination?.hasMoreBefore === 'boolean') {
+        ctx.hasOlder = data.pagination.hasMoreBefore;
+      } else if (typeof data?.hasMoreBefore === 'boolean') {
+        ctx.hasOlder = data.hasMoreBefore;
+      } else if (typeof data?.pagination?.hasOlder === 'boolean') {
+        ctx.hasOlder = data.pagination.hasOlder;
+      } else if (typeof data?.hasOlder === 'boolean') {
+        ctx.hasOlder = data.hasOlder;
+      } else if (typeof data?.hasMore === 'boolean') {
+        ctx.hasOlder = data.hasMore;
+      } else {
+        ctx.hasOlder = false;
+      }
     } catch {
     } finally {
       if (gen === ctx.openGeneration && ctx.sessionId === sessionId) {
         ctx.loadingOlder = false;
+        renderTimeline();
+        if (shouldRestoreScroll) {
+          requestAnimationFrame(() => {
+            if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
+            const deltaH = timelineScroll.scrollHeight - prevHeight;
+            timelineScroll.scrollTop = prevTop + Math.max(0, deltaH);
+          });
+        }
       }
     }
   }
 
   function computeTimelineRenderSignature() {
     const lastEv = ctx.events.length ? ctx.events[ctx.events.length - 1] : null;
-    const lastEvKey = lastEv ? `${lastEv.id || ''}:${eventSeq(lastEv)}:${String(lastEv.status || '')}` : '';
+    const lastEvKey = lastEv ? `${lastEv.id || ''}:${eventSeq(lastEv)}:${String(lastEv.state || lastEv.status || '')}` : '';
     const aprIds = ctx.pendingApprovals.map((a) => `${a.approvalId || ''}:${a.status || ''}`).join(',');
     const qIds = ctx.asyncQuestionGroups
       .map((g) => `${g.key}:${(g.items || []).filter((q) => !q.answered).length}`)
@@ -2499,6 +2522,8 @@ export function createNativeChatController({
     return [
       ctx.sessionId,
       ctx.loadingInitial ? '1' : '0',
+      ctx.loadingOlder ? '1' : '0',
+      ctx.hasOlder ? '1' : '0',
       ctx.loadError,
       ctx.events.length,
       lastEvKey,
@@ -2599,6 +2624,8 @@ export function createNativeChatController({
         ctx.runStatus = 'running';
       } else if (statusRaw === 'failed' || statusRaw === 'error') {
         ctx.runStatus = 'failed';
+        ctx.streamingText = '';
+        ctx.liveProgressText = '';
       } else if (statusRaw === 'completed' || statusRaw === 'idle' || statusRaw === 'cancelled' || activeRun === null) {
         ctx.runStatus = 'idle';
         ctx.streamingText = '';
@@ -3138,6 +3165,8 @@ export function createNativeChatController({
           const tOpen = ctx.expandedThinkingRows.has(tKey);
           const tRow = document.createElement('div');
           tRow.className = 'thinking-row';
+          const tState = String(pEv.state || pEv.status || '').trim().toLowerCase();
+          if (tState) tRow.dataset.state = tState;
           const tHead = document.createElement('button');
           tHead.type = 'button';
           tHead.className = `thinking-header${tOpen ? ' is-open' : ''}`;
@@ -3180,6 +3209,8 @@ export function createNativeChatController({
         } else {
           const line = document.createElement('div');
           line.className = 'process-op-line';
+          const opState = String(pEv.state || pEv.status || '').trim().toLowerCase();
+          if (opState) line.dataset.state = opState;
           const title = resolveOperationDisplayTitle(
             pEv,
             buildToolSummaryMap(ctx.events),
@@ -3278,7 +3309,9 @@ export function createNativeChatController({
         if (isNoticeEvent(ev)) {
           if (!text.trim()) return;
           const notice = document.createElement('div');
-          const errLike = String(ev.level || ev.status || '').includes('err') || String(ev.status || '').includes('fail');
+          const errLike = String(ev.level || ev.status || '').includes('err')
+            || String(ev.status || '').includes('fail')
+            || /^\s*(?:error|failed)\s*[:：]/i.test(text);
           notice.className = `timeline-notice${errLike ? ' is-error' : ''}`;
           notice.textContent = text;
           groupEl.appendChild(notice);

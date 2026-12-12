@@ -642,12 +642,12 @@ export function classifyRisk(input = {}) {
   }
 
   const facts = parseCommandFacts(command, { cwd, projectRoot, home, declaredCategory, riskContext, literalArgv: input.literalArgv });
-  let pc = classifyPrivilegedOperation({ command, declaredCategory, cwd });
+  let pcSource = facts?.useLiteral && facts?.unwrappedCommand ? facts.unwrappedCommand : command;
+  let pc = classifyPrivilegedOperation({ command: pcSource, declaredCategory, cwd });
   // 前导包装（env/command/nohup/nice/timeout/exec）后的 sudo 此前会被当成包装命令
   // 本身而漏判（`env sudo apt install` 曾判成普通 env）。解析器看穿包装后，分类决策
   // 改用解包命令重新派生，让 install/delete/sudo 分支对同一命令给出同一语义。
-  let pcSource = command;
-  if (facts && facts.unwrappedCommand && facts.unwrappedCommand !== command) {
+  if (facts && facts.unwrappedCommand && facts.unwrappedCommand !== pcSource) {
     pcSource = facts.unwrappedCommand;
     pc = classifyPrivilegedOperation({ command: pcSource, declaredCategory, cwd });
   }
@@ -657,9 +657,9 @@ export function classifyRisk(input = {}) {
   signals.sudo = pc.sawSudo === true;
   signals.composite = pc.composite;
 
-  const tokens = facts?.command === pcSource && Array.isArray(input.literalArgv)
+  const tokens = (facts?.useLiteral || (facts?.command === pcSource && Array.isArray(input.literalArgv)
     && facts?.wrappers?.length === 0 && facts?.environmentAssignments?.length === 0
-    && facts?.program === input.literalArgv[0]?.toLowerCase()
+    && facts?.program === input.literalArgv[0]?.toLowerCase()))
     ? facts.tokens : tokenizeCommand(pcSource).tokens;
   const { rest } = stripSudo(tokens); // args after the real program
   const innerFacts = facts?.scriptInterpreter && facts?.innerCommand

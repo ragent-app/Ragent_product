@@ -63,12 +63,13 @@ const BUILTIN_ALIASES = new Map([
   ['cp', 'copy-item'], ['copy', 'copy-item'], ['cpi', 'copy-item'],
   ['mv', 'move-item'], ['move', 'move-item'], ['mi', 'move-item'],
   ['ren', 'rename-item'], ['rni', 'rename-item'],
-  ['rm', 'remove-item'], ['del', 'remove-item'], ['ri', 'remove-item'],
-  ['echo', 'write-output'], ['write', 'write-output'], ['sleep', 'start-sleep'], ['sort', 'sort-object'], ['ft', 'format-table'], ['fl', 'format-list'],
+  ['rm', 'remove-item'], ['del', 'remove-item'], ['ri', 'remove-item'], ['rd', 'remove-item'], ['erase', 'remove-item'],
+  ['echo', 'write-output'], ['write', 'write-output'], ['sleep', 'start-sleep'], ['sort', 'sort-object'],
+  ['ft', 'format-table'], ['fl', 'format-list'], ['fw', 'format-wide'], ['fc', 'format-custom'],
   ['where', 'where-object'], ['?', 'where-object'],
 ]);
-const FILTERS = new Set(['select-object', 'sort-object', 'format-table', 'format-list', 'measure-object', 'out-null', 'out-string', 'write-output', 'get-date', 'get-location', 'get-service', 'get-process', 'get-command']);
-const SAFE_FILTER_PARAMS = new Set(['first', 'last', 'skip', 'unique', 'property', 'descending', 'width', 'line', 'name', 'displayname', 'noenumerate', 'id', 'module', 'commandtype', 'all', 'listimported', 'includeusername', 'autosize', 'erroraction']);
+const FILTERS = new Set(['select-object', 'sort-object', 'format-table', 'format-list', 'format-wide', 'format-custom', 'measure-object', 'out-null', 'out-string', 'write-output', 'get-date', 'get-location', 'get-service', 'get-process', 'get-command']);
+const SAFE_FILTER_PARAMS = new Set(['first', 'last', 'skip', 'unique', 'property', 'descending', 'width', 'column', 'line', 'name', 'displayname', 'noenumerate', 'id', 'module', 'commandtype', 'all', 'listimported', 'includeusername', 'autosize', 'erroraction']);
 const SAFE_FILTER_SWITCHES = new Set(['unique', 'descending', 'noenumerate', 'all', 'listimported', 'includeusername', 'autosize']);
 const WORKSPACE_SCRIPT_TASKS = new Set(['build', 'check', 'format:check', 'format-check', 'lint', 'test', 'test:ci', 'test:unit', 'typecheck', 'type-check']);
 const WORKSPACE_SCRIPT_RUNNERS = new Set(['npm', 'npm.cmd', 'npm.exe', 'pnpm', 'pnpm.cmd', 'pnpm.exe', 'yarn', 'yarn.cmd', 'yarn.exe', 'bun', 'bun.exe']);
@@ -518,13 +519,432 @@ async function inspectRecursiveTarget(target, context, fsApi, {
   return true;
 }
 
+const DELETE_COMMAND_NAMES = new Set(['remove-item', 'rm', 'ri', 'del', 'erase', 'rd', 'rmdir', 'rm.exe', 'rmdir.exe', 'del.exe']);
+const NON_FILE_ARG_COMMANDS = new Set([
+  'write-output', 'write-host', 'format-table', 'format-list', 'format-wide', 'format-custom',
+  'format-hex', 'select-object', 'sort-object', 'measure-object', 'out-null', 'out-string',
+]);
+const CATASTROPHIC_ENV_VARS = new Set([
+  'env:systemroot', 'env:windir', 'env:userprofile', 'env:programfiles', 'env:programfiles(x86)',
+  'env:systemdrive', 'home', 'pshome',
+]);
+
+function normalizePsCommandToken(rawName) {
+  const raw = String(rawName || '').trim();
+  if (!raw) return { raw: '', base: '', withoutExe: '', resolved: '' };
+  const base = raw.replace(/^.*[/\\]/, '').toLowerCase();
+  const withoutExe = base.replace(/\.(?:exe|cmd|bat|ps1)$/i, '');
+  const resolved = BUILTIN_ALIASES.get(base) || BUILTIN_ALIASES.get(withoutExe) || base;
+  return { raw, base, withoutExe, resolved };
+}
+
+function isProtectedRootPath(candidatePath, context = {}) {
+  const raw = String(candidatePath || '').trim();
+  if (!raw) return false;
+  const protectedRoots = (context.protectedRoots || [])
+    .map((root) => typeof root === 'string' ? root : root?.path)
+    .filter((root) => typeof root === 'string' && root);
+  const resolved = win.isAbsolute(raw) ? raw : (context.cwd ? win.resolve(context.cwd, raw) : raw);
+  if (protectedRoots.some((root) => inside(resolved, root) || inside(raw, root))) return true;
+  if (/(?:^|[\\/])\.ragent(?:[\\/]|$)/i.test(raw)) return true;
+  return WINDOWS_PROFILE_SENSITIVE.test(win.normalize(resolved)) || WINDOWS_SYSTEM_SENSITIVE.test(win.normalize(resolved));
+}
+
+function isSensitivePathValue(rawValue) {
+  const s = String(rawValue || '').trim().replace(/^['"]|['"]$/g, '');
+  if (!s) return false;
+  if (/(?:^|[\s"'\\/])(?:\.env(?:\.[^/\s"']+)?|\.ssh(?:[\\/]|$)|\.gnupg(?:[\\/]|$)|\.aws(?:[\\/]|$)|\.kube(?:[\\/]|$)|\.ragent(?:[\\/]|$))/i.test(s)) {
+    return true;
+  }
+  if (/^\/etc\/(?:shadow|sudoers|passwd|ssh)(?:\/|$)/i.test(s)) return true;
+  return WINDOWS_PROFILE_SENSITIVE.test(win.normalize(s)) || WINDOWS_SYSTEM_SENSITIVE.test(win.normalize(s));
+}
+
+function isCatastrophicDeleteTargetValue(rawValue, variablePath, nestedVariables, context = {}) {
+  if (variablePath && CATASTROPHIC_ENV_VARS.has(String(variablePath).toLowerCase())) {
+    return true;
+  }
+  const s = String(rawValue || '').trim().replace(/^['"]|['"]$/g, '');
+  if (Array.isArray(nestedVariables) && nestedVariables.some((v) => CATASTROPHIC_ENV_VARS.has(String(v).toLowerCase()))) {
+    if (/^(?:\$env:(?:systemroot|windir|userprofile|programfiles(?:\(x86\))?|systemdrive)|\$home|\$\{(?:env:)?[^}]+\})(?:[\\/]\*?)?$/i.test(s)) {
+      return true;
+    }
+  }
+  if (!s) return false;
+  if (/^[a-z]:[\\/]?$/i.test(s) || /^[a-z]:[\\/]\*$/i.test(s)) return true;
+  if (/^\/$/.test(s) || /^\/\*$/.test(s) || /^\/[a-z][\\/]?$/i.test(s)) return true;
+  if (/^(?:[a-z]:|\/[a-z])[\\/](?:windows|program files(?: \(x86\))?|users)(?:[\\/]\*?)?$/i.test(s)) return true;
+  if (/^(?:\$env:(?:systemroot|windir|userprofile|programfiles(?:\(x86\))?|systemdrive)|%(?:systemroot|windir|userprofile|programfiles|systemdrive)%|\$home|~)(?:[\\/]\*?)?$/i.test(s)) {
+    return true;
+  }
+  if (isProtectedRootPath(s, context)) return true;
+  if (context.cwd && !/^\.{2}$/.test(s) && !/^-\w/.test(s)) {
+    const cleaned = s.replace(/[\\/]+\*$/, '');
+    const resolved = win.isAbsolute(cleaned) ? win.resolve(cleaned) : win.resolve(context.cwd, cleaned);
+    const resolvedLower = resolved.toLowerCase();
+    const systemRoots = [...systemPathRootsForPlatform('win32'), ...(context.systemPathRoots || [])]
+      .map((root) => typeof root === 'string' ? root : root?.path)
+      .filter((root) => typeof root === 'string' && root);
+    if (systemRoots.some((root) => {
+      const rootResolved = win.resolve(root).toLowerCase();
+      return resolvedLower === rootResolved
+        || (/^[a-z]:\\windows\\(?:system32|syswow64)$/i.test(rootResolved) && inside(resolved, root));
+    })) {
+      return true;
+    }
+    const parsed = win.parse(resolved);
+    if (parsed.root && win.normalize(resolved).toLowerCase() === win.normalize(parsed.root).toLowerCase()) return true;
+  }
+  return false;
+}
+
+function evaluateNormalizedCommandRedlines(name, argEntries, redirectionLocations, context = {}) {
+  let hard = null;
+  let recommended = null;
+  const setHard = (code, reason) => {
+    if (!hard) hard = { hardRedline: true, recommendedRedline: true, code, reason };
+  };
+  const setRecommended = (code, reason) => {
+    if (!recommended) recommended = { hardRedline: false, recommendedRedline: true, code, reason };
+  };
+
+  const { base, withoutExe, resolved } = normalizePsCommandToken(name);
+  const literalArgs = [];
+  for (const arg of argEntries) {
+    if (arg.kind === 'literal' && typeof arg.value === 'string') {
+      literalArgs.push(arg.value);
+    } else if (arg.kind === 'literal_list' && Array.isArray(arg.values)) {
+      for (const v of arg.values) {
+        if (typeof v === 'string') literalArgs.push(v);
+      }
+    } else if (arg.kind === 'parameter') {
+      if (typeof arg.value === 'string') literalArgs.push(arg.value);
+    }
+  }
+  const lowerArgs = literalArgs.map((v) => v.toLowerCase());
+
+  if (['format', 'format.com', 'format.exe', 'format-volume', 'clear-disk', 'diskpart', 'diskpart.exe',
+    'dd', 'mkfs', 'wipefs', 'shred', 'fdisk', 'parted'].includes(base) || /^mkfs\./.test(withoutExe)) {
+    setHard('windows_high_risk_target', `catastrophic disk or volume command: ${base}`);
+  }
+  if (base === 'cipher' || base === 'cipher.exe') {
+    const hasWipe = argEntries.some((arg) => (
+      (arg.kind === 'parameter' && String(arg.name || '').toLowerCase() === 'w')
+      || (typeof arg.value === 'string' && /^[/-]w(?::|$)/i.test(arg.value.trim()))
+    ));
+    if (hasWipe) setHard('windows_high_risk_target', 'cipher /w free-space wipe requires owner approval');
+  }
+  if ((base === 'vssadmin' || base === 'vssadmin.exe') && lowerArgs.includes('delete')) {
+    setHard('windows_high_risk_target', 'vssadmin delete requires owner approval');
+  }
+  if ((base === 'wbadmin' || base === 'wbadmin.exe') && lowerArgs.includes('delete')) {
+    setHard('windows_high_risk_target', 'wbadmin delete requires owner approval');
+  }
+  if ((base === 'bcdedit' || base === 'bcdedit.exe') && (lowerArgs.includes('delete') || lowerArgs.includes('/delete') || lowerArgs.includes('import') || lowerArgs.includes('/import'))) {
+    setHard('windows_high_risk_target', 'bcdedit destructive operation requires owner approval');
+  }
+
+  if (DELETE_COMMAND_NAMES.has(resolved) || DELETE_COMMAND_NAMES.has(base)) {
+    for (const arg of argEntries) {
+      if (arg.kind === 'parameter' && !arg.value && !arg.variablePath && !arg.nestedVariables?.length) continue;
+      const values = arg.kind === 'literal_list' && Array.isArray(arg.values)
+        ? arg.values
+        : (typeof arg.value === 'string' ? [arg.value] : ['']);
+      for (const val of values) {
+        if (isCatastrophicDeleteTargetValue(val, arg.variablePath, arg.nestedVariables, context)) {
+          if (isProtectedRootPath(val, context)) {
+            setHard('protected_control_path', 'protected control-plane path requires owner approval');
+          } else {
+            setHard('windows_high_risk_target', 'catastrophic system or root deletion requires owner approval');
+          }
+        }
+      }
+    }
+  }
+
+  if (base === 'msiexec' || base === 'msiexec.exe') {
+    setRecommended('windows_privileged_install', 'installer execution requires owner approval');
+  } else if (['winget', 'winget.exe', 'choco', 'choco.exe', 'scoop'].includes(base) && lowerArgs.includes('install')) {
+    setRecommended('windows_privileged_install', 'package installation requires owner approval');
+  } else if (['gsudo', 'gsudo.exe', 'sudo', 'sudo.exe', 'runas', 'runas.exe'].includes(base)) {
+    setRecommended('windows_privileged_install', 'elevated execution requires owner approval');
+  } else if (resolved === 'start-process') {
+    for (let i = 0; i < argEntries.length; i += 1) {
+      const arg = argEntries[i];
+      if (arg.kind === 'parameter' && String(arg.name || '').toLowerCase() === 'verb') {
+        const nextVal = typeof arg.value === 'string' ? arg.value : argEntries[i + 1]?.value;
+        if (typeof nextVal === 'string' && nextVal.trim().toLowerCase() === 'runas') {
+          setRecommended('windows_privileged_install', 'elevated Start-Process requires owner approval');
+        }
+      }
+    }
+  }
+
+  for (const targetLoc of redirectionLocations) {
+    if (isProtectedRootPath(targetLoc, context)) {
+      setHard('protected_control_path', 'protected control-plane path requires owner approval');
+    } else if (isSensitivePathValue(targetLoc)) {
+      setRecommended('windows_high_risk_target', 'sensitive path requires owner approval');
+    }
+  }
+
+  if (!NON_FILE_ARG_COMMANDS.has(resolved)) {
+    for (const val of literalArgs) {
+      if (isProtectedRootPath(val, context)) {
+        setHard('protected_control_path', 'protected control-plane path requires owner approval');
+      } else if (isSensitivePathValue(val)) {
+        setRecommended('windows_high_risk_target', 'sensitive path requires owner approval');
+      }
+    }
+  }
+
+  return hard || recommended;
+}
+
+export function evaluatePowerShellAstRedlines(ast, context = {}) {
+  if (!ast || typeof ast !== 'object') return null;
+  let hard = null;
+  let recommended = null;
+  const record = (r) => {
+    if (!r) return;
+    if (r.hardRedline && !hard) hard = r;
+    else if (r.recommendedRedline && !recommended) recommended = r;
+  };
+
+  if (ast.unsafeRequirements === true) {
+    record({ hardRedline: false, recommendedRedline: true, code: 'windows_privileged_install', reason: 'script requirements may load code or require elevation' });
+  }
+
+  const commands = Array.isArray(ast.commands) ? ast.commands : [];
+  for (const entry of commands) {
+    const elements = Array.isArray(entry.elements) ? entry.elements : [];
+    const argEntries = elements.slice(1);
+    const redirectLocations = Array.isArray(entry.redirectFacts)
+      ? entry.redirectFacts
+        .filter((r) => r.type === 'FileRedirectionAst' && typeof r.location === 'string' && r.location)
+        .map((r) => r.location)
+      : [];
+    record(evaluateNormalizedCommandRedlines(entry.name, argEntries, redirectLocations, context));
+  }
+
+  const expressions = Array.isArray(ast.expressions) ? ast.expressions : [];
+  for (const expr of expressions) {
+    const redirectLocations = Array.isArray(expr.redirectFacts)
+      ? expr.redirectFacts
+        .filter((r) => r.type === 'FileRedirectionAst' && typeof r.location === 'string' && r.location)
+        .map((r) => r.location)
+      : [];
+    for (const loc of redirectLocations) {
+      if (isProtectedRootPath(loc, context)) {
+        record({ hardRedline: true, recommendedRedline: true, code: 'protected_control_path', reason: 'protected control-plane path requires owner approval' });
+      } else if (isSensitivePathValue(loc)) {
+        record({ hardRedline: false, recommendedRedline: true, code: 'windows_high_risk_target', reason: 'sensitive path requires owner approval' });
+      }
+    }
+    if (expr.staticFileCall?.path) {
+      const target = expr.staticFileCall.path;
+      if (isProtectedRootPath(target, context)) {
+        record({ hardRedline: true, recommendedRedline: true, code: 'protected_control_path', reason: 'protected control-plane path requires owner approval' });
+      } else if (expr.staticFileCall.kind === 'delete' && isCatastrophicDeleteTargetValue(target, null, null, context)) {
+        record({ hardRedline: true, recommendedRedline: true, code: 'windows_high_risk_target', reason: 'catastrophic system or root deletion requires owner approval' });
+      } else if (isSensitivePathValue(target)) {
+        record({ hardRedline: false, recommendedRedline: true, code: 'windows_high_risk_target', reason: 'sensitive path requires owner approval' });
+      }
+    }
+  }
+
+  return hard || recommended;
+}
+
+function tokenizePowerShellLexicalStatements(commandText) {
+  const text = String(commandText || '');
+  const statements = [];
+  let tokens = [];
+  let redirects = [];
+  let expectRedirect = false;
+  let i = 0;
+  const pushStmt = () => {
+    if (tokens.length || redirects.length) {
+      statements.push({ tokens, redirects });
+    }
+    tokens = [];
+    redirects = [];
+    expectRedirect = false;
+  };
+  const pushWord = (value, quoted = false) => {
+    if (!value && !quoted) return;
+    if (expectRedirect) {
+      redirects.push(value);
+      expectRedirect = false;
+      return;
+    }
+    tokens.push({ value, quoted });
+  };
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1] || '';
+    if (ch === ' ' || ch === '\t') {
+      i += 1;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n' || ch === ';') {
+      pushStmt();
+      i += 1;
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      pushStmt();
+      i += 2;
+      continue;
+    }
+    if (ch === '|' || ch === '&') {
+      pushStmt();
+      i += 1;
+      continue;
+    }
+    if (ch === '(' || ch === ')' || ch === ',') {
+      i += 1;
+      continue;
+    }
+    if (ch === '<' && next === '#') {
+      const close = text.indexOf('#>', i + 2);
+      i = close >= 0 ? close + 2 : text.length;
+      continue;
+    }
+    if (ch === '#') {
+      const eol = text.indexOf('\n', i);
+      i = eol >= 0 ? eol + 1 : text.length;
+      pushStmt();
+      continue;
+    }
+    if (ch === '@' && (next === "'" || next === '"') && (text[i + 2] === '\n' || (text[i + 2] === '\r' && text[i + 3] === '\n'))) {
+      const quote = next;
+      let cursor = text[i + 2] === '\r' ? i + 4 : i + 3;
+      let buf = '';
+      while (cursor < text.length) {
+        const lineEnd = text.indexOf('\n', cursor);
+        const line = (lineEnd >= 0 ? text.slice(cursor, lineEnd) : text.slice(cursor)).replace(/\r$/, '');
+        if (line === `${quote}@`) {
+          cursor = lineEnd >= 0 ? lineEnd + 1 : text.length;
+          break;
+        }
+        buf += `${line}\n`;
+        if (lineEnd < 0) {
+          cursor = text.length;
+          break;
+        }
+        cursor = lineEnd + 1;
+      }
+      pushWord(buf, true);
+      i = cursor;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      let cursor = i + 1;
+      let buf = '';
+      while (cursor < text.length) {
+        const c = text[cursor];
+        if (quote === "'" && c === "'" && text[cursor + 1] === "'") {
+          buf += "'";
+          cursor += 2;
+          continue;
+        }
+        if (quote === '"' && c === '`' && cursor + 1 < text.length) {
+          buf += text[cursor + 1];
+          cursor += 2;
+          continue;
+        }
+        if (c === quote) {
+          cursor += 1;
+          break;
+        }
+        buf += c;
+        cursor += 1;
+      }
+      pushWord(buf, true);
+      i = cursor;
+      continue;
+    }
+    if (/^(?:\*|\d+)?>>?/.test(text.slice(i))) {
+      const match = /^(?:\*|\d+)?>>?(?:&\d+)?/.exec(text.slice(i));
+      const op = match[0];
+      i += op.length;
+      if (!/&\d+$/.test(op)) expectRedirect = true;
+      continue;
+    }
+    let buf = '';
+    while (i < text.length) {
+      const c = text[i];
+      if (c === '`' && i + 1 < text.length) {
+        buf += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (/[\s;|&><\r\n,]/.test(c) || ((c === '(' || c === ')') && !buf.startsWith('$'))) break;
+      buf += c;
+      i += 1;
+    }
+    pushWord(buf, false);
+  }
+  pushStmt();
+  return statements;
+}
+
+export function scanWindowsPowerShellLexicalRedlines(commandText, context = {}) {
+  if (typeof commandText !== 'string' || !commandText.trim()) return null;
+  const statements = tokenizePowerShellLexicalStatements(commandText);
+  let hard = null;
+  let recommended = null;
+  for (const stmt of statements) {
+    if (!stmt.tokens.length) {
+      for (const loc of stmt.redirects) {
+        if (isProtectedRootPath(loc, context)) {
+          if (!hard) hard = { hardRedline: true, recommendedRedline: true, code: 'protected_control_path', reason: 'protected control-plane path requires owner approval' };
+        } else if (isSensitivePathValue(loc)) {
+          if (!recommended) recommended = { hardRedline: false, recommendedRedline: true, code: 'windows_high_risk_target', reason: 'sensitive path requires owner approval' };
+        }
+      }
+      continue;
+    }
+    const cmdTok = stmt.tokens[0];
+    if (cmdTok.quoted) continue;
+    const argEntries = stmt.tokens.slice(1).map((tok) => {
+      if (!tok.quoted && /^-[a-zA-Z_][\w-]*(?::.*)?$/.test(tok.value)) {
+        const colon = tok.value.indexOf(':');
+        if (colon > 0) {
+          return { kind: 'parameter', name: tok.value.slice(1, colon), value: tok.value.slice(colon + 1) };
+        }
+        return { kind: 'parameter', name: tok.value.slice(1) };
+      }
+      const varMatch = !tok.quoted && tok.value.match(/^\$(?:\{([^}]+)\}|([a-zA-Z_][\w:()]*))$/);
+      if (varMatch) {
+        return { kind: 'dynamic', value: tok.value, variablePath: varMatch[1] || varMatch[2] };
+      }
+      return { kind: 'literal', value: tok.value };
+    });
+    const res = evaluateNormalizedCommandRedlines(cmdTok.value, argEntries, stmt.redirects, context);
+    if (res?.hardRedline && !hard) hard = res;
+    else if (res?.recommendedRedline && !recommended) recommended = res;
+  }
+  return hard || recommended;
+}
+
 /** Converts native AST into bounded effects. It never executes the command. */
 export async function analyzeWindowsPowerShell(command, context = {}, { parse = parseWindowsPowerShellAst, expandGlob = expandWindowsPowerShellGlob, fsApi = { lstat, realpath, readdir }, executable } = {}) {
   let ast;
   try { ast = await parse(command, { executable }); } catch (error) {
-    return { complete: false, actions: [], reason: 'PowerShell parser unavailable', error: error.message };
+    return { complete: false, actions: [], reason: 'PowerShell parser unavailable', error: error.message, redline: null };
   }
-  if (ast.unsafeRequirements === true) return { complete: false, actions: [], reason: 'script requirements may load code or require elevation' };
+  if (ast.unsafeRequirements === true) {
+    return {
+      complete: false,
+      actions: [],
+      reason: 'script requirements may load code or require elevation',
+      ast,
+      redline: evaluatePowerShellAstRedlines(ast, context),
+    };
+  }
   // PowerShell 7 added command-chain operators which the inbox Windows
   // PowerShell 5.1 parser tokenizes but reports as syntax errors. Split only
   // top-level literal `&&` operators reported by that native tokenizer, then
@@ -543,12 +963,47 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
     if (segments.every(Boolean)) {
       const results = [];
       for (const segment of segments) results.push(await analyzeWindowsPowerShell(segment, context, { parse, expandGlob, fsApi, executable }));
+      const chainAstParsed = results.every((result) => result.ast && (!Array.isArray(result.ast.errors) || !result.ast.errors.length));
+      const mergedRedline = results.find((result) => result.redline?.hardRedline)?.redline
+        || results.find((result) => result.redline?.recommendedRedline)?.redline
+        || null;
+      const mergedAst = chainAstParsed ? {
+        parserVersion: ast.parserVersion,
+        psVersion: ast.psVersion,
+        errors: [],
+        dynamicNodes: results.flatMap((result) => result.ast?.dynamicNodes || []),
+        commands: results.flatMap((result) => result.ast?.commands || []),
+        expressions: results.flatMap((result) => result.ast?.expressions || []),
+      } : ast;
       if (results.every((result) => result.complete && result.actions.length)) {
         return { complete: true, actions: results.flatMap((result) => result.actions),
-          parserVersion: ast.parserVersion, psVersion: ast.psVersion, chainOperator: 'AndAnd' };
+          parserVersion: ast.parserVersion, psVersion: ast.psVersion, chainOperator: 'AndAnd',
+          ast: mergedAst, redline: mergedRedline };
+      }
+      if (chainAstParsed) {
+        return {
+          complete: false,
+          actions: results.flatMap((result) => result.actions || []),
+          reason: results.find((result) => !result.complete)?.reason || 'dynamic or unsupported PowerShell syntax',
+          parserVersion: ast.parserVersion,
+          psVersion: ast.psVersion,
+          chainOperator: 'AndAnd',
+          ast: mergedAst,
+          redline: mergedRedline,
+        };
       }
     }
   }
+  const astRedline = (!Array.isArray(ast.errors) || !ast.errors.length) ? evaluatePowerShellAstRedlines(ast, context) : null;
+  const inner = await analyzeWindowsPowerShellWithAst(ast, context, { expandGlob, fsApi, executable });
+  return {
+    ...inner,
+    ast,
+    redline: inner.redline !== undefined ? inner.redline : astRedline,
+  };
+}
+
+async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob = expandWindowsPowerShellGlob, fsApi = { lstat, realpath, readdir }, executable } = {}) {
   if (!ast.errors.length && ast.safeWebProbe && ['GET', 'HEAD'].includes(ast.safeWebProbe.method)) {
     let url;
     try { url = new URL(ast.safeWebProbe.url); } catch { url = null; }
@@ -625,7 +1080,7 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
     const previous = entry.elements[index - 1];
     // Literal property names describe formatting/selection only. Keep dynamic
     // calculated properties and arbitrary list-bearing commands out of this path.
-    if (lists.length === 1 && ['select-object', 'sort-object', 'format-table', 'format-list'].includes(program) &&
+    if (lists.length === 1 && ['select-object', 'sort-object', 'format-table', 'format-list', 'format-wide', 'format-custom'].includes(program) &&
         (index === 1 || (index === 2 && previous?.kind === 'parameter' &&
           String(previous.name || '').toLowerCase() === 'property' && !previous.argumentType)) &&
         Array.isArray(entry.elements[index].values) && entry.elements[index].values.length > 0 &&

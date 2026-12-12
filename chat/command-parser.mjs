@@ -461,6 +461,12 @@ export function parseCommandFacts(command, options = {}) {
   // 段级解析只做一层（展示/召回用），避免嵌套复合命令无限递归。
   const segmentDepth = Number.isInteger(options._segmentDepth) ? options._segmentDepth : 0;
 
+  const NON_FILE_ARG_BUILTINS = new Set(['echo', 'printf', 'true', 'false', ':']);
+  const quotePosixArgvToken = (token) => {
+    const s = String(token || '');
+    if (s && /^[A-Za-z0-9_./:=+-]+$/.test(s)) return s;
+    return `'${s.replace(/'/g, "'\\''")}'`;
+  };
   const legacy = tokenizeCommand(text);
   const literalArgv = options.literalArgv;
   const useLiteral = Array.isArray(literalArgv) && literalArgv.length > 0
@@ -468,9 +474,11 @@ export function parseCommandFacts(command, options = {}) {
     && /^[A-Za-z0-9_.+-]+$/.test(literalArgv[0])
     && !['env', 'command', 'nohup', 'nice', 'timeout', 'exec', 'sudo'].includes(literalArgv[0]);
   const tokens = useLiteral ? [...literalArgv] : legacy.tokens;
-  const composite = legacy.composite;
+  const composite = useLiteral ? false : legacy.composite;
   const { remaining, wrappers, environmentAssignments } = unwrapCommand(tokens);
-  const unwrappedCommand = useLiteral && wrappers.length === 0 && environmentAssignments.length === 0 ? text : joinTokens(remaining);
+  const unwrappedCommand = useLiteral && wrappers.length === 0 && environmentAssignments.length === 0
+    ? remaining.map(quotePosixArgvToken).join(' ')
+    : joinTokens(remaining);
   const stripped = stripSudo(remaining);
   const program = stripped.program;
   const rest = stripped.rest;
@@ -510,13 +518,19 @@ export function parseCommandFacts(command, options = {}) {
   // Prefer a sensitive path when a brace expansion contains several system
   // paths (`{/etc/passwd,/etc/shadow}`); the first path is not necessarily the
   // most security-relevant one.
-  const sensitiveSystemPath = SENSITIVE_SYSTEM_PATHS.find((path) => text.includes(path)) || '';
+  const sensitiveSystemPath = useLiteral
+    ? (NON_FILE_ARG_BUILTINS.has(program)
+      ? ''
+      : (SENSITIVE_SYSTEM_PATHS.find((path) => rest.some((arg) => arg.includes(path))) || ''))
+    : (SENSITIVE_SYSTEM_PATHS.find((path) => text.includes(path)) || '');
   const network = NETWORK_PROGRAMS.has(program)
     || (program === 'git' && ['push', 'fetch', 'pull', 'clone'].includes(verb));
   const scriptInterpreter = SCRIPT_INTERPRETERS.has(normalizedProgramName(program));
   const destructiveKeyword = scriptInterpreter
     && DESTRUCTIVE_SCRIPT_KEYWORDS.test(inner.command || text);
-  const downloadAndExecute = DOWNLOAD_AND_EXECUTE_PATTERNS.some((re) => re.test(text));
+  const downloadAndExecute = (useLiteral && !scriptInterpreter)
+    ? false
+    : DOWNLOAD_AND_EXECUTE_PATTERNS.some((re) => re.test(text));
   const findExec = program === 'find'
     && (rest.includes('-exec') || rest.includes('-execdir'));
   const findExecDestructive = findExec
@@ -567,8 +581,9 @@ export function parseCommandFacts(command, options = {}) {
     wrappers,
     environmentAssignments,
     tokens: remaining,
+    useLiteral,
     composite,
-    complex: isComplexCommand(text),
+    complex: useLiteral ? false : isComplexCommand(text),
     program,
     verb,
     args: rest,

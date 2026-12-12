@@ -21,6 +21,7 @@ const {
   buildToolSummaryMap,
   resolveOperationDisplayTitle,
 } = await import('../static/web-remote/chat-view.js');
+const { buildSessionDisplayEvents } = await import('../chat/session-display-events.mjs');
 const { handleRequest, stopFrontendBuildWatchers } = await import('../chat/router.mjs');
 
 // 1. PowerShell parenthesized Measure-Object pipeline parser check
@@ -128,6 +129,62 @@ const sessions = [
     riskMode: 'safe',
     updatedAt: new Date().toISOString(),
   },
+  {
+    id: 'sess-older-ok',
+    title: 'Older Pagination Verification',
+    projectId: 'proj-1',
+    status: 'completed',
+    tool: 'codex',
+    model: 'gpt-5',
+    riskMode: 'recommended',
+    updatedAt: new Date(Date.now() - 60_000).toISOString(),
+  },
+  {
+    id: 'sess-older-race',
+    title: 'Older Generation Race',
+    projectId: 'proj-1',
+    status: 'completed',
+    tool: 'codex',
+    model: 'gpt-5',
+    riskMode: 'recommended',
+    updatedAt: new Date(Date.now() - 120_000).toISOString(),
+  },
+  {
+    id: 'sess-mixed-lang',
+    title: 'Mixed Lang & Layer 3 Convergence',
+    projectId: 'proj-1',
+    status: 'failed',
+    tool: 'codex',
+    model: 'gpt-5',
+    riskMode: 'recommended',
+    updatedAt: new Date(Date.now() - 180_000).toISOString(),
+  },
+];
+
+const mixedLangRawHistory = [
+  { seq: 1, type: 'message', role: 'user', runId: 'run-mixed-1', content: 'Run build & tests' },
+  { seq: 2, type: 'reasoning', role: 'assistant', runId: 'run-mixed-1', providerMessageId: 'm-mix', providerBlockId: 't-mix', state: 'running', content: 'Analyzing repository state' },
+  { seq: 3, type: 'tool_use', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-mix-1', toolName: 'bash', toolInput: '{"command":"cat package.json","description":"Check build config"}', activityDescription: 'Check build config', activityDescriptionSource: 'tool_input_description' },
+  { seq: 4, type: 'tool_result', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-mix-1', toolName: 'bash', operationLifecycle: 'completed', exitCode: 0, content: '{"name":"ragent"}', actionSummary: '检查仓库构建配置' },
+  { seq: 5, type: 'tool_use', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-mix-2', toolName: 'bash', toolInput: '{"command":"git diff","description":"Inspect git diff"}', activityDescription: 'Inspect git diff', activityDescriptionSource: 'tool_input_description' },
+  { seq: 6, type: 'tool_result', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-mix-2', toolName: 'bash', operationLifecycle: 'completed', exitCode: 0, content: 'clean' },
+  { seq: 7, type: 'tool_use', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-delta-1', toolName: 'bash', toolInput: '{"command":"npm test"}' },
+  { seq: 8, type: 'tool_result', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-delta-1', toolName: 'bash', operationLifecycle: 'completed', exitCode: 0, content: 'ok' },
+  { seq: 9, type: 'tool_summary', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-delta-1', summary: '汇总测试运行结果' },
+  { seq: 10, type: 'tool_use', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-delta-2', toolName: 'bash', toolInput: '{"command":"git status"}' },
+  { seq: 11, type: 'tool_result', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-delta-2', toolName: 'bash', operationLifecycle: 'completed', exitCode: 0, content: 'clean' },
+  { seq: 12, type: 'tool_use', role: 'assistant', runId: 'run-mixed-1', providerToolUseId: 'tu-dangling-1', toolName: 'bash', toolInput: '{"command":"sleep 99"}' },
+  { seq: 13, type: 'status', runId: 'run-mixed-1', content: 'error: crashed' },
+  { seq: 14, type: 'message', role: 'assistant', runId: 'run-mixed-1', content: 'Partial failure recorded.' },
+];
+const mixedLangDisplayEvents = buildSessionDisplayEvents(mixedLangRawHistory, { sessionRunning: false });
+// Ensure actionSummary on op-1 is tested alongside buildSessionDisplayEvents tool_summary folding (tu-delta-1)
+// and a separate tool_summary delta event (tu-delta-2) resolved via buildToolSummaryMap().
+const mixedOp1 = mixedLangDisplayEvents.find((e) => e.type === 'operation' && e.providerToolUseId === 'tu-mix-1');
+if (mixedOp1) mixedOp1.actionSummary = '检查仓库构建配置';
+const mixedEventsWithDelta = [
+  ...mixedLangDisplayEvents,
+  { seq: 15, type: 'tool_summary', providerToolUseId: 'tu-delta-2', summary: '增量工具摘要回填' },
 ];
 
 const snapshots = {
@@ -220,7 +277,57 @@ const snapshots = {
       },
     ],
   },
+  'sess-older-ok': {
+    session: {
+      id: 'sess-older-ok',
+      title: 'Older Pagination Verification',
+      projectId: 'proj-1',
+      tool: 'codex',
+      model: 'gpt-5',
+      riskMode: 'recommended',
+      status: 'completed',
+    },
+    pagination: { hasMoreBefore: true },
+    latestSeq: 43,
+    events: [
+      { seq: 41, id: 'ev-ok-41', type: 'user_message', text: 'Latest prompt 41' },
+      { seq: 42, id: 'ev-ok-42', type: 'assistant_message', text: 'Latest reply 42' },
+    ],
+  },
+  'sess-older-race': {
+    session: {
+      id: 'sess-older-race',
+      title: 'Older Generation Race',
+      projectId: 'proj-1',
+      tool: 'codex',
+      model: 'gpt-5',
+      riskMode: 'recommended',
+      status: 'completed',
+    },
+    pagination: { hasMoreBefore: true },
+    latestSeq: 52,
+    events: [
+      { seq: 51, id: 'ev-race-51', type: 'user_message', text: 'Race prompt 51' },
+      { seq: 52, id: 'ev-race-52', type: 'assistant_message', text: 'Race reply 52' },
+    ],
+  },
+  'sess-mixed-lang': {
+    session: {
+      id: 'sess-mixed-lang',
+      title: 'Mixed Lang & Layer 3 Convergence',
+      projectId: 'proj-1',
+      tool: 'codex',
+      model: 'gpt-5',
+      riskMode: 'recommended',
+      status: 'failed',
+    },
+    pagination: { hasMoreBefore: false },
+    latestSeq: 12,
+    events: mixedEventsWithDelta,
+  },
 };
+let olderOkCallCount = 0;
+let olderRaceResolved = false;
 
 function jsonRes(res, status, data) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -290,7 +397,50 @@ const server = http.createServer(async (req, res) => {
   }
   const snapMatch = p.match(/^\/api\/sessions\/([^/]+)\/snapshot$/);
   if (snapMatch && req.method === 'GET') {
-    jsonRes(res, 200, snapshots[decodeURIComponent(snapMatch[1])] || { session: null, events: [], latestSeq: 0 });
+    const sid = decodeURIComponent(snapMatch[1]);
+    if (sid === 'missing-404') {
+      jsonRes(res, 404, { error: 'Session not found' });
+      return;
+    }
+    if (sid === 'forbidden-403') {
+      jsonRes(res, 403, { error: 'Access denied' });
+      return;
+    }
+    jsonRes(res, 200, snapshots[sid] || { session: null, events: [], latestSeq: 0 });
+    return;
+  }
+  const olderEventsMatch = p.match(/^\/api\/sessions\/([^/]+)\/events$/);
+  if (olderEventsMatch && req.method === 'GET') {
+    const sid = decodeURIComponent(olderEventsMatch[1]);
+    if (sid === 'sess-older-ok') {
+      olderOkCallCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      if (olderOkCallCount === 1) {
+        jsonRes(res, 500, { error: 'Transient pagination failure' });
+        return;
+      }
+      const olderEvents = Array.from({ length: 40 }, (_, i) => ({
+        seq: i + 1,
+        id: `ev-older-ok-${i + 1}`,
+        type: i % 2 === 0 ? 'user_message' : 'assistant_message',
+        text: i % 2 === 0 ? `Older prompt ${i + 1}` : `Older reply ${i + 1}`,
+      }));
+      jsonRes(res, 200, { events: olderEvents, pagination: { hasMoreBefore: false } });
+      return;
+    }
+    if (sid === 'sess-older-race') {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      olderRaceResolved = true;
+      const staleEvents = Array.from({ length: 20 }, (_, i) => ({
+        seq: i + 1,
+        id: `ev-stale-race-${i + 1}`,
+        type: 'assistant_message',
+        text: `Stale race event ${i + 1}`,
+      }));
+      jsonRes(res, 200, { events: staleEvents, pagination: { hasMoreBefore: false } });
+      return;
+    }
+    jsonRes(res, 200, { events: [], pagination: { hasMoreBefore: false } });
     return;
   }
   const deltaMatch = p.match(/^\/api\/sessions\/([^/]+)\/events\/delta$/);
@@ -440,6 +590,171 @@ try {
     assert.equal(sentPayloads[0].permissionMode, undefined);
 
     assert.deepEqual(errors, [], `unexpected browser errors: ${errors.join('; ')}`);
+
+    // Live Headless Browser Verification for loadOlderEvents(), syncUrlSessionState(),
+    // mixed-language actionSummary priority, and Layer 3 converged terminal states.
+    const zhContext = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'zh-CN' });
+    try {
+      await zhContext.addCookies([{
+        name: 'session_token',
+        value: ownerSessionToken,
+        url: baseUrl,
+      }]);
+      const zhPage = await zhContext.newPage();
+      const zhUnexpectedErrors = [];
+      let allowExpectedHttpErrors = false;
+      zhPage.on('pageerror', (err) => zhUnexpectedErrors.push(`pageerror: ${err.message}`));
+      zhPage.on('console', (msg) => {
+        if (msg.type() !== 'error') return;
+        const txt = msg.text();
+        if (allowExpectedHttpErrors && /Failed to load resource: the server responded with a status of (?:403|404|500)/i.test(txt)) {
+          return;
+        }
+        zhUnexpectedErrors.push(`console.error: ${txt}`);
+      });
+      zhPage.on('response', (res) => {
+        if (res.status() >= 400 && !allowExpectedHttpErrors) {
+          zhUnexpectedErrors.push(`http ${res.status()}: ${res.url()}`);
+        }
+      });
+
+      // 1(b) Opening from bare '/' and clicking a session updates window.location.search cleanly
+      await zhPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
+      await zhPage.locator('.session-row-wrap .list-row-btn', { hasText: 'Older Pagination Verification' }).first().click();
+      await zhPage.waitForSelector('.load-older-pill', { timeout: 15000 });
+      assert.equal(await zhPage.evaluate(() => window.location.search), '?session=sess-older-ok');
+
+      // 1(a) loadOlderEvents(): transient 500 error resets button; 40-item page with hasMoreBefore===false removes button
+      allowExpectedHttpErrors = true;
+
+      const olderBtn = zhPage.locator('.load-older-pill');
+      assert.equal(await olderBtn.innerText(), '加载更早消息');
+      assert.equal(await olderBtn.isDisabled(), false);
+
+      // Click 1 -> transitions to disabled '正在加载更早消息…', then server returns 500 -> resets & re-enables
+      await olderBtn.click();
+      await zhPage.waitForFunction(() => {
+        const b = document.querySelector('.load-older-pill');
+        return b && b.disabled && b.textContent === '正在加载更早消息…';
+      }, null, { timeout: 5000 });
+      await zhPage.waitForFunction(() => {
+        const b = document.querySelector('.load-older-pill');
+        return b && !b.disabled && b.textContent === '加载更早消息';
+      }, null, { timeout: 5000 });
+      assert.equal(olderOkCallCount, 1);
+
+      // Click 2 -> transitions to disabled '正在加载更早消息…', then 40 items + hasMoreBefore:false -> removes button
+      allowExpectedHttpErrors = false;
+      await olderBtn.click();
+      await zhPage.waitForFunction(() => {
+        const b = document.querySelector('.load-older-pill');
+        return b && b.disabled && b.textContent === '正在加载更早消息…';
+      }, null, { timeout: 5000 });
+      await zhPage.waitForFunction(() => !document.querySelector('.load-older-pill'), null, { timeout: 5000 });
+      assert.equal(olderOkCallCount, 2);
+      const timelineTextAfterOlder = await zhPage.locator('.chat-timeline-inner').innerText();
+      assert.ok(timelineTextAfterOlder.includes('Older prompt 1'), '40-item page start must render in DOM');
+      assert.ok(timelineTextAfterOlder.includes('Older reply 40'), '40-item page end must render in DOM');
+
+      // 1(a) Mid-flight session switch discards stale loadOlderEvents() response via openGeneration
+      await zhPage.locator('.session-row-wrap .list-row-btn', { hasText: 'Older Generation Race' }).first().click();
+      await zhPage.waitForSelector('.load-older-pill', { timeout: 10000 });
+      assert.equal(await zhPage.evaluate(() => window.location.search), '?session=sess-older-race');
+      await zhPage.locator('.load-older-pill').click();
+      await zhPage.waitForFunction(() => {
+        const b = document.querySelector('.load-older-pill');
+        return b && b.disabled && b.textContent === '正在加载更早消息…';
+      }, null, { timeout: 5000 });
+      // Immediately switch to sess-mixed-lang while sess-older-race/events is delayed 350ms on server
+      await zhPage.locator('.session-row-wrap .list-row-btn', { hasText: 'Mixed Lang & Layer 3 Convergence' }).first().click();
+      await zhPage.waitForFunction(
+        () => window.location.search === '?session=sess-mixed-lang'
+          && document.querySelector('.chat-timeline-inner')?.textContent?.includes('Partial failure recorded.'),
+        null,
+        { timeout: 10000 },
+      );
+      await zhPage.waitForFunction(() => true);
+      await zhPage.waitForTimeout(500);
+      assert.equal(olderRaceResolved, true, 'delayed older-events request should have settled by now');
+      const mixedTimelineText = await zhPage.locator('.chat-timeline-inner').innerText();
+      assert.ok(!mixedTimelineText.includes('Stale race event'), 'stale loadOlderEvents response must not leak into new session');
+      assert.equal(await zhPage.locator('.load-older-pill').count(), 0, 'new session must not inherit hasOlder button from aborted fetch');
+
+      // 1(c) Mixed-language / actionSummary priority & Layer 3 converged terminal states in rendered DOM
+      assert.equal(await zhPage.locator('.live-thinking-row').count(), 0, 'terminal session must not render live spinner');
+      assert.match(await zhPage.locator('.timeline-notice.is-error').first().innerText(), /error:\s*crashed/);
+      await zhPage.locator('.process-toggle-row').first().click();
+      const mixedProcessText = await zhPage.locator('.process-list').innerText();
+      assert.ok(mixedProcessText.includes('检查仓库构建配置'), `actionSummary must take precedence over activityDescription, got: ${mixedProcessText}`);
+      assert.ok(!mixedProcessText.includes('Check build config'), 'superseded English activityDescription must not render when actionSummary exists');
+      assert.ok(mixedProcessText.includes('Inspect git diff'), `activityDescription must render over generic tool title, got: ${mixedProcessText}`);
+      assert.ok(mixedProcessText.includes('汇总测试运行结果'), `history tool_summary folded by buildSessionDisplayEvents must render, got: ${mixedProcessText}`);
+      assert.ok(mixedProcessText.includes('增量工具摘要回填'), `tool_summary delta must resolve via buildToolSummaryMap, got: ${mixedProcessText}`);
+      assert.equal(await zhPage.locator('.thinking-row[data-state="completed"]').count(), 1, 'converged thinking_block must have state=completed');
+      assert.equal(await zhPage.locator('.process-op-line[data-state="failed"]').count(), 1, 'converged dangling operation must have state=failed');
+
+      // 1(b) Starting a new session clears ?session= from window.location.search
+      await zhPage.locator('#desktopNewChatBtn').click();
+      await zhPage.waitForFunction(() => window.location.search === '', null, { timeout: 5000 });
+
+      // 1(b) Hitting 404 and 403 stale ?session= clears window.location.search cleanly
+      allowExpectedHttpErrors = true;
+      await zhPage.goto(`${baseUrl}/?session=missing-404`, { waitUntil: 'networkidle' });
+      await zhPage.waitForFunction(() => window.location.search === '', null, { timeout: 10000 });
+      assert.match(await zhPage.locator('.chat-timeline-inner').innerText(), /404/);
+
+      await zhPage.goto(`${baseUrl}/?session=forbidden-403`, { waitUntil: 'networkidle' });
+      await zhPage.waitForFunction(() => window.location.search === '', null, { timeout: 10000 });
+      assert.match(await zhPage.locator('.chat-timeline-inner').innerText(), /403/);
+      allowExpectedHttpErrors = false;
+
+      assert.deepEqual(zhUnexpectedErrors, [], `unexpected browser errors in zhContext: ${zhUnexpectedErrors.join('; ')}`);
+    } finally {
+      await zhContext.close();
+    }
+
+    // 1(b) Mobile viewport exit & 404 stale ?session= clear ?session= cleanly
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
+    try {
+      await mobileContext.addCookies([{
+        name: 'session_token',
+        value: ownerSessionToken,
+        url: baseUrl,
+      }]);
+      const mobilePage = await mobileContext.newPage();
+      const mobileErrors = [];
+      let allowMobileHttpErrors = false;
+      mobilePage.on('pageerror', (err) => mobileErrors.push(`pageerror: ${err.message}`));
+      mobilePage.on('console', (msg) => {
+        if (msg.type() !== 'error') return;
+        const txt = msg.text();
+        if (allowMobileHttpErrors && /Failed to load resource: the server responded with a status of (?:403|404|500)/i.test(txt)) return;
+        mobileErrors.push(`console.error: ${txt}`);
+      });
+      mobilePage.on('response', (res) => {
+        if (res.status() >= 400 && !allowMobileHttpErrors) mobileErrors.push(`http ${res.status()}: ${res.url()}`);
+      });
+      await mobilePage.goto(`${baseUrl}/?session=sess-e2e-1`, { waitUntil: 'networkidle' });
+      await mobilePage.waitForSelector('#appShell[data-chat-open="true"]', { timeout: 15000 });
+      assert.equal(await mobilePage.evaluate(() => window.location.search), '?session=sess-e2e-1');
+      await mobilePage.locator('#chatBackBtn').click();
+      await mobilePage.waitForFunction(
+        () => document.getElementById('appShell')?.dataset?.chatOpen === 'false' && window.location.search === '',
+        null,
+        { timeout: 5000 },
+      );
+
+      allowMobileHttpErrors = true;
+      await mobilePage.goto(`${baseUrl}/?session=missing-404`, { waitUntil: 'networkidle' });
+      await mobilePage.waitForFunction(() => window.location.search === '', null, { timeout: 10000 });
+      assert.match(await mobilePage.locator('.chat-timeline-inner').innerText(), /404/);
+      allowMobileHttpErrors = false;
+
+      assert.deepEqual(mobileErrors, [], `unexpected mobile browser errors: ${mobileErrors.join('; ')}`);
+    } finally {
+      await mobileContext.close();
+    }
   } finally {
     await browser.close();
   }

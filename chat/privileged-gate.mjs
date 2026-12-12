@@ -32,7 +32,7 @@ import { classifyRisk, RISK_TIER } from './risk-classifier.mjs';
 import { decideClaudeToolApproval } from './claude-tool-policy.mjs';
 import { assessPosixShellSyntax } from './posix-shell-ast.mjs';
 import { isReadOnlyStdinFilter } from './windows-bash-actions.mjs';
-import { systemPathRootsForPlatform } from './risk-policy.mjs';
+import { classifyRiskTargetScope, RISK_TARGET_SCOPE, systemPathRootsForPlatform } from './risk-policy.mjs';
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
 
@@ -423,18 +423,24 @@ function decideRiskGateCore(approval, options = {}) {
   const legacyRisk = classifyRisk(riskInput);
   const literalRisk = Array.isArray(options.literalArgv) && !sentinel?.valid
     ? classifyRisk({ ...riskInput, literalArgv: options.literalArgv }) : null;
-  // Text analysis remains an additive backstop: argv facts may not downgrade
-  // any independently detected danger, privilege need or unresolved effect.
+  const astLiteralAuthoritative = Boolean(literalRisk?.facts?.useLiteral);
+  // Text analysis remains an additive backstop when literalArgv is unavailable
+  // or falls back to unparsed wrappers; when AST produced a verified literal
+  // simple command, trust the parsed argv tokens so quoted strings never false-trigger.
   const rank = { safe: 0, caution: 1, danger: 2 };
-  const legacyStricter = !literalRisk || (rank[legacyRisk.tier] ?? 2) > (rank[literalRisk.tier] ?? 2)
+  const legacyStricter = !literalRisk || (!astLiteralAuthoritative && (
+    (rank[legacyRisk.tier] ?? 2) > (rank[literalRisk.tier] ?? 2)
     || ((rank[legacyRisk.tier] ?? 2) === (rank[literalRisk.tier] ?? 2)
       && ((legacyRisk.facts?.unknownProgram && !literalRisk.facts?.unknownProgram)
-        || (legacyRisk.signals?.complex && !literalRisk.signals?.complex)));
+        || (legacyRisk.signals?.complex && !literalRisk.signals?.complex)))
+  ));
   const selectedRisk = legacyStricter ? legacyRisk : literalRisk;
-  const risk = literalRisk ? { ...selectedRisk,
-    signals: { ...selectedRisk.signals,
-      needsPrivilegedExecution: Boolean(legacyRisk.signals?.needsPrivilegedExecution || literalRisk.signals?.needsPrivilegedExecution),
-      autoExecute: selectedRisk.tier !== RISK_TIER.DANGER && selectedRisk.signals?.autoExecute === true } } : legacyRisk;
+  const risk = astLiteralAuthoritative
+    ? literalRisk
+    : (literalRisk ? { ...selectedRisk,
+      signals: { ...selectedRisk.signals,
+        needsPrivilegedExecution: Boolean(legacyRisk.signals?.needsPrivilegedExecution || literalRisk.signals?.needsPrivilegedExecution),
+        autoExecute: selectedRisk.tier !== RISK_TIER.DANGER && selectedRisk.signals?.autoExecute === true } } : legacyRisk);
 
   const reasonText = `risk ${risk.tier}: ${(risk.signals?.reasons || []).join('; ') || 'no reason'}`;
   const isFullAuto = requestedRiskMode === 'full-auto';
@@ -747,26 +753,67 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   const params = approval?.params || {};
   const acpCommand = isAcpShellCommandApproval(approval);
 
+  const preSyntaxBlocked = !approval?.approvalId
+    || OWNER_PROMPT_GATE_METHODS.has(trimString(approval?.providerMethod))
+    || Boolean(approvalCheckpoint(approval))
+    || initial.reasonCode === 'command_arguments_ambiguous'
+    || requiresOwnerPrompt(approval)
+    || Boolean(command && parsePrivilegedSentinel(command)?.isSentinel);
+
   if (riskMode === 'full-auto') {
-    if (initial.decisionClass !== 'allow') return initial;
-    if (command && (!toolName || toolName === 'Bash' || acpCommand)) {
-      const rawCmd = toolName === 'Bash'
-        ? params.input?.command
-        : (acpCommand ? (typeof params.command === 'string' ? params.command : params.input?.command) : params.command);
-      const textCmd = typeof rawCmd === 'string' ? rawCmd : command;
-      const syntax = await assessPosixShellSyntax(textCmd);
-      if (syntax.complete && Array.isArray(syntax.commands)) {
-        for (let i = 0; i < syntax.commands.length; i += 1) {
-          const part = syntax.commands[i];
-          const rewritten = toolName === 'Bash'
-            ? { ...approval, params: { ...params, input: { ...params.input, command: part } } }
-            : acpCommand
-              ? { ...approval, params: { ...params, command: part, input: { ...(params.input || {}), command: part } } }
-              : { ...approval, params: { ...params, command: part } };
-          const sub = decideRiskGate(rewritten, { ...options, literalArgv: syntax.commandFacts?.[i]?.argv });
-          if (sub.decisionClass !== 'allow') return annotateGateDecision({ ...sub, command }, 'posix_ast');
+    if (preSyntaxBlocked || !command || (toolName && toolName !== 'Bash' && !acpCommand)) {
+      return initial;
+    }
+    const rawCmd = toolName === 'Bash'
+      ? params.input?.command
+      : (acpCommand ? (typeof params.command === 'string' ? params.command : params.input?.command) : params.command);
+    const textCmd = typeof rawCmd === 'string' ? rawCmd : command;
+    const syntax = await assessPosixShellSyntax(textCmd);
+    if (syntax.complete && Array.isArray(syntax.commands)) {
+      for (let i = 0; i < syntax.commands.length; i += 1) {
+        const part = syntax.commands[i];
+        const rewritten = toolName === 'Bash'
+          ? { ...approval, params: { ...params, input: { ...params.input, command: part } } }
+          : acpCommand
+            ? { ...approval, params: { ...params, command: part, input: { ...(params.input || {}), command: part } } }
+            : { ...approval, params: { ...params, command: part } };
+        const sub = decideRiskGate(rewritten, { ...options, literalArgv: syntax.commandFacts?.[i]?.argv });
+        if (sub.decisionClass !== 'allow') return annotateGateDecision({ ...sub, command }, 'posix_ast');
+      }
+      if (Array.isArray(syntax.effects) && syntax.effects.length && options.riskContext) {
+        const baseCwd = trimString(options.cwd) || trimString(options.riskContext?.trustedWorkspaceRoot) || '';
+        for (const effect of syntax.effects) {
+          if (typeof effect?.path !== 'string' || !effect.path) continue;
+          const resolved = path.posix.isAbsolute(effect.path)
+            ? effect.path
+            : (baseCwd ? path.posix.resolve(baseCwd, effect.path) : effect.path);
+          if (classifyRiskTargetScope(resolved, { riskContext: options.riskContext }) === RISK_TARGET_SCOPE.PROTECTED_CONTROL) {
+            return annotateGateDecision({
+              ...initial,
+              decision: PRIVILEGED_GATE_DECISION.ACCUMULATE,
+              decisionClass: 'ask',
+              reasonCode: 'protected_control_path',
+              reason: 'hard redline: targets Ragent control-plane path',
+              command,
+            }, 'posix_ast');
+          }
         }
       }
+      return annotateGateDecision({
+        ...initial,
+        decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+        decisionClass: 'allow',
+        reasonCode: 'full_auto_allow',
+        reason: 'full-auto: AST-verified command allowed',
+        command,
+        op: undefined,
+        risk: {
+          tier: RISK_TIER.SAFE,
+          confidence: 'high',
+          reasons: [{ code: 'ordinary_command', message: 'AST-verified ordinary command' }],
+          signals: { reasons: ['AST-verified ordinary command'], composite: false },
+        },
+      }, 'posix_ast');
     }
     return initial;
   }
@@ -859,12 +906,9 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
         nodeTypes: syntax.nodeTypes || [], commandCount: syntax.commandCount || 0, metadataListing: true },
     }, 'posix_ast');
   }
-  const unresolvedComposite = initial.decisionClass === 'ask' && initial.risk?.tier === RISK_TIER.CAUTION
-    && initial.risk?.signals?.needsPrivilegedExecution !== true
-    && initial.risk?.reasons?.length === 1 && initial.risk.reasons[0].code === 'composite_unanalyzed';
-  if (!command || (toolName && toolName !== 'Bash' && !acpCommand) || initial.reasonCode === 'command_arguments_ambiguous'
-      || (initial.decisionClass === 'ask' && !unresolvedComposite)
-      || initial.decisionClass === 'deny') return initial;
+  if (!command || (toolName && toolName !== 'Bash' && !acpCommand) || preSyntaxBlocked) {
+    return initial;
+  }
   if ([params.approvalKind, params.approval_kind].some(kind => kind != null && kind !== 'command')) {
     return annotateGateDecision({ ...initial, decision: PRIVILEGED_GATE_DECISION.PROMPT,
       decisionClass: 'ask', reasonCode: 'approval_kind_requires_review',
@@ -879,8 +923,11 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   const syntaxFacts = { parser: 'mvdan-sh-wasm', complete: syntax.complete, reasonCode: syntax.reasonCode,
     nodeTypes: syntax.nodeTypes || [], commandCount: syntax.commandCount || 0,
     effectCount: syntax.effects?.length || 0, effectKinds: [...new Set((syntax.effects || []).map(effect => effect.kind))] };
+  let astHasDanger = initial.risk?.tier === RISK_TIER.DANGER
+    || initial.risk?.signals?.needsPrivilegedExecution === true
+    || isHardRedlineRisk(initial.risk);
   const recommendedNonDangerous = (reason) => {
-    if (!isRecommended || initial.risk?.tier === RISK_TIER.DANGER || initial.risk?.signals?.needsPrivilegedExecution === true || isHardRedlineRisk(initial.risk)) {
+    if (!isRecommended || astHasDanger) {
       return null;
     }
     return annotateGateDecision({
@@ -891,9 +938,13 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       decisionClass: 'allow',
       reasonCode: 'ordinary_command',
       reason: reason || 'recommended: ordinary command allowed',
+      op: undefined,
     }, 'posix_ast');
   };
   if (!syntax.complete) {
+    if (initial.decisionClass === 'ask' || initial.decisionClass === 'deny') {
+      return initial;
+    }
     const allowed = recommendedNonDangerous('recommended: unparsed command without danger signal allowed');
     if (allowed) return allowed;
     return annotateGateDecision({ ...initial, syntaxFacts, decision: PRIVILEGED_GATE_DECISION.PROMPT,
@@ -901,19 +952,62 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
       reason: 'shell syntax needs context review' }, 'posix_ast');
   }
   const decisions = syntax.commands.map((part, index) => {
-    const params = approval.params || {};
+    const cmdParams = approval.params || {};
     const rewritten = toolName === 'Bash'
-      ? { ...approval, params: { ...params, input: { ...params.input, command: part } } }
+      ? { ...approval, params: { ...cmdParams, input: { ...cmdParams.input, command: part } } }
       : acpCommand
-        ? { ...approval, params: { ...params, command: part, input: { ...(params.input || {}), command: part } } }
-        : { ...approval, params: { ...params, command: part } };
+        ? { ...approval, params: { ...cmdParams, command: part, input: { ...(cmdParams.input || {}), command: part } } }
+        : { ...approval, params: { ...cmdParams, command: part } };
     return decideRiskGate(rewritten, { ...options, literalArgv: syntax.commandFacts?.[index]?.argv });
   });
+  astHasDanger = decisions.some((item) => (
+    item.risk?.tier === RISK_TIER.DANGER
+    || item.risk?.signals?.needsPrivilegedExecution === true
+    || isHardRedlineRisk(item.risk)
+  ));
   const denied = decisions.find(item => item.decisionClass === 'deny');
   if (denied) return annotateGateDecision({ ...denied, command, syntaxFacts }, 'posix_ast');
   const hard = decisions.find(item => item.decisionClass === 'ask');
   if (hard) return annotateGateDecision({ ...hard, decision: PRIVILEGED_GATE_DECISION.PROMPT,
     reason: 'a shell command requires approval', command, op: undefined }, 'posix_ast');
+  // Redirection / read effects targeting protected control-plane paths or
+  // system writes must fail closed in every mode (including recommended),
+  // before any multi-command or unproved-effect shortcut can allow them.
+  const allSyntaxEffects = [...(syntax.effects || []), ...(syntax.commandFacts || []).flatMap(fact => fact.readEffects || [])];
+  if (allSyntaxEffects.length && options.riskContext) {
+    const baseCwd = trimString(options.cwd) || trimString(options.riskContext?.trustedWorkspaceRoot) || '';
+    for (const effect of allSyntaxEffects) {
+      if (typeof effect?.path !== 'string' || !effect.path) continue;
+      const resolved = path.posix.isAbsolute(effect.path)
+        ? effect.path
+        : (baseCwd ? path.posix.resolve(baseCwd, effect.path) : effect.path);
+      const scope = classifyRiskTargetScope(resolved, { riskContext: options.riskContext });
+      if (scope === RISK_TARGET_SCOPE.PROTECTED_CONTROL) {
+        return annotateGateDecision({
+          ...initial,
+          command,
+          syntaxFacts,
+          decision: PRIVILEGED_GATE_DECISION.PROMPT,
+          decisionClass: 'ask',
+          reasonCode: 'protected_control_path',
+          reason: 'protected control-plane path requires owner approval',
+          op: undefined,
+        }, 'posix_ast');
+      }
+      if (scope === RISK_TARGET_SCOPE.SYSTEM && ['write', 'append'].includes(effect.kind)) {
+        return annotateGateDecision({
+          ...initial,
+          command,
+          syntaxFacts,
+          decision: PRIVILEGED_GATE_DECISION.PROMPT,
+          decisionClass: 'ask',
+          reasonCode: 'system_path_write',
+          reason: 'system path write requires owner approval',
+          op: undefined,
+        }, 'posix_ast');
+      }
+    }
+  }
   // Effects are verified together against the Run's actual cwd and its
   // admission-time workspace. A failed or incomplete proof keeps review.
   if (syntax.commandFacts.length > 1 && syntax.commandFacts.some(fact =>
@@ -1054,6 +1148,7 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   return annotateGateDecision({ ...initial, decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
     decisionClass: 'allow', reasonCode: 'shell_commands_classified',
     reason: 'all literal shell commands independently classified', command, syntaxFacts,
+    op: undefined,
     requiredCwdGuard: requiredCwdGuard || undefined,
     risk: finalRisk }, 'posix_ast');
 }

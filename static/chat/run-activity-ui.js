@@ -199,11 +199,12 @@
     const kind = normalizeActivityKind(activity);
     const lifecycle = activity.actionRequired === true || activity.state === "waiting_user"
       ? "waiting_approval" : normalizeActivityLifecycle(activity.operationState || activity.state);
+    const actionSummary = actionSummaryForActivity(activity);
+    if (lifecycle === "running" && actionSummary) return actionSummary;
     const description = trustedActivityDescription(activity);
     if (lifecycle === "running" && description) return description;
     const progress = lifecycle === "running" ? operationProgressForActivity(activity) : "";
     if (progress) return progress;
-    const actionSummary = actionSummaryForActivity(activity);
     if (activity.preferHistoricalSummary === true && lifecycle !== "waiting_approval") {
       if (actionSummary) return actionSummary;
       const historicalDesc = historicalActivityDescription(activity);
@@ -211,7 +212,6 @@
     }
     const title = currentTurnProgress(activity);
     if (title) return title;
-    if (lifecycle === "running" && actionSummary) return actionSummary;
     const webAction = webActionForActivity(activity);
     const webText = webAction ? translatedActivityText(`activity.web.${webAction}`) : "";
     if (lifecycle === "running" && webText) return webText;
@@ -249,8 +249,8 @@
     const livenessLabel = waitingForOutput
       ? trOrFallback("activity.status.awaitingProviderOutput", "waiting for provider output")
       : "";
-    const nativeDescription = trustedActivityDescription(activity) || operationProgressForActivity(activity)
-      || currentTurnProgress(activity) || actionSummaryForActivity(activity);
+    const nativeDescription = actionSummaryForActivity(activity) || trustedActivityDescription(activity)
+      || operationProgressForActivity(activity) || currentTurnProgress(activity);
     return `${text}${livenessLabel ? ` · ${livenessLabel}` : ""}${!nativeDescription && (text || livenessLabel) ? "…" : ""}`;
   }
 

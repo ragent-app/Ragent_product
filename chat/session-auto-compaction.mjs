@@ -779,6 +779,7 @@ export async function queueContextCompaction(sessionId, session, run, { automati
       model: run?.model || undefined,
       effort: run?.effort || undefined,
       thinking: false,
+      allowedTools: [],
       recordUserMessage: false,
       queueIfBusy: false,
       freshThread: true,
@@ -792,15 +793,132 @@ export async function queueContextCompaction(sessionId, session, run, { automati
     return true;
   } catch (error) {
     runtimeState.pendingCompact = false;
+    runtimeState.compactionFailureCount = (runtimeState.compactionFailureCount || 0) + 1;
     const failure = statusEvent(`error: failed to compact context: ${error.message}`);
     await services.appendEvent(sessionId, failure);
     await services.appendEvent(sessionId, buildFailedCompactionOperation(sessionId, error.message, {
       automatic,
       workerSessionId: compactorSession.id,
     }));
+    if (runtimeState.compactionFailureCount >= 2 && (automatic || shouldAutoCompactRun(run))) {
+      await applyDeterministicExtractiveCompaction(sessionId, compactionSource, {
+        automatic,
+        protectedFacts,
+        reason: error.message,
+        workerSessionId: compactorSession.id,
+        contextInputTokens: run?.contextInputTokens || null,
+        services,
+      });
+    }
     services.broadcastSessionInvalidation(sessionId);
     return false;
   }
+}
+
+export function buildDeterministicExtractiveCompactionSummary(compactionSource, { protectedFacts = [] } = {}) {
+  const sections = [];
+  const facts = Array.isArray(protectedFacts)
+    ? protectedFacts.map((item) => String(item || '').trim()).filter(Boolean)
+    : [];
+  if (facts.length > 0) {
+    sections.push(`## Protected Facts & Constraints\n${facts.map((fact) => `- ${fact}`).join('\n')}`);
+  }
+  const existing = typeof compactionSource?.existingSummary === 'string'
+    ? compactionSource.existingSummary.trim()
+    : '';
+  if (existing) {
+    sections.push(`## Prior Context Summary\n${clipCompactionSection(existing, 2000)}`);
+  }
+  const body = typeof compactionSource?.conversationBody === 'string'
+    ? compactionSource.conversationBody.trim()
+    : '';
+  if (body) {
+    const lines = body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const tailExcerpt = lines.slice(-32).join('\n');
+    sections.push(`## Recent Conversation Excerpts\n${clipCompactionSection(tailExcerpt, 3200)}`);
+  }
+  const toolIndex = typeof compactionSource?.toolIndex === 'string'
+    ? compactionSource.toolIndex.trim()
+    : '';
+  if (toolIndex) {
+    sections.push(`## Observed Tool Activity\n${clipCompactionSection(toolIndex, 1200)}`);
+  }
+  if (sections.length === 0) {
+    sections.push('## Context Snapshot\nOlder messages were compacted via deterministic fallback after repeated compaction worker failures.');
+  }
+  return sections.join('\n\n').trim();
+}
+
+export async function applyDeterministicExtractiveCompaction(targetSessionId, compactionSource = null, {
+  automatic = true,
+  protectedFacts = [],
+  reason = '',
+  workerSessionId = '',
+  contextInputTokens = null,
+  services = {},
+} = {}) {
+  let effectiveSource = compactionSource;
+  if (!effectiveSource) {
+    const snapshot = await getHistorySnapshot(targetSessionId).catch(() => null);
+    if (snapshot?.latestSeq) {
+      effectiveSource = await buildCompactionSourcePayload(targetSessionId, {
+        uptoSeq: snapshot.latestSeq,
+      }).catch(() => null);
+    }
+  }
+  if (!effectiveSource) return false;
+  const runtimeState = typeof services.ensureSessionRuntimeState === 'function'
+    ? services.ensureSessionRuntimeState(targetSessionId)
+    : null;
+  const summary = buildDeterministicExtractiveCompactionSummary(effectiveSource, { protectedFacts });
+  if (!summary) return false;
+
+  const barrierEvent = await services.appendEvent(targetSessionId, createContextBarrierEvent(AUTO_COMPACT_MARKER_TEXT, {
+    automatic,
+    compactionSessionId: workerSessionId,
+    extractiveFallback: true,
+  }));
+  const handoffContent = buildFallbackCompactionHandoff(summary, effectiveSource.toolIndex || '');
+  const handoffEvent = await services.appendEvent(targetSessionId, messageEvent('assistant', handoffContent, undefined, {
+    source: 'context_compaction_handoff',
+    extractiveFallback: true,
+  }));
+  await services.appendEvent(targetSessionId, contextOperationEvent('auto_compact', {
+    actionLabel: automatic ? 'Auto Compress (extractive fallback)' : 'Compact Context (extractive fallback)',
+    operationLifecycle: 'completed',
+    ...(workerSessionId ? { compactionSessionId: workerSessionId } : {}),
+    summaryText: summary,
+    extractiveFallback: true,
+    ...(reason ? { fallbackReason: String(reason).slice(0, 240) } : {}),
+  }));
+  const compactEvent = await services.appendEvent(
+    targetSessionId,
+    statusEvent('Auto Compress used deterministic extractive fallback — continue from the handoff below'),
+  );
+  const priorContextHead = await getContextHead(targetSessionId).catch(() => null);
+  const priorCompactionCount = Number.isInteger(priorContextHead?.compactionCount) && priorContextHead.compactionCount > 0
+    ? priorContextHead.compactionCount
+    : 0;
+  await setContextHead(targetSessionId, {
+    mode: 'summary',
+    summary,
+    toolIndex: effectiveSource.toolIndex || '',
+    activeFromSeq: compactEvent.seq,
+    compactedThroughSeq: Number.isInteger(effectiveSource.targetSeq) ? effectiveSource.targetSeq : compactEvent.seq,
+    inputTokens: contextInputTokens,
+    updatedAt: typeof services.nowIso === 'function' ? services.nowIso() : new Date().toISOString(),
+    source: 'context_compaction_extractive_fallback',
+    barrierSeq: barrierEvent.seq,
+    handoffSeq: handoffEvent.seq,
+    ...(workerSessionId ? { compactionSessionId: workerSessionId } : {}),
+    compactionCount: priorCompactionCount + 1,
+  });
+  await services.clearPersistedResumeIds?.(targetSessionId);
+  if (runtimeState) runtimeState.compactionFailureCount = 0;
+  return true;
 }
 
 async function applyToolOutputTrimPolicy(sessionId, services) {
@@ -860,14 +978,24 @@ export async function maybeApplyContextBudget(sessionId, session, run, manifest,
 }
 
 export async function applyCompactionWorkerResult(targetSessionId, run, manifest, services = {}) {
+  const runtimeState = typeof services.ensureSessionRuntimeState === 'function'
+    ? services.ensureSessionRuntimeState(targetSessionId)
+    : null;
   const workerEvent = await findLatestAssistantMessageForRun(run.sessionId, run.id);
-  const parsed = parseCompactionWorkerOutput(workerEvent?.content || '');
+  const rawWorkerContent = typeof workerEvent?.content === 'string' ? workerEvent.content.trim() : '';
+  const parsed = parseCompactionWorkerOutput(rawWorkerContent);
   const summary = parsed.summary;
-  if (!summary) {
-    await services.appendEvent(targetSessionId, statusEvent('error: failed to apply auto compress: compaction worker returned no <summary> block'));
+  if (!rawWorkerContent || !summary) {
+    const emptyReason = !rawWorkerContent
+      ? 'Compaction worker returned empty output'
+      : 'Compaction worker returned no <summary> block';
+    if (runtimeState) {
+      runtimeState.compactionFailureCount = (runtimeState.compactionFailureCount || 0) + 1;
+    }
+    await services.appendEvent(targetSessionId, statusEvent(`error: failed to apply auto compress: ${emptyReason}`));
     await services.appendEvent(targetSessionId, buildFailedCompactionOperation(
       targetSessionId,
-      'Compaction worker returned no <summary> block',
+      emptyReason,
       {
         automatic: manifest?.compactionReason === 'automatic',
         workerSessionId: run?.sessionId || '',
@@ -875,6 +1003,7 @@ export async function applyCompactionWorkerResult(targetSessionId, run, manifest
     ));
     return false;
   }
+  if (runtimeState) runtimeState.compactionFailureCount = 0;
 
   const barrierEvent = await services.appendEvent(targetSessionId, createContextBarrierEvent(AUTO_COMPACT_MARKER_TEXT, {
     automatic: manifest?.compactionReason === 'automatic',

@@ -43,8 +43,10 @@ export function buildAcpSessionInput({
   mcpServers = [],
   resumeSessionId = '',
   additionalDirectories = [],
+  allowedTools = null,
 } = {}) {
-  const servers = Array.isArray(mcpServers)
+  const noToolsAllowed = Array.isArray(allowedTools) && allowedTools.length === 0;
+  const servers = !noToolsAllowed && Array.isArray(mcpServers)
     ? mcpServers.filter((server) => server && typeof server === 'object' && (server.command || server.url))
     : [];
   const extraDirs = Array.isArray(additionalDirectories)

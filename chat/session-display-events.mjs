@@ -532,7 +532,13 @@ function annotateAsyncQuestionReplies(projected) {
 // turn-level state, no completed-turn compaction, and no running-only branch.
 // A tool's lifecycle revises one entity at its original sequence; all other
 // visible events retain their append-only history position.
-export function buildSessionDisplayEvents(history = [], { projectRoot = '', home = '' } = {}) {
+export function buildSessionDisplayEvents(history = [], {
+  projectRoot = '',
+  home = '',
+  sessionRunning = null,
+  terminalRunStates = null,
+  activeRunId = '',
+} = {}) {
   const source = projectMessageTimelineIdentities(ordered(history));
   const markdownRewrites = buildRewriteMap(source, 'localMarkdownImageRewrites');
   const resultRewrites = buildRewriteMap(source, 'localResultFileRewrites');
@@ -540,7 +546,44 @@ export function buildSessionDisplayEvents(history = [], { projectRoot = '', home
     .filter((event) => event?.type === 'plan' && event.source === 'ragent-plan-fallback')
     .map((event) => Number.isInteger(event.sourceMessageSeq) ? event.sourceMessageSeq : 0)
     .filter((seq) => seq > 0));
-  const operationProjection = buildOperationProjection(source, { projectRoot, home });
+  const inferredTerminalRunIds = new Set();
+  if (terminalRunStates instanceof Map) {
+    for (const [runId, state] of terminalRunStates.entries()) {
+      if (runId && state) inferredTerminalRunIds.add(text(runId));
+    }
+  } else if (terminalRunStates && typeof terminalRunStates === 'object') {
+    for (const [runId, state] of Object.entries(terminalRunStates)) {
+      if (runId && state) inferredTerminalRunIds.add(text(runId));
+    }
+  }
+  const seenRunIdsInOrder = [];
+  for (const event of source) {
+    const rid = text(event?.runId);
+    if (rid && (seenRunIdsInOrder.length === 0 || seenRunIdsInOrder[seenRunIdsInOrder.length - 1] !== rid)) {
+      seenRunIdsInOrder.push(rid);
+    }
+    if (event?.type === 'status' && rid) {
+      const content = text(event.content).toLowerCase();
+      if (content === 'completed' || content === 'done' || content === 'cancelled' || content === 'canceled'
+          || content === 'interrupted' || content === 'failed' || content.startsWith('error:')) {
+        inferredTerminalRunIds.add(rid);
+      }
+    }
+  }
+  const normalizedActiveRunId = text(activeRunId);
+  const latestSeenRunId = seenRunIdsInOrder.length > 0 ? seenRunIdsInOrder[seenRunIdsInOrder.length - 1] : '';
+  for (const rid of seenRunIdsInOrder) {
+    if (rid && (rid !== latestSeenRunId || (normalizedActiveRunId && rid !== normalizedActiveRunId))) {
+      inferredTerminalRunIds.add(rid);
+    }
+  }
+  const operationProjection = buildOperationProjection(source, {
+    projectRoot,
+    home,
+    sessionRunning,
+    terminalRunStates,
+    activeRunId: normalizedActiveRunId,
+  });
   const timeline = [];
   let reasoning = [];
 
@@ -553,13 +596,15 @@ export function buildSessionDisplayEvents(history = [], { projectRoot = '', home
     const first = reasoning[0];
     const last = reasoning.at(-1);
     const startSeq = seqOf(first);
+    const runId = text(first.runId);
+    const runEnded = sessionRunning === false || (Boolean(runId) && inferredTerminalRunIds.has(runId));
     timeline.push({
       type: 'thinking_block',
       role: 'assistant',
       seq: startSeq,
       blockStartSeq: startSeq,
       blockEndSeq: seqOf(last) || startSeq,
-      state: last.state === 'running' ? 'running' : 'completed',
+      state: (last.state === 'running' && !runEnded) ? 'running' : 'completed',
       ...(first.runId ? { runId: first.runId } : {}),
       ...(first.requestId ? { requestId: first.requestId } : {}),
       ...(first.providerMessageId ? { providerMessageId: first.providerMessageId } : {}),

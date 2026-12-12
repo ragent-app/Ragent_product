@@ -120,6 +120,16 @@ function providerPreparationGuidance(app, causeCode) {
       return 'Codex account credentials could not be reconciled safely. Finish active sessions, reconnect the account in Ragent Settings > Providers, and retry.';
     case 'codex_account_unverified':
       return 'The Codex account identity could not be verified. Reconnect the account in Ragent Settings > Providers, then retry.';
+    case 'HARNESS_INSTALL_IN_PROGRESS':
+      return `The ${label} runtime is currently being installed or upgraded. Wait for it to finish, then retry.`;
+    case 'HARNESS_NOT_INSTALLED':
+      return `The ${label} runtime is not installed or its executable was not found. Install it in Ragent Settings > Providers, then retry.`;
+    case 'HARNESS_PROBE_TIMEOUT':
+      return `The ${label} runtime version check timed out. Check system load or reinstall ${label}, then retry.`;
+    case 'HARNESS_PROBE_FAILED':
+      return `The ${label} runtime failed its health/version check.`;
+    case 'HARNESS_VERSION_UNSUPPORTED':
+      return `The installed ${label} runtime version is outside the range supported by this version of Ragent.`;
     default:
       return '';
   }
@@ -134,6 +144,7 @@ export function providerPreparationEvidence({
   causeCode = '',
   providerId = '',
   app = '',
+  agySessionStorageDir = '',
   startedAt = null,
   finishedAt = null,
 } = {}) {
@@ -147,6 +158,7 @@ export function providerPreparationEvidence({
     ...(safePreparationCode(causeCode) ? { causeCode: safePreparationCode(causeCode) } : {}),
     ...(trimString(providerId) ? { providerId: trimString(providerId) } : {}),
     ...(trimString(app) ? { app: trimString(app) } : {}),
+    ...(trimString(agySessionStorageDir) ? { agySessionStorageDir: trimString(agySessionStorageDir) } : {}),
     ...(startedAt ? { startedAt } : {}),
     ...(finishedAt ? { finishedAt } : {}),
   };
@@ -169,15 +181,21 @@ export function createProviderPreparationError(message, {
 } = {}) {
   const error = sourceError instanceof Error ? sourceError : new Error(message);
   const sourceCode = safePreparationCode(error.code);
-  const errorCode = /^(?:PROVIDER_HOME_|MCP_)/.test(sourceCode)
-    ? sourceCode
-    : 'PROVIDER_HOME_PREPARE_FAILED';
   const normalizedCauseCode = safePreparationCode(
-    causeCode || error.causeCode || (sourceCode !== errorCode ? sourceCode : ''),
+    causeCode || error.causeCode || sourceCode,
   );
+  const errorCode = /^(?:PROVIDER_HOME_|MCP_|HARNESS_)/.test(sourceCode)
+    ? sourceCode
+    : (/^(?:PROVIDER_HOME_|MCP_|HARNESS_)/.test(normalizedCauseCode)
+      ? normalizedCauseCode
+      : 'PROVIDER_HOME_PREPARE_FAILED');
   // Keep credentials and provider configuration private while making the
   // common setup failures actionable for a remote phone user.
-  error.message = providerPreparationGuidance(app, normalizedCauseCode) || message;
+  const guidance = providerPreparationGuidance(app, normalizedCauseCode);
+  const detail = trimString(sourceError?.message);
+  error.message = guidance
+    ? (detail && !guidance.includes(detail) ? `${guidance} (${detail})` : guidance)
+    : (message || detail);
   error.code = errorCode;
   error.stage = safePreparationCode(stage, 'provider-home');
   if (normalizedCauseCode) error.causeCode = normalizedCauseCode;
@@ -226,12 +244,22 @@ export function resolveRunProviderSelection(manifest) {
   // synchronize.
   const isClaude = tool === 'claude' || tool === 'claude-bidi';
   const isCodex = tool === 'codex' || tool === 'codex-cli';
-  const isAgy = tool === 'agy' || runtimeFamily === 'agy-json' || runtimeFamily === 'agy-stream-json';
+  const isAgy = tool === 'agy'
+    || runtimeFamily === 'agy-json'
+    || runtimeFamily === 'agy-stream-json'
+    || runtimeFamily === 'agy-acp';
   const genericApp = {
-    'pi-rpc-jsonl': 'pi', 'qwen-code-acp': 'qwen-code',
-    'opencode-json': 'opencode', 'kimi-code-acp': 'kimi-code',
-    'goose-headless': 'goose', 'openhands-headless': 'openhands',
-    'copilot-json': 'copilot', 'hermes-acp': 'hermes',
+    'pi-rpc-jsonl': 'pi',
+    'deepseek-harness-acp': 'deepseek-harness',
+    'qwen-code-acp': 'qwen-code',
+    'opencode-json': 'opencode',
+    'kimi-code-acp': 'kimi-code',
+    'goose-headless': 'goose',
+    'openhands-headless': 'openhands',
+    'copilot-json': 'copilot',
+    'hermes-acp': 'hermes',
+    'cline-json': 'cline',
+    'kilo-json': 'kilo',
   }[runtimeFamily] || '';
   const explicitProfile = trimString(manifest?.options?.providerProfile);
   // Native-mode claude model ids carry the same `model@providerId` suffix as
@@ -270,13 +298,15 @@ export async function prepareDetachedRunnerProvider(runId, {
   try {
     await ensureHarnessCompatible(selection.app);
   } catch (error) {
+    const resolvedCauseCode = safePreparationCode(error?.code || error?.causeCode) || 'HARNESS_INCOMPATIBLE';
+    const detail = trimString(error?.message) || `${selection.app} harness compatibility check failed`;
     const preparedError = createProviderPreparationError(
-      `${selection.app} harness is incompatible with the Ragent adapter`,
+      detail,
       {
         app: selection.app,
         providerId: selection.providerId,
         stage: 'harness-compatibility',
-        causeCode: 'HARNESS_INCOMPATIBLE',
+        causeCode: resolvedCauseCode,
         sourceError: error,
       },
     );
@@ -422,6 +452,9 @@ export async function prepareDetachedRunnerProvider(runId, {
     maxAttempts: nativeResult.preparation?.maxAttempts || PROVIDER_PREPARATION_MAX_ATTEMPTS,
     providerId: nativeResult.providerId,
     app: selection.app,
+    ...(selection.app === 'agy' && trimString(nativeResult.agySessionStorageDir)
+      ? { agySessionStorageDir: trimString(nativeResult.agySessionStorageDir) }
+      : {}),
     startedAt,
     finishedAt: new Date().toISOString(),
   }));
@@ -439,7 +472,14 @@ export async function prepareDetachedRunnerProvider(runId, {
         ? { RAGENT_CODEX_HOME_DIR: trimString(nativeResult.codexHomeDir) }
         : {}),
       ...(selection.app === 'agy'
-        ? { RAGENT_AGY_HOME_DIR: trimString(nativeResult.agyHomeDir) }
+        ? {
+          RAGENT_AGY_HOME_DIR: trimString(nativeResult.agyHomeDir),
+          ...(trimString(nativeResult.agyGeminiDir) ? { RAGENT_AGY_GEMINI_DIR: trimString(nativeResult.agyGeminiDir) } : {}),
+          ...(trimString(nativeResult.agyAppDataDir) ? { RAGENT_AGY_APP_DATA_DIR: trimString(nativeResult.agyAppDataDir) } : {}),
+          ...(trimString(nativeResult.agySessionStorageDir)
+            ? { RAGENT_AGY_SESSION_STORAGE_DIR: trimString(nativeResult.agySessionStorageDir) }
+            : {}),
+        }
         : {}),
       ...(nativeResult.providerId
         ? { RAGENT_PROVIDER_PROFILE_ID: nativeResult.providerId }

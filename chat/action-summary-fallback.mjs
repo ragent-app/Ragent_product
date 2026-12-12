@@ -1,5 +1,5 @@
 import { buildOperationProjection } from './operation-projection.mjs';
-import { safeActivityDescription } from './provider-activity-description.mjs';
+import { needsActivityDescriptionLocalization, safeActivityDescription } from './provider-activity-description.mjs';
 import { redactSensitiveText } from './tool-call-schema.mjs';
 import { parseJsonObjectText } from './session-text-parsing.mjs';
 import { backgroundAiQueue } from './background-ai-queue.mjs';
@@ -34,14 +34,18 @@ export function isActionSummaryEnabled(env = process.env) {
   return isEnvToggleEnabled(env[ACTION_SUMMARIES_ENV], { defaultValue: true });
 }
 
-export function collectOperationsNeedingActionSummary(operations = []) {
+export function collectOperationsNeedingActionSummary(operations = [], { uiLanguage = '' } = {}) {
   const list = Array.isArray(operations) ? operations : [];
   const items = [];
   for (const op of list) {
     if (!op || !op.operationId) continue;
-    if (trimString(op.actionSummary)) continue;
+    const existingActionSummary = trimString(op.actionSummary);
+    if (existingActionSummary && !needsActivityDescriptionLocalization(existingActionSummary, uiLanguage)) continue;
     const pres = op.presentation && typeof op.presentation === 'object' ? op.presentation : {};
-    if (pres.activityDescriptionSource === 'tool_input_description' && trimString(pres.activityDescription)) {
+    const existingActivityDesc = trimString(pres.activityDescription);
+    if (pres.activityDescriptionSource === 'tool_input_description'
+        && existingActivityDesc
+        && !needsActivityDescriptionLocalization(existingActivityDesc, uiLanguage)) {
       continue;
     }
     const outputHead = Array.isArray(op.outputPreview?.head) ? op.outputPreview.head.join(' ') : '';
@@ -53,6 +57,7 @@ export function collectOperationsNeedingActionSummary(operations = []) {
       providerToolUseId: trimString(op.providerToolUseId),
       toolName: trimString(op.toolName) || trimString(op.kind) || 'tool',
       kind: trimString(pres.labelKind || pres.kind || op.kind) || 'other',
+      ...(existingActivityDesc ? { activityDescription: clipText(existingActivityDesc, 140) } : {}),
       detail: clipText(op.command || pres.detail || op.detail || op.title, 240),
       input: clipText(inputText, 220),
       outputPreview: clipText(outputHead, 160),
@@ -65,11 +70,11 @@ export function collectOperationsNeedingActionSummary(operations = []) {
 export function buildActionSummaryPrompt(items = [], { uiLanguage = '' } = {}) {
   const lang = trimString(uiLanguage).toLowerCase();
   const languageHint = lang.startsWith('zh')
-    ? 'Write every summary in concise natural Chinese (<= 40 characters).'
+    ? 'Write EVERY summary in concise natural Simplified Chinese (<= 40 characters), translating any English activityDescription into Chinese.'
     : lang.startsWith('ja')
-      ? 'Write every summary in concise natural Japanese (<= 40 characters).'
+      ? 'Write EVERY summary in concise natural Japanese (<= 40 characters), translating any non-Japanese activityDescription into Japanese.'
       : lang.startsWith('ko')
-        ? 'Write every summary in concise natural Korean (<= 40 characters).'
+        ? 'Write EVERY summary in concise natural Korean (<= 40 characters), translating any non-Korean activityDescription into Korean.'
         : 'Write every summary in concise natural language matching the task context (Chinese if the prompt/paths suggest Chinese, otherwise concise English <= 80 characters).';
   return [
     'Summarize each executed agent action into one short, human-readable phrase describing WHAT it actually did or checked (not raw shell syntax or file paths alone).',
@@ -112,7 +117,7 @@ export async function runActionSummaryBatch({
   if (!session?.id || !run?.id) return { ok: false, skipped: 'missing-context' };
   const runEvents = (Array.isArray(events) ? events : []).filter((event) => event?.runId === run.id);
   const { operations } = buildOperationProjection(runEvents);
-  const items = collectOperationsNeedingActionSummary(operations);
+  const items = collectOperationsNeedingActionSummary(operations, { uiLanguage: session.uiLanguage || '' });
   if (items.length === 0) return { ok: true, skipped: 'all-covered', count: 0 };
 
   const prompt = buildActionSummaryPrompt(items, { uiLanguage: session.uiLanguage || '' });
