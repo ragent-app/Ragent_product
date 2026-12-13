@@ -546,4 +546,74 @@ assert.equal(deriveAcpPrematureCompletionFailure(
   '',
 ), null);
 
+// Defect #1: ragent_acp_replay / ragent_intermediate frames and pre-session-ready
+// session/load replay notifications must never pollute the active turn.
+{
+  const replayParser = createAcpEventParser({ provider: 'agy', runtimeFamily: 'agy-acp' });
+  assert.deepEqual(replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    ragent_intermediate: true,
+    ragent_acp_replay: true,
+    params: {
+      sessionId: 'agy-hist-1',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Turn 1 duplicate' } },
+    },
+  })), []);
+
+  // Raw ACP handshake -> session/load replay before session/load response
+  replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'ragent-initialize',
+    result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+  }));
+  assert.deepEqual(replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'agy-hist-1',
+      update: { sessionUpdate: 'tool_call', toolCallId: 'call_replayed_1', name: 'run_command', kind: 'execute', status: 'in_progress' },
+    },
+  })), [], 'pre-session-ready replayed tool_call must be ignored');
+  assert.deepEqual(replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'agy-hist-1',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed Turn 1 reply' } },
+    },
+  })), [], 'pre-session-ready replayed message chunk must be ignored');
+
+  // session/load completes -> real Turn 2 updates parse normally
+  replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'ragent-session-load',
+    result: {},
+  }));
+  replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'agy-hist-1',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Fresh Turn 2 reply' } },
+    },
+  }));
+  const doneEvents = replayParser.parseLine(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'ragent-prompt',
+    result: { stopReason: 'end_turn' },
+  }));
+  assert.equal(doneEvents.filter((e) => e.type === 'message').map((e) => e.content).join(''), 'Fresh Turn 2 reply');
+  assert.equal(doneEvents.some((e) => e.providerToolUseId === 'call_replayed_1'), false);
+}
+
+// Defect #6B: Raw English CLI titles like "Run PowerShell Get-Date" must not
+// masquerade as curated provider_title activityDescription.
+{
+  const { acpTitleDescription } = await import('../chat/provider-activity-description.mjs');
+  assert.deepEqual(acpTitleDescription('Run PowerShell Get-Date', 'run_command'), {});
+  assert.deepEqual(acpTitleDescription('Run Bash ls -la', 'bash'), {});
+  assert.equal(acpTitleDescription('Check repository status', 'run_command').activityDescription, 'Check repository status');
+}
+
 console.log('ACP stdio transport tests passed');

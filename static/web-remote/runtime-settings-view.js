@@ -187,6 +187,8 @@ export function renderModelProvidersPage({
   showToast,
   onOpenHarnesses,
   onRuntimeChanged,
+  getSessionRuntimeState,
+  onUpdateSessionRuntime,
 }) {
   mount.replaceChildren();
   actionsEl.replaceChildren();
@@ -198,6 +200,8 @@ export function renderModelProvidersPage({
 
   let providers = [];
   let harnesses = [];
+  let toolsList = [];
+  const modelsCache = new Map();
   const quotaById = new Map();
   const refreshingQuotaIds = new Set();
   let renderSeq = 0;
@@ -641,8 +645,167 @@ export function renderModelProvidersPage({
     });
   }
 
+  function buildSessionRuntimeSection() {
+    const rt = getSessionRuntimeState?.() || {};
+    const availableTools = toolsList.length
+      ? toolsList
+      : (Array.isArray(rt.toolsCatalog) ? rt.toolsCatalog : []);
+    if (!availableTools.length && !rt.tool) return null;
+
+    const sec = document.createElement('section');
+    sec.className = 'settings-group';
+    const h = document.createElement('h3');
+    h.className = 'section-overline';
+    h.textContent = t('providers.session_runtime_title');
+
+    const card = document.createElement('div');
+    card.className = 'grouped-card quiet-card-body';
+
+    const sub = document.createElement('p');
+    sub.className = 'muted-copy';
+    sub.textContent = rt.sessionId
+      ? t('providers.session_runtime_sub')
+      : `${t('providers.session_new_label')} · ${t('providers.session_runtime_sub')}`;
+
+    const grid = document.createElement('div');
+    grid.className = 'runtime-session-grid';
+
+    const activeToolId = rt.tool || availableTools[0]?.id || '';
+    const toolEntry = availableTools.find((item) => item.id === activeToolId) || null;
+    const cachedToolInfo = modelsCache.get(activeToolId) || null;
+    const models = (Array.isArray(cachedToolInfo?.models) && cachedToolInfo.models.length)
+      ? cachedToolInfo.models
+      : (Array.isArray(rt.models) && rt.models.length
+        ? rt.models
+        : (Array.isArray(toolEntry?.models) ? toolEntry.models : []));
+
+    const toolSelect = document.createElement('select');
+    toolSelect.className = 'runtime-select';
+    toolSelect.id = 'settingsSessionToolSelect';
+    for (const tl of availableTools) {
+      const opt = document.createElement('option');
+      opt.value = tl.id;
+      opt.textContent = tl.label || tl.name || tl.id;
+      if (tl.id === activeToolId) opt.selected = true;
+      toolSelect.appendChild(opt);
+    }
+
+    const activeModelId = rt.model || cachedToolInfo?.defaultModel || (typeof models[0] === 'string' ? models[0] : models[0]?.id) || '';
+    const modelSelect = document.createElement('select');
+    modelSelect.className = 'runtime-select';
+    modelSelect.id = 'settingsSessionModelSelect';
+    if (!models.length) {
+      const opt = document.createElement('option');
+      opt.value = activeModelId;
+      opt.textContent = rt.modelLabel || activeModelId || t('chat.default_model');
+      modelSelect.appendChild(opt);
+    } else {
+      for (const m of models) {
+        const mId = typeof m === 'string' ? m : String(m?.id || '');
+        if (!mId) continue;
+        const opt = document.createElement('option');
+        opt.value = mId;
+        opt.textContent = (typeof m === 'object' ? (m.label || m.id) : m) || mId;
+        if (mId === activeModelId) opt.selected = true;
+        modelSelect.appendChild(opt);
+      }
+    }
+
+    const rawEfforts = (Array.isArray(cachedToolInfo?.effortLevels) && cachedToolInfo.effortLevels.length)
+      ? cachedToolInfo.effortLevels
+      : (Array.isArray(rt.effortLevels) && rt.effortLevels.length ? rt.effortLevels : null);
+    const effortLevels = rawEfforts
+      ? rawEfforts.map((lvl) => (typeof lvl === 'string'
+        ? { id: lvl, label: t(`chat.effort.${lvl}`) !== `chat.effort.${lvl}` ? t(`chat.effort.${lvl}`) : lvl }
+        : { id: String(lvl?.id || ''), label: String(lvl?.label || lvl?.id || '') })).filter((lvl) => lvl.id)
+      : ['low', 'medium', 'high', 'max'].map((id) => ({ id, label: t(`chat.effort.${id}`) }));
+    const effortSelect = document.createElement('select');
+    effortSelect.className = 'runtime-select';
+    effortSelect.id = 'settingsSessionEffortSelect';
+    const activeEffort = effortLevels.some((lvl) => lvl.id === rt.effort) ? rt.effort : (effortLevels[0]?.id || 'medium');
+    for (const lvl of effortLevels) {
+      const opt = document.createElement('option');
+      opt.value = lvl.id;
+      opt.textContent = lvl.label || lvl.id;
+      if (lvl.id === activeEffort) opt.selected = true;
+      effortSelect.appendChild(opt);
+    }
+
+    const riskSelect = document.createElement('select');
+    riskSelect.className = 'runtime-select';
+    riskSelect.id = 'settingsSessionRiskSelect';
+    for (const modeId of ['recommended', 'safe', 'conservative-auto', 'full-auto']) {
+      const opt = document.createElement('option');
+      opt.value = modeId;
+      opt.textContent = t(`chat.risk.${modeId}`);
+      if (modeId === (rt.riskMode || rt.accountDefaultRiskMode || 'full-auto')) opt.selected = true;
+      riskSelect.appendChild(opt);
+    }
+
+    const fetchToolModels = async (toolId) => {
+      if (!toolId || modelsCache.has(toolId)) return modelsCache.get(toolId) || null;
+      try {
+        const mRes = await apiJson(transport, `/api/models?tool=${encodeURIComponent(toolId)}`, { method: 'GET' });
+        const nextModels = Array.isArray(mRes?.models) ? mRes.models : (Array.isArray(mRes?.catalog?.models) ? mRes.catalog.models : []);
+        const defaultModel = String(mRes?.defaultModel || mRes?.catalog?.defaultModel || '').trim();
+        const nextEfforts = Array.isArray(mRes?.effortLevels)
+          ? mRes.effortLevels
+          : (Array.isArray(mRes?.catalog?.effortLevels) ? mRes.catalog.effortLevels : null);
+        const info = { models: nextModels, defaultModel, effortLevels: nextEfforts };
+        if (nextModels.length || nextEfforts?.length) modelsCache.set(toolId, info);
+        return info;
+      } catch {
+        return null;
+      }
+    };
+
+    toolSelect.addEventListener('change', async () => {
+      const nextTool = toolSelect.value;
+      const info = await fetchToolModels(nextTool);
+      const nextDefaultModel = info?.defaultModel
+        || (typeof info?.models?.[0] === 'string' ? info.models[0] : info?.models?.[0]?.id)
+        || '';
+      await onUpdateSessionRuntime?.({
+        tool: nextTool,
+        ...(nextDefaultModel ? { model: nextDefaultModel } : {}),
+      });
+      renderList();
+    });
+    modelSelect.addEventListener('change', async () => {
+      await onUpdateSessionRuntime?.({
+        ...(activeToolId ? { tool: activeToolId } : {}),
+        model: modelSelect.value,
+      });
+      renderList();
+    });
+    effortSelect.addEventListener('change', async () => {
+      await onUpdateSessionRuntime?.({
+        ...(!rt.tool && activeToolId ? { tool: activeToolId } : {}),
+        effort: effortSelect.value,
+      });
+    });
+    riskSelect.addEventListener('change', async () => {
+      await onUpdateSessionRuntime?.({
+        ...(!rt.tool && activeToolId ? { tool: activeToolId } : {}),
+        riskMode: riskSelect.value,
+      });
+    });
+
+    grid.append(
+      createFormField(t('chat.tool'), toolSelect),
+      createFormField(t('chat.model'), modelSelect),
+      createFormField(t('chat.thinking_effort'), effortSelect),
+      createFormField(t('chat.approval_mode'), riskSelect),
+    );
+    card.append(sub, grid);
+    sec.append(h, card);
+    return sec;
+  }
+
   function renderList() {
     mount.replaceChildren();
+    const runtimeSec = buildSessionRuntimeSection();
+    if (runtimeSec) mount.appendChild(runtimeSec);
     if (!providers.length) {
       const emptyCard = document.createElement('div');
       emptyCard.className = 'grouped-card quiet-card-body';
@@ -826,13 +989,30 @@ export function renderModelProvidersPage({
     const seq = ++renderSeq;
     mount.replaceChildren(buildSkeletonCard());
     try {
-      const [provRes, harnRes] = await Promise.all([
+      const [provRes, harnRes, toolsRes] = await Promise.all([
         apiJson(transport, '/api/native-providers', { method: 'GET' }),
         apiJson(transport, '/api/harnesses', { method: 'GET' }).catch(() => ({ harnesses: [] })),
+        apiJson(transport, '/api/tools', { method: 'GET' }).catch(() => ({ tools: [] })),
       ]);
       if (seq !== renderSeq || isMountStale()) return;
       providers = Array.isArray(provRes?.providers) ? provRes.providers : [];
       harnesses = Array.isArray(harnRes?.harnesses) ? harnRes.harnesses : [];
+      toolsList = Array.isArray(toolsRes?.tools) ? toolsRes.tools : [];
+      const rtTool = getSessionRuntimeState?.()?.tool || toolsList[0]?.id || '';
+      if (rtTool && !modelsCache.has(rtTool)) {
+        try {
+          const mRes = await apiJson(transport, `/api/models?tool=${encodeURIComponent(rtTool)}`, { method: 'GET' });
+          const nextModels = Array.isArray(mRes?.models) ? mRes.models : (Array.isArray(mRes?.catalog?.models) ? mRes.catalog.models : []);
+          const defaultModel = String(mRes?.defaultModel || mRes?.catalog?.defaultModel || '').trim();
+          const nextEfforts = Array.isArray(mRes?.effortLevels)
+            ? mRes.effortLevels
+            : (Array.isArray(mRes?.catalog?.effortLevels) ? mRes.catalog.effortLevels : null);
+          if (nextModels.length || nextEfforts?.length) {
+            modelsCache.set(rtTool, { models: nextModels, defaultModel, effortLevels: nextEfforts });
+          }
+        } catch {}
+        if (seq !== renderSeq || isMountStale()) return;
+      }
       for (const p of providers) {
         if (p?.id && p?.quota && typeof p.quota === 'object') {
           quotaById.set(p.id, p.quota);

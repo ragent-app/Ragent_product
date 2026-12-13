@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -55,6 +55,36 @@ function mergeOwnerEnv(envOverrides = {}, removeEnvKeys = []) {
     }
   }
   return merged;
+}
+
+async function ensureWritableOwnerTempEnv(env, fallbackDirs = []) {
+  if (!env || typeof env !== 'object') return '';
+  const localAppTemp = typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()
+    ? join(env.LOCALAPPDATA.trim(), 'Temp')
+    : '';
+  const candidates = [
+    env.TEMP,
+    env.TMP,
+    env.TMPDIR,
+    ...(Array.isArray(fallbackDirs) ? fallbackDirs : []),
+    localAppTemp,
+    os.tmpdir(),
+  ].map((entry) => (typeof entry === 'string' ? entry.trim() : '')).filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      await mkdir(dir, { recursive: true });
+      const st = await stat(dir);
+      if (!st.isDirectory()) continue;
+      const probe = join(dir, `.ragent-owner-tmp-${process.pid}-${Date.now()}.tmp`);
+      await writeFile(probe, '');
+      await unlink(probe);
+      env.TEMP = dir;
+      env.TMP = dir;
+      env.TMPDIR = dir;
+      return dir;
+    } catch {}
+  }
+  return '';
 }
 
 async function stageFiles(targetDir, files) {
@@ -265,6 +295,7 @@ export async function createWindowsOwnerRunnerHostServer({
             RAGENT_CODEX_HOME_DIR: codexHome,
             ...(ownerHostScoped ? { RAGENT_CODEX_BROKER_OWNER_HOST_SCOPED: '1' } : {}),
           }, msg.removeEnvKeys);
+          await ensureWritableOwnerTempEnv(mergedEnv, [join(baseDataRoot, 'tmp')]);
           const workdir = msg.cwd || process.env.USERPROFILE || process.cwd();
           const baseArgs = Array.isArray(msg.args) ? [...msg.args] : ['app-server', '--stdio'];
           const upstreamArgs = msg.includeSharedWindowsHook === true
@@ -327,6 +358,10 @@ export async function createWindowsOwnerRunnerHostServer({
             }
           }
           const mergedEnv = mergeOwnerEnv(envOverrides, msg.removeEnvKeys);
+          await ensureWritableOwnerTempEnv(mergedEnv, [
+            ...(stagedHomeDir ? [join(stagedHomeDir, 'tmp')] : []),
+            join(baseDataRoot, 'tmp'),
+          ]);
           const workdir = msg.cwd || process.env.USERPROFILE || process.cwd();
           const rawArgs = Array.isArray(msg.args) ? msg.args.map(String) : [];
           let spec = msg.preResolvedSpec && msg.preResolvedSpec.file
@@ -346,7 +381,7 @@ export async function createWindowsOwnerRunnerHostServer({
               cwd: workdir,
               workspaceRoot: msg.sandbox.workspaceRoot || workdir,
               readOnly: msg.sandbox.mode === 'read-only',
-              tempRoot: msg.sandbox.tempRoot || stagedHomeDir || process.env.TEMP || os.tmpdir(),
+              tempRoot: msg.sandbox.tempRoot || mergedEnv.TEMP || stagedHomeDir || process.env.TEMP || os.tmpdir(),
               env: mergedEnv,
             });
           }
@@ -356,7 +391,7 @@ export async function createWindowsOwnerRunnerHostServer({
             file: spec.file,
             args: spec.args,
             cwd: workdir,
-            env: mergedEnv,
+            env: spec.env || mergedEnv,
             shell: Boolean(spec.shell),
             windowsVerbatimArguments: spec.windowsVerbatimArguments === true,
           }, {

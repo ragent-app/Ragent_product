@@ -393,9 +393,13 @@ export function parseAcpEvent(line, {
   autoApprovedIds = null,
   recentAutoDenials = null,
   messageState = null,
+  sessionState = null,
 } = {}) {
   let payload;
   try { payload = JSON.parse(String(line || '').trim()); } catch { return []; }
+  if (payload?.ragent_intermediate === true || payload?.ragent_acp_replay === true) {
+    return [];
+  }
   const fields = { provider, runtimeFamily };
   if (payload?.type === 'ragent.approval_response') {
     const approvalId = text(payload.approvalId);
@@ -471,6 +475,9 @@ export function parseAcpEvent(line, {
   }
   const paramsSessionId = text(payload.params?.sessionId || payload.params?.session_id);
   if (payload.method === 'session/update') {
+    if (sessionState?.handshakeSeen && !sessionState.sessionReady) {
+      return [];
+    }
     const update = payload.params?.update || payload.params || {};
     const rawContent = rawContentOf(update);
     const toolCallId = readProviderToolCallId(update) || text(update.id);
@@ -659,9 +666,36 @@ export function createAcpEventParser({ provider = 'external-harness', runtimeFam
     activeMessageId: '',
     text: '',
   };
+  const sessionState = {
+    handshakeSeen: false,
+    sessionReady: false,
+  };
   return {
     parseLine(line) {
-      return parseAcpEvent(line, { provider, runtimeFamily, toolCalls, autoApprovedIds, recentAutoDenials, messageState });
+      let payload = null;
+      try { payload = JSON.parse(String(line || '').trim()); } catch { payload = null; }
+      if (payload && typeof payload === 'object') {
+        if (payload.id === 'ragent-initialize' && isAcpInitializeAccepted(payload)) {
+          sessionState.handshakeSeen = true;
+          sessionState.sessionReady = false;
+        } else if (
+          (payload.id === 'ragent-session-new' || payload.id === 'ragent-session-load')
+          && !payload.error
+          && payload.result !== undefined
+          && (payload.id === 'ragent-session-load' || Boolean(acpSessionIdFromResponse(payload)))
+        ) {
+          sessionState.sessionReady = true;
+        }
+      }
+      return parseAcpEvent(line, {
+        provider,
+        runtimeFamily,
+        toolCalls,
+        autoApprovedIds,
+        recentAutoDenials,
+        messageState,
+        sessionState,
+      });
     },
     seedAutoApprovedIds(ids = []) {
       for (const id of Array.isArray(ids) ? ids : []) {
@@ -680,6 +714,8 @@ export function createAcpEventParser({ provider = 'external-harness', runtimeFam
       messageState.activeSessionId = '';
       messageState.activeMessageId = '';
       messageState.text = '';
+      sessionState.handshakeSeen = false;
+      sessionState.sessionReady = false;
     },
   };
 }

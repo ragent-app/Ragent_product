@@ -41,6 +41,22 @@ export function buildToolSummaryMap(events = []) {
   return map;
 }
 
+function localizeRawOperationTitle(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const lang = String(getLocale?.() || '').toLowerCase();
+  if (!lang.startsWith('zh')) return s;
+  let m = s.match(/^Run\s+(?:PowerShell|pwsh)\s+(.+)$/i);
+  if (m) return `运行 PowerShell：${m[1].trim()}`;
+  m = s.match(/^Run\s+(?:Bash|Shell|cmd(?:\.exe)?)\s+(.+)$/i);
+  if (m) return `运行命令：${m[1].trim()}`;
+  m = s.match(/^Run\s+command\b[:\s]*(.*)$/i);
+  if (m) return m[1].trim() ? `运行命令：${m[1].trim()}` : '运行命令';
+  if (/^(?:Running|Executing)\s+(?:powershell|pwsh)$/i.test(s)) return '正在运行 PowerShell';
+  if (/^(?:Running|Executing)\s+(?:bash|shell|command)$/i.test(s)) return '正在运行命令';
+  return s;
+}
+
 export function resolveOperationDisplayTitle(ev, summaryMap = null, fallback = '') {
   if (!ev || typeof ev !== 'object') return fallback;
   const pres = ev.presentation && typeof ev.presentation === 'object' ? ev.presentation : {};
@@ -52,16 +68,19 @@ export function resolveOperationDisplayTitle(ev, summaryMap = null, fallback = '
 
   const actDesc = String(ev.activityDescription || pres.activityDescription || '').trim();
   const actSource = String(ev.activityDescriptionSource || pres.activityDescriptionSource || '').trim();
-  if (actDesc && ['tool_input_description', 'provider_title', 'ai_action_summary'].includes(actSource)) {
-    return actDesc;
+  if (actDesc && actSource === 'tool_input_description') {
+    return localizeRawOperationTitle(actDesc);
+  }
+  if (actDesc && ['provider_title', 'ai_action_summary'].includes(actSource)) {
+    return actSource === 'ai_action_summary' ? actDesc : localizeRawOperationTitle(actDesc);
   }
 
   const explicitTitle = String(pres.headline || pres.title || ev.summary || ev.title || '').trim();
   if (explicitTitle && !(actDesc && GENERIC_OPERATION_TITLES.has(explicitTitle.toLowerCase()))) {
-    return explicitTitle;
+    return localizeRawOperationTitle(explicitTitle);
   }
-  if (actDesc) return actDesc;
-  return explicitTitle || String(ev.toolName || ev.name || '').trim() || fallback;
+  if (actDesc) return localizeRawOperationTitle(actDesc);
+  return localizeRawOperationTitle(explicitTitle || String(ev.toolName || ev.name || '').trim()) || fallback;
 }
 
 const LANG_DISPLAY_NAMES = {
@@ -386,11 +405,19 @@ function isProcessOnlyEvent(ev) {
   return PROCESS_ONLY_TYPES.has(type);
 }
 
+function isPlanEvent(ev) {
+  return String(ev?.type || '').toLowerCase() === 'plan';
+}
+
 function isAssistantMessageEvent(ev) {
-  if (isUserEvent(ev) || isNoticeEvent(ev) || isProcessOnlyEvent(ev)) return false;
+  if (isUserEvent(ev) || isNoticeEvent(ev) || isProcessOnlyEvent(ev) || isPlanEvent(ev)) return false;
   const text = extractEventText(ev);
   const atts = Array.isArray(ev?.attachments) ? ev.attachments : [];
   return Boolean(text.trim() || atts.length > 0);
+}
+
+function normalizePlanComparisonText(value) {
+  return String(value || '').replace(/<\/?proposed_plan>/gi, '').replace(/\s+/g, ' ').trim();
 }
 
 function isFinalAnswerPhase(ev) {
@@ -405,7 +432,49 @@ function isFinalAnswerPhase(ev) {
  * assistant commentary into processEntries under a single quiet "处理过程 >" toggle!
  */
 function projectTurnGroups(events, isSessionWorking) {
-  const visible = (events || []).filter((ev) => !HIDDEN_EVENT_TYPES.has(String(ev?.type || '').toLowerCase()));
+  const rawVisible = (events || []).filter((ev) => !HIDDEN_EVENT_TYPES.has(String(ev?.type || '').toLowerCase()));
+  const planBodiesByRun = new Map();
+  const mergedPlanByKey = new Map();
+  const coalesced = [];
+  for (const ev of rawVisible) {
+    if (isPlanEvent(ev)) {
+      const intent = String(ev.planIntent || '').trim().toLowerCase() || 'proposal';
+      const pid = String(ev.planId || ev.artifactId || ev.id || '').trim();
+      const rid = String(ev.runId || '').trim();
+      const body = normalizePlanComparisonText(ev.bodyMarkdown || extractEventText(ev));
+      if (rid && body && intent !== 'progress') {
+        if (!planBodiesByRun.has(rid)) planBodiesByRun.set(rid, new Set());
+        planBodiesByRun.get(rid).add(body);
+      }
+      const key = pid ? (intent === 'progress' ? `progress:${rid}:${pid}` : `proposal:${pid}`) : '';
+      if (key && mergedPlanByKey.has(key)) {
+        const idx = mergedPlanByKey.get(key);
+        const prev = coalesced[idx];
+        coalesced[idx] = {
+          ...prev,
+          ...ev,
+          seq: prev.seq || ev.seq,
+          bodyMarkdown: String(ev.bodyMarkdown || '').trim() ? ev.bodyMarkdown : (prev.bodyMarkdown || ''),
+          items: Array.isArray(ev.items) && ev.items.length ? ev.items : (prev.items || []),
+          title: String(ev.title || '').trim() || prev.title || '',
+        };
+        continue;
+      }
+      if (key) mergedPlanByKey.set(key, coalesced.length);
+    }
+    coalesced.push(ev);
+  }
+  const visible = coalesced.filter((ev) => {
+    if (!isAssistantMessageEvent(ev)) return true;
+    const rid = String(ev.runId || '').trim();
+    const bodies = rid ? planBodiesByRun.get(rid) : null;
+    if (!bodies) return true;
+    const rawMsg = extractEventText(ev);
+    if (bodies.has(normalizePlanComparisonText(rawMsg))) return false;
+    const tagged = String(rawMsg || '').match(/<proposed_plan\b[^>]*>([\s\S]*?)<\/proposed_plan>/i);
+    if (tagged && bodies.has(normalizePlanComparisonText(tagged[1]))) return false;
+    return true;
+  });
   const rawTurns = [];
   let current = null;
 
@@ -469,7 +538,9 @@ function projectTurnGroups(events, isSessionWorking) {
       for (let j = 0; j < entries.length; j += 1) {
         const entry = entries[j];
         if (j < finalIndex) {
-          if (isNoticeEvent(entry)) {
+          if (isPlanEvent(entry)) {
+            outsideEntries.push(entry);
+          } else if (isNoticeEvent(entry)) {
             if (extractEventText(entry).trim()) outsideEntries.push(entry);
           } else {
             processEntries.push(entry);
@@ -479,9 +550,11 @@ function projectTurnGroups(events, isSessionWorking) {
         }
       }
     } else {
-      // Turn is still actively working with no final_answer yet
+      // Turn has no assistant final_answer bubble yet (or only a Plan card)
       for (const entry of entries) {
-        if (isNoticeEvent(entry)) {
+        if (isPlanEvent(entry)) {
+          outsideEntries.push(entry);
+        } else if (isNoticeEvent(entry)) {
           if (extractEventText(entry).trim()) outsideEntries.push(entry);
         } else {
           processEntries.push(entry);
@@ -718,6 +791,7 @@ export function createNativeChatController({
   getActiveComputer,
   getActiveProjectId,
   getProjects,
+  getAccountPolicy = () => 'full-auto',
   getLinkPreviewEnabled = () => true,
   onSessionStateChange,
   onSessionError,
@@ -752,6 +826,7 @@ export function createNativeChatController({
     pendingApprovals: [],
     asyncQuestionGroups: [],
     submittingAsyncQuestionKeys: new Set(),
+    submittingPlanIds: new Set(),
     expandedAnsweredQuestions: new Set(),
     approvalDrafts: new Map(),
     asyncQuestionDrafts: new Map(),
@@ -779,7 +854,8 @@ export function createNativeChatController({
     selectedTool: '',
     selectedModel: '',
     selectedEffort: 'medium',
-    selectedRiskMode: 'recommended',
+    selectedRiskMode: '',
+    selectedRiskModeExplicit: false,
 
     // Timeline UI state
     followTail: true,
@@ -1097,12 +1173,25 @@ export function createNativeChatController({
   planBadgeClose.addEventListener('click', (e) => {
     e.stopPropagation();
     ctx.planMode = false;
+    if (ctx.sessionMeta) ctx.sessionMeta.interactionMode = 'agent';
+    void persistSessionRuntime({ interactionMode: 'agent' });
     renderComposerControls();
   });
   planBadge.append(planBadgeLabel, planBadgeClose);
 
   const railSpacer = document.createElement('div');
   railSpacer.className = 'composer-rail-spacer';
+
+  const runtimeChip = document.createElement('button');
+  runtimeChip.type = 'button';
+  runtimeChip.className = 'composer-runtime-chip';
+  runtimeChip.title = t('chat.runtime_settings');
+  runtimeChip.setAttribute('aria-label', t('chat.runtime_settings'));
+  runtimeChip.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (ctx.popoverMode) closePopover();
+    else openPopover('effort');
+  });
 
   const speedoBtn = document.createElement('button');
   speedoBtn.type = 'button';
@@ -1138,7 +1227,7 @@ export function createNativeChatController({
   sendHit.appendChild(sendDisc);
   sendHit.addEventListener('click', () => { void handlePrimaryAction(); });
 
-  actionRail.append(plusBtn, planBadge, railSpacer, speedoBtn, micBtn, sendHit);
+  actionRail.append(plusBtn, planBadge, railSpacer, runtimeChip, speedoBtn, micBtn, sendHit);
 
   // Exact Android VoiceCaptureActionRail (AgentUiComponents.kt:2622-2651)
   const voiceRail = document.createElement('div');
@@ -1592,6 +1681,21 @@ export function createNativeChatController({
     } catch {}
   }
 
+  function resolveAccountDefaultRiskMode() {
+    const raw = String(getAccountPolicy?.() || '').trim().toLowerCase();
+    if (raw === 'approval') return 'recommended';
+    if (raw === 'conservative-auto') return 'conservative-auto';
+    if (raw === 'full-auto') return 'full-auto';
+    return RISK_MODE_IDS.includes(raw) ? raw : 'full-auto';
+  }
+
+  function resolveEffectiveRiskMode() {
+    if (ctx.selectedRiskMode && RISK_MODE_IDS.includes(ctx.selectedRiskMode)) {
+      return ctx.selectedRiskMode;
+    }
+    return resolveAccountDefaultRiskMode();
+  }
+
   function getSelectedToolMeta() {
     return ctx.toolsCatalog.find((tl) => tl.id === (ctx.selectedTool || ctx.sessionMeta?.tool)) || ctx.toolsCatalog[0] || null;
   }
@@ -1651,8 +1755,17 @@ export function createNativeChatController({
     actionRail.hidden = ctx.voiceListening;
     voiceRail.hidden = !ctx.voiceListening;
 
-    // Speedometer ONLY appears in expanded state (exact Android AgentComposer!)
-    speedoBtn.hidden = !expanded || ctx.composerFullscreen;
+    // Compact runtime selector + speedometer stay accessible whenever not fullscreen
+    const toolMeta = getSelectedToolMeta();
+    const modelMeta = getSelectedModelMeta();
+    const runtimeToolText = toolMeta?.label || ctx.selectedTool || '';
+    const runtimeModelText = modelMeta?.label || ctx.selectedModel || '';
+    const runtimeSummary = [runtimeToolText, runtimeModelText].filter(Boolean).join(' · ');
+    runtimeChip.hidden = ctx.composerFullscreen || (!runtimeSummary && !ctx.toolsCatalog.length);
+    if (!runtimeChip.hidden) {
+      runtimeChip.textContent = runtimeSummary || t('chat.runtime_settings');
+    }
+    speedoBtn.hidden = ctx.composerFullscreen;
     if (!speedoBtn.hidden) {
       speedoBtn.replaceChildren(createSpeedometerSvg(getEffortFraction()));
     }
@@ -1884,7 +1997,30 @@ export function createNativeChatController({
         popoverEl.appendChild(fastRow);
       }
 
-      // 2. Model Row -> opens Models picker
+      // 2. Harness / Tool & Model Rows -> open Tools / Models pickers
+      if (ctx.toolsCatalog.length > 0) {
+        const divTool = document.createElement('div');
+        divTool.className = 'popover-divider';
+        popoverEl.appendChild(divTool);
+
+        const toolRow = document.createElement('div');
+        toolRow.className = 'popover-row';
+        const tLbl = document.createElement('span');
+        tLbl.textContent = t('chat.tool');
+        const tPill = document.createElement('button');
+        tPill.type = 'button';
+        tPill.className = 'popover-model-pill';
+        const tName = document.createElement('span');
+        tName.textContent = toolMeta?.label || activeToolId || t('chat.choose_tool');
+        tPill.append(tName, createIconSvg('chevron-down', 12));
+        tPill.addEventListener('click', () => {
+          ctx.popoverMode = 'tools';
+          renderPopover();
+        });
+        toolRow.append(tLbl, tPill);
+        popoverEl.appendChild(toolRow);
+      }
+
       const div1 = document.createElement('div');
       div1.className = 'popover-divider';
       popoverEl.appendChild(div1);
@@ -1927,7 +2063,7 @@ export function createNativeChatController({
 
       const riskGrid = document.createElement('div');
       riskGrid.className = 'risk-mode-grid';
-      const activeRiskMode = ctx.selectedRiskMode || 'recommended';
+      const activeRiskMode = resolveEffectiveRiskMode();
       for (const modeId of RISK_MODE_IDS) {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -1935,7 +2071,9 @@ export function createNativeChatController({
         btn.textContent = t(`chat.risk.${modeId}`);
         btn.addEventListener('click', () => {
           ctx.selectedRiskMode = modeId;
+          ctx.selectedRiskModeExplicit = true;
           void persistSessionRuntime({ riskMode: modeId });
+          renderComposerControls();
           renderPopover();
         });
         riskGrid.appendChild(btn);
@@ -2295,22 +2433,31 @@ export function createNativeChatController({
       ctx.liveProgressText = '';
     }
 
-    if (ctx.sessionMeta?.tool) {
-      ctx.selectedTool = ctx.sessionMeta.tool;
-      if (!getModelsEntryForTool(ctx.selectedTool)?.loaded) {
-        void loadModelsForTool(ctx.selectedTool);
+    if (!ctx.pendingRuntimePersist) {
+      if (ctx.sessionMeta?.tool) {
+        ctx.selectedTool = ctx.sessionMeta.tool;
+        if (!getModelsEntryForTool(ctx.selectedTool)?.loaded) {
+          void loadModelsForTool(ctx.selectedTool);
+        }
       }
-    }
-    if (ctx.sessionMeta?.model) ctx.selectedModel = ctx.sessionMeta.model;
-    if (ctx.sessionMeta?.effort) ctx.selectedEffort = ctx.sessionMeta.effort;
-    if (ctx.sessionMeta?.riskMode || ctx.sessionMeta?.permissionMode) {
-      ctx.selectedRiskMode = ctx.sessionMeta.riskMode || ctx.sessionMeta.permissionMode;
-    }
-    if (typeof ctx.sessionMeta?.serviceTier === 'string') {
-      ctx.fastResponses = ctx.sessionMeta.serviceTier.trim().toLowerCase() === 'fast';
-    }
-    if (typeof ctx.sessionMeta?.interactionMode === 'string') {
-      ctx.planMode = ctx.sessionMeta.interactionMode.trim().toLowerCase() === 'plan';
+      if (ctx.sessionMeta?.model) ctx.selectedModel = ctx.sessionMeta.model;
+      if (ctx.sessionMeta?.effort) ctx.selectedEffort = ctx.sessionMeta.effort;
+      const sessionRiskMode = String(ctx.sessionMeta?.riskMode || ctx.sessionMeta?.permissionMode || '').trim();
+      if (sessionRiskMode) {
+        ctx.selectedRiskMode = sessionRiskMode;
+        ctx.selectedRiskModeExplicit = Boolean(
+          ctx.sessionMeta?.riskModeExplicit || sessionRiskMode !== resolveAccountDefaultRiskMode(),
+        );
+      } else {
+        ctx.selectedRiskMode = '';
+        ctx.selectedRiskModeExplicit = false;
+      }
+      if (typeof ctx.sessionMeta?.serviceTier === 'string') {
+        ctx.fastResponses = ctx.sessionMeta.serviceTier.trim().toLowerCase() === 'fast';
+      }
+      if (typeof ctx.sessionMeta?.interactionMode === 'string') {
+        ctx.planMode = ctx.sessionMeta.interactionMode.trim().toLowerCase() === 'plan';
+      }
     }
     if (ctx.sessionMeta?.goal && typeof ctx.sessionMeta.goal === 'object') {
       ctx.sessionGoalMode = ctx.sessionMeta.goal.enabled === true;
@@ -2412,6 +2559,11 @@ export function createNativeChatController({
       ctx.loadingInitial = false;
       ctx.toolsCatalog = [];
       ctx.modelsByTool.clear();
+      ctx.selectedTool = '';
+      ctx.selectedModel = '';
+      ctx.selectedEffort = 'medium';
+      ctx.selectedRiskMode = '';
+      ctx.selectedRiskModeExplicit = false;
       ctx.planMode = false;
       ctx.sessionGoalMode = false;
       ctx.fastResponses = false;
@@ -2439,7 +2591,9 @@ export function createNativeChatController({
       if (gen !== ctx.openGeneration) return;
       if (!res.ok) {
         if (res.status === 404 || res.status === 403) {
-          onSessionError?.({ sessionId: ctx.sessionId, status: res.status });
+          const failedSessionId = ctx.sessionId;
+          ctx.sessionId = '';
+          onSessionError?.({ sessionId: failedSessionId, status: res.status });
         }
         throw new Error(`${t('chat.load_failed')} (${res.status})`);
       }
@@ -2558,13 +2712,27 @@ export function createNativeChatController({
       }
       const incoming = Array.isArray(data?.events) ? data.events : [];
       const serverLatestSeq = Number(data?.latestSeq || 0);
+      const deltaRunActivity = data?.runActivity || null;
+      const deltaRunState = String(deltaRunActivity?.state || '').trim().toLowerCase();
+      const deltaActionRequired = deltaRunActivity?.actionRequired === true || deltaRunState === 'waiting_user';
       if (data?.resetRequired) {
         // Backend visible-delta returns `resetRequired: true` with `events: []` whenever `afterSeq`
         // is already at `latestSeq` (bounded projection refresh). Never overwrite loaded history with
-        // an empty delta; only reload the authoritative snapshot when the timeline actually changed.
+        // an empty delta; only reload the authoritative snapshot when timeline, approvals, or terminal state changed.
+        const activeToTerminal = (ctx.runStatus === 'running' || ctx.runStatus === 'waiting')
+          && ['completed', 'failed', 'cancelled', 'idle'].includes(deltaRunState);
+        const deltaApprovalIds = Array.isArray(deltaRunActivity?.pendingApprovals)
+          ? deltaRunActivity.pendingApprovals.map((a) => String(a?.approvalId || a?.id || '').trim()).filter(Boolean).join(',')
+          : null;
+        const currentApprovalIds = ctx.pendingApprovals.map((a) => String(a?.approvalId || a?.id || '').trim()).filter(Boolean).join(',');
+        const approvalStateChanged = (deltaActionRequired && ctx.pendingApprovals.length === 0)
+          || (!deltaActionRequired && deltaRunActivity && ctx.pendingApprovals.length > 0 && ctx.runStatus === 'waiting')
+          || (deltaApprovalIds !== null && deltaApprovalIds !== currentApprovalIds);
         const needsSnapshotReload = incoming.length > 0
           || serverLatestSeq !== ctx.latestSeq
-          || (ctx.events.length === 0 && serverLatestSeq > 0);
+          || (ctx.events.length === 0 && serverLatestSeq > 0)
+          || approvalStateChanged
+          || activeToTerminal;
         if (needsSnapshotReload) {
           const snapRes = await transport.fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${PAGE_LIMIT}`,
@@ -2617,16 +2785,16 @@ export function createNativeChatController({
       if (incoming.length) {
         ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events);
       }
-      const statusRaw = String(activeRun?.status || data?.status || data?.session?.status || '').toLowerCase();
-      if (ctx.pendingApprovals.length > 0 || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
+      const statusRaw = String(activeRun?.status || deltaRunState || data?.status || data?.session?.status || '').toLowerCase();
+      if (ctx.pendingApprovals.length > 0 || deltaActionRequired || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
         ctx.runStatus = 'waiting';
-      } else if (statusRaw === 'running' || statusRaw === 'working' || statusRaw === 'streaming' || statusRaw === 'active' || statusRaw === 'queued') {
+      } else if (statusRaw === 'running' || statusRaw === 'working' || statusRaw === 'streaming' || statusRaw === 'active' || statusRaw === 'queued' || statusRaw === 'starting') {
         ctx.runStatus = 'running';
       } else if (statusRaw === 'failed' || statusRaw === 'error') {
         ctx.runStatus = 'failed';
         ctx.streamingText = '';
         ctx.liveProgressText = '';
-      } else if (statusRaw === 'completed' || statusRaw === 'idle' || statusRaw === 'cancelled' || activeRun === null) {
+      } else if (statusRaw === 'completed' || statusRaw === 'idle' || statusRaw === 'cancelled' || (activeRun === null && !deltaRunState)) {
         ctx.runStatus = 'idle';
         ctx.streamingText = '';
       }
@@ -2876,8 +3044,9 @@ export function createNativeChatController({
             ...(projectId ? { projectId } : {}),
             ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
             ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-            ...(ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode } : {}),
+            ...(ctx.selectedRiskModeExplicit && ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode } : {}),
             ...(ctx.planMode ? { interactionMode: 'plan' } : {}),
+            uiLanguage: getLocale(),
           }),
         });
         if (!createRes.ok) throw new Error(`${t('chat.send_failed')} (${createRes.status})`);
@@ -3304,6 +3473,10 @@ export function createNativeChatController({
       if (procEl) groupEl.appendChild(procEl);
 
       turn.outsideEntries.forEach((ev, outIdx) => {
+        if (isPlanEvent(ev)) {
+          groupEl.appendChild(buildPlanCard(ev));
+          return;
+        }
         const text = extractEventText(ev);
         const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
         if (isNoticeEvent(ev)) {
@@ -3726,6 +3899,181 @@ export function createNativeChatController({
     return card;
   }
 
+  async function submitPlanCardAction(planEv, action, text = '') {
+    const transport = getTransport?.();
+    const planId = String(planEv?.planId || planEv?.artifactId || planEv?.id || '').trim();
+    if (!ctx.sessionId || !planId || !transport?.isRealtimeConnected?.()) {
+      onToast?.(t('chat.connect_first'));
+      return;
+    }
+    if (ctx.submittingPlanIds.has(planId)) return;
+    ctx.submittingPlanIds.add(planId);
+    renderTimeline();
+    const requestId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/plans/${encodeURIComponent(planId)}/actions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId },
+        body: JSON.stringify({
+          action,
+          requestId,
+          ...(text ? { text } : {}),
+          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
+          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
+          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          uiLanguage: getLocale(),
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || `${t('chat.plan.action_failed')} (${res.status})`);
+      }
+      const data = await res.json().catch(() => ({}));
+      if (action === 'execute') {
+        ctx.planMode = false;
+        if (ctx.sessionMeta) ctx.sessionMeta.interactionMode = 'agent';
+        onToast?.(t('chat.plan.started'));
+      } else {
+        onToast?.(t('chat.plan.revise_sent'));
+      }
+      if (data?.run?.id) ctx.activeRunId = data.run.id;
+      ctx.runStatus = 'running';
+      ctx.runStartedAt = Date.now();
+      ctx.runEndedAt = 0;
+      notifyOuterState();
+      renderComposerControls();
+      updatePolling();
+      await fetchDelta();
+      onCatalogDirty?.();
+    } catch (err) {
+      onToast?.(err?.message || t('chat.plan.action_failed'));
+    } finally {
+      ctx.submittingPlanIds.delete(planId);
+      renderTimeline();
+    }
+  }
+
+  function buildPlanCard(ev) {
+    const planId = String(ev?.planId || ev?.artifactId || ev?.id || '').trim();
+    const state = String(ev?.state || 'awaiting_decision').trim().toLowerCase();
+    const intent = String(ev?.planIntent || 'proposal').trim().toLowerCase();
+    const titleText = String(ev?.title || '').trim() || t('chat.plan.title');
+    let bodyText = String(ev?.bodyMarkdown || extractEventText(ev) || '').trim();
+    if (!bodyText && Array.isArray(ev?.items) && ev.items.length) {
+      bodyText = ev.items.map((item, idx) => {
+        if (typeof item === 'string') return `${idx + 1}. ${item}`;
+        const label = String(item?.step || item?.title || item?.text || '').trim();
+        if (!label) return '';
+        const mark = item?.completed === true || item?.status === 'completed' ? '[x] ' : '';
+        return `${idx + 1}. ${mark}${label}`;
+      }).filter(Boolean).join('\n');
+    }
+
+    const card = document.createElement('div');
+    card.className = 'plan-card';
+    if (planId) card.dataset.planId = planId;
+    card.dataset.planState = state;
+
+    const head = document.createElement('div');
+    head.className = 'plan-card-head';
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'plan-card-title-wrap';
+    titleWrap.append(createIconSvg('edit', 16), document.createTextNode(titleText));
+    const badge = document.createElement('span');
+    const stateClass = state === 'completed'
+      ? ' is-completed'
+      : (state === 'cancelled' || state === 'failed' ? ` is-${state}` : '');
+    badge.className = `plan-card-badge${stateClass}`;
+    badge.textContent = t(`chat.plan.state.${state}`) !== `chat.plan.state.${state}`
+      ? t(`chat.plan.state.${state}`)
+      : state;
+    head.append(titleWrap, badge);
+    card.appendChild(head);
+
+    if (bodyText) {
+      const body = document.createElement('div');
+      body.className = 'plan-card-body assistant-markdown';
+      renderMarkdownInto(body, bodyText, (msg) => onToast?.(msg), {});
+      card.appendChild(body);
+    }
+
+    const busy = Boolean(planId && ctx.submittingPlanIds.has(planId));
+    const canAct = Boolean(planId && ctx.sessionId && intent !== 'progress' && !['executing', 'completed'].includes(state));
+    const actions = document.createElement('div');
+    actions.className = 'plan-card-actions';
+
+    if (bodyText) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+      copyBtn.textContent = t('chat.copy');
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(bodyText);
+          onToast?.(t('chat.copied'));
+        } catch {}
+      });
+      actions.appendChild(copyBtn);
+    }
+
+    if (canAct) {
+      const reviseBtn = document.createElement('button');
+      reviseBtn.type = 'button';
+      reviseBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+      reviseBtn.textContent = t('chat.plan.revise');
+      reviseBtn.disabled = busy || ctx.runStatus === 'running';
+      reviseBtn.addEventListener('click', () => {
+        if (onOpenSheet) {
+          onOpenSheet({
+            title: t('chat.plan.revise'),
+            subtitle: titleText,
+            renderBody(container) {
+              const form = document.createElement('form');
+              form.className = 'login-form';
+              const inp = document.createElement('textarea');
+              inp.className = 'text-input';
+              inp.rows = 4;
+              inp.placeholder = t('chat.plan.revise_prompt');
+              inp.required = true;
+              const btn = document.createElement('button');
+              btn.type = 'submit';
+              btn.className = 'pill-btn pill-btn-primary full-width';
+              btn.textContent = t('chat.plan.revise');
+              form.append(inp, btn);
+              form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const feedback = inp.value.trim();
+                if (!feedback) return;
+                onCloseSheet?.();
+                void submitPlanCardAction(ev, 'revise', feedback);
+              });
+              container.appendChild(form);
+              requestAnimationFrame(() => inp.focus());
+            },
+          });
+        } else {
+          const feedback = window.prompt(t('chat.plan.revise_prompt'), '')?.trim();
+          if (feedback) void submitPlanCardAction(ev, 'revise', feedback);
+        }
+      });
+
+      const execBtn = document.createElement('button');
+      execBtn.type = 'button';
+      execBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
+      execBtn.textContent = t('chat.plan.execute');
+      execBtn.disabled = busy || ctx.runStatus === 'running';
+      execBtn.addEventListener('click', () => {
+        void submitPlanCardAction(ev, 'execute');
+      });
+      actions.append(reviseBtn, execBtn);
+    }
+
+    if (actions.childElementCount > 0) {
+      card.appendChild(actions);
+    }
+    return card;
+  }
+
   function buildApprovalCard(apr) {
     const card = document.createElement('div');
     card.className = 'approval-card';
@@ -3988,6 +4336,16 @@ export function createNativeChatController({
   }
 
   function persistSessionRuntime(patch) {
+    if (patch && typeof patch === 'object') {
+      if (ctx.sessionMeta) {
+        if (typeof patch.tool === 'string') ctx.sessionMeta.tool = patch.tool;
+        if (typeof patch.model === 'string') ctx.sessionMeta.model = patch.model;
+        if (typeof patch.effort === 'string') ctx.sessionMeta.effort = patch.effort;
+        if (typeof patch.riskMode === 'string') ctx.sessionMeta.riskMode = patch.riskMode;
+        if (typeof patch.interactionMode === 'string') ctx.sessionMeta.interactionMode = patch.interactionMode;
+      }
+      notifyOuterState();
+    }
     const transport = getTransport?.();
     if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) return Promise.resolve();
     const sessionId = ctx.sessionId;
@@ -4094,8 +4452,87 @@ export function createNativeChatController({
     startNewSession() {
       void openSession('');
     },
-    openEffortPopover() {
-      openPopover('effort');
+    openEffortPopover(mode = 'effort') {
+      openPopover(mode);
+    },
+    getRuntimeState() {
+      const toolMeta = getSelectedToolMeta();
+      const activeToolId = toolMeta?.id || ctx.selectedTool || ctx.sessionMeta?.tool || '';
+      const modelsEntry = getModelsEntryForTool(activeToolId);
+      const modelMeta = getSelectedModelMeta();
+      const effortLevels = normalizeEffortLevels(modelMeta, modelsEntry?.effortLevels);
+      return {
+        sessionId: ctx.sessionId,
+        tool: activeToolId,
+        toolLabel: toolMeta?.label || activeToolId,
+        model: ctx.selectedModel || modelMeta?.id || '',
+        modelLabel: modelMeta?.label || ctx.selectedModel || '',
+        effort: ctx.selectedEffort || 'medium',
+        effortLevels,
+        riskMode: resolveEffectiveRiskMode(),
+        riskModeExplicit: ctx.selectedRiskModeExplicit,
+        accountDefaultRiskMode: resolveAccountDefaultRiskMode(),
+        interactionMode: ctx.planMode ? 'plan' : 'agent',
+        toolsCatalog: [...ctx.toolsCatalog],
+        models: getModelsForTool(activeToolId),
+        modelsLoading: Boolean(modelsEntry?.loading),
+      };
+    },
+    async setRuntimeState(patch = {}) {
+      if (!patch || typeof patch !== 'object') return;
+      const persistPatch = {};
+      if (typeof patch.tool === 'string' && patch.tool.trim()) {
+        ctx.selectedTool = patch.tool.trim();
+        persistPatch.tool = ctx.selectedTool;
+        const cached = getModelsEntryForTool(ctx.selectedTool);
+        if (!patch.model) {
+          ctx.selectedModel = cached?.defaultModel || cached?.models?.[0]?.id || '';
+          if (ctx.selectedModel) persistPatch.model = ctx.selectedModel;
+        }
+        void loadModelsForTool(ctx.selectedTool).then((loadedModels) => {
+          if (ctx.selectedTool === patch.tool.trim() && !ctx.selectedModel && loadedModels.length > 0) {
+            ctx.selectedModel = getModelsEntryForTool(ctx.selectedTool)?.defaultModel || loadedModels[0].id;
+            void persistSessionRuntime({ tool: ctx.selectedTool, model: ctx.selectedModel });
+            renderComposerControls();
+          }
+        });
+      }
+      if (typeof patch.model === 'string') {
+        ctx.selectedModel = patch.model.trim();
+        if (ctx.selectedModel) persistPatch.model = ctx.selectedModel;
+      }
+      if (typeof patch.effort === 'string' && patch.effort.trim()) {
+        ctx.selectedEffort = patch.effort.trim();
+        persistPatch.effort = ctx.selectedEffort;
+      }
+      if (typeof patch.riskMode === 'string' && RISK_MODE_IDS.includes(patch.riskMode.trim())) {
+        ctx.selectedRiskMode = patch.riskMode.trim();
+        ctx.selectedRiskModeExplicit = true;
+        persistPatch.riskMode = ctx.selectedRiskMode;
+      }
+      if (typeof patch.interactionMode === 'string' && ['agent', 'plan'].includes(patch.interactionMode.trim().toLowerCase())) {
+        ctx.planMode = patch.interactionMode.trim().toLowerCase() === 'plan';
+        persistPatch.interactionMode = ctx.planMode ? 'plan' : 'agent';
+      }
+      renderComposerControls();
+      if (ctx.popoverMode) renderPopover();
+      if (Object.keys(persistPatch).length > 0) {
+        await persistSessionRuntime(persistPatch);
+      } else {
+        notifyOuterState();
+      }
+    },
+    onAccountPolicyChanged() {
+      if (!ctx.sessionId && !ctx.selectedRiskModeExplicit) {
+        ctx.selectedRiskMode = '';
+      } else if (ctx.sessionId && ctx.sessionMeta && !ctx.sessionMeta.riskModeExplicit) {
+        ctx.selectedRiskModeExplicit = Boolean(
+          ctx.selectedRiskMode && ctx.selectedRiskMode !== resolveAccountDefaultRiskMode(),
+        );
+      }
+      renderComposerControls();
+      if (ctx.popoverMode) renderPopover();
+      notifyOuterState();
     },
     rerenderLocale() {
       scrollBottomFab.setAttribute('aria-label', t('chat.scroll_bottom'));

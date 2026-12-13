@@ -9520,11 +9520,25 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
     if (!planId || planIdsOwnedByPlanAction.has(planId)) continue;
     runPlanStates.set(planId, event);
   }
+  const runInteractionMode = trimString(run?.interactionMode || manifest?.options?.interactionMode).toLowerCase();
+  let latestCompletedPlanModeProposalId = '';
+  if (run.state === 'completed' && runInteractionMode === 'plan') {
+    for (const [planId, event] of runPlanStates) {
+      const state = String(event?.state || '').trim().toLowerCase();
+      const planIntent = String(event?.planIntent || '').trim().toLowerCase();
+      if (state === 'awaiting_decision'
+          && planIntent !== 'progress'
+          && String(event?.interactionMode || '').trim().toLowerCase() !== 'agent') {
+        latestCompletedPlanModeProposalId = planId;
+      }
+    }
+  }
   for (const [planId, event] of runPlanStates) {
     const state = String(event?.state || '').trim().toLowerCase();
     const planIntent = String(event?.planIntent || '').trim().toLowerCase();
     if (state !== 'awaiting_decision') continue;
     if (planIntent === 'progress' || String(event?.interactionMode || '').trim().toLowerCase() === 'agent') continue;
+    if (run.state === 'completed' && runInteractionMode === 'plan' && planId === latestCompletedPlanModeProposalId) continue;
     const terminalEvent = planEvent({
       planId,
       title: event.title,
@@ -9578,12 +9592,16 @@ async function finalizeDetachedRun(sessionId, run, manifest, fullNormalizedEvent
         try { planRun = await getRun(planRunId); } catch { planRun = null; }
       }
       if (!planRun || !isTerminalRunState(planRun.state)) continue;
+      const isCompletedPlanModeProposal = planRun.state === 'completed'
+        && trimString(planRun.interactionMode || event?.interactionMode).toLowerCase() === 'plan';
+      if (isCompletedPlanModeProposal && planRunId === run.id) continue;
       const terminalEvent = planEvent({
         planId,
         title: event.title,
         bodyMarkdown: event.bodyMarkdown,
         items: event.items,
         state: 'cancelled',
+        ...(isCompletedPlanModeProposal ? { state: 'superseded' } : {}),
         source: 'ragent-plan-action',
         revision: event.revision,
         providerThreadId: event.providerThreadId,

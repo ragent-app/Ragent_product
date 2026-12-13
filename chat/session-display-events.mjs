@@ -546,6 +546,33 @@ export function buildSessionDisplayEvents(history = [], {
     .filter((event) => event?.type === 'plan' && event.source === 'ragent-plan-fallback')
     .map((event) => Number.isInteger(event.sourceMessageSeq) ? event.sourceMessageSeq : 0)
     .filter((seq) => seq > 0));
+  const normalizePlanText = (value) => String(value || '')
+    .replace(/<\/?proposed_plan>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const planBodiesByRun = new Map();
+  for (const event of source) {
+    if (event?.type !== 'plan' || String(event?.planIntent || '').trim().toLowerCase() === 'progress') continue;
+    const rid = text(event.runId);
+    const body = normalizePlanText(event.bodyMarkdown);
+    if (!rid || !body) continue;
+    if (!planBodiesByRun.has(rid)) planBodiesByRun.set(rid, new Set());
+    planBodiesByRun.get(rid).add(body);
+  }
+  for (const event of source) {
+    if (event?.type !== 'message' || event.role !== 'assistant') continue;
+    const rid = text(event.runId);
+    const seq = seqOf(event);
+    if (!rid || !seq || !planBodiesByRun.has(rid)) continue;
+    const rawContent = String(event.content || '');
+    const normalizedMsg = normalizePlanText(rawContent);
+    const taggedMatch = rawContent.match(/<proposed_plan\b[^>]*>([\s\S]*?)<\/proposed_plan>/i);
+    const normalizedTagged = taggedMatch ? normalizePlanText(taggedMatch[1]) : '';
+    const bodies = planBodiesByRun.get(rid);
+    if ((normalizedMsg && bodies.has(normalizedMsg)) || (normalizedTagged && bodies.has(normalizedTagged))) {
+      replacedMessageSeqs.add(seq);
+    }
+  }
   const inferredTerminalRunIds = new Set();
   if (terminalRunStates instanceof Map) {
     for (const [runId, state] of terminalRunStates.entries()) {
@@ -620,6 +647,7 @@ export function buildSessionDisplayEvents(history = [], {
     reasoning = [];
   };
 
+  const planIndexByKey = new Map();
   for (const event of source) {
     const seq = seqOf(event);
     const operations = operationProjection.operationsByStartSeq.get(seq) || [];
@@ -638,7 +666,27 @@ export function buildSessionDisplayEvents(history = [], {
     flushReasoning();
     if (!isVisible(event)) continue;
     const next = sanitize(event, { markdownRewrites, resultRewrites });
-    if (isVisible(next)) timeline.push(next);
+    if (!isVisible(next)) continue;
+    if (next.type === 'plan') {
+      const pid = text(next.planId || next.artifactId || next.id);
+      const intent = text(next.planIntent).toLowerCase() || 'proposal';
+      const key = pid ? (intent === 'progress' ? `progress:${text(next.runId)}:${pid}` : `proposal:${pid}`) : '';
+      if (key && planIndexByKey.has(key)) {
+        const existingIdx = planIndexByKey.get(key);
+        const prev = timeline[existingIdx] || {};
+        timeline[existingIdx] = {
+          ...prev,
+          ...next,
+          seq: prev.seq || next.seq,
+          bodyMarkdown: text(next.bodyMarkdown) ? next.bodyMarkdown : (prev.bodyMarkdown || ''),
+          items: Array.isArray(next.items) && next.items.length > 0 ? next.items : (prev.items || []),
+          title: text(next.title) || prev.title || '',
+        };
+        continue;
+      }
+      if (key) planIndexByKey.set(key, timeline.length);
+    }
+    timeline.push(next);
   }
   flushReasoning();
   const projected = annotateAsyncQuestionReplies(

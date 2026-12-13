@@ -320,6 +320,11 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
             }
           }
         }
+        let parsedPayload = null;
+        try { parsedPayload = JSON.parse(String(line || '').trim()); } catch { parsedPayload = null; }
+        if (acpState && !acpState.promptSent && parsedPayload?.method === 'session/update') {
+          return;
+        }
         const events = invocation.adapter.parseLine(line);
         for (const evt of events || []) {
           if (evt.type === 'message' && evt.role === 'assistant') {

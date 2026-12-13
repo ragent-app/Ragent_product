@@ -44,9 +44,10 @@ export function createFloatingDockController({
     if (idx < 0) return;
     activeTab = tabName;
     activeIndex = idx;
-    if (!dragging) {
-      applyVisualSlot(idx, idx);
-    }
+    dragging = false;
+    pointerId = null;
+    navEl.classList.remove('is-dragging');
+    applyVisualSlot(idx, idx);
   }
 
   function setContextAction(spec) {
@@ -151,6 +152,12 @@ export function createFloatingDockController({
   });
   navEl.addEventListener('pointercancel', (e) => {
     if (e.pointerId === pointerId) finishDrag(true);
+  });
+  navEl.addEventListener('lostpointercapture', (e) => {
+    if (e.pointerId === pointerId) finishDrag(true);
+  });
+  window.addEventListener('blur', () => {
+    if (pointerId !== null || dragging) finishDrag(true);
   });
 
   // Mobile software keyboard detection via visualViewport.

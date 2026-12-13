@@ -452,4 +452,85 @@ const [liveUserPush] = filterSessionDisplayPushEvents([
 ]);
 assert.deepEqual(liveUserPush.answeredQuestionItemIds, [qItem2]);
 
+// Defect #3: Coalesce duplicate plan events by planId and hide matching assistant markdown,
+// while preserving distinct progress plans across runs.
+{
+  const planBody = '1. Inspect ACP replay\n2. Fix policy inheritance';
+  const planDisplay = buildSessionDisplayEvents([
+    { seq: 1, type: 'message', role: 'user', runId: 'run-plan-1', content: 'Make a plan' },
+    { seq: 2, type: 'message', role: 'assistant', runId: 'run-plan-1', content: planBody },
+    { seq: 3, type: 'plan', role: 'assistant', runId: 'run-plan-1', planId: 'plan-dup-1', planIntent: 'proposal', state: 'awaiting_decision', bodyMarkdown: planBody },
+    { seq: 4, type: 'plan', role: 'assistant', runId: 'run-plan-1', planId: 'plan-dup-1', planIntent: 'proposal', state: 'superseded', bodyMarkdown: planBody },
+    { seq: 5, type: 'plan', role: 'assistant', runId: 'run-prog-1', planId: 'shared-prog', planIntent: 'progress', state: 'executing', items: [{ step: 'A' }] },
+    { seq: 6, type: 'plan', role: 'assistant', runId: 'run-prog-2', planId: 'shared-prog', planIntent: 'progress', state: 'completed', items: [{ step: 'A', completed: true }] },
+  ]);
+  const proposals = planDisplay.filter((e) => e.type === 'plan' && e.planId === 'plan-dup-1');
+  assert.equal(proposals.length, 1, 'same planId proposal must coalesce into one plan card');
+  assert.equal(proposals[0].seq, 3, 'coalesced plan card keeps earliest seq position');
+  assert.equal(proposals[0].state, 'superseded', 'coalesced plan card adopts latest state');
+  assert.equal(
+    planDisplay.filter((e) => e.type === 'message' && e.role === 'assistant').length,
+    0,
+    'assistant message duplicating native plan bodyMarkdown in same run must be suppressed',
+  );
+  assert.equal(
+    planDisplay.filter((e) => e.type === 'plan' && e.planId === 'shared-prog').length,
+    2,
+    'progress plans across distinct runs keep separate cards',
+  );
+
+  const wrappedPlanDisplay = buildSessionDisplayEvents([
+    { seq: 1, type: 'message', role: 'user', runId: 'run-plan-wrap', content: 'Plan it' },
+    { seq: 2, type: 'message', role: 'assistant', runId: 'run-plan-wrap', content: `Here is the plan:\n<proposed_plan>\n${planBody}\n</proposed_plan>` },
+    { seq: 3, type: 'plan', role: 'assistant', runId: 'run-plan-wrap', planId: 'plan-wrap-1', planIntent: 'proposal', state: 'awaiting_decision', bodyMarkdown: planBody },
+  ]);
+  assert.equal(
+    wrappedPlanDisplay.filter((e) => e.type === 'message' && e.role === 'assistant').length,
+    0,
+    'assistant message wrapping <proposed_plan> matching plan bodyMarkdown must be suppressed',
+  );
+}
+
+// Defect #6C: collectUnresolvedAssistantFileReferences ignores source #L anchors,
+// internal plan scratch files, directories, and existing external file:// citations (including %20) on Windows/POSIX.
+{
+  const { mkdtempSync, writeFileSync, rmSync } = await import('fs');
+  const { tmpdir } = await import('os');
+  const { join } = await import('path');
+  const { pathToFileURL } = await import('url');
+  const { collectUnresolvedAssistantFileReferences, isPathWithinRoot } = await import('../chat/session-result-files.mjs');
+  const workDir = mkdtempSync(join(tmpdir(), 'ragent-rf-filter-work-'));
+  const extDir = mkdtempSync(join(tmpdir(), 'ragent-rf-filter-ext-'));
+  try {
+    const extFile = join(extDir, 'external-notes.md');
+    const spacedFile = join(extDir, 'my notes.md');
+    writeFileSync(extFile, '# External notes\n', 'utf8');
+    writeFileSync(spacedFile, '# Spaced notes\n', 'utf8');
+    assert.equal(isPathWithinRoot(extFile, extDir), true, 'isPathWithinRoot must work on native platform separators');
+    const failures = await collectUnresolvedAssistantFileReferences(
+      { folder: workDir },
+      [
+        {
+          type: 'message',
+          role: 'assistant',
+          seq: 10,
+          content: [
+            `Reviewed [external-notes.md](${pathToFileURL(extFile).href}), [my notes.md](${pathToFileURL(spacedFile).href}), [folder](${pathToFileURL(extDir).href}), and [code.mjs](${pathToFileURL(extFile).href}#L10-L20).`,
+            'Drafted [implementation_plan.md](implementation_plan.md).',
+            'Missing deliverable: [report](../outside-missing-deliverable.pdf).',
+          ].join('\n'),
+        },
+      ],
+    );
+    assert.deepEqual(
+      failures.map((f) => f.candidate),
+      ['../outside-missing-deliverable.pdf'],
+      'should suppress external/directory/source/plan noise while keeping genuine unresolved deliverable links',
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(extDir, { recursive: true, force: true });
+  }
+}
+
 console.log('test-session-display-events: ok');

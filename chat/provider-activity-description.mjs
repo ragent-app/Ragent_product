@@ -3,7 +3,7 @@ import { redactSensitiveText } from './tool-call-schema.mjs';
 const GENERIC_ACTIVITY_PLACEHOLDER_RE = /^(?:tool|using tool|running tool|executing tool|execute|command|running command|pending|in progress|working)$/i;
 const RAW_PATH_TITLE_RE = /^(?:File\s+(?:\/?[A-Za-z]:[\\/]|\/|\.{1,2}[\\/])|(?:\/?[A-Za-z]:[\\/]|\\\\|\/(?:usr|etc|var|home|opt|tmp|Users|ProgramData|Program Files)\b))/i;
 const RAW_COMMAND_TITLE_RE = /(?:^\$env:|2>\$null|&&|\|\||;\s*\$|\$\(|(?:^|\s)--[a-z0-9-]+(?:=|\s))/i;
-const RAW_CLI_INVOCATION_RE = /^(?:(?:Get|Set|New|Remove|Select|Where|ForEach|Invoke|Test|Start|Stop)-[A-Z][a-z]+|(?:node|pwsh|powershell|cmd(?:\.exe)?|bash|sh|python3?|pip|npm|npx|git|rg|curl|ragent)\s+(?:["'\/\-.$]|api\b|exec\b|run\b|test\b|status\b|diff\b|log\b))/i;
+const RAW_CLI_INVOCATION_RE = /^(?:(?:Get|Set|New|Remove|Select|Where|ForEach|Invoke|Test|Start|Stop)-[A-Z][a-z]+|(?:node|pwsh|powershell|cmd(?:\.exe)?|bash|sh|python3?|pip|npm|npx|git|rg|curl|ragent)\s+(?:["'\/\-.$]|api\b|exec\b|run\b|test\b|status\b|diff\b|log\b)|Run\s+(?:PowerShell|pwsh|Bash|Shell|cmd(?:\.exe)?|command)\b)/i;
 
 function compareNormalizedText(value) {
   return value.toLocaleLowerCase().replace(/[\s_.-]+/g, ' ').trim();

@@ -375,6 +375,7 @@ function extractSpoolAssistantAndUsage(spoolRecords = []) {
       try { obj = JSON.parse(rec.line); } catch { obj = null; }
     }
     if (!obj) continue;
+    if (obj.ragent_intermediate === true || obj.ragent_acp_replay === true) continue;
     const update = obj.method === 'session/update' ? obj.params?.update : null;
     if (update?.sessionUpdate === 'agent_message_chunk') {
       const piece = extractChunkText(update.content ?? update.text ?? update.message);

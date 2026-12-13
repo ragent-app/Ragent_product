@@ -112,11 +112,44 @@ assert.equal(
   }, summaryMap),
   '统计适配器目录文件数量',
 );
+{
+  const { setLocale, getLocale } = await import('../static/web-remote/i18n.js');
+  const prevLocale = getLocale();
+  try {
+    setLocale('zh-CN');
+    assert.equal(
+      resolveOperationDisplayTitle({
+        operationId: 'op_ps',
+        title: 'Run PowerShell Get-Date',
+        activityDescription: 'Run PowerShell Get-Date',
+        activityDescriptionSource: 'provider_title',
+      }, summaryMap),
+      '运行 PowerShell：Get-Date',
+    );
+    setLocale('en');
+    assert.equal(
+      resolveOperationDisplayTitle({
+        operationId: 'op_ps',
+        title: 'Run PowerShell Get-Date',
+        activityDescription: 'Run PowerShell Get-Date',
+        activityDescriptionSource: 'provider_title',
+      }, summaryMap),
+      'Run PowerShell Get-Date',
+    );
+  } finally {
+    setLocale(prevLocale);
+  }
+}
 
 // 4. Full HTTP Router GET / -> web-remote HTML & Playwright interactive E2E test
 const sentPayloads = [];
+const createdSessionPayloads = [];
+const sessionPatchPayloads = [];
+const planActionPayloads = [];
 const approvalPayloads = [];
+let accountPermissionPolicy = 'approval';
 let sessionRiskMode = 'recommended';
+let deltaAprTriggered = false;
 const sessions = [
   {
     id: 'sess-e2e-1',
@@ -128,6 +161,27 @@ const sessions = [
     model: 'gpt-5',
     riskMode: 'safe',
     updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'sess-plan-mode',
+    title: 'Plan Mode Verification',
+    projectId: 'proj-1',
+    status: 'completed',
+    tool: 'codex',
+    model: 'gpt-5',
+    riskMode: 'recommended',
+    interactionMode: 'plan',
+    updatedAt: new Date(Date.now() - 30_000).toISOString(),
+  },
+  {
+    id: 'sess-delta-apr',
+    title: 'Delta Approval Reload Verification',
+    projectId: 'proj-1',
+    status: 'running',
+    tool: 'codex',
+    model: 'gpt-5',
+    riskMode: 'recommended',
+    updatedAt: new Date(Date.now() - 45_000).toISOString(),
   },
   {
     id: 'sess-older-ok',
@@ -325,6 +379,44 @@ const snapshots = {
     latestSeq: 12,
     events: mixedEventsWithDelta,
   },
+  'sess-plan-mode': {
+    session: {
+      id: 'sess-plan-mode',
+      title: 'Plan Mode Verification',
+      projectId: 'proj-1',
+      tool: 'codex',
+      model: 'gpt-5',
+      riskMode: 'recommended',
+      interactionMode: 'plan',
+      status: 'completed',
+    },
+    pagination: { hasMoreBefore: false },
+    latestSeq: 4,
+    events: [
+      { seq: 1, id: 'ev-pm-1', runId: 'run-pm-1', type: 'user_message', text: 'Create a 5-step plan' },
+      { seq: 2, id: 'ev-pm-2', runId: 'run-pm-1', type: 'message', role: 'assistant', content: '1. Inspect code\n2. Implement fix\n3. Run tests' },
+      { seq: 3, id: 'ev-pm-3', runId: 'run-pm-1', type: 'plan', planId: 'plan-e2e-1', planIntent: 'proposal', state: 'awaiting_decision', title: 'QA Plan', bodyMarkdown: '1. Inspect code\n2. Implement fix\n3. Run tests' },
+      { seq: 4, id: 'ev-pm-4', runId: 'run-pm-1', type: 'plan', planId: 'plan-e2e-1', planIntent: 'proposal', state: 'awaiting_decision', title: 'QA Plan', bodyMarkdown: '1. Inspect code\n2. Implement fix\n3. Run tests' },
+    ],
+  },
+  'sess-delta-apr': {
+    session: {
+      id: 'sess-delta-apr',
+      title: 'Delta Approval Reload Verification',
+      projectId: 'proj-1',
+      tool: 'codex',
+      model: 'gpt-5',
+      riskMode: 'recommended',
+      status: 'running',
+    },
+    runActivity: { runId: 'run-delta-apr', state: 'working', actionRequired: false },
+    activeRun: { id: 'run-delta-apr', state: 'running', startedAt: Date.now() - 1000 },
+    pendingApprovals: [],
+    latestSeq: 1,
+    events: [
+      { seq: 1, id: 'ev-da-1', runId: 'run-delta-apr', type: 'user_message', text: 'Run gated command' },
+    ],
+  },
 };
 let olderOkCallCount = 0;
 let olderRaceResolved = false;
@@ -361,6 +453,8 @@ const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const ch of req) raw += ch;
     const body = raw ? JSON.parse(raw) : {};
+    createdSessionPayloads.push(body);
+    const derivedRiskMode = body.riskMode || (accountPermissionPolicy === 'approval' ? 'recommended' : accountPermissionPolicy);
     const newId = `sess-created-${Date.now()}`;
     const created = {
       id: newId,
@@ -368,8 +462,8 @@ const server = http.createServer(async (req, res) => {
       projectId: body.projectId || 'proj-1',
       tool: body.tool || 'codex',
       model: body.model || 'gpt-5',
-      riskMode: body.riskMode || 'recommended',
-      permissionMode: body.permissionMode || 'recommended',
+      riskMode: derivedRiskMode,
+      permissionMode: derivedRiskMode,
       interactionMode: body.interactionMode || '',
       updatedAt: new Date().toISOString(),
     };
@@ -379,7 +473,15 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (p === '/api/account-policy' && req.method === 'GET') {
-    jsonRes(res, 200, { policy: { permissionPolicy: 'approval' } });
+    jsonRes(res, 200, { policy: { permissionPolicy: accountPermissionPolicy } });
+    return;
+  }
+  if (p === '/api/account-policy' && req.method === 'PATCH') {
+    let raw = '';
+    for await (const ch of req) raw += ch;
+    const body = raw ? JSON.parse(raw) : {};
+    if (body.permissionPolicy) accountPermissionPolicy = body.permissionPolicy;
+    jsonRes(res, 200, { policy: { permissionPolicy: accountPermissionPolicy } });
     return;
   }
   if (p === '/api/account-policy/mcp-rules' && req.method === 'GET') {
@@ -390,9 +492,30 @@ const server = http.createServer(async (req, res) => {
     jsonRes(res, 200, {
       tools: [
         { id: 'codex', label: 'Codex', defaultModel: 'gpt-5', effortLevels: ['low', 'medium', 'high'] },
+        { id: 'agy', label: 'Antigravity (agy)', defaultModel: 'claude-sonnet-4.5', effortLevels: ['low', 'medium', 'high'] },
+        { id: 'claude', label: 'Claude', defaultModel: 'claude-sonnet-4-6', effortLevels: ['low', 'medium', 'high', 'max'] },
       ],
       defaultTool: 'codex',
     });
+    return;
+  }
+  if (p === '/api/models' && req.method === 'GET') {
+    const toolId = url.searchParams.get('tool') || 'codex';
+    const byTool = {
+      codex: [{ id: 'gpt-5', label: 'GPT-5' }, { id: 'gpt-5-mini', label: 'GPT-5 Mini' }],
+      agy: [{ id: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5' }, { id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+      claude: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' }],
+    };
+    const models = byTool[toolId] || byTool.codex;
+    jsonRes(res, 200, { models, defaultModel: models[0].id, effortLevels: ['low', 'medium', 'high'] });
+    return;
+  }
+  if (p === '/api/native-providers' && req.method === 'GET') {
+    jsonRes(res, 200, { providers: [] });
+    return;
+  }
+  if (p === '/api/harnesses' && req.method === 'GET') {
+    jsonRes(res, 200, { harnesses: [] });
     return;
   }
   const snapMatch = p.match(/^\/api\/sessions\/([^/]+)\/snapshot$/);
@@ -445,8 +568,46 @@ const server = http.createServer(async (req, res) => {
   }
   const deltaMatch = p.match(/^\/api\/sessions\/([^/]+)\/events\/delta$/);
   if (deltaMatch && req.method === 'GET') {
-    const snap = snapshots[decodeURIComponent(deltaMatch[1])];
-    jsonRes(res, 200, { events: [], latestSeq: snap?.latestSeq || 0, resetRequired: true });
+    const sid = decodeURIComponent(deltaMatch[1]);
+    const snap = snapshots[sid];
+    if (sid === 'sess-delta-apr' && !deltaAprTriggered) {
+      deltaAprTriggered = true;
+      snap.runActivity = { runId: 'run-delta-apr', state: 'waiting_user', actionRequired: true };
+      snap.activeRun = { id: 'run-delta-apr', state: 'awaiting_approval', startedAt: Date.now() - 1000 };
+      snap.session.status = 'waiting_user';
+      snap.pendingApprovals = [{
+        approvalId: 'apr-delta-1',
+        runId: 'run-delta-apr',
+        title: 'Delta-triggered approval',
+        command: 'echo gated',
+      }];
+      jsonRes(res, 200, {
+        events: [],
+        latestSeq: snap.latestSeq,
+        resetRequired: true,
+        runActivity: snap.runActivity,
+      });
+      return;
+    }
+    jsonRes(res, 200, {
+      events: [],
+      latestSeq: snap?.latestSeq || 0,
+      resetRequired: true,
+      ...(snap?.runActivity ? { runActivity: snap.runActivity } : {}),
+    });
+    return;
+  }
+  const planActionMatch = p.match(/^\/api\/sessions\/([^/]+)\/plans\/([^/]+)\/actions$/);
+  if (planActionMatch && req.method === 'POST') {
+    let raw = '';
+    for await (const ch of req) raw += ch;
+    const body = raw ? JSON.parse(raw) : {};
+    const sid = decodeURIComponent(planActionMatch[1]);
+    const planId = decodeURIComponent(planActionMatch[2]);
+    planActionPayloads.push({ sessionId: sid, planId, ...body });
+    const snap = snapshots[sid];
+    if (snap?.session) snap.session.interactionMode = 'agent';
+    jsonRes(res, 202, { ok: true, run: { id: 'run-plan-exec-1', state: 'running' } });
     return;
   }
   const sessPatchMatch = p.match(/^\/api\/sessions\/([^/]+)$/);
@@ -454,6 +615,9 @@ const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const ch of req) raw += ch;
     const patch = raw ? JSON.parse(raw) : {};
+    const sid = decodeURIComponent(sessPatchMatch[1]);
+    sessionPatchPayloads.push({ sessionId: sid, ...patch });
+    if (snapshots[sid]?.session) Object.assign(snapshots[sid].session, patch);
     sessionRiskMode = patch.riskMode || patch.permissionMode || sessionRiskMode;
     jsonRes(res, 200, { ok: true });
     return;
@@ -709,12 +873,115 @@ try {
       assert.match(await zhPage.locator('.chat-timeline-inner').innerText(), /403/);
       allowExpectedHttpErrors = false;
 
+      // Defect #3 (Playwright): Plan Mode renders ONCE via .plan-card, exiting 计划× persists interactionMode=agent
+      // without mutating completed plan card to cancelled, and Execute triggers plan action API.
+      await zhPage.goto(`${baseUrl}/?session=sess-plan-mode`, { waitUntil: 'networkidle' });
+      await zhPage.waitForSelector('.plan-card', { timeout: 10000 });
+      assert.equal(await zhPage.locator('.plan-card').count(), 1, 'Plan Mode must render exactly 1 .plan-card, not triple');
+      assert.equal(await zhPage.locator('.turn-assistant-block').count(), 0, 'duplicate assistant markdown must not render alongside .plan-card');
+      assert.equal(await zhPage.locator('.plan-mode-badge').isVisible(), true, '计划× chip should be visible when session interactionMode=plan');
+      await zhPage.locator('.plan-mode-badge-close').click();
+      await zhPage.waitForFunction(() => document.querySelector('.plan-mode-badge')?.hidden === true, null, { timeout: 5000 });
+      assert.ok(
+        sessionPatchPayloads.some((p) => p.sessionId === 'sess-plan-mode' && p.interactionMode === 'agent'),
+        'closing 计划× must persist interactionMode=agent',
+      );
+      assert.notEqual(
+        await zhPage.locator('.plan-card').first().getAttribute('data-plan-state'),
+        'cancelled',
+        'exiting plan mode must not mutate existing plan card to cancelled',
+      );
+      await zhPage.locator('.plan-card .pill-btn-primary').first().click();
+      await zhPage.waitForFunction(() => true);
+      await zhPage.waitForTimeout(150);
+      assert.equal(planActionPayloads.length, 1);
+      assert.equal(planActionPayloads[0].action, 'execute');
+
+      // Defect #4 (Playwright): Runtime picker in composer + 更多操作 + Settings 模型与思考强度
+      const runtimeChip = zhPage.locator('.composer-runtime-chip');
+      await runtimeChip.waitFor({ state: 'visible', timeout: 5000 });
+      await runtimeChip.click();
+      await zhPage.locator('.popover-row .popover-model-pill').first().click(); // opens tools picker
+      await zhPage.locator('.picker-option', { hasText: 'Antigravity (agy)' }).click();
+      await zhPage.waitForTimeout(150);
+      assert.ok(
+        sessionPatchPayloads.some((p) => p.sessionId === 'sess-plan-mode' && p.tool === 'agy'),
+        'selecting agy in runtime popover must PATCH tool=agy',
+      );
+      await zhPage.locator('.composer-popover-backdrop').click({ force: true });
+
+      // Defect #2 (Playwright): Account permissionPolicy ('approval' -> 'recommended' & 'conservative-auto') inherited by new sessions + uiLanguage=zh-CN
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="settings"]').click();
+      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '权限模式' }).click();
+      await zhPage.locator('#settingsDetailMount .list-row-btn', { hasText: '高危审批' }).click();
+      await zhPage.waitForTimeout(150);
+      assert.equal(accountPermissionPolicy, 'approval');
+
+      // Start new chat and verify Settings -> 模型与思考强度 reflects 'recommended' (not 'full-auto') for 'approval' account policy
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
+      await zhPage.locator('#desktopNewChatBtn').click();
+      await zhPage.waitForTimeout(150);
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="settings"]').click();
+      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '模型与思考强度' }).click();
+      await zhPage.waitForSelector('#settingsSessionToolSelect', { timeout: 5000 });
+      assert.equal(await zhPage.locator('#settingsSessionModelSelect').count(), 1);
+      assert.equal(await zhPage.locator('#settingsSessionEffortSelect').count(), 1);
+      assert.equal(await zhPage.locator('#settingsSessionRiskSelect').count(), 1);
+      assert.equal(
+        await zhPage.locator('#settingsSessionRiskSelect').inputValue(),
+        'recommended',
+        'account policy approval must resolve default riskMode to recommended in settings UI',
+      );
+      await zhPage.locator('#settingsSessionToolSelect').selectOption('agy');
+      await zhPage.waitForTimeout(150);
+      assert.equal(await zhPage.locator('#settingsSessionToolSelect').inputValue(), 'agy');
+
+      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '权限模式' }).click();
+      await zhPage.locator('#settingsDetailMount .list-row-btn', { hasText: '沙箱自动' }).click();
+      await zhPage.waitForTimeout(150);
+      assert.equal(accountPermissionPolicy, 'conservative-auto');
+      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '模型与思考强度' }).click();
+      await zhPage.waitForSelector('#settingsSessionRiskSelect', { timeout: 5000 });
+      assert.equal(
+        await zhPage.locator('#settingsSessionRiskSelect').inputValue(),
+        'conservative-auto',
+        'account policy conservative-auto must resolve default riskMode to conservative-auto in settings UI',
+      );
+
+      // Start new chat and verify POST /api/sessions inherits account policy instead of forcing full-auto/recommended
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
+      await zhPage.locator('.project-card-row', { hasText: 'AgentoC Workspace' }).first().click().catch(() => {});
+      if (await zhPage.locator('#projectSettingsBtn').isVisible()) {
+        await zhPage.locator('#projectSettingsBtn').click();
+        await zhPage.waitForSelector('#sheetOverlay:not([hidden])', { timeout: 3000 });
+        assert.ok(
+          await zhPage.locator('#sheetOverlay .list-row-btn', { hasText: '工具、模型与权限' }).count() >= 1,
+          '#projectSettingsBtn sheet must include runtime settings action',
+        );
+        await zhPage.locator('#sheetCloseBtn').click();
+      }
+      await zhPage.locator('#desktopNewChatBtn').click();
+      await zhPage.waitForTimeout(150);
+      const newBox = zhPage.locator('#nativeChatMount textarea').first();
+      await newBox.fill('Check inherited permission policy');
+      await newBox.press('Enter');
+      await zhPage.waitForTimeout(250);
+      assert.ok(createdSessionPayloads.length >= 1);
+      const lastCreated = createdSessionPayloads[createdSessionPayloads.length - 1];
+      assert.equal(lastCreated.riskMode, undefined, 'new session without explicit riskMode override must let backend apply account permissionPolicy');
+      assert.equal(lastCreated.uiLanguage, 'zh-CN', 'new session must forward uiLanguage');
+
+      // Defect #2 (Playwright): delta polling reloads snapshot when runActivity.actionRequired becomes true
+      await zhPage.goto(`${baseUrl}/?session=sess-delta-apr`, { waitUntil: 'networkidle' });
+      await zhPage.waitForSelector('.approval-card', { timeout: 10000 });
+      assert.match(await zhPage.locator('.approval-card').first().innerText(), /Delta-triggered approval/);
+
       assert.deepEqual(zhUnexpectedErrors, [], `unexpected browser errors in zhContext: ${zhUnexpectedErrors.join('; ')}`);
     } finally {
       await zhContext.close();
     }
 
-    // 1(b) Mobile viewport exit & 404 stale ?session= clear ?session= cleanly
+    // 1(b) Mobile viewport exit & 404 stale ?session= + Defect #5 UI layering, backdrop, dock highlight & inert
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
     try {
       await mobileContext.addCookies([{
@@ -738,12 +1005,38 @@ try {
       await mobilePage.goto(`${baseUrl}/?session=sess-e2e-1`, { waitUntil: 'networkidle' });
       await mobilePage.waitForSelector('#appShell[data-chat-open="true"]', { timeout: 15000 });
       assert.equal(await mobilePage.evaluate(() => window.location.search), '?session=sess-e2e-1');
+
+      // Defect #5 (Mobile): Occluded sidebar & dock must be inert while chat is open
+      assert.equal(await mobilePage.evaluate(() => Boolean(document.getElementById('sessionsListPane')?.inert)), true, 'sessionsListPane must be inert under active chatPane');
+      assert.equal(await mobilePage.evaluate(() => Boolean(document.getElementById('bottomDockHost')?.inert)), true, 'bottomDockHost must be inert when chat is open');
+      assert.equal(await mobilePage.evaluate(() => Boolean(document.getElementById('chatPane')?.inert)), false, 'active chatPane must not be inert');
+
+      // Defect #5 (Mobile): Collapsing Run Island details (收起详情) must dismiss #runIslandBackdrop cleanly
+      await mobilePage.locator('#runIslandPill').click();
+      await mobilePage.waitForSelector('.island-handle-hit', { timeout: 5000 });
+      await mobilePage.locator('.island-handle-hit').click(); // expands details
+      await mobilePage.waitForSelector('.island-details-section', { timeout: 5000 });
+      await mobilePage.locator('.island-handle-hit').click(); // collapses & closes island
+      await mobilePage.waitForFunction(() => document.getElementById('runIslandBackdrop')?.hidden === true, null, { timeout: 5000 });
+
       await mobilePage.locator('#chatBackBtn').click();
       await mobilePage.waitForFunction(
         () => document.getElementById('appShell')?.dataset?.chatOpen === 'false' && window.location.search === '',
         null,
         { timeout: 5000 },
       );
+
+      // Defect #5 (Mobile): Settings subpage hides/inerts overview & has opaque canvas; switching to 主页 updates dock active highlight
+      await mobilePage.locator('#bottomDockNav .dock-tab[data-nav-target="settings"]').click();
+      await mobilePage.locator('#settingsOverviewMount .list-row-btn', { hasText: '权限模式' }).click();
+      await mobilePage.waitForSelector('#appShell[data-subpage="true"]', { timeout: 5000 });
+      assert.equal(await mobilePage.evaluate(() => getComputedStyle(document.getElementById('settingsOverviewPane')).display), 'none', 'mobile settings overview must not remain visible behind detail subpage');
+      assert.equal(await mobilePage.evaluate(() => Boolean(document.getElementById('settingsOverviewPane')?.inert)), true, 'mobile settings overview must be inert behind subpage');
+      await mobilePage.locator('#settingsSubpageBackBtn').click();
+      await mobilePage.waitForFunction(() => document.getElementById('appShell')?.dataset?.subpage === 'false', null, { timeout: 5000 });
+      await mobilePage.locator('#bottomDockNav .dock-tab[data-nav-target="home"]').click();
+      assert.equal(await mobilePage.locator('#bottomDockNav .dock-tab[data-nav-target="home"]').evaluate((el) => el.classList.contains('active')), true, 'home dock tab must become active');
+      assert.equal(await mobilePage.locator('#bottomDockNav .dock-tab[data-nav-target="settings"]').evaluate((el) => el.classList.contains('active')), false, 'settings dock tab must no longer be active');
 
       allowMobileHttpErrors = true;
       await mobilePage.goto(`${baseUrl}/?session=missing-404`, { waitUntil: 'networkidle' });

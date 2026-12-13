@@ -3,7 +3,8 @@ import { permissionExpansion } from './approval-policy.mjs';
 import { WORKBENCH_EXECUTION_POLICY, applyWorkbenchRunPolicy, buildWorkbenchCodexEnvironment } from '../lib/workbench-execution-policy.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'child_process';
-import { accessSync, constants, rmSync, statSync } from 'fs';
+import { accessSync, constants, mkdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { createInterface } from 'readline';
 import { PassThrough } from 'node:stream';
 import { basename, dirname, isAbsolute, join, relative, resolve, win32, posix } from 'path';
@@ -1463,6 +1464,9 @@ async function auditAndCloseSpoolToolsOnExit({
               reasonCode: payload.reasonCode || '',
             });
           }
+        }
+        if (payload?.ragent_intermediate === true || payload?.ragent_acp_replay === true) {
+          continue;
         }
         const parsedEvents = auditAdapter.parseLine(line);
         if (Array.isArray(parsedEvents) && parsedEvents.length) {
@@ -5968,13 +5972,39 @@ async function main() {
     } : {}),
   }));
 
-  const spawnEnv = await cleanEnv(manifest.tool, manifest, {
+function ensureWritableTempEnv(env, fallbackDir = '') {
+  if (!env || typeof env !== 'object') return env;
+  const candidates = [
+    env.TEMP,
+    env.TMP,
+    env.TMPDIR,
+    fallbackDir,
+    tmpdir(),
+  ].map((entry) => (typeof entry === 'string' ? entry.trim() : '')).filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      mkdirSync(dir, { recursive: true });
+      accessSync(dir, constants.R_OK | constants.W_OK);
+      const probe = join(dir, `.ragent-tmp-${process.pid}-${Date.now()}.tmp`);
+      writeFileSync(probe, '');
+      unlinkSync(probe);
+      env.TEMP = dir;
+      env.TMP = dir;
+      env.TMPDIR = dir;
+      return dir;
+    } catch {}
+  }
+  return '';
+}
+
+const spawnEnv = await cleanEnv(manifest.tool, manifest, {
     runtimeFamily,
     envOverrides,
     codexHomeDir: runnerCodexHomeDir,
     agyHomeDir: effectiveAgyHomeDir,
     acp,
   });
+  ensureWritableTempEnv(spawnEnv, join(runDir(runId), 'tmp'));
   if (agyStorage) {
     spawnEnv[AGY_GEMINI_DIR_ENV] = agyStorage.geminiDir;
     spawnEnv[AGY_APP_DATA_DIR_ENV] = agyStorage.appDataRelDir;
@@ -7732,6 +7762,24 @@ async function main() {
           frameBytes: Buffer.byteLength(line, 'utf8'),
           ragent_intermediate: true,
         });
+        return;
+      }
+      if (acpState && !acpState.promptSent && parsed?.method === 'session/update') {
+        parsed = { ...parsed, ragent_intermediate: true, ragent_acp_replay: true };
+        spoolLine = JSON.stringify(parsed);
+        if (!acpState.replaySuppressedLogged) {
+          acpState.replaySuppressedLogged = true;
+          await logSidecarDiagnostic(runId, 'Suppressed pre-prompt ACP session/load replay updates', {
+            phase: 'acp-session-replay',
+            runtimeFamily,
+          });
+        }
+        await appendRunSpoolRecord(runId, {
+          ts: nowIso(),
+          stream: 'stdout',
+          line: spoolLine,
+          json: parsed,
+        }, { buffered: true });
         return;
       }
       if (claudeBidiState && isClaudeBidiTurnTerminal(parsed) && claudeBidiState.steerAwaitingTurnEnd) {

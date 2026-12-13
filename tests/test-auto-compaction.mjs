@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 import assert from 'assert/strict';
+import { randomBytes } from 'crypto';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { delimiter, dirname, join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const tempHome = mkdtempSync(join(tmpdir(), 'ragent-auto-compact-'));
 const tempBin = join(tempHome, 'bin');
-const configDir = join(tempHome, '.config', 'ragent');
-const memoryDir = join(tempHome, '.ragent', 'memory');
-const workDir = join(tempHome, '.ragent', 'workspace');
+const instanceRoot = join(tempHome, '.ragent');
+const configDir = join(instanceRoot, 'config');
+const memoryDir = join(instanceRoot, 'memory');
+const workDir = join(instanceRoot, 'workspace');
 const codexSessionsDir = join(tempHome, '.codex', 'sessions', '2026', '03', '10');
 const compactionWorkerText = JSON.stringify(
   '<summary>Carry forward only the compacted continuation summary.</summary>\n\n'
@@ -33,7 +35,7 @@ const fakeCodexPath = join(tempBin, 'fake-codex');
 writeFileSync(
   fakeCodexPath,
   `#!/usr/bin/env node
-const args = process.argv.slice(2);
+const args = process.env.RAGENT_TEST_CODEX_ARGS ? JSON.parse(process.env.RAGENT_TEST_CODEX_ARGS) : process.argv.slice(2);
 const prompt = args[args.length - 1] || '';
 const resumeIndex = args.indexOf('resume');
 const resumedThreadId = resumeIndex >= 0 ? args[resumeIndex + 1] : '';
@@ -69,6 +71,10 @@ setTimeout(() => process.exit(0), 50);
 );
 chmodSync(fakeCodexPath, 0o755);
 
+if (process.platform === 'win32') {
+  writeFileSync(`${fakeCodexPath}.ps1`, '$env:RAGENT_TEST_CODEX_ARGS = ConvertTo-Json -InputObject @($args) -Compress\r\n' + `& '${process.execPath.replaceAll("'", "''")}' '${fakeCodexPath.replaceAll("'", "''")}'\r\n` + 'exit $LASTEXITCODE\r\n', 'utf8');
+}
+
 writeFileSync(
   join(configDir, 'tools.json'),
   JSON.stringify(
@@ -76,8 +82,9 @@ writeFileSync(
       {
         id: 'fake-codex',
         name: 'Fake Codex',
-        command: fakeCodexPath,
+        command: process.platform === 'win32' ? `${fakeCodexPath}.ps1` : fakeCodexPath,
         runtimeFamily: 'codex-json',
+        ...(process.platform === 'win32' ? { promptMode: 'bare-user' } : {}),
         models: [{ id: 'fake-model', label: 'Fake model' }],
         reasoning: {
           kind: 'enum',
@@ -130,11 +137,16 @@ writeCodexMetrics('overflow-thread', 80, 100);
 writeCodexMetrics('exact-thread', 70, 100);
 
 process.env.HOME = tempHome;
+process.env.RAGENT_INSTANCE_ROOT = instanceRoot;
+if (process.platform === 'win32') process.env.USERPROFILE = tempHome;
 process.env.RAGENT_CONFIG_DIR = configDir;
 process.env.RAGENT_MEMORY_DIR = memoryDir;
 process.env.RAGENT_WORK_ROOT_DIR = workDir;
 process.env.RAGENT_DISABLE_SYSTEMD_DETACHED_RUNNER = '1';
-process.env.PATH = `${tempBin}:${process.env.PATH}`;
+process.env.RAGENT_RUNNER_SUPERVISOR_SOCKET = process.platform === 'win32'
+  ? `\\\\.\\pipe\\ragent-compact-test-${randomBytes(12).toString('hex')}` : '';
+process.env.CODEX_HOME = join(tempHome, '.codex');
+process.env.PATH = `${tempBin}${delimiter}${process.env.PATH}`;
 delete process.env.RAGENT_CURRENT_CONTEXT_COMPACT_TOKENS;
 
 const sessionManager = await import(
@@ -158,6 +170,12 @@ const {
 
 const { getContextHead } = history;
 const { prepareConversationOnlyContinuationBody } = autoCompaction;
+const supervisor = process.platform === 'win32'
+  ? await (await import('../chat/runner-supervisor-daemon.mjs')).createRunnerSupervisorServer()
+  : null;
+if (process.platform === 'win32') {
+  await (await import('../lib/account-policy.mjs')).saveAccountPolicy({ permissionPolicy: 'conservative-auto' });
+}
 
 const planConversationBody = prepareConversationOnlyContinuationBody([
   {
@@ -193,6 +211,7 @@ async function waitFor(predicate, description, timeoutMs = 20000) {
 
 try {
   const overflowSession = await createSession(tempHome, 'fake-codex', 'Overflow Fallback', {
+    ...(process.platform === 'win32' ? { riskMode: 'conservative-auto' } : {}),
     group: 'Ragent',
     description: 'Verify fallback compaction triggers above the 70% window threshold.',
   });
@@ -269,6 +288,7 @@ try {
   );
 
   const exactSession = await createSession(tempHome, 'fake-codex', 'At Threshold', {
+    ...(process.platform === 'win32' ? { riskMode: 'conservative-auto' } : {}),
     group: 'Ragent',
     description: 'Verify context usage exactly at the 70% threshold does not auto-compact.',
   });
@@ -301,5 +321,6 @@ try {
   console.log('test-auto-compaction: ok');
 } finally {
   killAll();
+  await supervisor?.close();
   rmSync(tempHome, { recursive: true, force: true });
 }

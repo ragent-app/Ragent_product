@@ -5,7 +5,7 @@
  * run output, resolving result file paths, and publishing result assets.
  */
 
-import { basename, dirname, extname, isAbsolute, resolve } from 'path';
+import { basename, dirname, extname, isAbsolute, resolve, sep } from 'path';
 import { homedir, tmpdir } from 'os';
 import { readdir, realpath } from 'fs/promises';
 import { MANAGED_WORK_ROOT_DIR } from '../lib/config.mjs';
@@ -76,11 +76,22 @@ function isCommandToolName(toolName) {
 
 // ── Path candidate helpers ───────────────────────────────────────────
 
+const ASSISTANT_IGNORED_UNRESOLVED_PLAN_FILES_RE = /(?:^|[\\/])(?:implementation_plan|walkthrough|task)\.md$/i;
+const ASSISTANT_INTERNAL_SCRATCH_PATH_RE = /(?:^|[\\/])\.gemini[\\/](?:antigravity[\\/])?brain[\\/]/i;
+const ASSISTANT_SOURCE_LINE_FRAGMENT_RE = /#L\d+(?:C\d+)?(?:[-–]L?\d+(?:C\d+)?)?$/i;
+
 export function normalizeResultFilePathCandidate(value) {
   let candidate = trimString(value);
   if (!candidate) return '';
+  const isFileUri = /^file:\/\//i.test(candidate);
+  candidate = candidate.replace(/^file:\/\/\/([A-Za-z]:[\\/])/i, '$1');
   candidate = candidate.replace(/^file:\/\//i, '');
+  if (isFileUri && /%[0-9A-Fa-f]{2}/.test(candidate)) {
+    try { candidate = decodeURIComponent(candidate); } catch {}
+  }
+  candidate = candidate.replace(/^\/([A-Za-z]:[\\/])/, '$1');
   candidate = candidate.replace(/^[<('"`]+/, '').replace(/[>)'"`,;]+$/, '');
+  candidate = candidate.replace(/#[^\s#]*$/, '');
   return candidate.trim();
 }
 
@@ -290,12 +301,14 @@ export function extractAssistantResultFileReferences(text = '', options = {}) {
     ASSISTANT_LOCAL_MARKDOWN_LINK_RE.lastIndex = 0;
     let match;
     while ((match = ASSISTANT_LOCAL_MARKDOWN_LINK_RE.exec(source)) !== null) {
-      const candidate = normalizeResultFilePathCandidate(match[2] || '');
+      const rawTarget = trimString(match[2] || '');
+      const candidate = normalizeResultFilePathCandidate(rawTarget);
       if (!looksLikeResultFilePath(candidate)) continue;
       references.push({
         kind: 'markdown_link',
         fullMatch: match[0],
         index: match.index,
+        rawTarget,
         candidate,
         displayName: resolveAssistantResultFileDisplayName(candidate, match[1] || ''),
       });
@@ -543,9 +556,14 @@ export function stripAssistantArtifactDeliveryHints(text = '', options = {}) {
 // ── Path resolution ──────────────────────────────────────────────────
 
 export function isPathWithinRoot(filePath, root) {
-  const normalizedFile = resolve(filePath);
-  const normalizedRoot = resolve(root);
-  return normalizedFile === normalizedRoot || normalizedFile.startsWith(`${normalizedRoot}/`);
+  let normalizedFile = resolve(filePath);
+  let normalizedRoot = resolve(root);
+  if (process.platform === 'win32') {
+    normalizedFile = normalizedFile.toLowerCase();
+    normalizedRoot = normalizedRoot.toLowerCase();
+  }
+  const rootPrefix = normalizedRoot.endsWith(sep) ? normalizedRoot : `${normalizedRoot}${sep}`;
+  return normalizedFile === normalizedRoot || normalizedFile.startsWith(rootPrefix);
 }
 
 function collectAllowedResultFileRoots(searchRoots = []) {
@@ -774,8 +792,27 @@ export async function collectUnresolvedAssistantFileReferences(manifest, events 
       ...(includeMarkdownLinks ? extractAssistantResultFileReferences(content, { includeCodeSpans: false }) : []),
     ];
     for (const reference of references) {
+      const normalizedCandidate = normalizeResultFilePathCandidate(reference.candidate);
+      if (reference.kind === 'markdown_link') {
+        const rawTarget = trimString(reference.rawTarget);
+        if (ASSISTANT_SOURCE_LINE_FRAGMENT_RE.test(rawTarget)) continue;
+        if (/[\\/]$/.test(normalizedCandidate)) continue;
+      }
+      if (reference.kind === 'markdown_link' || reference.kind === 'artifact_block') {
+        if (ASSISTANT_INTERNAL_SCRATCH_PATH_RE.test(normalizedCandidate)) continue;
+        if (ASSISTANT_IGNORED_UNRESOLVED_PLAN_FILES_RE.test(normalizedCandidate)) continue;
+      }
       const localPath = await resolveExistingResultFilePath(reference.candidate, searchRoots);
       if (localPath) continue;
+      if (reference.kind === 'markdown_link') {
+        const expanded = expandHomePath(normalizedCandidate);
+        if (expanded && isAbsolute(expanded)) {
+          const existingExternal = await statOrNull(resolve(expanded));
+          if (existingExternal?.isFile() || existingExternal?.isDirectory()) {
+            continue;
+          }
+        }
+      }
       const key = reference.candidate;
       if (seen.has(key)) continue;
       seen.add(key);

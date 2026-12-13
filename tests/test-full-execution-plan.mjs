@@ -335,6 +335,49 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.id === 'ragent-session-load') {
+    if (msg.params?.sessionId === 'replay-acp-sess-ok') {
+      // Simulate agy acp replaying Turn 1 unfinished tool_call + assistant reply during session/load
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'replay-acp-sess-ok',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call_turn1_replayed',
+            name: 'run_command',
+            title: 'Run PowerShell Get-Date',
+            kind: 'execute',
+            status: 'in_progress',
+          },
+        },
+      }) + '\\n');
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'replay-acp-sess-ok',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call_turn1_write_replayed',
+            title: 'Write stale.txt',
+            kind: 'edit',
+            rawInput: { path: 'stale.txt', content: 'old\\nlines\\n' },
+            status: 'completed',
+          },
+        },
+      }) + '\\n');
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'replay-acp-sess-ok',
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Replayed Turn 1 text' } },
+        },
+      }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+      return;
+    }
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'Session not found' } }) + '\\n');
     return;
   }
@@ -343,7 +386,11 @@ rl.on('line', (line) => {
     return;
   }
   if (msg.id === 'ragent-prompt') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'fresh-acp-sess-999', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered via fresh ACP session.' } } } }) + '\\n');
+    const activeSid = msg.params?.sessionId || 'fresh-acp-sess-999';
+    const replyText = activeSid === 'replay-acp-sess-ok'
+      ? 'Turn 2 clean answer.'
+      : 'Recovered via fresh ACP session.';
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: activeSid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: replyText } } } }) + '\\n');
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\\n');
     return;
   }
@@ -450,6 +497,34 @@ assert.equal(okCase.finalRun?.providerResumeId, 'fresh-acp-sess-999');
 const exactCase = await runCase('run-acp-stale-exact', { requireExactResume: true });
 assert.equal(exactCase.finalRun?.state, 'failed', 'requireExactResume must refuse silent session/new fallback');
 assert.match(exactCase.finalRun?.failureReason || exactCase.finalResult?.error || '', /Session not found/);
+
+// Defect #1 E2E: session/load replays Turn 1 unfinished tool_use + message before ragent-prompt;
+// Turn 2 must succeed without replayed pollution or false Track B failure.
+const replayCase = await runCase('run-acp-replay-turn2', {
+  providerResumeId: 'replay-acp-sess-ok',
+  agyConversationId: 'replay-acp-sess-ok',
+});
+assert.equal(replayCase.finalRun?.state, 'completed', 'Turn 2 after session/load replay must complete cleanly: ' + JSON.stringify({ run: replayCase.finalRun, result: replayCase.finalResult }));
+assert.equal(replayCase.finalRun?.failureReason || '', '');
+assert.equal(replayCase.finalResult?.error || '', '');
+const { createAcpEventParser } = await import(pathToFileURL(join(repoRoot, 'chat', 'adapters', 'acp-stdio.mjs')).href);
+const replaySpool = await runsMod.readRunSpoolRecords('run-acp-replay-turn2');
+const replayedRecords = replaySpool.filter((rec) => rec?.json?.ragent_acp_replay === true);
+assert.equal(replayedRecords.length, 3, 'runner-sidecar must tag pre-prompt session/update replay frames with ragent_acp_replay');
+assert.equal(replayCase.finalRun?.fileChangeStats?.filesChanged || 0, 0, 'pre-prompt replayed write_file must not pollute fileChangeStats');
+const replayParser = createAcpEventParser({ provider: 'agy', runtimeFamily: 'agy-acp' });
+const projectedReplayEvents = [];
+for (const rec of replaySpool) {
+  if (rec?.stream !== 'stdout') continue;
+  const lineText = typeof rec.line === 'string' && rec.line ? rec.line : (rec.json ? JSON.stringify(rec.json) : '');
+  if (!lineText) continue;
+  projectedReplayEvents.push(...replayParser.parseLine(lineText));
+}
+projectedReplayEvents.push(...replayParser.flush());
+const replayAssistantTexts = projectedReplayEvents.filter((e) => e.type === 'message' && e.role === 'assistant').map((e) => e.content).join('\\n');
+assert.ok(replayAssistantTexts.includes('Turn 2 clean answer.'), 'Turn 2 answer must survive projection');
+assert.ok(!replayAssistantTexts.includes('Replayed Turn 1 text'), 'session/load replayed Turn 1 reply must not leak into Turn 2');
+assert.equal(projectedReplayEvents.some((e) => e.providerToolUseId === 'call_turn1_replayed'), false, 'session/load replayed tool_use must not leak into Turn 2');
 `, 'utf8');
 
       const { buildChildEnvironment } = await import('../scripts/launch-test-instance.mjs');
@@ -1078,6 +1153,22 @@ async function waitForActiveToolSpool(runId, timeoutMs = 10000) {
     assert.doesNotMatch(chatViewSource, /older\.length >= 40/);
     assert.match(chatViewSource, /ctx\.loadingOlder \? '1' : '0'/);
     assert.match(chatViewSource, /ctx\.hasOlder \? '1' : '0'/);
+
+    // Defect #6A: buildWindowsConservativeSandboxSpec falls back cleanly if tempRoot or env.TEMP is blocked
+    const { buildWindowsConservativeSandboxSpec } = await import('../lib/runner-sandbox.mjs');
+    const blockingFile = join(tempRoot, 'not-a-dir');
+    await writeFile(blockingFile, 'file', 'utf8');
+    const sandboxSpec = await buildWindowsConservativeSandboxSpec({
+      command: 'pwsh',
+      args: ['-Command', 'Get-Date'],
+      cwd: tempRoot,
+      workspaceRoot: tempRoot,
+      tempRoot: blockingFile,
+      env: { TEMP: blockingFile, TMP: blockingFile },
+    });
+    assert.ok(sandboxSpec.tempDir && sandboxSpec.tempDir !== blockingFile, 'sandbox spec must fall back away from invalid tempRoot');
+    assert.equal(sandboxSpec.env.TEMP, sandboxSpec.tempDir);
+    assert.equal(sandboxSpec.env.TMP, sandboxSpec.tempDir);
   }
 
   console.log('test-full-execution-plan: ok');

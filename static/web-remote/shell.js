@@ -112,6 +112,7 @@ const els = {
   homeBodyMount: document.getElementById('homeBodyMount'),
 
   // Sessions & Chat
+  sessionsListPane: document.getElementById('sessionsListPane'),
   projectsHeaderRow: document.getElementById('projectsHeaderRow'),
   sessionsComputerPill: document.getElementById('sessionsComputerPill'),
   desktopNewChatBtn: document.getElementById('desktopNewChatBtn'),
@@ -147,6 +148,7 @@ const els = {
   nativeChatMount: document.getElementById('nativeChatMount'),
 
   // Settings
+  settingsOverviewPane: document.getElementById('settingsOverviewPane'),
   settingsOverviewMount: document.getElementById('settingsOverviewMount'),
   settingsDetailPane: document.getElementById('settingsDetailPane'),
   settingsSubpageBackBtn: document.getElementById('settingsSubpageBackBtn'),
@@ -427,6 +429,7 @@ function ensureChatController() {
     getActiveComputer: () => state.activeComputer,
     getActiveProjectId: () => state.selectedProjectId || '',
     getProjects: () => state.projects,
+    getAccountPolicy: () => state.accountPolicy || 'full-auto',
     getLinkPreviewEnabled: () => readLinkPreviewEnabled(),
     onSessionStateChange: (info) => {
       if (info.sessionId !== undefined) {
@@ -515,8 +518,9 @@ function openRunIsland({ expandDetails = false } = {}) {
 }
 
 function closeRunIsland() {
-  if (!state.islandExpanded) return;
+  if (!state.islandExpanded && els.runIslandBackdrop.hidden && els.runIslandBody.hidden) return;
   state.islandExpanded = false;
+  state.islandDetailsExpanded = false;
   els.chatPane.dataset.islandExpanded = 'false';
   els.runIslandShell.dataset.expanded = 'false';
   els.runIslandPill.setAttribute('aria-expanded', 'false');
@@ -717,6 +721,12 @@ function renderRunIslandBody() {
       const qRow = document.createElement('div');
       qRow.className = 'quiet-card-actions';
       qRow.style.justifyContent = 'flex-start';
+      const rtBtn = document.createElement('button');
+      rtBtn.type = 'button';
+      rtBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
+      rtBtn.textContent = t('chat.runtime_settings');
+      rtBtn.addEventListener('click', () => { closeRunIsland(); openNativeTaskSettingsFromMenu(); });
+      qRow.appendChild(rtBtn);
       const swBtn = document.createElement('button');
       swBtn.type = 'button';
       swBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
@@ -800,7 +810,12 @@ function renderRunIslandBody() {
   handlePill.appendChild(createIconSvg('chevron-down', 20));
   handleBtn.appendChild(handlePill);
   handleBtn.addEventListener('click', () => {
-    state.islandDetailsExpanded = !state.islandDetailsExpanded;
+    if (state.islandDetailsExpanded) {
+      state.islandDetailsExpanded = false;
+      closeRunIsland();
+      return;
+    }
+    state.islandDetailsExpanded = true;
     renderRunIslandBody();
   });
   mount.appendChild(handleBtn);
@@ -952,10 +967,59 @@ window.addEventListener('popstate', () => {
 const TAB_RANK = { sessions: 0, home: 1, settings: 2 };
 
 function syncAppShellAttributes() {
+  const desktop = isDesktop();
+  const chatOpenMobile = state.chatOpen && !desktop;
+  const hasMobileSubpage = !desktop && state.tab === 'settings' && Boolean(state.settingsPage);
+  const modalBlocking = Boolean(
+    state.sheetOpen
+    || state.cmdOpen
+    || (els.connectingOverlay && !els.connectingOverlay.hidden),
+  );
+
   els.appShell.dataset.tab = state.tab;
-  els.appShell.dataset.chatOpen = state.chatOpen && !isDesktop() ? 'true' : 'false';
-  const hasMobileSubpage = !isDesktop() && state.tab === 'settings' && Boolean(state.settingsPage);
+  els.appShell.dataset.chatOpen = chatOpenMobile ? 'true' : 'false';
   els.appShell.dataset.subpage = hasMobileSubpage ? 'true' : 'false';
+  els.appShell.inert = modalBlocking;
+  els.appShell.setAttribute('aria-hidden', modalBlocking ? 'true' : 'false');
+
+  const tabPanes = {
+    sessions: els.tabSessions,
+    home: els.tabHome,
+    settings: els.tabSettings,
+  };
+  for (const [name, pane] of Object.entries(tabPanes)) {
+    if (!pane) continue;
+    const occluded = pane.hidden || state.tab !== name;
+    pane.inert = occluded;
+    pane.setAttribute('aria-hidden', occluded ? 'true' : 'false');
+  }
+
+  if (els.sessionsListPane) {
+    const listOccluded = state.tab !== 'sessions' || chatOpenMobile;
+    els.sessionsListPane.inert = listOccluded;
+    els.sessionsListPane.setAttribute('aria-hidden', listOccluded ? 'true' : 'false');
+  }
+  if (els.chatPane) {
+    const chatOccluded = state.tab !== 'sessions' || (!desktop && !state.chatOpen);
+    els.chatPane.inert = chatOccluded;
+    els.chatPane.setAttribute('aria-hidden', chatOccluded ? 'true' : 'false');
+  }
+  if (els.settingsOverviewPane) {
+    const overviewOccluded = state.tab !== 'settings' || hasMobileSubpage;
+    els.settingsOverviewPane.inert = overviewOccluded;
+    els.settingsOverviewPane.setAttribute('aria-hidden', overviewOccluded ? 'true' : 'false');
+  }
+  if (els.settingsDetailPane) {
+    const detailOccluded = state.tab !== 'settings' || els.settingsDetailPane.hidden || (!desktop && !hasMobileSubpage);
+    els.settingsDetailPane.inert = detailOccluded;
+    els.settingsDetailPane.setAttribute('aria-hidden', detailOccluded ? 'true' : 'false');
+  }
+  if (els.bottomDockHost) {
+    const dockOccluded = desktop || chatOpenMobile || hasMobileSubpage || els.bottomDockHost.dataset.visible === 'false';
+    els.bottomDockHost.inert = dockOccluded;
+    els.bottomDockHost.setAttribute('aria-hidden', dockOccluded ? 'true' : 'false');
+  }
+
   dockController?.setActiveTab(state.tab);
   updateDockContextAction();
 }
@@ -1077,6 +1141,7 @@ function openSheet({ title, subtitle = '', renderBody, onClose = null }) {
   hydrateIcons(els.sheetBody);
   els.sheetOverlay.hidden = false;
   state.sheetOpen = true;
+  syncAppShellAttributes();
   pushHistoryLayer('sheet');
 }
 
@@ -1090,6 +1155,7 @@ function closeSheet() {
   if (!state.sheetOpen) return;
   els.sheetOverlay.hidden = true;
   state.sheetOpen = false;
+  syncAppShellAttributes();
 }
 
 // ---- Remote Catalog & Policy Fetching ----
@@ -1178,6 +1244,8 @@ async function loadAccountPolicy() {
       state.accountPolicyMcpRules = Array.isArray(data?.rules) ? data.rules : [];
     }
     state.accountPolicyLoaded = true;
+    chatController?.onAccountPolicyChanged?.();
+    if (state.tab === 'settings') renderSettingsOverview();
   } catch {}
 }
 
@@ -1293,6 +1361,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     els.connectError.textContent = '';
     updateConnectStage('creating_rendezvous');
     els.connectingOverlay.hidden = false;
+    syncAppShellAttributes();
   }
 
   try {
@@ -1353,6 +1422,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
   } catch (error) {
     if (connGen !== state.connectGeneration) return;
     els.connectingOverlay.hidden = true;
+    syncAppShellAttributes();
     if (error?.name === 'AbortError') {
       state.connStatus = 'disconnected';
       updateConnectionIndicators();
@@ -2198,6 +2268,14 @@ function openProjectSettingsSheet(proj) {
             openChatOverlay({ startNew: true, projectId: proj.id });
           },
         },
+        {
+          icon: 'sliders',
+          label: t('chat.runtime_settings'),
+          action: () => {
+            closeSheet();
+            openNativeTaskSettingsFromMenu();
+          },
+        },
         ...(proj.folder ? [{
           icon: 'file',
           label: t('ws.files.title'),
@@ -2542,6 +2620,7 @@ function renderSettingsSurface() {
     state.settingsPage = 'account';
     renderSettingsDetail('account');
   }
+  syncAppShellAttributes();
 }
 
 function renderSettingsOverview() {
@@ -3146,6 +3225,7 @@ function renderSettingsDetail(pageId) {
           });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           state.accountPolicy = opt.id;
+          chatController?.onAccountPolicyChanged?.();
           showToast(opt.title);
           renderSettingsSurface();
         } catch (err) {
@@ -3501,6 +3581,8 @@ function renderSettingsDetail(pageId) {
       showToast,
       onOpenHarnesses: () => openSettingsSubpage('harnesses'),
       onRuntimeChanged: () => { void chatController?.refreshRuntimeCatalog?.(); },
+      getSessionRuntimeState: () => ensureChatController().getRuntimeState(),
+      onUpdateSessionRuntime: (patch) => ensureChatController().setRuntimeState(patch),
     });
     return;
   }
@@ -4006,6 +4088,7 @@ function openChatFrostedMenu() {
 
   const items = [
     { icon: 'info', label: t('quick.run_details'), run: () => { closeChatFrostedMenu(); openRunIsland({ expandDetails: true }); } },
+    { icon: 'sliders', label: t('chat.runtime_settings'), run: () => { closeChatFrostedMenu(); openNativeTaskSettingsFromMenu(); } },
     { icon: 'new-chat', label: t('quick.new_chat'), run: () => { closeChatFrostedMenu(); openChatOverlay({ startNew: true }); } },
     ...(activeSess ? [
       { icon: 'edit', label: t('quick.rename_chat'), run: () => { closeChatFrostedMenu(); openRenameSessionSheet(activeSess); } },
@@ -4061,6 +4144,7 @@ function openCommandPalette() {
   els.cmdPaletteInput.value = '';
   els.cmdPaletteOverlay.hidden = false;
   state.cmdOpen = true;
+  syncAppShellAttributes();
   renderCommandPalette('');
   pushHistoryLayer('cmd');
   requestAnimationFrame(() => els.cmdPaletteInput.focus());
@@ -4070,6 +4154,7 @@ function closeCommandPalette() {
   if (!state.cmdOpen) return;
   els.cmdPaletteOverlay.hidden = true;
   state.cmdOpen = false;
+  syncAppShellAttributes();
 }
 
 function renderCommandPalette(rawQuery) {
@@ -4648,6 +4733,7 @@ function wireEvents() {
     state.connStatus = 'disconnected';
     updateConnectionIndicators();
     updateHorizonAura();
+    syncAppShellAttributes();
   });
 
   // Command Palette

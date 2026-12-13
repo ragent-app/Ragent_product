@@ -507,7 +507,7 @@ export function createRunProjectionService({
           )],
           stableTimestamp,
         )
-        : (intermediateFrame && nativeProvider === 'agy'
+        : (((intermediateFrame && nativeProvider === 'agy') || payload?.ragent_acp_replay === true)
           ? []
           : decorateSpoolRecordEvents(
             record,
