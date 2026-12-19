@@ -681,6 +681,15 @@ if [ -d /run/systemd/system ]; then
   systemctl enable ragent-runner-supervisor.service >/dev/null
   systemctl restart ragent-runner-supervisor.service
   systemctl enable "$main_service" >/dev/null
+  # Retire verified idle Codex brokers through the still-running old service
+  # while new launches are drained. Never infer ownership from a socket file.
+  if [ -n "${2:-}" ] && systemctl is-active --quiet "$main_service" && [ -f /opt/ragent/app/chat/codex-upgrade-retirement.mjs ]; then
+    timeout 15s runuser -u "$service_user" -- env -i \
+      HOME="$service_home" PATH=/usr/bin:/bin RAGENT_CONFIG_DIR=/var/lib/ragent/config \
+      RAGENT_PROVIDER_HOMES_DIR=/var/lib/ragent-run/provider-homes \
+      /opt/ragent/runtime/node /opt/ragent/app/chat/codex-upgrade-retirement.mjs \
+      || echo 'Ragent could not verify all idle Codex brokers before restart.' >&2
+  fi
   systemctl restart "$main_service"
 fi
 

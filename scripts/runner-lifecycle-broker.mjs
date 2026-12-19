@@ -810,6 +810,9 @@ async function launchLifecycleRunnerUnlocked(runId, {
         },
       );
       await persistProviderPreparation(normalized, preparedError.providerPreparation);
+      // No unit has been submitted at this point. Preserve that distinction
+      // across the socket so the control plane can settle the accepted Run.
+      preparedError.launchDefinitelyNotSubmitted = true;
       throw preparedError;
     }
     runProviderHomesDir = nativeResult.homeDir.trim();
@@ -1089,7 +1092,8 @@ export async function createRunnerLifecycleServer({
             ok: false,
             code: error?.code || 'RUNNER_LAUNCH_FAILED',
             error: error?.message || String(error),
-            ...(error?.code === 'RUNNER_WORKSPACE_ACCESS_DENIED' && error?.launchDefinitelyNotSubmitted === true
+            ...(error?.launchDefinitelyNotSubmitted === true
+              && (error?.code === 'RUNNER_WORKSPACE_ACCESS_DENIED' || error?.providerPreparation?.state === 'failed')
               ? { launchDefinitelyNotSubmitted: true } : {}),
           }));
       }

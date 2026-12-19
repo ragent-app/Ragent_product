@@ -46,7 +46,13 @@ export async function retireCodexBrokerAndAcquireHome({ homeRoot, accountId, tim
       finish();
     });
     socket.once('error', (error) => {
-      if (!connected && (error.code === 'ENOENT' || error.code === 'ECONNREFUSED')) return finish();
+      if (!connected && error.code === 'ENOENT') return finish();
+      // A Unix endpoint refusing connections may still have an owner. It
+      // cannot acknowledge an idle handoff and must not be treated as absent.
+      if (!connected && error.code === 'ECONNREFUSED') {
+        if (process.platform === 'win32') return finish();
+        return finish(Object.assign(new Error('Codex endpoint ownership is uncertain'), { code: 'CODEX_BROKER_STATE_UNCERTAIN' }));
+      }
       finish(error);
     });
     socket.once('end', () => finish(Object.assign(new Error('Codex broker closed before retirement was confirmed'), { code: 'CODEX_RETIRE_PROTOCOL' })));

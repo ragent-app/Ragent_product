@@ -711,8 +711,13 @@ export async function launchDetachedRunnerViaLifecycleBroker(runId, {
         if (response?.ok !== true) {
           const error = new Error(response?.error || 'Runner lifecycle broker rejected launch request');
           error.code = response?.code || 'RUNNER_LAUNCH_REJECTED';
-          if (response?.ok === false && response.launchDefinitelyNotSubmitted === true
-              && error.code === 'RUNNER_WORKSPACE_ACCESS_DENIED') error.launchDefinitelyNotSubmitted = true;
+          if (response?.ok === false && response.launchDefinitelyNotSubmitted === true) {
+            if (error.code === 'RUNNER_WORKSPACE_ACCESS_DENIED') error.launchDefinitelyNotSubmitted = true;
+            else if (/^(?:PROVIDER_HOME_|MCP_|HARNESS_)/.test(error.code)) {
+              error.launchDefinitelyNotSubmitted = true;
+              error.launchStage = 'provider-preparation';
+            }
+          }
           finish(error);
           return;
         }
@@ -1117,7 +1122,7 @@ export function createDetachedRunnerSpawner({
       } catch (error) {
         // A lost acknowledgement after submission is ambiguous. Another
         // launcher could start a second copy of the same Run.
-        if (error?.launchMayHaveBeenAccepted === true) throw error;
+        if (error?.launchMayHaveBeenAccepted === true || error?.launchStage === 'provider-preparation') throw error;
         // These are authoritative safety refusals, not transport outages.
         // Retrying through another launcher could bypass identity checks or
         // start a second copy while a previous unit is still draining.

@@ -19,6 +19,7 @@ import { MANAGED_WORK_ROOT_DIR } from '../lib/config.mjs';
 import { listHarnessCapabilities, resolveHarnessCapabilityInstructions, resolveCapabilitySessionProvider } from './harness-capability-catalog.mjs';
 import { setCodexSkillPreference } from './codex-skill-management.mjs';
 import { WORKBENCH_EXECUTION_POLICY, workbenchToolAllowed } from '../lib/workbench-execution-policy.mjs';
+import { parseScopedCodexModel } from './models.mjs';
 import { readBody } from '../lib/utils.mjs';
 import {
   buildAsyncQuestionReplyText,
@@ -1404,11 +1405,22 @@ export async function handleSessionMainRoutes({
         const requestedTool = authSession?.role === 'visitor'
           ? rawManagedSession.tool
           : (typeof payload?.tool === 'string' && payload.tool.trim() ? payload.tool.trim() : rawManagedSession.tool);
-        const requestedProviderProfile = authSession?.role === 'visitor'
-          ? (rawManagedSession.providerProfile || rawManagedSession.providerProfileId || '')
-          : (typeof payload?.providerProfile === 'string' && payload.providerProfile.trim()
-            ? payload.providerProfile.trim()
-            : (rawManagedSession.providerProfile || rawManagedSession.providerProfileId || ''));
+        const sessionProvider = rawManagedSession.providerProfile || rawManagedSession.providerProfileId || '';
+        const explicitProvider = typeof payload?.providerProfile === 'string' ? payload.providerProfile.trim() : '';
+        const explicitModel = typeof payload?.model === 'string' ? payload.model.trim() : '';
+        const ownerSelection = authSession?.role === 'owner' && !authSession.temporaryControlAdapter
+          && !WORKBENCH_EXECUTION_POLICY;
+        const useSessionDefaults = ownerSelection && requestedTool === rawManagedSession.tool;
+        // A CLI-created session may carry its only provider binding in model@profile.
+        // Freeze the same selection for capability checks, queued turns and launch.
+        const scopedModel = ownerSelection && ['codex', 'codex-cli', 'claude', 'claude-bidi', 'agy'].includes(requestedTool);
+        const sessionModelProvider = useSessionDefaults && scopedModel ? parseScopedCodexModel(rawManagedSession.model).providerId : '';
+        const requestedProviderProfile = authSession?.role === 'visitor' ? sessionProvider
+          : explicitProvider || (scopedModel && parseScopedCodexModel(explicitModel).providerId)
+            || (ownerSelection && !useSessionDefaults ? '' : sessionProvider || sessionModelProvider);
+        const inheritModel = useSessionDefaults && requestedProviderProfile === (sessionProvider || sessionModelProvider)
+          && (!sessionModelProvider || sessionModelProvider === requestedProviderProfile);
+        const requestedModel = explicitModel || (inheritModel ? rawManagedSession.model : '');
         if (harnessCapabilityIds.length > 0 && (!requestedTool || !/^[a-z0-9][a-z0-9-]{0,63}$/i.test(requestedTool))) {
           const error = new Error('The selected harness is not available for this session.');
           error.code = 'HARNESS_CAPABILITY_STALE';
@@ -1423,7 +1435,7 @@ export async function handleSessionMainRoutes({
             session: { ...rawManagedSession, tool: requestedTool },
             cwd: project?.rootPath || process.cwd(),
             providerProfileId: requestedProviderProfile,
-            model: authSession?.role === 'visitor' ? rawManagedSession.model : (payload?.model || rawManagedSession.model),
+            model: authSession?.role === 'visitor' ? rawManagedSession.model : (ownerSelection ? requestedModel : requestedModel || rawManagedSession.model),
           });
         }
         const preSavedAttachments = await measureApiRequestPhase(
@@ -1438,7 +1450,7 @@ export async function handleSessionMainRoutes({
           ...(authSession?.role === 'owner' && typeof payload.providerFailover === 'boolean'
             ? { providerFailover: payload.providerFailover } : {}),
           thinking: authSession?.role === 'visitor' ? false : !!payload.thinking,
-          model: authSession?.role === 'visitor' ? undefined : payload.model || undefined,
+          model: authSession?.role === 'visitor' ? undefined : requestedModel || undefined,
           effort: authSession?.role === 'visitor' ? undefined : payload.effort || undefined,
           serviceTier: authSession?.role === 'visitor' ? undefined : payload.serviceTier || undefined,
           interactionMode: authSession?.role === 'visitor' ? undefined : payload.interactionMode || undefined,

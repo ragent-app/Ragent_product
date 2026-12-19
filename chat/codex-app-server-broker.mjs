@@ -17,7 +17,7 @@ import { createInterface } from 'node:readline';
 import { connect, createServer } from 'node:net';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdir, unlink, chmod, readFile } from 'node:fs/promises';
+import { mkdir, chmod, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import { acquireNativeOAuthLock, nativeOAuthLockPath } from '../lib/provider-runtime/oauth-lock.mjs';
@@ -483,6 +483,12 @@ function runBroker() {
   let accountDigest = '';
   let stopping = false;
 
+  // Only close this broker's bound listener. Node removes its Unix socket
+  // on close, so a failed bind never authorizes us to unlink a pathname.
+  const closeListener = () => {
+    if (server?.listening) server.close();
+  };
+
   const sendClient = (client, message) => {
     if (!client || client.destroyed) return false;
     try {
@@ -734,6 +740,7 @@ function runBroker() {
       const auth = JSON.parse(await readFile(join(home, 'auth.json'), 'utf8'));
       accountDigest = codexBrokerAccountDigest(codexAuthAccountId(auth?.tokens));
     } catch { accountDigest = ''; }
+    if (stopping) { await oauthLock.release(); return; }
     try {
     upstream = await spawnCodexAppServerProcess({
       file: upstreamFile,
@@ -763,7 +770,7 @@ function runBroker() {
       upstreamReady = false;
       upstreamMacIdentity = null;
       for (const client of clients) client.end();
-      server?.close();
+      closeListener();
       void oauthLock?.release();
     });
     if (process.platform === 'darwin' && upstream.exitCode === null && upstream.signalCode === null) {
@@ -804,7 +811,7 @@ function runBroker() {
       // Stop accepting connections in the same event-loop turn as the idle
       // check, so no new request can start before shutdown begins.
       stopping = true;
-      server?.close();
+      closeListener();
       sendClient(client, { type: 'ragent-codex-broker-retire-result', accepted: true });
       void shutdown();
       return;
@@ -1023,13 +1030,13 @@ function runBroker() {
         });
       } catch (error) {
         console.error(`[codex-broker] pipe security failed: ${error?.code || 'unknown'}`);
-        server?.close();
+        closeListener();
         process.exitCode = 1;
         return;
       }
       void startUpstream().catch((error) => {
         console.error(`[codex-broker] upstream launch failed: ${error?.message || error}`);
-        server?.close();
+        closeListener();
       });
     });
     server.on('error', (error) => {
@@ -1043,6 +1050,9 @@ function runBroker() {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       stopping = true;
+      // Drop the listener before waiting for Codex during service shutdown.
+      // The OAuth lock stays with the upstream until it actually exits.
+      closeListener();
       for (const client of clients) client.end();
       try {
         if (typeof upstream?.__ragentWindowsTerminate === 'function') {
@@ -1053,10 +1063,6 @@ function runBroker() {
       } catch {}
       await waitForUpstreamExit();
       try { upstream?.stdin?.end(); } catch {}
-      server?.close();
-      // Node's Unix server.close() removes its own socket pathname. Never
-      // explicitly unlink it: bind may have failed or another process may
-      // have replaced the pathname.
     })();
     return shutdownPromise;
   };

@@ -14710,8 +14710,17 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
           ? 'codex-json'
           : null);
   const effectiveProviderContract = buildProviderContractFields(effectiveRuntimeFamily);
+  // An explicit owner switch must not reintroduce the previous model or
+  // profile while constructing the validation catalog and resume fingerprint.
+  const ownerSelection = !WORKBENCH_EXECUTION_POLICY && !currentMessageExecution() && !options.internalOperation
+    && !options.temporaryControlAuthority && ['owner', 'trusted_device'].includes(options.authenticatedPrincipalKind);
+  const changedTool = ownerSelection && requestedTool && requestedTool !== previousTool;
+  const sessionProvider = trimString(session.providerProfile || session.providerProfileId);
+  const changedProfile = ownerSelection && trimString(options.providerProfile)
+    && trimString(options.providerProfile) !== (sessionProvider || parseScopedCodexModel(session.model).providerId);
+  const inheritedModel = changedTool || changedProfile ? '' : session.model;
   const requestedModelProvider = (effectiveTool === 'agy')
-    ? parseScopedCodexModel(trimString(options.model || session.model)).providerId
+    ? parseScopedCodexModel(trimString(options.model || inheritedModel)).providerId
     : '';
   const sessionAgyBinding = effectiveTool === 'agy' ? trimString(session.agyProviderProfileId) : '';
   // Run override > Session default > the last successful AgY account binding.
@@ -14719,7 +14728,7 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
   // present, so an existing AgY conversation can never accidentally resume on
   // another account.
   let effectiveProviderProfile = trimString(options.providerProfile)
-    || trimString(session.providerProfile)
+    || (changedTool ? '' : trimString(session.providerProfile))
     || sessionAgyBinding
     || requestedModelProvider;
   // Resolve implicit AgY rotation while the Run is admitted, not later in the
@@ -14984,7 +14993,7 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
     providerProfile: effectiveProviderProfile || '',
     providerCapabilities: effectiveProviderContract.providerCapabilities || null,
     options: {
-      model: options.model || session.model || session.codexThreadModel || '',
+      model: options.model || inheritedModel || (changedTool || changedProfile ? '' : session.codexThreadModel) || '',
       effort: options.effort || session.effort || session.codexThreadEffort || '',
       serviceTier: options.serviceTier || session.serviceTier || session.codexThreadServiceTier || effectiveServiceTier,
       providerProfile: effectiveProviderProfile || '',

@@ -75,7 +75,7 @@ export async function handleCodexMcpRoutes({
       const result = await retireIdleCodexBrokerForPluginChange({ homeRoot, accountId });
       return finish(200, result === 'retired' ? 'CODEX_BROKER_IDLE_HANDOFF_COMPLETE' : 'CODEX_BROKER_HOME_ABSENT');
     } catch (error) {
-      const code = ['CODEX_RETIRE_BUSY', 'CODEX_RETIRE_TIMEOUT', 'CODEX_RETIRE_PROTOCOL'].includes(error?.code)
+      const code = ['CODEX_RETIRE_BUSY', 'CODEX_RETIRE_TIMEOUT', 'CODEX_RETIRE_PROTOCOL', 'CODEX_BROKER_STATE_UNCERTAIN'].includes(error?.code)
         ? error.code : 'CODEX_MAINTENANCE_UNAVAILABLE';
       return finish(409, code);
     }
