@@ -1,6 +1,6 @@
 # Ragent on Android via Ubuntu PRoot (preview)
 
-This is a separate Linux ARM64 service archive for Ubuntu 24.04 running in Termux with proot-distro. It is not a Termux-native binary or a new APK. The first intended target is the SM-X730 with Android 17. The regular Android app provides the optional local connection. It contains no desktop, GNOME, X11 or Electron and uses neither root nor systemd, D-Bus or a graphical environment. The archive includes Node 24.12.0, npm/corepack, Codex 0.167.2 and Claude Code 2.1.310; Ubuntu supplies standard shell utilities. The bundled harnesses and actual tasks have not been validated across Android PRoot devices. It does not replace the existing Ubuntu workspace or GNOME installation.
+This is a separate Linux ARM64 service archive for Ubuntu 24.04 running in Termux with proot-distro. The first intended target is the SM-X730 with Android 17. The regular Android app provides the optional local connection. The archive needs no desktop, GNOME, X11, Electron, root, systemd or D-Bus. It includes Node 24.24.0, npm/corepack, Codex 0.179.0 and Claude Code 2.1.353. Ubuntu supplies standard shell utilities. The bundled harnesses and actual tasks have not been validated across Android PRoot devices. The existing Ubuntu workspace and GNOME installation stay in place.
 
 In a trusted Ubuntu 24.04 ARM64 PRoot session, download the release archive and its SHA-256 file from the same trusted release, verify it before extraction, then install:
 

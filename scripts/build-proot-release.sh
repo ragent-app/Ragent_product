@@ -14,7 +14,7 @@ VERSION="${RAGENT_PROOT_VERSION:-$(node -p "require('$ROOT/package.json').versio
 [[ "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9.+_-]*$ ]] || exit 1
 BUILD_VERSION="${RAGENT_PROOT_BUILD_VERSION:-1.0.0}"
 [[ "$BUILD_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo 'Invalid RAGENT_PROOT_BUILD_VERSION' >&2; exit 1; }
-NODE_VERSION=v24.12.0
+NODE_VERSION=v24.24.0
 NODE_DIST="node-${NODE_VERSION}-linux-arm64"
 mkdir -p "$RAGENT_PROOT_OUTPUT_DIR" "$RAGENT_PROOT_CACHE_DIR"
 WORK="$(mktemp -d "$RAGENT_PROOT_OUTPUT_DIR/.proot-build.XXXXXXXX")"
@@ -86,19 +86,32 @@ if [ "${RAGENT_PROOT_CROSS_ASSEMBLY:-0}" = 1 ]; then
 else
   bash "$ROOT/scripts/stage-posix-node-toolchain.sh" "$WORK/$NODE_DIST" "$STAGE/runtime"
 fi
-# Fixed upstream versions match the existing adapter contract and deb package.
+# Read the same targets as the desktop builders from the frozen payload.
+# SHA-256 pins below are for the npm archives verified against publisher SRI.
+read -r CODEX_VERSION CLAUDE_VERSION <<<"$(cd "$STAGE/app" && node --input-type=module -e '
+  import { HARNESS_VERSION_CONTRACTS as catalog } from "./lib/harness-version-catalog.mjs";
+  console.log(catalog.codex.targetVersion, catalog.claude.targetVersion);
+')"
+[[ "$CODEX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$CLAUDE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
 HARNESS_CACHE="${RAGENT_PROOT_HARNESS_CACHE_DIR:-$RAGENT_PROOT_CACHE_DIR}"
-for pair in \
-  'codex-0.167.2.tgz ee6f22155fd7514cd22c03f1bc281d854a89cc5d6c72d5b3e3b01043f4206c2f' \
-  'codex-0.167.2-linux-arm64.tgz cf2827197edee6a430485b68979fb2b8f27cf97e30f71a6334fe02b0e6e73e11' \
-  'claude-code-linux-arm64-2.1.310.tgz b94afea57c67e8001b6da656dc83cca070ac2f716c02cdd3b5987f7583b0c185'; do
-  set -- $pair
-  [ "$(sha256sum "$HARNESS_CACHE/$1" | cut -d' ' -f1)" = "$2" ] || { echo "Harness archive checksum mismatch: $1" >&2; exit 1; }
-done
+mkdir -p "$HARNESS_CACHE"
+verify_harness_archive() {
+  local package="$1" archive="$2" sha="$3" file="$HARNESS_CACHE/$2"
+  if [ ! -f "$file" ]; then
+    [ "${RAGENT_PROOT_OFFLINE:-0}" != 1 ] || { echo "Offline Harness archive missing: $archive" >&2; exit 1; }
+    curl -fsSL --retry 3 --connect-timeout 15 "https://registry.npmjs.org/$package/-/$archive" -o "$WORK/$archive"
+    file="$WORK/$archive"
+  fi
+  [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$sha" ] || { echo "Harness archive checksum mismatch: $archive" >&2; exit 1; }
+  if [ "$file" = "$WORK/$archive" ]; then mv "$file" "$HARNESS_CACHE/$archive"; fi
+}
+verify_harness_archive '@openai/codex' "codex-$CODEX_VERSION.tgz" 5d4c949982396e7cdab06646913bd7b45349021d533658bc35adb5c0ab638363
+verify_harness_archive '@openai/codex' "codex-$CODEX_VERSION-linux-arm64.tgz" 8a712f8d26f108851f47c6c0ae84d6992b2e885bf5ef7754327824226307c233
+verify_harness_archive '@anthropic-ai/claude-code-linux-arm64' "claude-code-linux-arm64-$CLAUDE_VERSION.tgz" 123ec2e9629686ea53223cd3e7d0f98bab3745ed08989022b06af3bd18852e2a
 mkdir -p "$STAGE/vendor/codex/node_modules/@openai/codex-linux-arm64" "$STAGE/vendor/claude"
-tar -xzf "$HARNESS_CACHE/codex-0.167.2.tgz" -C "$STAGE/vendor/codex" --strip-components=1
-tar -xzf "$HARNESS_CACHE/codex-0.167.2-linux-arm64.tgz" -C "$STAGE/vendor/codex/node_modules/@openai/codex-linux-arm64" --strip-components=1
-tar -xzf "$HARNESS_CACHE/claude-code-linux-arm64-2.1.310.tgz" -C "$STAGE/vendor/claude" --strip-components=1
+tar -xzf "$HARNESS_CACHE/codex-$CODEX_VERSION.tgz" -C "$STAGE/vendor/codex" --strip-components=1
+tar -xzf "$HARNESS_CACHE/codex-$CODEX_VERSION-linux-arm64.tgz" -C "$STAGE/vendor/codex/node_modules/@openai/codex-linux-arm64" --strip-components=1
+tar -xzf "$HARNESS_CACHE/claude-code-linux-arm64-$CLAUDE_VERSION.tgz" -C "$STAGE/vendor/claude" --strip-components=1
 for bin in "$STAGE/vendor/claude/claude" "$STAGE/vendor/codex/node_modules/@openai/codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex"; do
   [ "$(od -An -tx1 -j18 -N2 "$bin" | tr -d ' \n')" = b700 ] || { echo "Wrong harness architecture: $bin" >&2; exit 1; }
 done
@@ -114,7 +127,7 @@ exec "$root/vendor/claude/claude" "$@"
 EOF
 cp "$STAGE/runtime/codex" "$STAGE/runtime/ragent-codex-app-server"
 chmod 0755 "$STAGE/runtime/codex" "$STAGE/runtime/ragent-codex-app-server" "$STAGE/runtime/claude"
-printf 'codex=0.167.2\nclaude=2.1.310\n' > "$STAGE/runtime/provider-versions"
+printf 'codex=%s\nclaude=%s\n' "$CODEX_VERSION" "$CLAUDE_VERSION" > "$STAGE/runtime/provider-versions"
 install -m 0755 "$ROOT/packaging/proot/ragent" "$STAGE/ragent"
 install -m 0755 "$ROOT/packaging/proot/install.sh" "$STAGE/install.sh"
 install -m 0755 "$ROOT/packaging/proot/termux-ragent" "$STAGE/termux-ragent"

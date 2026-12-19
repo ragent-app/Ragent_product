@@ -24,7 +24,7 @@ const env = {
 const inputs = [
   'scripts/build-deb.sh', 'scripts/build-dmg.sh',
   'scripts/stage-runtime-payload.mjs', 'scripts/verify-runtime-payload.mjs',
-  'third_party_licenses/node/v24.12.0-LICENSE.txt',
+  'third_party_licenses/node/v24.24.0-LICENSE.txt',
 ];
 function git(args, input) {
   return execFileSync('git', ['--git-dir', bare, ...args], { env, input, encoding: 'utf8' }).trim();

@@ -26,7 +26,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 await writeFile(${JSON.stringify(join(bin, 'claude.cmd'))}, '@echo off\\r\\nexit /b 1\\r\\n');
 await writeFile(${JSON.stringify(ready)}, 'ready');
 while (!await access(${JSON.stringify(release)}).then(()=>true,()=>false)) await delay(10);
-await writeFile(${JSON.stringify(join(bin, 'claude.cmd'))}, '@echo off\\r\\necho 2.1.310 (Claude Code)\\r\\n');
+await writeFile(${JSON.stringify(join(bin, 'claude.cmd'))}, '@echo off\\r\\necho 2.1.353 (Claude Code)\\r\\n');
 `);
 await writeFile(installer, `@echo off\r\n"${process.execPath}" "${join(root, 'install.mjs')}"\r\n`);
 let installation;
@@ -45,7 +45,7 @@ try {
   assert.ok(partial.versionCheckError, 'background probe must actually fail during extraction');
   await writeFile(release, 'complete');
   const result = await installation;
-  assert.equal(result.detectedVersion, '2.1.310');
+  assert.equal(result.detectedVersion, '2.1.353');
   assert.equal(result.available, true);
   console.log('PASS: first managed install ignores cached partial-extraction probe failure');
 } finally {

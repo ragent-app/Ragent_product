@@ -1011,11 +1011,12 @@ fun EffortSliderPopover(
         EffortPickerContent(effort, serviceTier, supportsFast, modelLabel, effortLevels, riskMode, riskModeLocked),
     )
     val stopLabels = presentation.levels
+    val persistentStop = stopLabels.indexOf("persistent")
     val lastStop = (stopLabels.size - 1).coerceAtLeast(0)
     val selectedStop = (presentation.effort.coerceIn(0f, 1f) * lastStop).roundToInt()
     val selectedLabel = stopLabels.getOrNull(selectedStop).orEmpty()
     val effortSliderDescription = stringResource(R.string.agentui_thinking_effort_slider)
-    val showStopLabels = LocalDensity.current.fontScale < 1.4f && stopLabels.size <= 4
+    val showStopLabels = LocalDensity.current.fontScale < 1.4f && stopLabels.size <= 4 && persistentStop < 0
     val modelDescription = stringResource(R.string.agentui_session_configuration, presentation.modelLabel)
     ComposerRuntimePickerPopover(
         expanded = expanded,
@@ -1095,6 +1096,15 @@ fun EffortSliderPopover(
                     }
                 }
             }
+            }
+            // The long name does not fit under a tick. Select its actual
+            // model-provided stop so the slider and saved effort stay in sync.
+            if (persistentStop >= 0) {
+                ComposerRuntimePickerOption(
+                    label = stopLabels[persistentStop].replaceFirstChar { it.uppercase() },
+                    selected = selectedStop == persistentStop,
+                    onClick = { onEffortChange(persistentStop.toFloat() / lastStop.coerceAtLeast(1)) },
+                )
             }
             if (presentation.modelLabel.isNotBlank() || onOpenModelPicker != null) {
                 if (stopLabels.isNotEmpty()) androidx.compose.material3.HorizontalDivider(

@@ -27,6 +27,7 @@ import { approvalCheckpoint, approvalFact, approvalFactFromGate, decideApprovalF
 // missed detection must not turn raw provider sudo into an authorization.
 
 import { classifyPrivilegedOperation } from './privileged-classifier.mjs';
+import { allowedSudoInvocation, sudoCommandArgv } from './linux-passwordless-sudo.mjs';
 import { parsePrivilegedSentinel } from './privileged-sentinel.mjs';
 import { classifyRisk, RISK_TIER } from './risk-classifier.mjs';
 import { decideClaudeToolApproval } from './claude-tool-policy.mjs';
@@ -923,6 +924,17 @@ export async function decideRiskGateWithSyntax(approval, options = {}) {
   const syntaxFacts = { parser: 'mvdan-sh-wasm', complete: syntax.complete, reasonCode: syntax.reasonCode,
     nodeTypes: syntax.nodeTypes || [], commandCount: syntax.commandCount || 0,
     effectCount: syntax.effects?.length || 0, effectKinds: [...new Set((syntax.effects || []).map(effect => effect.kind))] };
+  // A single literal call to the Run launcher still goes through a signed
+  // dispatch. The launcher and executor never receive this shell string.
+  const literal = syntax.commandFacts?.[0]?.argv;
+  if (isRecommended && options.managedSudo === true && options.localExecution === true
+      && !options.readOnlyRequested && syntax.complete && syntax.commands.length === 1
+      && !syntax.effects?.length && literal?.[0] === 'sudo' && !isHardRedlineRisk(initial.risk)
+      && allowedSudoInvocation({ argv: sudoCommandArgv(literal.slice(1)), mode: riskMode }, options.riskContext)) {
+    return annotateGateDecision({ ...initial, decision: PRIVILEGED_GATE_DECISION.AUTO_ALLOW,
+      decisionClass: 'allow', reasonCode: 'managed_sudo', reason: 'managed sudo checks exact command permission',
+      command, syntaxFacts, op: undefined }, 'posix_ast');
+  }
   let astHasDanger = initial.risk?.tier === RISK_TIER.DANGER
     || initial.risk?.signals?.needsPrivilegedExecution === true
     || isHardRedlineRisk(initial.risk);

@@ -332,7 +332,11 @@ export async function applyManagedRuntimeEnv(toolId, baseEnv = {}, options = {})
       if (!match) continue;
       try { env[match[1]] = JSON.parse(match[2]); } catch { /* malformed generated line */ }
     }
-    if (harnessId === 'opencode') env.OPENCODE_CONFIG = join(harnessHomeDir, 'opencode.json');
+    if (harnessId === 'opencode') {
+      // The v2 server discovers opencode.json under OPENCODE_CONFIG_DIR.
+      env.OPENCODE_CONFIG_DIR = harnessHomeDir;
+      env.OPENCODE_CONFIG = join(harnessHomeDir, 'opencode.json');
+    }
     if (harnessId === 'openhands') {
       const openhandsEnv = await readFile(join(harnessHomeDir, '.ragent-openhands.env'), 'utf8').catch(() => '');
       for (const line of openhandsEnv.split(/\r?\n/)) {

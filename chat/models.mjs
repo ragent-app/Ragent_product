@@ -139,6 +139,8 @@ const MODEL_EFFORT_SUPPORT_PATHS = [
 const MODEL_EFFORT_DEFAULT_PATHS = [
   'default_effort',
   'defaultEffort',
+  'defaultReasoningEffort',
+  'default_reasoning_effort',
   'default_reasoning',
   'defaultReasoning',
   'reasoning.default',
@@ -221,7 +223,8 @@ function normalizeCapabilityList(value, { serviceTiers = false } = {}) {
   for (const item of values) {
     const raw = typeof item === 'string'
       ? item
-      : (item && typeof item === 'object' ? item.id || item.name || item.value : '');
+      : (item && typeof item === 'object'
+        ? (!serviceTiers && (item.reasoningEffort || item.reasoning_effort)) || item.id || item.name || item.value : '');
     const candidate = String(raw || '').trim().toLowerCase();
     if (!candidate || candidate.length > 64 || normalized.includes(candidate)) continue;
     if (serviceTiers && !['standard', 'fast'].includes(candidate)) continue;
@@ -884,6 +887,8 @@ const RETIRED_CODEX_MODEL_SLUGS = new Set(['gpt-5.4', 'gpt-5.4-mini', 'gpt-5.5']
 // Known capability hints for custom providers which omit effort metadata.
 // These entries are never used as an official account's model catalog.
 const OFFICIAL_CODEX_MODEL_CATALOG = [
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', effortLevels: [...CODEX_GPT_6_ASTRA_EFFORT_LEVELS, 'persistent'] },
+  { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', effortLevels: CODEX_GPT_6_ASTRA_EFFORT_LEVELS },
   { id: 'gpt-6-astra', label: 'GPT-6 Astra', effortLevels: CODEX_GPT_6_ASTRA_EFFORT_LEVELS },
   { id: 'gpt-5.6-sol', label: 'GPT-5.6-Sol', effortLevels: CODEX_GPT_56_SOL_EFFORT_LEVELS },
   { id: 'gpt-5.6-terra', label: 'GPT-5.6-Terra', effortLevels: CODEX_GPT_56_EFFORT_LEVELS },
@@ -1348,7 +1353,9 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
   });
   for (const records of providerModels) merged.push(...(Array.isArray(records) ? records : []));
 
-  const effortLevels = [...new Set(merged.flatMap((m) => m.effortLevels || []))];
+  // Persistent is a model-specific Codex mode. A tool-wide fallback would
+  // incorrectly offer it for unrelated models and accounts.
+  const effortLevels = [...new Set(merged.flatMap((m) => m.effortLevels || []))].filter((level) => level !== 'persistent');
   const result = {
     models: merged,
     officialCatalogStates: officialRows.map((row) => {
@@ -1363,7 +1370,7 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
         kind: 'enum',
         label: 'Thinking',
         levels: effortLevels,
-        default: merged[0]?.defaultEffort || effortLevels[0] || 'medium',
+        default: effortLevels.includes(merged[0]?.defaultEffort) ? merged[0].defaultEffort : effortLevels[0],
       }
       : { kind: 'none', label: 'Thinking' },
   };

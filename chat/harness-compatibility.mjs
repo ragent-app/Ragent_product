@@ -4,7 +4,7 @@ import { HARNESS_VERSION_CONTRACTS } from '../lib/harness-version-catalog.mjs';
 // harness upgrade is allowed only when the adapter has an entry here.
 const PACKAGES = Object.freeze({ codex: '@openai/codex', claude: '@anthropic-ai/claude-code',
   agy: 'agy', pi: '@earendil-works/pi-coding-agent', 'deepseek-harness': '@deepseek-ai/dsh',
-  'qwen-code': '@qwen-code/qwen-code', opencode: 'opencode-ai', 'kimi-code': '@moonshot-ai/kimi-code',
+  'qwen-code': '@qwen-code/qwen-code', opencode: '@opencode/cli', 'kimi-code': '@moonshot-ai/kimi-code',
   goose: 'goose', openhands: '@openhands/agent-canvas', copilot: '@github/copilot',
   hermes: 'hermes-agent', cline: 'cline', kilo: '@kilocode/cli' });
 export const HARNESS_ADAPTER_COMPATIBILITY = Object.freeze(Object.fromEntries(

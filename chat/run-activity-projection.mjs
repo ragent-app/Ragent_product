@@ -162,6 +162,7 @@ function findPendingApproval(events) {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
     if (event?.type !== 'approval_request') continue;
+    if (event.kind === 'question' && event.isBlocking === false) continue;
     const approvalId = trimString(event.approvalId);
     const status = trimString(event.status).toLowerCase();
     if (approvalId && resolvedApprovalIds.has(approvalId)) continue;

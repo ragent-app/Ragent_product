@@ -353,7 +353,11 @@ sealed interface WorkbenchEvent {
     data class DecisionWriteInChanged(val questionId: String, val text: String, val questionIndex: Int = 0) : WorkbenchEvent
     data class SubmitDecision(val questionId: String) : WorkbenchEvent
     data class SkipDecision(val questionId: String) : WorkbenchEvent
-    data class SubmitAsyncQuestionReplies(val replies: List<AsyncQuestionReply>, val trailingText: String = "") : WorkbenchEvent
+    data class SubmitAsyncQuestionReplies(
+        val replies: List<AsyncQuestionReply>,
+        val trailingText: String = "",
+        val followupId: String? = null,
+    ) : WorkbenchEvent
     data class SubmitElicitation(val approvalId: String, val action: String, val contentJson: String? = null) : WorkbenchEvent
     data class SelectApprovalAction(val approvalId: String, val actionId: String, val selected: Boolean) : WorkbenchEvent
     data class Approve(val approvalId: String) : WorkbenchEvent
@@ -800,7 +804,11 @@ sealed interface ChatEvent {
     data class DecisionWriteInChanged(val questionId: String, val text: String, val questionIndex: Int = 0) : ChatEvent
     data class SubmitDecision(val questionId: String) : ChatEvent
     data class SkipDecision(val questionId: String) : ChatEvent
-    data class SubmitAsyncQuestionReplies(val replies: List<AsyncQuestionReply>, val trailingText: String = "") : ChatEvent
+    data class SubmitAsyncQuestionReplies(
+        val replies: List<AsyncQuestionReply>,
+        val trailingText: String = "",
+        val followupId: String? = null,
+    ) : ChatEvent
     data class SubmitElicitation(val approvalId: String, val action: String, val contentJson: String? = null) : ChatEvent
 
     // Run Sheet & Diff
@@ -885,6 +893,7 @@ class ChatViewModel(
     // cancellation is cooperative, so a final emission from the previous
     // session must not be allowed to repaint the newly selected session.
     private var sessionGeneration = 0L
+    private val asyncReplyRetries = mutableMapOf<ChatEvent.SubmitAsyncQuestionReplies, String>()
     private var knownSessions: List<Session> = emptyList()
     private var knownSessionsRepository: SessionRepository? = null
     private var selectedRepository: SessionRepository? = null
@@ -1131,6 +1140,7 @@ class ChatViewModel(
                     sessionRiskModeUpdateJob = null
                     riskModeEditGeneration++
                     sessionGeneration++
+                    asyncReplyRetries.clear()
                     if (fixed !== selectedRepository) {
                         newSessionRequested = false
                         newSessionProjectId = null
@@ -1342,6 +1352,14 @@ class ChatViewModel(
                 runtimeModelSelectionGeneration++
                 val previous = runtimePickerSnapshot
                 runtimePickerSnapshot = null
+                // Browsing a different provider replaces the tool's models.
+                // Restore the committed model's effort options on cancellation.
+                previous?.providerProfile?.let { provider ->
+                    val tool = mutableState.value.runtimeCatalog.tools.firstOrNull { it.id == previous.tool }
+                    if (tool != null && tool.providers.any { it.id == provider } && tool.models.none { it.provider == provider }) {
+                        runtimeModelCache[tool.id to provider]?.let { updateRuntimeModels(tool.id, it) }
+                    }
+                }
                 updateState { copy(
                     runtimePickerOpen = false,
                     runtimeTool = previous?.tool ?: runtimeTool,
@@ -1644,7 +1662,7 @@ class ChatViewModel(
             }
             is ChatEvent.SubmitDecision -> submitDecision(event.questionId)
             is ChatEvent.SkipDecision -> skipDecision(event.questionId)
-            is ChatEvent.SubmitAsyncQuestionReplies -> submitAsyncQuestionReplies(event.replies, event.trailingText)
+            is ChatEvent.SubmitAsyncQuestionReplies -> submitAsyncQuestionReplies(event)
             is ChatEvent.SubmitElicitation -> submitElicitation(event.approvalId, event.action, event.contentJson)
 
             // Run Sheet & Diff
@@ -2628,15 +2646,22 @@ class ChatViewModel(
         }
     }
 
-    private fun submitAsyncQuestionReplies(replies: List<AsyncQuestionReply>, trailingText: String) {
-        if (replies.isEmpty()) return
+    private fun submitAsyncQuestionReplies(event: ChatEvent.SubmitAsyncQuestionReplies) {
+        val (replies, trailingText, followupId) = event
+        // A Codex notification has no question item. Its local card id only tracks
+        // submission state, and the provider receives the user's plain text.
+        if (replies.isEmpty() && (followupId.isNullOrBlank() || trailingText.isBlank())) return
         val current = mutableState.value
         val sessionId = current.sessionId ?: return
         val fixed = selectedRepository ?: return
         if (fixed !== activeRepository()) return
         val generation = sessionGeneration
-        val ids = replies.mapNotNull { it.questionItemId.takeIf(String::isNotBlank) }.toSet()
-        if (ids.any { it in current.submittingAsyncQuestionIds }) return
+        val answers = replies.associate { it.questionItemId to it.answer }.toMutableMap()
+        if (followupId != null) answers[followupId] = ""
+        val ids = answers.keys
+        if (ids.any { it in current.submittingAsyncQuestionIds || it in current.optimisticallyAnsweredAsyncQuestions }) return
+        // Reuse the outbox identity when a transport failure left acceptance uncertain.
+        val requestId = asyncReplyRetries[event] ?: newRequestId()
 
         val selection = RuntimeSelection(
             tool = current.runtimeTool,
@@ -2655,13 +2680,16 @@ class ChatViewModel(
                     trailingText = trailingText,
                     selection = selection,
                     steerIfRunning = true,
+                    requestId = requestId,
                 )
                 if (selectedRepository !== fixed || !isCurrentSession(sessionId, generation)) return@launch
+                asyncReplyRetries.keys.removeAll { retry ->
+                    (retry.followupId != null && retry.followupId in ids) || retry.replies.any { it.questionItemId in ids }
+                }
                 updateState {
                     copy(
                         submittingAsyncQuestionIds = submittingAsyncQuestionIds - ids,
-                        optimisticallyAnsweredAsyncQuestions = optimisticallyAnsweredAsyncQuestions +
-                            replies.associate { it.questionItemId to it.answer },
+                        optimisticallyAnsweredAsyncQuestions = optimisticallyAnsweredAsyncQuestions + answers,
                     )
                 }
                 launch { refreshSession(sessionId, generation) }
@@ -2669,6 +2697,7 @@ class ChatViewModel(
                 throw cancelled
             } catch (error: Throwable) {
                 if (selectedRepository !== fixed || !isCurrentSession(sessionId, generation)) return@launch
+                asyncReplyRetries[event] = requestId
                 updateState { copy(submittingAsyncQuestionIds = submittingAsyncQuestionIds - ids) }
                 showError(error, "Async reply could not be sent")
             }
@@ -2681,6 +2710,7 @@ class ChatViewModel(
         selectedSessionJob?.cancel()
         selectedSessionJob = null
         sessionGeneration++
+        asyncReplyRetries.clear()
         selectedRepository = fixed
         newSessionRequested = true
         newSessionProjectId = projectId
@@ -2783,6 +2813,7 @@ class ChatViewModel(
         selectedSessionJob?.cancel()
         selectedSessionJob = null
         sessionGeneration++
+        asyncReplyRetries.clear()
         updateState {
             copy(
                 sessionId = null,
@@ -3812,6 +3843,8 @@ class ChatViewModel(
                     selectedEffort = null, runtimeUnavailable = !lookupFailed, runtimeResolving = false) }
                 return@launch
             }
+            val provider = model.provider
+            if (provider != null) runtimeModelCache[chosenTool to provider] = selected.second
             updateRuntimeModels(chosenTool, selected.second)
             val effort = model.resolveEffort(preferred?.effort)
             updateState { copy(runtimeTool = chosenTool, runtimeProvider = model.provider, runtimeModel = model.id,

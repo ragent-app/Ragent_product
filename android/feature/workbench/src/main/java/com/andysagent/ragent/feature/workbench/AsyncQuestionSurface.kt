@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -210,6 +213,7 @@ internal fun AsyncQuestionsCardContent(
                             },
                             enabled = !isSubmitting,
                             singleLine = q.isSecret,
+                            maxLines = if (q.isSecret) 1 else 4,
                             visualTransformation = if (q.isSecret && !isRevealed) PasswordVisualTransformation() else VisualTransformation.None,
                             placeholder = { Text(stringResource(R.string.async_question_free_text_hint)) },
                             trailingIcon = if (q.isSecret) {
@@ -237,6 +241,7 @@ internal fun AsyncQuestionsCardContent(
                     value = trailingNote,
                     onValueChange = { trailingNote = it },
                     enabled = !isSubmitting,
+                    maxLines = 3,
                     placeholder = { Text(stringResource(R.string.async_question_note_hint)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -281,12 +286,17 @@ internal fun AsyncQuestionsCardContent(
 
 @Composable
 internal fun AsyncFollowupMessageCard(
-    text: String,
-    onQuickReply: (String) -> Unit,
+    followupId: String,
+    submitting: Boolean,
+    answered: Boolean,
+    onQuickReply: ((String, String) -> Unit)?,
     modifier: Modifier = Modifier,
     bodyContent: @Composable () -> Unit,
 ) {
     val colors = LocalRagentColors.current
+    var editing by rememberSaveable(followupId, answered) { mutableStateOf(false) }
+    var draft by rememberSaveable(followupId, answered) { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -315,14 +325,39 @@ internal fun AsyncFollowupMessageCard(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
-                TextButton(
-                    onClick = { onQuickReply(text) },
-                    modifier = Modifier.testTag("async-followup-quick-reply"),
-                ) {
-                    Text(stringResource(R.string.async_question_quick_reply))
+                if (answered) {
+                    Text(stringResource(R.string.async_question_answered_prefix), color = colors.success)
+                } else if (onQuickReply != null) {
+                    TextButton(
+                        onClick = { editing = !editing },
+                        enabled = !submitting,
+                        modifier = Modifier.testTag("async-followup-quick-reply"),
+                    ) {
+                        Text(stringResource(if (editing) R.string.async_question_collapse else R.string.async_question_quick_reply))
+                    }
                 }
             }
             bodyContent()
+            if (editing && !answered && onQuickReply != null) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    enabled = !submitting,
+                    maxLines = 4,
+                    placeholder = { Text(stringResource(R.string.async_question_free_text_hint)) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("async-followup-input"),
+                )
+                LaunchedEffect(followupId, submitting) {
+                    if (!submitting) focus.requestFocus()
+                }
+                Button(
+                    onClick = { onQuickReply(followupId, draft.trim()) },
+                    enabled = !submitting && draft.isNotBlank(),
+                    modifier = Modifier.align(Alignment.End).testTag("async-followup-send"),
+                ) {
+                    Text(stringResource(if (submitting) R.string.async_question_sending else R.string.async_question_send_reply))
+                }
+            }
         }
     }
 }

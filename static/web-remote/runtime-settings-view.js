@@ -711,7 +711,10 @@ export function renderModelProvidersPage({
       }
     }
 
-    const rawEfforts = (Array.isArray(cachedToolInfo?.effortLevels) && cachedToolInfo.effortLevels.length)
+    const selectedModel = models.find((m) => m?.id === activeModelId);
+    const modelLevels = selectedModel?.effortLevels || selectedModel?.capabilities?.effort?.levels;
+    const rawEfforts = (Array.isArray(modelLevels) && modelLevels.length) ? modelLevels
+      : (Array.isArray(cachedToolInfo?.effortLevels) && cachedToolInfo.effortLevels.length)
       ? cachedToolInfo.effortLevels
       : (Array.isArray(rt.effortLevels) && rt.effortLevels.length ? rt.effortLevels : null);
     const effortLevels = rawEfforts
@@ -772,9 +775,13 @@ export function renderModelProvidersPage({
       renderList();
     });
     modelSelect.addEventListener('change', async () => {
+      const next = models.find((m) => m?.id === modelSelect.value);
+      const levels = next?.effortLevels || next?.capabilities?.effort?.levels;
       await onUpdateSessionRuntime?.({
         ...(activeToolId ? { tool: activeToolId } : {}),
         model: modelSelect.value,
+        ...(rt.effort === 'persistent' && !levels?.includes('persistent')
+          ? { effort: next?.defaultEffort || levels?.[0] || '' } : {}),
       });
       renderList();
     });

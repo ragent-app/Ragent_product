@@ -31,6 +31,7 @@ export const PRIVILEGED_SIGNING_KEY_PREFIX = 'pkx_';
 export const PRIVILEGED_TOKEN_AUTH_MODE_PASSKEY = 'passkey';
 export const PRIVILEGED_TOKEN_AUTH_MODE_OWNER_CLICK = 'owner-click';
 export const PRIVILEGED_TOKEN_AUTH_MODE_INSTALL_AUTO = 'install-auto';
+export const PRIVILEGED_TOKEN_AUTH_MODE_SUDO = 'passwordless-sudo';
 
 // proposal §3.5 / D6. The executor mints and fires immediately, so 60s is ample;
 // the short window also bounds post-restart replay of an unconsumed token (§2.3).
@@ -57,6 +58,7 @@ export const PRIVILEGED_TOKEN_AUTH_MODES = Object.freeze(new Set([
   PRIVILEGED_TOKEN_AUTH_MODE_PASSKEY,
   PRIVILEGED_TOKEN_AUTH_MODE_OWNER_CLICK,
   PRIVILEGED_TOKEN_AUTH_MODE_INSTALL_AUTO,
+  PRIVILEGED_TOKEN_AUTH_MODE_SUDO,
 ]));
 
 export function isKnownPrivilegedAuthMode(value) {

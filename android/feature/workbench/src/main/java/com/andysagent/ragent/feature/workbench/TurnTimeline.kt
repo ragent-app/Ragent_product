@@ -147,7 +147,8 @@ fun TurnTimelineView(
     onOpenCollaborator: (CollaborationActionPresentation) -> Unit = {},
     submittingAsyncQuestionIds: Set<String> = emptySet(),
     onSubmitAsyncQuestionReplies: ((List<AsyncQuestionReply>, String) -> Unit)? = null,
-    onQuickReplyAsyncFollowup: ((String) -> Unit)? = null,
+    answeredAsyncIds: Set<String> = emptySet(),
+    onQuickReplyAsyncFollowup: ((String, String) -> Unit)? = null,
 ) {
     val timelineUriHandler = LocalTimelineUriHandler.current ?: LocalUriHandler.current
     CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) {
@@ -171,19 +172,19 @@ fun TurnTimelineView(
         }
 
         if (turn.entries.isNotEmpty() || runActive || runDuration != null) {
-            val timelineEntries = deduplicateAssistantAttachmentMirrors(turn.entries)
-            // Keep the run's process in chronological order, with its final reply outside.
+            val timelineEntries = remember(turn.entries) { deduplicateAssistantAttachmentMirrors(turn.entries) }
+            // Classify replies with the full timeline. Only the live action belongs in the chat.
             val (processEntries, outsideEntries) = if (runActive) {
                 val protected = timelineEntries.filter {
                     it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || (it is TimelineItem.Message && it.role == TimelineRole.User)
                 }
-                val process = timelineEntries.filterNot { it in protected }
+                val process = timelineEntries.filterNot { it is TimelineItem.Operation || it in protected }
                 process to protected
             } else {
                 splitTurnEntries(
                     timelineEntries,
                     allowTerminalFallback = !turn.isLive && (runDuration != null || turn.finalAnswer?.completed == true),
-                )
+                ).let { (process, outside) -> process.filterNot { it is TimelineItem.Operation } to outside }
             }
             val lastCompletedReplyId = outsideEntries.filterIsInstance<TimelineItem.Message>()
                 .lastOrNull { it.completed && it.hasVisibleReplyText() && !it.isProtectedAsyncEntry() }?.id
@@ -228,9 +229,12 @@ fun TurnTimelineView(
                                 onBranch = null, onRestart = null, showMessageActions = false,
                             )
                         } else if (item.messageDelivery.equals("async", ignoreCase = true)) {
+                            val followupId = "followup:${item.asyncQuestionMessageId ?: item.id}"
                             AsyncFollowupMessageCard(
-                                text = item.text,
-                                onQuickReply = { onQuickReplyAsyncFollowup?.invoke(it) },
+                                followupId = followupId,
+                                submitting = followupId in submittingAsyncQuestionIds,
+                                answered = followupId in answeredAsyncIds,
+                                onQuickReply = onQuickReplyAsyncFollowup,
                                 modifier = Modifier.padding(vertical = 2.dp),
                             ) {
                                 ResultBlock(
@@ -260,9 +264,7 @@ fun TurnTimelineView(
                             }?.id)
                     }
                     is TimelineItem.Plan -> PlanBlock(item, onPlanAction)
-                    is TimelineItem.Operation -> {
-                        if (item.isReasoning) ThinkingRow(item) else ProcessOperationRow(item)
-                    }
+                    is TimelineItem.Operation -> Unit
                     is TimelineItem.Notice -> {
                         val action = collaborationActions[item.id]
                         if (action != null) CollaborationActionRow(item.text, action, onOpenCollaborator)
@@ -270,30 +272,31 @@ fun TurnTimelineView(
                     }
                 }
             } }
-            if (processEntries.isNotEmpty() || runActive || runDuration != null) {
-                val canExpand = processEntries.isNotEmpty() || activeAction != null
+            fun TimelineItem.alwaysVisible() = this is TimelineItem.Notice && id.startsWith("collaboration:")
+            if (processEntries.any { !it.alwaysVisible() }) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 36.dp)
-                    .clickable(enabled = canExpand) { expanded = !expanded; userToggled = true }
+                    .clickable { expanded = !expanded; userToggled = true }
                     .testTag("turn-process-toggle")
                     .semantics { contentDescription = toggleDescription },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (runDuration != null) runDuration() else Text(stringResource(R.string.timeline_process),
                         style = MaterialTheme.typography.labelSmall, color = LocalRagentColors.current.secondaryContent)
-                    if (canExpand) AgentoWebIcon(if (expanded) AgentoWebGlyph.ChevronDown else AgentoWebGlyph.ChevronRight,
+                    AgentoWebIcon(if (expanded) AgentoWebGlyph.ChevronDown else AgentoWebGlyph.ChevronRight,
                         null, Modifier.size(14.dp), tint = LocalRagentColors.current.secondaryContent)
                 }
-                processEntries.forEach { entry ->
-                    if (entry is TimelineItem.Notice && entry.id.startsWith("collaboration:")) {
-                        renderEntry(entry)
-                    } else {
-                        AnimatedVisibility(expanded) { renderEntry(entry) }
-                    }
+            } else {
+                runDuration?.invoke()
+            }
+            processEntries.forEach { entry ->
+                if (entry.alwaysVisible()) {
+                    renderEntry(entry)
+                } else {
+                    AnimatedVisibility(expanded) { renderEntry(entry) }
                 }
-                if (!runActive && activeAction != null) AnimatedVisibility(expanded) { activeAction() }
             }
             outsideEntries.forEach { renderEntry(it) }
-            if (runActive && activeAction != null) AnimatedVisibility(expanded) { activeAction() }
+            if (runActive) activeAction?.invoke()
             return@Column
         }
 
@@ -336,20 +339,6 @@ fun TurnTimelineView(
         }
     }
 }
-}
-
-@Composable
-private fun ProcessOperationRow(operation: TimelineItem.Operation) {
-    val state = com.andysagent.ragent.core.timeline.RunActionFormatter.forOperation(operation)
-    val text = state.let {
-        when (operation.status) {
-            TimelineOperationStatus.Completed -> presentCompletedAction(it)
-            TimelineOperationStatus.Failed -> presentFailedAction(it)
-            else -> presentRunAction(it)
-        }
-    }
-    Text(text, style = MaterialTheme.typography.bodySmall,
-        color = LocalRagentColors.current.secondaryContent, modifier = Modifier.testTag("process-operation"))
 }
 
 /**

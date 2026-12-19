@@ -1,8 +1,7 @@
 "use strict";
 
 // Shared action-sentence transition used by the persistent Live Bar and the
-// compact mobile activity line. The old sentence slides up and fades out,
-// while the new sentence slides up from below and settles into place (上下句切换).
+// compact mobile activity line. Only the new sentence is revealed.
 // Old exiting items are immediately cleaned up on rapid updates so text never
 // piles up, jitters, or flickers.
 (function attachLiveActionTransition(root) {
@@ -60,14 +59,6 @@
     const nextText = String(value || "").trim();
     const state = ensureState(element);
     if (state.text === nextText) return;
-    if (!state.text && !state.current.textContent) {
-      const incoming = makeItem(nextText, "is-current", suffix);
-      state.current.replaceWith(incoming);
-      state.current = incoming;
-      state.text = nextText;
-      if (!element.ownerDocument) element.textContent = nextText;
-      return;
-    }
     if (state.timer) clearTimeout(state.timer);
 
     // Immediately remove older exiting items to prevent piling up on rapid updates

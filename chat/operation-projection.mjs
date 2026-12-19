@@ -822,6 +822,7 @@ export function buildOperationProjection(events = [], options = {}) {
     }
 
     if (event.type === 'approval_request') {
+      if (event.kind === 'question' && event.isBlocking === false) continue;
       const operation = resolveOperation(event, {
         fallbackKind: trimString(event.kind).toLowerCase() === 'command' ? 'command' : '',
         create: false,

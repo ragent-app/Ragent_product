@@ -409,8 +409,20 @@ function isPlanEvent(ev) {
   return String(ev?.type || '').toLowerCase() === 'plan';
 }
 
+function isAsyncMessageEvent(ev) {
+  if (!ev || isUserEvent(ev) || (ev.role && ev.role !== 'assistant')) return false;
+  return String(ev.messageDelivery || ev.delivery || '').toLowerCase() === 'async'
+    || Boolean(ev.asyncQuestions?.length)
+    || ev.type === 'async_question' || ev.type === 'request_user_input_async';
+}
+
+function asyncMessageKey(ev) {
+  return String(ev.asyncQuestionMessageId || ev.canonicalMessageId || ev.providerMessageId
+    || ev.itemId || ev.id || ev.messageId || eventSeq(ev) || ev.requestId);
+}
+
 function isAssistantMessageEvent(ev) {
-  if (isUserEvent(ev) || isNoticeEvent(ev) || isProcessOnlyEvent(ev) || isPlanEvent(ev)) return false;
+  if (isUserEvent(ev) || isNoticeEvent(ev) || isProcessOnlyEvent(ev) || isPlanEvent(ev) || isAsyncMessageEvent(ev)) return false;
   const text = extractEventText(ev);
   const atts = Array.isArray(ev?.attachments) ? ev.attachments : [];
   return Boolean(text.trim() || atts.length > 0);
@@ -437,6 +449,10 @@ function projectTurnGroups(events, isSessionWorking) {
   const mergedPlanByKey = new Map();
   const coalesced = [];
   for (const ev of rawVisible) {
+    // Keep process history in the run inspector. Never project shell output
+    // (which can have role=system) into the chat transcript as a notice.
+    if ((isProcessOnlyEvent(ev) || ev.type === 'codex_summary_title')
+        && !ev.attachments?.length && !isAsyncMessageEvent(ev)) continue;
     if (isPlanEvent(ev)) {
       const intent = String(ev.planIntent || '').trim().toLowerCase() || 'proposal';
       const pid = String(ev.planId || ev.artifactId || ev.id || '').trim();
@@ -538,7 +554,7 @@ function projectTurnGroups(events, isSessionWorking) {
       for (let j = 0; j < entries.length; j += 1) {
         const entry = entries[j];
         if (j < finalIndex) {
-          if (isPlanEvent(entry)) {
+          if (isPlanEvent(entry) || isAsyncMessageEvent(entry)) {
             outsideEntries.push(entry);
           } else if (isNoticeEvent(entry)) {
             if (extractEventText(entry).trim()) outsideEntries.push(entry);
@@ -552,7 +568,7 @@ function projectTurnGroups(events, isSessionWorking) {
     } else {
       // Turn has no assistant final_answer bubble yet (or only a Plan card)
       for (const entry of entries) {
-        if (isPlanEvent(entry)) {
+        if (isPlanEvent(entry) || isAsyncMessageEvent(entry)) {
           outsideEntries.push(entry);
         } else if (isNoticeEvent(entry)) {
           if (extractEventText(entry).trim()) outsideEntries.push(entry);
@@ -589,7 +605,7 @@ function normalizeEffortLevels(modelMeta, toolEffortLevels = null) {
   if (!raw) {
     return DEFAULT_EFFORT_KEYS.map((id) => ({ id, label: t(`chat.effort.${id}`) }));
   }
-  const keyMap = { low: 'low', medium: 'medium', high: 'high', max: 'max', xhigh: 'max' };
+  const keyMap = { low: 'low', medium: 'medium', high: 'high', max: 'max', xhigh: 'max', persistent: 'persistent' };
   return raw.map((item) => {
     const id = typeof item === 'string' ? item : String(item?.id || item?.value || 'medium');
     const mapped = keyMap[id.toLowerCase()];
@@ -689,9 +705,15 @@ function normalizeApprovalEntry(raw, fallbackRunId = '') {
   }
   return {
     ...raw,
+    questions: raw.questions ?? raw.params?.questions ?? raw.params?.input?.questions,
+    isBlocking: raw.isBlocking ?? raw.params?.isBlocking ?? true,
     approvalId,
     runId: String(raw.runId || fallbackRunId || '').trim(),
   };
+}
+
+function isBlockingApproval(apr) {
+  return !(apr.isBlocking === false && (apr.kind === 'question' || apr.questions?.length));
 }
 
 function extractPendingApprovalsFromSnapshot(data, activeRun, events) {
@@ -726,8 +748,8 @@ function extractPendingApprovalsFromSnapshot(data, activeRun, events) {
   return [...byId.values()];
 }
 
-function extractAsyncQuestionsFromEvents(events) {
-  const answeredMap = new Map();
+function extractAsyncQuestionsFromEvents(events, acceptedAnswers) {
+  const answeredMap = new Map(acceptedAnswers);
   const list = Array.isArray(events) ? events : [];
   for (const ev of list) {
     if (Array.isArray(ev?.asyncQuestionReplies)) {
@@ -744,17 +766,23 @@ function extractAsyncQuestionsFromEvents(events) {
       }
     }
   }
-  const groups = [];
+  const groups = new Map();
   for (const ev of list) {
+    if (!isAsyncMessageEvent(ev)) continue;
+    const msgId = asyncMessageKey(ev);
     const rawItems = Array.isArray(ev?.asyncQuestions)
       ? ev.asyncQuestions
       : (ev?.type === 'async_question' || ev?.type === 'request_user_input_async')
         ? (Array.isArray(ev.questions) ? ev.questions : [ev])
         : null;
-    if (!rawItems || !rawItems.length) continue;
-    const msgId = String(ev?.id || ev?.messageId || ev?.requestId || eventSeq(ev) || groups.length);
+    if (!rawItems?.length) {
+      if (!extractEventText(ev).trim() && !ev.attachments?.length) continue;
+      const key = `followup:${msgId}`;
+      groups.set(msgId, { key, event: ev, followup: true, items: [{ id: key, promptText: '', options: [], answered: answeredMap.has(key) }] });
+      continue;
+    }
     const items = rawItems.map((q, idx) => {
-      const id = String(q?.questionItemId || q?.id || JSON.stringify(['request_user_input_async', msgId, idx]));
+      const id = String(q?.questionItemId || q?.id || q?.itemId || JSON.stringify(['request_user_input_async', msgId, q?.index ?? idx]));
       const promptText = String(q?.question || q?.prompt || q?.title || q?.header || '').trim();
       const options = Array.isArray(q?.options)
         ? q.options.map((opt) => (typeof opt === 'string'
@@ -765,7 +793,7 @@ function extractAsyncQuestionsFromEvents(events) {
             description: String(opt?.description || '').trim(),
           })).filter((o) => o.label)
         : [];
-      const answered = Boolean(q?.answered || q?.isAnswered || answeredMap.has(id));
+      const answered = Boolean(q?.answered || q?.isAnswered || q?.status === 'answered' || answeredMap.has(id));
       const answeredText = String(q?.answeredText || q?.answer || answeredMap.get(id) || '').trim();
       return {
         id,
@@ -779,10 +807,10 @@ function extractAsyncQuestionsFromEvents(events) {
       };
     }).filter((q) => q.promptText);
     if (items.length) {
-      groups.push({ key: `aq-${msgId}`, items });
+      groups.set(msgId, { key: `aq-${msgId}`, event: ev, items });
     }
   }
-  return groups;
+  return [...groups.values()];
 }
 
 export function createNativeChatController({
@@ -825,12 +853,16 @@ export function createNativeChatController({
     streamingText: '',
     pendingApprovals: [],
     asyncQuestionGroups: [],
+    acceptedAsyncAnswers: new Map(),
+    asyncQuestionAttempts: new Map(),
     submittingAsyncQuestionKeys: new Set(),
     submittingPlanIds: new Set(),
     expandedAnsweredQuestions: new Set(),
     approvalDrafts: new Map(),
     asyncQuestionDrafts: new Map(),
     stepTraces: [],
+    currentAction: '',
+    revealedAction: '',
     changedFiles: [],
     liveProgressText: '',
     optimisticTurns: [],
@@ -2405,7 +2437,7 @@ export function createNativeChatController({
     }
 
     ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx.events);
-    ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events);
+    ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
 
     const statusCandidates = [
       runActivity?.state,
@@ -2414,7 +2446,7 @@ export function createNativeChatController({
       data?.session?.activity?.state,
       data?.session?.status,
     ].map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
-    const hasWaiting = ctx.pendingApprovals.length > 0
+    const hasWaiting = ctx.pendingApprovals.some(isBlockingApproval)
       || runActivity?.actionRequired === true
       || statusCandidates.some((s) => s.includes('approval') || s === 'waiting' || s === 'waiting_user' || s === 'awaiting_approval');
     const hasRunning = statusCandidates.some((s) => ['running', 'working', 'streaming', 'active', 'queued', 'starting', 'preparing'].includes(s));
@@ -2475,15 +2507,17 @@ export function createNativeChatController({
   function deriveRunArtifactsFromEvents() {
     const traces = [];
     const files = new Set();
+    const summaryMap = buildToolSummaryMap(ctx.events);
+    const active = new Map();
     let tokenSum = 0;
     for (const ev of ctx.events) {
       const type = String(ev?.type || '').toLowerCase();
-      if (type === 'codex_summary_title') {
+      const inRun = ctx.runStatus === 'running' && Boolean(ctx.activeRunId) && ev.runId === ctx.activeRunId;
+      if (inRun && type === 'codex_summary_title') {
         const txt = String(ev.turnProgressText || ev.title || '').trim();
         if (txt && ctx.runStatus === 'running') ctx.liveProgressText = txt;
       }
       if (type === 'tool_use' || type === 'operation' || type === 'thinking_block' || type === 'collapsed_block') {
-        const summaryMap = buildToolSummaryMap(ctx.events);
         const title = resolveOperationDisplayTitle(
           ev,
           summaryMap,
@@ -2494,6 +2528,14 @@ export function createNativeChatController({
           status: ev.state || ev.status || 'completed',
           isTool: type === 'tool_use' || type === 'operation',
         });
+      }
+      if (inRun && ['tool_use', 'operation', 'tool_result'].includes(type)) {
+        const key = ev.operationId || ev.providerToolUseId || ev.providerItemId || ev.toolUseId || 'current';
+        const phase = String(ev.operationLifecycle || ev.state || ev.status || '').toLowerCase();
+        active.delete(key);
+        if (type !== 'tool_result' && ['started', 'running', 'in_progress', 'inprogress', 'pending'].includes(phase)) {
+          active.set(key, traces.at(-1)?.title || '');
+        }
       }
       const fp = ev?.filePath || ev?.path || ev?.file;
       if (typeof fp === 'string' && fp.trim()) files.add(fp.trim());
@@ -2508,6 +2550,7 @@ export function createNativeChatController({
     }
     if (tokenSum > ctx.totalTokens) ctx.totalTokens = tokenSum;
     ctx.stepTraces = traces.slice(-30);
+    ctx.currentAction = Array.from(active.values()).at(-1) || '';
     ctx.changedFiles = [...files].slice(-40);
   }
 
@@ -2538,6 +2581,10 @@ export function createNativeChatController({
     ctx.asyncQuestionGroups = [];
     ctx.approvalDrafts.clear();
     ctx.asyncQuestionDrafts.clear();
+    ctx.acceptedAsyncAnswers.clear();
+    ctx.asyncQuestionAttempts.clear();
+    ctx.submittingAsyncQuestionKeys.clear();
+    ctx.expandedAnsweredQuestions.clear();
     ctx.optimisticTurns = [];
     ctx.editingRequestId = '';
     ctx.runStatus = 'idle';
@@ -2633,6 +2680,7 @@ export function createNativeChatController({
         const seen = new Set(ctx.events.map((e) => e.id || eventSeq(e)));
         const fresh = older.filter((e) => !seen.has(e.id || eventSeq(e)));
         ctx.events = [...fresh, ...ctx.events];
+        ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
         ctx.earliestSeq = eventSeq(ctx.events[0]) || ctx.earliestSeq;
         shouldRestoreScroll = fresh.length > 0;
       }
@@ -2684,6 +2732,8 @@ export function createNativeChatController({
       ctx.streamingText.length,
       ctx.runStatus,
       ctx.activeRunId,
+      ctx.currentAction,
+      ctx.liveProgressText,
       aprIds,
       qIds,
       optIds,
@@ -2783,10 +2833,10 @@ export function createNativeChatController({
         ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx.events);
       }
       if (incoming.length) {
-        ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events);
+        ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
       }
       const statusRaw = String(activeRun?.status || deltaRunState || data?.status || data?.session?.status || '').toLowerCase();
-      if (ctx.pendingApprovals.length > 0 || deltaActionRequired || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
+      if (ctx.pendingApprovals.some(isBlockingApproval) || deltaActionRequired || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
         ctx.runStatus = 'waiting';
       } else if (statusRaw === 'running' || statusRaw === 'working' || statusRaw === 'streaming' || statusRaw === 'active' || statusRaw === 'queued' || statusRaw === 'starting') {
         ctx.runStatus = 'running';
@@ -2939,7 +2989,6 @@ export function createNativeChatController({
         throw new Error(err?.error || `${t('chat.send_failed')} (${res.status})`);
       }
       const respData = await res.json().catch(() => ({}));
-      ctx.asyncQuestionDrafts.delete(groupKey);
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
       updatePolling();
       setTimeout(() => { void fetchDelta(); }, 450);
@@ -2955,24 +3004,30 @@ export function createNativeChatController({
     }
   }
 
-  async function submitAsyncQuestionReplies(groupKey, replies, summaryText = '') {
+  async function submitAsyncQuestionReplies(groupKey, replies, text = '') {
     const transport = getTransport?.();
+    const gen = ctx.openGeneration;
     if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) {
       onToast?.(t('chat.connect_first'));
       return;
     }
-    if (!Array.isArray(replies) || !replies.length) return;
+    if (!replies.length && !text.trim()) return;
     if (ctx.submittingAsyncQuestionKeys.has(groupKey)) return;
     ctx.submittingAsyncQuestionKeys.add(groupKey);
     renderTimeline();
     try {
-      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const fingerprint = JSON.stringify([replies, text]);
+      const previous = ctx.asyncQuestionAttempts.get(groupKey);
+      const requestId = previous?.fingerprint === fingerprint
+        ? previous.requestId : `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      ctx.asyncQuestionAttempts.set(groupKey, { fingerprint, requestId });
       const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId },
         body: JSON.stringify({
-          text: summaryText || '',
-          asyncQuestionReplies: replies,
+          text,
+          ...(replies.length ? { asyncQuestionReplies: replies } : {}),
+          steerIfRunning: true,
           requestId,
           ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
           ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
@@ -2986,19 +3041,34 @@ export function createNativeChatController({
         throw new Error(err?.error || `${t('chat.send_failed')} (${res.status})`);
       }
       const respData = await res.json().catch(() => ({}));
-      ctx.asyncQuestionDrafts.delete(groupKey);
+      if (gen !== ctx.openGeneration) return;
+      ctx.asyncQuestionAttempts.delete(groupKey);
+      if (replies.length) {
+        for (const reply of replies) ctx.acceptedAsyncAnswers.set(reply.questionItemId, reply.answer);
+      } else {
+        ctx.acceptedAsyncAnswers.set(groupKey, '');
+      }
+      ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
+      if (ctx.asyncQuestionGroups.find((g) => g.key === groupKey)?.items.every((q) => q.answered)) {
+        ctx.asyncQuestionDrafts.delete(groupKey);
+      }
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
-      ctx.runStatus = 'running';
-      ctx.runStartedAt = Date.now();
+      if (ctx.runStatus !== 'running' && ctx.runStatus !== 'waiting') {
+        ctx.runStatus = 'running';
+        ctx.runStartedAt = Date.now();
+      }
       notifyOuterState();
+      renderComposerControls();
       updatePolling();
       void fetchDelta();
       onCatalogDirty?.();
     } catch (err) {
-      onToast?.(err?.message || t('chat.send_failed'));
+      if (gen === ctx.openGeneration) onToast?.(err?.message || t('chat.send_failed'));
     } finally {
-      ctx.submittingAsyncQuestionKeys.delete(groupKey);
-      renderTimeline();
+      if (gen === ctx.openGeneration) {
+        ctx.submittingAsyncQuestionKeys.delete(groupKey);
+        renderTimeline();
+      }
     }
   }
 
@@ -3163,9 +3233,25 @@ export function createNativeChatController({
 
   async function submitApproval(approval, decision, extraPayload = {}) {
     const transport = getTransport?.();
-    if (!transport?.isRealtimeConnected?.()) return;
+    if (!transport?.isRealtimeConnected?.()) {
+      onToast?.(t('chat.connect_first'));
+      return;
+    }
+    const gen = ctx.openGeneration;
     const runId = approval.runId || ctx.activeRunId;
-    if (!runId || !approval.approvalId) return;
+    if (!runId || !approval.approvalId) {
+      onToast?.(t('chat.approval_failed'));
+      return;
+    }
+    const draft = approval.questions?.length ? ctx.approvalDrafts.get(approval.approvalId) : null;
+    if (draft?.submitting) return;
+    const fingerprint = draft && JSON.stringify([decision, extraPayload]);
+    const requestId = draft && draft.fingerprint === fingerprint
+      ? draft.requestId : `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    if (draft) {
+      Object.assign(draft, { submitting: true, fingerprint, requestId });
+      renderTimeline();
+    }
     try {
       const res = await transport.fetch(
         `/api/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approval.approvalId)}`,
@@ -3174,27 +3260,36 @@ export function createNativeChatController({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             decision,
-            requestId: `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            requestId,
             ...extraPayload,
           }),
         },
       );
-      if (!res.ok && res.status !== 404 && res.status !== 409) {
+      if (gen !== ctx.openGeneration) return;
+      if (!res.ok && (draft || (res.status !== 404 && res.status !== 409))) {
         const err = await res.json().catch(() => ({}));
+        if (res.status === 404 || res.status === 409) void fetchDelta();
         throw new Error(err?.error || `${t('chat.approval_failed')} (${res.status})`);
       }
       ctx.pendingApprovals = ctx.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId);
       ctx.approvalDrafts.delete(approval.approvalId);
-      if (ctx.pendingApprovals.length === 0 && ctx.runStatus === 'waiting') {
+      if (!ctx.pendingApprovals.some(isBlockingApproval) && ctx.runStatus === 'waiting') {
         ctx.runStatus = ctx.activeRunId ? 'running' : 'idle';
       }
-      onToast?.(decision === 'deny' ? t('chat.denied') : t('chat.approved'));
+      if (!extraPayload.emptySkip) {
+        onToast?.(decision === 'deny' ? t('chat.denied') : t(draft ? 'chat.question.answered' : 'chat.approved'));
+      }
       notifyOuterState();
       renderComposerControls();
       renderTimeline();
       void fetchDelta();
       onCatalogDirty?.();
     } catch (err) {
+      if (gen !== ctx.openGeneration) return;
+      if (draft) {
+        draft.submitting = false;
+        renderTimeline();
+      }
       onToast?.(err?.message || t('chat.approval_failed'));
     }
   }
@@ -3454,6 +3549,7 @@ export function createNativeChatController({
 
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
     const turns = projectTurnGroups(ctx.events, isWorking);
+    const questionsByEvent = new Map(ctx.asyncQuestionGroups.map((group) => [group.event, group]));
 
     for (const turn of turns) {
       const groupEl = document.createElement('div');
@@ -3473,6 +3569,12 @@ export function createNativeChatController({
       if (procEl) groupEl.appendChild(procEl);
 
       turn.outsideEntries.forEach((ev, outIdx) => {
+        if (isAsyncMessageEvent(ev)) {
+          // Started/completed events share a message id. Only render the latest card.
+          const group = questionsByEvent.get(ev);
+          if (group) groupEl.appendChild(buildAsyncQuestionsCard(group));
+          return;
+        }
         if (isPlanEvent(ev)) {
           groupEl.appendChild(buildPlanCard(ev));
           return;
@@ -3530,15 +3632,12 @@ export function createNativeChatController({
       const dot = document.createElement('span');
       dot.className = 'status-dot running';
       const txt = document.createElement('span');
-      txt.textContent = ctx.stepTraces.length
-        ? ctx.stepTraces[ctx.stepTraces.length - 1].title
-        : t('chat.processing');
+      txt.textContent = ctx.currentAction || ctx.liveProgressText || t('chat.processing');
+      const actionKey = [ctx.sessionId, ctx.activeRunId, txt.textContent].join('|');
+      if (ctx.revealedAction !== actionKey) txt.className = 'live-action-wipe';
+      ctx.revealedAction = actionKey;
       live.append(dot, txt);
       timelineInner.appendChild(live);
-    }
-
-    for (const group of ctx.asyncQuestionGroups) {
-      timelineInner.appendChild(buildAsyncQuestionsCard(group));
     }
 
     for (const apr of ctx.pendingApprovals) {
@@ -3758,6 +3857,20 @@ export function createNativeChatController({
     const allAnswered = items.length > 0 && items.every((q) => q.answered);
     const expanded = ctx.expandedAnsweredQuestions.has(group.key);
 
+    const card = document.createElement('div');
+    card.className = 'approval-card async-question-card';
+    const text = extractEventText(group.event);
+    const attachments = Array.isArray(group.event.attachments) ? group.event.attachments : [];
+    if (text || attachments.length) {
+      card.appendChild(buildAssistantBlock({ text, attachments, event: group.event }));
+    }
+    if (allAnswered && group.followup) {
+      const label = document.createElement('span');
+      label.className = 'muted-copy';
+      label.textContent = t('chat.question.answered');
+      card.appendChild(label);
+      return card;
+    }
     if (allAnswered) {
       const chip = document.createElement('div');
       chip.className = 'async-q-answered-card';
@@ -3797,15 +3910,16 @@ export function createNativeChatController({
         }
         chip.appendChild(detail);
       }
-      return chip;
+      card.appendChild(chip);
+      return card;
     }
 
-    const card = document.createElement('div');
-    card.className = 'approval-card async-question-card';
-    const head = document.createElement('div');
-    head.className = 'approval-card-head';
-    head.append(createIconSvg('chat', 18), document.createTextNode(t('chat.question.title')));
-    card.appendChild(head);
+    if (!group.followup) {
+      const head = document.createElement('div');
+      head.className = 'approval-card-head';
+      head.append(createIconSvg('chat', 18), document.createTextNode(t('chat.question.title')));
+      card.appendChild(head);
+    }
 
     let stateByIdx = ctx.asyncQuestionDrafts.get(group.key);
     if (!Array.isArray(stateByIdx) || stateByIdx.length !== items.length) {
@@ -3825,10 +3939,12 @@ export function createNativeChatController({
         h.textContent = q.header;
         block.appendChild(h);
       }
-      const prompt = document.createElement('p');
-      prompt.className = 'question-item-prompt';
-      prompt.textContent = q.promptText;
-      block.appendChild(prompt);
+      if (q.promptText && text.trim() !== q.promptText) {
+        const prompt = document.createElement('p');
+        prompt.className = 'question-item-prompt';
+        prompt.textContent = q.promptText;
+        block.appendChild(prompt);
+      }
 
       if (q.options.length > 0) {
         const chipWrap = document.createElement('div');
@@ -3837,6 +3953,7 @@ export function createNativeChatController({
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = `question-option-chip${st.selected.has(opt.value) ? ' is-selected' : ''}`;
+          btn.disabled = submitting;
           btn.textContent = opt.label;
           if (opt.description) btn.title = opt.description;
           btn.addEventListener('click', () => {
@@ -3847,6 +3964,8 @@ export function createNativeChatController({
             } else {
               st.selected.clear();
               st.selected.add(opt.value);
+              st.custom = '';
+              input.value = '';
               for (const sibling of chipWrap.querySelectorAll('.question-option-chip')) {
                 sibling.classList.toggle('is-selected', sibling === btn);
               }
@@ -3861,9 +3980,21 @@ export function createNativeChatController({
       input.type = q.isSecret ? 'password' : 'text';
       input.className = 'text-input question-custom-input';
       input.dataset.draftFocusKey = `aq:${group.key}:${qIdx}`;
+      input.disabled = submitting;
       input.value = st.custom;
       input.placeholder = q.options.length > 0 ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
-      input.addEventListener('input', () => { st.custom = input.value; });
+      input.addEventListener('input', () => {
+        st.custom = input.value;
+        if (!q.multiSelect && st.custom.trim()) {
+          st.selected.clear();
+          block.querySelectorAll('.is-selected').forEach((btn) => btn.classList.remove('is-selected'));
+        }
+      });
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        submitBtn.click();
+      });
       block.appendChild(input);
       card.appendChild(block);
     });
@@ -3891,8 +4022,8 @@ export function createNativeChatController({
         onToast?.(t('chat.question.answer_required'));
         return;
       }
-      const summaryText = replies.map((r) => `${r.question}: ${r.answer}`).join('\n');
-      void submitAsyncQuestionReplies(group.key, replies, summaryText);
+      if (group.followup) void submitAsyncQuestionReplies(group.key, [], replies[0].answer);
+      else void submitAsyncQuestionReplies(group.key, replies);
     });
     actions.appendChild(submitBtn);
     card.appendChild(actions);
@@ -4077,13 +4208,17 @@ export function createNativeChatController({
   function buildApprovalCard(apr) {
     const card = document.createElement('div');
     card.className = 'approval-card';
+    const questions = Array.isArray(apr.questions) && apr.questions.length ? apr.questions : null;
+    const optional = !isBlockingApproval(apr);
 
     const head = document.createElement('div');
     head.className = 'approval-card-head';
-    head.append(createIconSvg('shield', 18), document.createTextNode(apr.title || t('chat.approval_title')));
+    head.append(createIconSvg(questions ? 'chat' : 'shield', 18), document.createTextNode(
+      apr.title || t(optional ? 'chat.question.optional' : questions ? 'chat.question.title' : 'chat.approval_title'),
+    ));
     card.appendChild(head);
 
-    if (apr.summary || apr.description || apr.reason || apr.message) {
+    if (apr.summary || apr.description || (!questions && apr.reason) || apr.message) {
       const p = document.createElement('p');
       p.className = 'muted-copy';
       p.style.margin = '0';
@@ -4096,17 +4231,16 @@ export function createNativeChatController({
     const draftBucket = ctx.approvalDrafts.get(draftKey) || {};
     ctx.approvalDrafts.set(draftKey, draftBucket);
 
-    const questions = Array.isArray(apr.questions) && apr.questions.length ? apr.questions : null;
     if (questions) {
       if (!Array.isArray(draftBucket.answersState) || draftBucket.answersState.length !== questions.length) {
         draftBucket.answersState = questions.map(() => ({ selected: new Set(), custom: '' }));
       }
       const answersState = draftBucket.answersState;
-      let hasMultiSelect = false;
+      const codex = apr.providerMethod === 'item/tool/requestUserInput' || apr.source === 'codex-app-server'
+        || apr.approvalId.startsWith('item/tool/requestUserInput:') || optional;
       questions.forEach((q, qIdx) => {
         const st = answersState[qIdx];
         const isMulti = Boolean(q?.multiSelect || q?.allowMultiple);
-        if (isMulti) hasMultiSelect = true;
         const block = document.createElement('div');
         block.className = 'question-item-block';
         if (q?.header) {
@@ -4124,13 +4258,13 @@ export function createNativeChatController({
         if (opts.length) {
           const chipWrap = document.createElement('div');
           chipWrap.className = 'question-options-wrap';
-          opts.forEach((rawOpt) => {
+          opts.forEach((rawOpt, value) => {
             const label = typeof rawOpt === 'string' ? rawOpt : String(rawOpt?.label || rawOpt?.value || '');
-            const value = typeof rawOpt === 'string' ? rawOpt : String(rawOpt?.value || rawOpt?.label || '');
             if (!label) return;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `question-option-chip${st.selected.has(value) ? ' is-selected' : ''}`;
+            btn.disabled = Boolean(draftBucket.submitting);
             btn.textContent = label;
             if (rawOpt?.description) btn.title = String(rawOpt.description);
             btn.addEventListener('click', () => {
@@ -4141,6 +4275,8 @@ export function createNativeChatController({
               } else {
                 st.selected.clear();
                 st.selected.add(value);
+                st.custom = '';
+                input.value = '';
                 for (const s of chipWrap.querySelectorAll('.question-option-chip')) {
                   s.classList.toggle('is-selected', s === btn);
                 }
@@ -4155,10 +4291,17 @@ export function createNativeChatController({
         input.type = q?.isSecret ? 'password' : 'text';
         input.className = 'text-input question-custom-input';
         input.dataset.draftFocusKey = `apr:${draftKey}:${qIdx}`;
+        input.disabled = Boolean(draftBucket.submitting);
         input.value = st.custom;
         input.placeholder = opts.length ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
-        input.addEventListener('input', () => { st.custom = input.value; });
-        block.appendChild(input);
+        input.addEventListener('input', () => {
+          st.custom = input.value;
+          if (!isMulti && st.custom.trim()) {
+            st.selected.clear();
+            block.querySelectorAll('.is-selected').forEach((btn) => btn.classList.remove('is-selected'));
+          }
+        });
+        if (!codex || !opts.length || q.isOther !== false) block.appendChild(input);
         card.appendChild(block);
       });
 
@@ -4167,46 +4310,49 @@ export function createNativeChatController({
       const submitBtn = document.createElement('button');
       submitBtn.type = 'button';
       submitBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      submitBtn.textContent = t('chat.question.submit');
+      submitBtn.disabled = Boolean(draftBucket.submitting);
+      submitBtn.textContent = t(draftBucket.submitting ? 'chat.question.submitting' : 'chat.question.submit');
       submitBtn.addEventListener('click', () => {
         const customAnswers = answersState.map((st) => st.custom.trim());
         const multiChoices = answersState.map((st) => [...st.selected]);
-        const flatAnswers = answersState.map((st) => {
-          const parts = [...st.selected];
-          if (st.custom.trim()) parts.push(st.custom.trim());
-          return parts.join(', ');
-        });
-        if (!flatAnswers.some(Boolean)) {
+        const answered = multiChoices.map((selected, idx) => selected.length > 0 || Boolean(customAnswers[idx]));
+        if (optional ? !answered.some(Boolean) : !answered.every(Boolean)) {
           onToast?.(t('chat.question.answer_required'));
           return;
         }
-        const answersMap = {};
-        questions.forEach((q, idx) => {
-          const key = String(q?.id || q?.question || `q${idx}`);
-          answersMap[key] = flatAnswers[idx] || '';
-        });
-        if (hasMultiSelect) {
-          void submitApproval(apr, 'approve_with_multi_choices', {
-            multiChoices,
-            customAnswers,
-            answers: answersMap,
+        if (codex) {
+          const answers = Object.create(null);
+          questions.forEach((q, idx) => {
+            if (!answered[idx]) return;
+            const key = String(q.id || q.key || q.name || `question_${idx + 1}`);
+            const values = multiChoices[idx].map((index) => {
+              const opt = q.options[index];
+              return typeof opt === 'string' ? opt : (opt.label || opt.value);
+            });
+            if (customAnswers[idx]) values.push(customAnswers[idx]);
+            answers[key] = { answers: values };
           });
+          void submitApproval(apr, 'approve', { answers });
+        } else if (apr.provider === 'claude' || apr.approvalId.startsWith('claude:') || questions.some((q) => q.multiSelect || q.allowMultiple)) {
+          void submitApproval(apr, 'approve_with_multi_choices', { multiChoices, customAnswers });
         } else {
-          const choices = multiChoices.map((arr) => arr[0] || '');
-          const hasCustom = customAnswers.some(Boolean);
-          void submitApproval(apr, hasCustom ? 'approve_with_answers' : 'approve', {
-            choices,
-            customAnswers: flatAnswers,
-            answers: answersMap,
+          const choices = multiChoices.map(([index], idx) => {
+            const opt = questions[idx].options?.[index];
+            return typeof opt === 'string' ? opt : (opt?.value || opt?.label || '');
           });
+          void submitApproval(apr, customAnswers.some(Boolean) ? 'approve_with_answers' : 'approve', { choices, customAnswers });
         }
       });
 
       const denyBtn = document.createElement('button');
       denyBtn.type = 'button';
-      denyBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
-      denyBtn.textContent = t('chat.deny');
-      denyBtn.addEventListener('click', () => { void submitApproval(apr, 'deny'); });
+      denyBtn.className = optional ? 'pill-btn pill-btn-sm' : 'pill-btn pill-btn-danger pill-btn-sm';
+      denyBtn.disabled = Boolean(draftBucket.submitting);
+      denyBtn.textContent = t(optional ? 'chat.question.skip' : 'chat.deny');
+      denyBtn.addEventListener('click', () => {
+        if (optional) void submitApproval(apr, 'approve', { emptySkip: true });
+        else void submitApproval(apr, 'deny');
+      });
 
       actions.append(submitBtn, denyBtn);
       card.appendChild(actions);
@@ -4574,7 +4720,7 @@ export function createNativeChatController({
         totalTokens: ctx.totalTokens,
         toolLabel: toolMeta?.label || ctx.selectedTool || '',
         modelLabel: modelMeta?.label || ctx.selectedModel || '',
-        liveProgressText: ctx.liveProgressText || '',
+        liveProgressText: ctx.runStatus === 'running' ? ctx.currentAction || ctx.liveProgressText : '',
         stepTraces: [...ctx.stepTraces],
         changedFiles: [...ctx.changedFiles],
         pendingApprovals: [...ctx.pendingApprovals],

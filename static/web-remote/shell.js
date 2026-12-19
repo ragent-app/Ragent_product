@@ -560,7 +560,6 @@ function renderRunIslandBody() {
     dotClass = 'running';
     statusText = t('island.processing');
     detailCopy = runDetails.liveProgressText
-      || (runDetails.stepTraces.length ? runDetails.stepTraces[runDetails.stepTraces.length - 1].title : '')
       || t('island.detail.working');
   } else if (rs === 'failed') {
     dotClass = 'error';

@@ -3847,6 +3847,13 @@ button {
   color: var(--status-error);
 }
 
+@keyframes live-action-wipe {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-action-wipe { animation: live-action-wipe 320ms ease-out both; }
+}
 .live-thinking-row {
   display: inline-flex;
   align-items: center;

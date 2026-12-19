@@ -22,9 +22,11 @@ signing status, and verification result. A release may require toolchains or
 service configurations that are not bundled here. In particular, production
 signing keys and hosted-service credentials are never included.
 
-The current Windows packaging configuration includes Node.js v24.12.0 notices.
-Packaging with a different Node version requires adding that version's complete
-upstream license and bundled dependency notices before building the MSI.
+Linux, macOS and Android PRoot packages default to Node.js v24.24.0. The Windows
+MSI bundles the Node installation on the build PATH. Use v24.24.0 to support the
+current DeepSeek Harness and Kimi Code targets. The repository includes notices
+for v24.12.0 and v24.24.0. Other versions require their complete upstream
+license and bundled dependency notices before packaging.
 
 The account and relay code is available for inspection, but an independently
 deployed service and a full cross-device connection have not yet been validated

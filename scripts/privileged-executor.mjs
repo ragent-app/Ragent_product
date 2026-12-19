@@ -62,12 +62,15 @@ import {
   PRIVILEGED_TOKEN_AUTH_MODE_INSTALL_AUTO,
   PRIVILEGED_TOKEN_AUTH_MODE_OWNER_CLICK,
   PRIVILEGED_TOKEN_AUTH_MODE_PASSKEY,
+  PRIVILEGED_TOKEN_AUTH_MODE_SUDO,
   PRIVILEGED_TOKEN_OK,
   buildPrivilegedCgroupFromRunId,
   verifyPrivilegedExecutableScope,
   verifyPrivilegedInstallScope,
   verifyPrivilegedToken,
 } from '../chat/privileged-token.mjs';
+import { decodeSudoInvocation } from '../chat/linux-passwordless-sudo.mjs';
+import { resolveRestrictedRunnerGroupIds, verifyDroppedRunnerProcess } from '../lib/linux-runner-group-drop.mjs';
 import {
   SEMANTIC_ADAPTER_APT_INSTALL_V1,
   SEMANTIC_CAPABILITY_ERROR,
@@ -569,9 +572,13 @@ async function spawnFixedArgv(executable, argv, options = {}) {
     // Do not use /bin/sh, inherited PATH, caller cwd, or caller environment.
     const child = spawn(executable, Array.isArray(argv) ? argv : [], {
       cwd: '/',
-      env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/root', LANG: 'C.UTF-8' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: options.userHome || '/root', LANG: 'C.UTF-8' },
+      stdio: [options.input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
+    if (options.input) {
+      child.stdin.on('error', error => { if (error.code !== 'EPIPE') reject(error); });
+      child.stdin.end(options.input);
+    }
     const stdoutChunks = [];
     const stderrChunks = [];
     let stdoutBytes = 0;
@@ -924,6 +931,27 @@ export async function handleRequest(request, socket, options = {}) {
   const auditId = createAuditId();
   const auditLabel = trimString(request?.auditLabel);
 
+  // The privileged service must never run sudo as root. Check the active
+  // unit's configured identity and drop to it before sudo consults policy.
+  let sudo = null;
+  if (trimString(token.authMode) === PRIVILEGED_TOKEN_AUTH_MODE_SUDO) {
+    const invocation = decodeSudoInvocation(token);
+    if (!invocation || process.platform !== 'linux' || process.env.RAGENT_RUNNER_SAME_USER === '0') {
+      return { ok: false, id: requestId, code: 'SUDO_SCOPE_DENIED', error: 'Managed sudo unavailable' };
+    }
+    const account = await resolveServiceAccount();
+    const pid = await parseIntegerOutput('/usr/bin/systemctl', ['show', '--property=MainPID', '--value', token.cgroup]);
+    // The systemd launcher may be configured as root with setpriv dropping
+    // to the service account. Inspect the actual process and cgroup instead.
+    const restrictedIds = await resolveRestrictedRunnerGroupIds();
+    await verifyDroppedRunnerProcess(pid, { uid: account.uid, gid: account.gid, restrictedIds });
+    const membership = await readFile(`/proc/${pid}/cgroup`, 'utf8');
+    if (!membership.split('\n').some(line => line.endsWith('/' + token.cgroup + '.service'))) {
+      return { ok: false, id: requestId, code: 'SUDO_IDENTITY_DENIED', error: 'Runner identity mismatch' };
+    }
+    sudo = { ...invocation, account };
+  }
+
   // Reserve synchronously after verification: concurrent requests must not
   // both pass the prior asynchronous liveness check with the same token.
   if (consumedOpIds.has(opId)) {
@@ -938,7 +966,8 @@ export async function handleRequest(request, socket, options = {}) {
     opId,
     auditId,
     category,
-    command,
+    command: sudo ? sudo.argv[0] : command,
+    ...(sudo ? { manifestHash: token.manifestHash, riskMode: sudo.mode } : {}),
     cwd,
     authMode: trimString(token.authMode),
     sessionId: trimString(token.sessionId),
@@ -948,7 +977,12 @@ export async function handleRequest(request, socket, options = {}) {
   });
 
   // Execute (§4.1)
-  const execResult = await spawnCaptured(command, { cwd, timeoutMs: DEFAULT_EXEC_TIMEOUT_MS });
+  const execResult = sudo
+    ? await spawnFixedArgv('/usr/bin/setpriv', [
+      '--reuid', String(sudo.account.uid), '--regid', String(sudo.account.gid), '--init-groups',
+      '--', '/usr/bin/sudo', '-n', '-k', '--', ...sudo.argv,
+    ], { userHome: sudo.account.home, input: sudo.stdin })
+    : await spawnCaptured(command, { cwd, timeoutMs: DEFAULT_EXEC_TIMEOUT_MS });
 
   // Audit: command_completed
   await appendAudit({

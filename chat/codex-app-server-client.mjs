@@ -102,7 +102,7 @@ function normalizeCodexModelListEntry(entry) {
   const effortLevels = [];
   for (const effort of Array.isArray(entry.supportedReasoningEfforts)
     ? entry.supportedReasoningEfforts
-    : []) {
+    : Array.isArray(entry.supported_reasoning_efforts) ? entry.supported_reasoning_efforts : []) {
     const value = trimString(
       typeof effort === 'string'
         ? effort

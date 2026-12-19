@@ -291,8 +291,10 @@ import { shouldFallbackClaudeBidi } from './claude-bidi-fallback.mjs';
 import { resolveClaudeResumeCwd } from './claude-resume-cwd.mjs';
 import { runOpenHandsServiceSidecar } from './openhands-service-sidecar.mjs';
 import { isPrivilegeRoutingEnabled } from './approved-action-policy.mjs';
+import { passwordlessRunEligible } from './linux-passwordless-sudo.mjs';
 import {
   applyPrivilegedShimSpawnEnv,
+  buildPrivilegedShimLauncherScript,
   startPrivilegedShimChannel,
 } from './privileged-shim-listener.mjs';
 import {
@@ -3262,7 +3264,8 @@ function riskAuditFields(value) {
 function resolveCodexNonBlockingInputTimeoutMs(env = process.env) {
   const configured = Number.parseInt(env?.RAGENT_CODEX_NON_BLOCKING_INPUT_TIMEOUT_MS || '', 10);
   if (Number.isFinite(configured) && configured >= 250) return configured;
-  return 180_000;
+  // Codex owns the request lifetime and announces expiry via serverRequest/resolved.
+  return null;
 }
 
 function codexUserInputKey(approval) {
@@ -3296,6 +3299,7 @@ function serializeCodexAppServerApprovalForRun(approval, risk = null, gate = nul
   const isBlocking = isUserInput
     ? (typeof approval.isBlocking === 'boolean' ? approval.isBlocking : (typeof params.isBlocking === 'boolean' ? params.isBlocking : true))
     : undefined;
+  const timeoutMs = isBlocking === false ? resolveCodexNonBlockingInputTimeoutMs() : null;
   return {
     approvalId: approval.approvalId,
     providerRequestId: approval.providerRequestId,
@@ -3304,7 +3308,7 @@ function serializeCodexAppServerApprovalForRun(approval, risk = null, gate = nul
     kind: approval.kind,
     ...(approval.requestClass ? { requestClass: approval.requestClass } : {}),
     ...(typeof isBlocking === 'boolean' ? { isBlocking } : {}),
-    ...(isUserInput && isBlocking === false ? { softDeadlineAtMs: Date.now() + resolveCodexNonBlockingInputTimeoutMs() } : {}),
+    ...(timeoutMs !== null ? { softDeadlineAtMs: Date.now() + timeoutMs } : {}),
     ...(providerThreadId ? { providerThreadId } : {}),
     ...(providerTurnId ? { providerTurnId } : {}),
     ...(providerItemId ? { providerItemId } : {}),
@@ -3399,6 +3403,7 @@ async function decideRunGate(approval, state) {
       home: state.home || '',
       riskContext: state.riskContext || null,
       localExecution: !state.executionEnvironment,
+      managedSudo: state.managedSudo === true,
       claudeCwdGuardCandidate: process.platform !== 'win32' && !WORKBENCH_EXECUTION_POLICY
         && state.turnActive === true && state.riskContextValid === true
         && state.interactionMode !== 'plan' && state.permissionMode !== 'plan'
@@ -3783,7 +3788,9 @@ export async function trackCodexAppServerApprovalRequest(runId, state, parsed, p
   await recordGateDecision(runId, state, approval, 'codex', gateDecision);
   if (state.reviewStopped) return null;
   if (approval.providerMethod === 'item/tool/requestUserInput' && isUnattendedPermissionMode(state)) {
-    if (approval.isBlocking === false || state.headlessUnattended === true) {
+    // Full-auto can execute tools while the owner replies to an optional question.
+    // Only a genuinely headless run has nobody to answer the request.
+    if (state.headlessUnattended === true) {
       const message = buildCodexAppServerApprovalResponseMessage(approval, 'approve', { emptySkip: true });
       if (message && proc) {
         writeCodexAppServerMessage(proc, message);
@@ -3799,9 +3806,7 @@ export async function trackCodexAppServerApprovalRequest(runId, state, parsed, p
             providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
             providerMethod: approval.providerMethod || '',
             autoApproved: true,
-            reason: approval.isBlocking === false
-              ? 'unattended: non-blocking user input resolved empty'
-              : 'unattended: headless user input resolved empty',
+            reason: 'unattended: headless user input resolved empty',
           },
         });
       }
@@ -6078,6 +6083,14 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
         log: async (message, details) => logSidecarDiagnostic(runId, message, details),
       });
       applyPrivilegedShimSpawnEnv(spawnEnv, privilegedShimChannel);
+      if (process.platform === 'linux' && process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '0'
+          && !WORKBENCH_EXECUTION_POLICY && passwordlessRunEligible(manifest) && spawnEnv.RAGENT_SESSION_CONTROL_TOKEN) {
+        await writeFile(join(privilegedShimChannel.binDir, 'sudo'),
+          buildPrivilegedShimLauncherScript(process.execPath, join(PROJECT_ROOT, 'chat', 'passwordless-sudo-command.mjs')),
+          { mode: 0o755 });
+        spawnEnv.RAGENT_MANAGED_SUDO = '1';
+        spawnEnv.RAGENT_MANAGED_SUDO_MODE = manifest.options.riskMode;
+      }
     } catch (error) {
       await logSidecarDiagnostic(runId, 'Privileged shim channel unavailable; sentinel commands will report a channel error', {
         error: normalizeErrorMessage(error),
@@ -6322,6 +6335,7 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
     : new Set();
   if (appServerState) {
     appServerState.readOnlyRequested = readOnlyRequested;
+    appServerState.managedSudo = spawnEnv.RAGENT_MANAGED_SUDO === '1';
     appServerState.projectShadowedMcpNames = projectShadowedMcpNames;
     for (const key of persistedAlwaysApprovedKeys) appServerState.alwaysApprovedMcpKeys.add(key);
     appServerState.autoApproveCodexApps = codexOAuthRuntime && !readOnlyRequested
@@ -6339,6 +6353,7 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
   }
   if (claudeBidiState) {
     claudeBidiState.readOnlyRequested = readOnlyRequested;
+    claudeBidiState.managedSudo = spawnEnv.RAGENT_MANAGED_SUDO === '1';
     claudeBidiState.projectShadowedMcpNames = projectShadowedMcpNames;
     for (const key of persistedAlwaysApprovedKeys) claudeBidiState.alwaysApprovedMcpKeys.add(key);
     if (!WORKBENCH_EXECUTION_POLICY && !readOnlyRequested && !protectedDelegatedRun) {

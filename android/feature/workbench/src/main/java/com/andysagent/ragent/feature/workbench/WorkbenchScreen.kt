@@ -19,15 +19,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,7 +39,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -94,7 +89,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -142,12 +136,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -2103,6 +2100,9 @@ private fun ChatSurface(
     }
     val showActiveRunAction = statusActive ||
         (observedActive && state.connection != AgentConnectionStatus.Connected)
+    // Elapsed time can survive a reconnect. A live action requires a current, running turn.
+    val showLiveAction = statusActive && !confirmedTerminal && !terminalStatus &&
+        state.connection == AgentConnectionStatus.Connected && state.stopRequest == StopRequestState.None
     var runStartedElapsed by remember(state.sessionId, durationTurnKey, state.derivedTurnNonce) { mutableLongStateOf(Long.MAX_VALUE) }
     var runElapsedSeconds by remember(state.sessionId, durationTurnKey, state.derivedTurnNonce) { mutableLongStateOf(-1L) }
     val activityMatchesTurn = (currentRunId != null && activityRunId == currentRunId) ||
@@ -2486,6 +2486,19 @@ private fun ChatSurface(
     // the collapsed pill) hands control back to the user. The card can be
     // re-expanded from the pill until an action resolves the request.
     var approvalDockExpanded by remember(state.approval?.id) { mutableStateOf(true) }
+    val dockQueuedMessages = remember(queuedMessages, editingQueuedMessageId) {
+        queuedMessages.filterNot { it.id == editingQueuedMessageId }
+    }
+    // RunDock prioritizes approvals and pending questions/queue entries over
+    // the goal editor. A hidden editor must not install a dismissal barrier.
+    val goalCardExpanded = state.goalMode && state.goalDialogOpen && state.approval == null &&
+        pendingAsyncQuestions.isEmpty() && dockQueuedMessages.isEmpty()
+    val dismissDockCard: (() -> Unit)? = when {
+        composerFullscreenActive -> null
+        state.approval != null && approvalDockExpanded -> ({ approvalDockExpanded = false })
+        goalCardExpanded -> ({ onEvent(WorkbenchEvent.CloseGoalDialog) })
+        else -> null
+    }
     // Existing queue entries load quietly. Only a newly accepted message in
     // this Session opens the island automatically; a newer message restarts
     // its short expanded dwell, while a manual expand cancels that timer.
@@ -2611,8 +2624,7 @@ private fun ChatSurface(
         suppressed = !state.chatOpen || readingPreparing || state.loadingOlder || olderTimelineAnchor != null ||
             imeSettling || programmaticDockScroll ||
             composerFullscreenActive || state.runtimePickerOpen || state.effortPickerOpen ||
-            composerActionSheetOpen || runIslandExpanded || state.sessionMenuOpen || state.goalDialogOpen ||
-            (state.approval != null && approvalDockExpanded),
+            composerActionSheetOpen || runIslandExpanded || state.sessionMenuOpen || dismissDockCard != null,
         reply = latestReplySignal,
         baselineReplies = historyTransitioning || entryPreparing || state.loadingOlder,
         enterMillis = jumpMotion.duration(120),
@@ -3095,7 +3107,7 @@ private fun ChatSurface(
                     resolving = state.approvalResolving,
                     targetHost = hostName,
                 ),
-                queuedMessages = queuedMessages.filterNot { it.id == editingQueuedMessageId },
+                queuedMessages = dockQueuedMessages,
                 queueExpanded = queueDockExpanded,
                 onExpandQueue = {
                     queueAutoCollapseGeneration = 0
@@ -3141,7 +3153,7 @@ private fun ChatSurface(
                 },
                 onCollapseAsyncQuestions = { asyncQuestionDockExpanded = false },
                 onSubmitAsyncQuestionReplies = { replies, note ->
-                    asyncQuestionDockExpanded = false
+                    // The pending list closes the card after acceptance. Keep the draft on failure.
                     onEvent(WorkbenchEvent.SubmitAsyncQuestionReplies(replies, note))
                 },
                 onReviewChanges = {
@@ -3160,7 +3172,7 @@ private fun ChatSurface(
                 goalMode = state.goalMode,
                 goalText = state.goalText,
                 autoContinue = state.autoContinue,
-                goalExpanded = state.goalDialogOpen,
+                goalExpanded = goalCardExpanded,
                 onExpandGoal = { onEvent(WorkbenchEvent.OpenGoalDialog) },
                 onCollapseGoal = { onEvent(WorkbenchEvent.CloseGoalDialog) },
                 onSaveGoal = { onEvent(WorkbenchEvent.SaveGoal(it)) },
@@ -3232,7 +3244,7 @@ private fun ChatSurface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
-                        if (state.goalDialogOpen) {
+                        if (goalCardExpanded) {
                             Modifier.clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -3431,18 +3443,16 @@ private fun ChatSurface(
                     composerExpanded,
                     composerFullscreenActive,
                     composerActionSheetOpen,
-                    state.goalDialogOpen,
+                    dismissDockCard != null,
                     state.runtimePickerOpen,
                     state.effortPickerOpen,
                     state.sessionMenuOpen,
                     runIslandExpanded,
-                    approvalDockExpanded,
                 ) {
                     if (!composerExpanded || composerFullscreenActive ||
-                        composerActionSheetOpen || state.goalDialogOpen ||
+                        composerActionSheetOpen || dismissDockCard != null ||
                         state.runtimePickerOpen || state.effortPickerOpen ||
-                        state.sessionMenuOpen || runIslandExpanded ||
-                        (state.approval != null && approvalDockExpanded)
+                        state.sessionMenuOpen || runIslandExpanded
                     ) return@pointerInput
 
                     awaitEachGesture {
@@ -3567,6 +3577,11 @@ private fun ChatSurface(
                 val alpha = if (organizationHasCollaborators && organizationFromRoot)
                     ((shellProgress - .88f) / .12f).coerceIn(0f, 1f) else 1f
                 dockContent(measurement.graphicsLayer { this.alpha = alpha })
+                // Only siblings share z-order. Keep the transcript barrier
+                // below the dock so the island and its controls win hit tests.
+                if (dismissDockCard != null) {
+                    DockCardDismissBarrier(Modifier.matchParentSize(), dismissDockCard)
+                }
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -3836,9 +3851,8 @@ private fun ChatSurface(
                             }} else null,
                             runActive = isRunTurn && showActiveRunAction,
                             runWaitingApproval = isRunTurn && state.runStatus == AgentRunStatus.WaitingApproval,
-                            activeAction = if (isRunTurn && showActiveRunAction) {{
+                            activeAction = if (isRunTurn && showLiveAction && !organizationCollapsed) {{
                                 ActiveRunActionBar(status = state.runStatus,
-                                    actionSummary = state.currentAction?.sentence,
                                     sending = state.pendingTurn?.state == PendingTurnState.Sending,
                                     actionState = state.currentAction)
                             }} else null,
@@ -3846,7 +3860,10 @@ private fun ChatSurface(
                             onSubmitAsyncQuestionReplies = { replies, note ->
                                 onEvent(WorkbenchEvent.SubmitAsyncQuestionReplies(replies, note))
                             },
-                            onQuickReplyAsyncFollowup = { _ -> composerExpanded = true },
+                            answeredAsyncIds = state.optimisticallyAnsweredAsyncQuestions.keys,
+                            onQuickReplyAsyncFollowup = { followupId, answer ->
+                                onEvent(WorkbenchEvent.SubmitAsyncQuestionReplies(emptyList(), answer, followupId))
+                            },
                         )
                     }
 
@@ -3905,7 +3922,7 @@ private fun ChatSurface(
 
                 if (turnGroups.isEmpty() && state.timelineItems.isEmpty() && state.error == null) {
                     item(key = "empty") {
-                        if (showActiveRunAction) {
+                        if (showLiveAction && !organizationCollapsed) {
                             ActiveRunActionBar(status = state.runStatus, actionState = state.currentAction,
                                 sending = state.pendingTurn?.state == PendingTurnState.Sending)
                         }
@@ -3975,26 +3992,21 @@ private fun ChatSurface(
                         organizationExpanded = true
                     },
             )
-            val currentNativeAction = nativeNodes.asSequence()
-                .filter { it.state in setOf("spawned", "running", "waiting") && !it.currentAction.isNullOrBlank() }
-                .maxByOrNull { it.updatedAt ?: it.startedAt ?: 0L }?.currentAction
-            val latestCollaborationAction = collaborationActions.asSequence()
-                .filter { it.kind in collaborationLabels }
-                .maxByOrNull { it.timestamp }
-            val currentActionLabel = currentNativeAction ?: state.currentAction?.let { presentRunAction(it) }
-                ?: latestCollaborationAction?.let { action ->
-                    listOfNotNull(collaborationLabels[action.kind], action.displayName?.takeIf { it.isNotBlank() })
-                        .joinToString(" · ")
-                }
-            currentActionLabel?.let { action ->
-                Text(
-                    text = action,
+            if (showLiveAction) {
+                val currentNativeAction = nativeNodes.asSequence()
+                    .filter { it.runId == currentRunId && it.completedAt == null &&
+                        it.state in setOf("spawned", "running", "waiting") && !it.currentAction.isNullOrBlank() }
+                    .maxByOrNull { it.updatedAt ?: it.startedAt ?: 0L }?.currentAction
+                    ?.takeIf { state.runStatus == AgentRunStatus.Working }
+                ActiveRunActionBar(
+                    status = state.runStatus,
+                    sending = state.pendingTurn?.state == PendingTurnState.Sending,
+                    actionSummary = currentNativeAction,
+                    actionState = state.currentAction.takeIf { currentNativeAction == null },
+                    maxLines = 1,
                     modifier = Modifier.align(Alignment.BottomStart)
                         .padding(bottom = with(density) { dockGeometry.heightPx.toDp() })
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = colors.secondaryContent,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
+                        .padding(horizontal = 16.dp),
                 )
             }
         }
@@ -4249,40 +4261,18 @@ private fun ChatSurface(
         )
         }
 
-        // Approval Dynamic Island dismissal barrier: sits above the
-        // transcript and header but below the dock itself, so taps on the
-        // card reach it while any other tap collapses the card back to
-        // the pill.
-        if (state.approval != null && approvalDockExpanded) {
-            Box(
+        // The header and collaboration graph live outside OrganizationRootShell.
+        // Their barrier must stop above the dock, including when the collapsed
+        // shell itself is lifted above the keyboard.
+        if (dismissDockCard != null) {
+            DockCardDismissBarrier(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(2.3f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { approvalDockExpanded = false },
-                    ),
+                    .matchParentSize()
+                    .then(if (organizationCollapsed) Modifier.imePadding() else Modifier)
+                    .padding(dockGeometry.padding(density)),
+                onDismiss = dismissDockCard,
             )
         }
-
-        // Goal Dynamic Island dismissal barrier: sits above the
-        // transcript and header but below the dock itself, so taps on the
-        // card reach it while any other tap collapses the card back to
-        // the pill.
-        if (state.goalDialogOpen) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(2.3f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onEvent(WorkbenchEvent.CloseGoalDialog) },
-                    ),
-            )
-        }
-
 
         // This transient control deliberately sits outside the measured dock:
         // it may float while reading, but never changes the transcript's safe
@@ -4620,6 +4610,19 @@ internal fun resolveChatAuraPhase(
 }
 
 @Composable
+private fun DockCardDismissBarrier(modifier: Modifier, onDismiss: () -> Unit) {
+    Box(
+        modifier = modifier
+            .zIndex(2.3f)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+    )
+}
+
+@Composable
 private fun EmptyConversationSuggestionRail(
     onSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -4733,7 +4736,7 @@ private fun DeviceConnectionPrompt(
     }
 }
 
-/** A quiet, fixed-height hint that leaves the transcript as the focal point. */
+/** Keep the complete label in layout and accessibility while revealing only its pixels. */
 @Composable
 internal fun ActiveRunActionBar(
     status: AgentRunStatus,
@@ -4741,6 +4744,7 @@ internal fun ActiveRunActionBar(
     sending: Boolean = false,
     modifier: Modifier = Modifier,
     actionState: com.andysagent.ragent.core.timeline.RunActionUiState? = null,
+    maxLines: Int = Int.MAX_VALUE,
 ) {
     val colors = LocalRagentColors.current
     val sentence = when {
@@ -4750,46 +4754,47 @@ internal fun ActiveRunActionBar(
         status == AgentRunStatus.WaitingApproval -> stringResource(R.string.workbench_status_awaiting_approval)
         else -> stringResource(R.string.workbench_status_processing)
     }
-    val shimmer by rememberInfiniteTransition(label = "run-action-shimmer").animateFloat(
-        initialValue = -1f, targetValue = 2f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "run-action-shimmer-position",
-    )
-    var textWidth by remember { mutableIntStateOf(1) }
-    val base = colors.secondaryContent
-    val highlight = androidx.compose.ui.graphics.lerp(base, colors.primaryContent, 0.7f)
-    val shimmerBrush = Brush.horizontalGradient(
-        colors = listOf(base, highlight, base),
-        startX = (shimmer - 0.35f) * textWidth,
-        endX = (shimmer + 0.35f) * textWidth,
-    )
-    Row(
+    val animate = motionPolicy().preference == MotionPreference.Full
+    val reveal = remember(sentence, actionState?.operationId, animate) { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(reveal) {
+        if (animate) reveal.animateTo(1f, tween(320, easing = LinearEasing))
+    }
+    var layout by remember(sentence) { mutableStateOf<TextLayoutResult?>(null) }
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 32.dp)
-            .padding(vertical = 4.dp)
-            .testTag("active-run-action")
-            .semantics {
-                contentDescription = sentence
-            },
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
-        AnimatedContent(
-            targetState = sentence,
-            modifier = Modifier.weight(1f, fill = false),
-            transitionSpec = {
-                (expandHorizontally(expandFrom = Alignment.Start, animationSpec = tween(280, easing = FastOutSlowInEasing)) +
-                    fadeIn(animationSpec = tween(220))) togetherWith fadeOut(animationSpec = tween(120))
-            },
-            label = "run-action-content",
-        ) { current ->
-                BasicText(
-                    text = current,
-                    modifier = Modifier.onSizeChanged { textWidth = it.width.coerceAtLeast(1) },
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp, brush = shimmerBrush),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-        }
+        Text(
+            text = sentence,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+            color = colors.secondaryContent,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { layout = it },
+            modifier = Modifier
+                .testTag("active-run-action")
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .drawWithContent {
+                    val progress = reveal.value
+                    val text = layout
+                    if (progress >= 1f) {
+                        drawContent()
+                    } else if (text != null && text.lineCount > 0 && progress > 0f) {
+                        val position = progress * text.lineCount
+                        val line = position.toInt().coerceAtMost(text.lineCount - 1)
+                        val top = text.getLineTop(line)
+                        val left = text.getLineLeft(line)
+                        val edge = left + (text.getLineRight(line) - left) * (position - line)
+                        if (line > 0) clipRect(bottom = top) { this@drawWithContent.drawContent() }
+                        clipRect(top = top, right = edge, bottom = text.getLineBottom(line)) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                },
+        )
     }
 }
 

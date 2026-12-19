@@ -39,29 +39,29 @@ assert.equal(harnesses.find((harness) => harness.id === 'openhands').package, '@
 assert.equal(harnesses.find((harness) => harness.id === 'openhands').command, 'agent-canvas');
 assert.equal(harnesses.find((harness) => harness.id === 'openhands').integration, 'service-required');
 assert.equal(harnesses.find((harness) => harness.id === 'openhands').serviceRuntimeFamily, 'openhands-agent-server');
-assert.equal(harnesses.find((harness) => harness.id === 'openhands').serviceRuntimeVersion, '1.58.2');
+assert.equal(harnesses.find((harness) => harness.id === 'openhands').serviceRuntimeVersion, '1.73.1');
 assert.equal(harnesses.find((harness) => harness.id === 'copilot').runtimeFamily, 'copilot-json');
-assert.equal(harnesses.find((harness) => harness.id === 'copilot').harnessVersion, '1.0.103');
+assert.equal(harnesses.find((harness) => harness.id === 'copilot').harnessVersion, '1.0.129');
 assert.equal(harnesses.find((harness) => harness.id === 'hermes').runtimeFamily, 'hermes-acp');
-assert.equal(harnesses.find((harness) => harness.id === 'hermes').harnessVersion, '0.22.5');
+assert.equal(harnesses.find((harness) => harness.id === 'hermes').harnessVersion, '1.0.7');
 assert.equal(harnesses.find((harness) => harness.id === 'cline').runtimeFamily, 'cline-json');
-assert.equal(harnesses.find((harness) => harness.id === 'cline').harnessVersion, '3.0.74');
+assert.equal(harnesses.find((harness) => harness.id === 'cline').harnessVersion, '3.0.77');
 assert.equal(harnesses.find((harness) => harness.id === 'cline').integration, 'headless-adapter');
 assert.equal(harnesses.find((harness) => harness.id === 'kilo').runtimeFamily, 'kilo-json');
-assert.equal(harnesses.find((harness) => harness.id === 'kilo').harnessVersion, '7.8.18');
+assert.equal(harnesses.find((harness) => harness.id === 'kilo').harnessVersion, '7.10.0');
 assert.equal(harnesses.find((harness) => harness.id === 'kilo').integration, 'headless-adapter');
 assert.deepEqual(harnesses.find((harness) => harness.id === 'hermes').installArgsUnix.slice(0, 2), [
-  '--commit', 'bf0203a794a07aac3ff764972ab9087baa4e4f4e',
+  '--commit', '364f6582025d4c9c85690e1030924699f175b02d',
 ]);
 assert.equal(harnesses.find((harness) => harness.id === 'pi').package, '@earendil-works/pi-coding-agent');
 assert.equal(harnesses.find((harness) => harness.id === 'deepseek-harness').runtimeFamily, 'deepseek-harness-acp');
 assert.equal(harnesses.find((harness) => harness.id === 'deepseek-harness').status, 'ready');
-assert.equal(harnesses.find((harness) => harness.id === 'codex').harnessVersion, '0.167.2');
+assert.equal(harnesses.find((harness) => harness.id === 'codex').harnessVersion, '0.179.0');
 assert.equal(harnesses.find((harness) => harness.id === 'codex').adapterCompatibility.adapterVersion, '1.3');
 assert.deepEqual(harnesses.find((harness) => harness.id === 'codex').adapterCompatibility.compatibleVersions, [
-  '0.150.x', '0.151.x', '0.152.x', '0.153.x', '0.164.0', '0.167.2',
+  '0.150.x', '0.151.x', '0.152.x', '0.153.x', '0.164.0', '0.167.2', '0.179.0',
 ]);
-assert.equal(harnesses.find((harness) => harness.id === 'claude').harnessVersion, '2.1.310');
+assert.equal(harnesses.find((harness) => harness.id === 'claude').harnessVersion, '2.1.353');
 assert.equal(isAdapterCompatible('agy', '1.1.22'), true, 'agy latest-channel policy must accept a parsed release version');
 assert.equal(isAdapterCompatible('agy', 'not-a-version'), false, 'agy latest-channel policy must still reject an unparseable version');
 assert.equal(isAdapterCompatible('claude', '2.1.145'), false, 'Claude Code 2.1.145 must be flagged as incompatible');
@@ -82,7 +82,7 @@ assert.equal(isAdapterCompatible('codex', '0.165.0', { compatibleVersions: ['*']
   'a central policy must not widen the local adapter ceiling');
 assert.equal(isAdapterCompatible('claude', '2.1.200', { minimumVersion: '2.1.200' }), false,
   'a central minimum must not lower the local permission-mode requirement');
-assert.equal(isAdapterCompatible('claude', '2.1.311'), false);
+assert.equal(isAdapterCompatible('claude', '2.1.354'), false);
 assert.equal(isAdapterCompatible('agy', '1.5.12'), true, 'probed AgY 1.5.12 runtime must be admitted');
 assert.equal(isAdapterCompatible('agy', '1.5.20'), true, 'probed AgY 1.5.20 runtime must be admitted');
 assert.equal(isAdapterCompatible('agy', '1.6.0'), true, 'AgY 1.x minor/patch releases must be admitted');
@@ -91,13 +91,13 @@ assert.equal(isAdapterCompatible('agy', '2.0.0'), false, 'unreviewed AgY 2.x maj
 assert.equal(isVersionAboveAdapterSupport('agy', '2.0.0'), true, 'AgY 2.0.0 is above 1.x support and must not trigger futile latest reinstall');
 assert.equal(isVersionAboveAdapterSupport('agy', '1.5.20'), false, 'compatible AgY 1.5.20 is not above support');
 assert.equal(isVersionAboveAdapterSupport('agy', '1.5.20-alpha.1'), false, 'prerelease on 1.x is not classified as above major ceiling');
-assert.equal(isVersionAboveAdapterSupport('claude', '2.1.311'), true, 'Claude 2.1.311 exceeds maximumVersion 2.1.310');
+assert.equal(isVersionAboveAdapterSupport('claude', '2.1.354'), true, 'Claude 2.1.354 exceeds maximumVersion 2.1.353');
 assert.equal(isVersionAboveAdapterSupport('claude', '2.1.246'), false, 'Claude 2.1.246 is below minimumVersion, not above support');
 assert.equal(isAdapterCompatible('kimi-code', '0.38.0'), false,
   'Kimi 0.x cannot consume the 2.x provider config; require managed upgrade');
-for (const [id, version] of Object.entries({ pi: '1.4.0', 'deepseek-harness': '0.2.1-rc.2',
-  'qwen-code': '0.26.1', opencode: '1.19.4', 'kimi-code': '2.3.2', goose: '1.56.0',
-  openhands: '1.33.0', hermes: '0.22.5', cline: '3.0.74', kilo: '7.8.18' })) {
+for (const [id, version] of Object.entries({ pi: '1.10.0', 'deepseek-harness': '0.3.0-rc.4',
+  'qwen-code': '0.30.6', opencode: '2.6.4', 'kimi-code': '2.10.1', goose: '1.64.0',
+  openhands: '1.57.0', hermes: '1.0.7', cline: '3.0.77', kilo: '7.10.0' })) {
   assert.equal(harnesses.find((harness) => harness.id === id).harnessVersion, version);
   assert.equal(isAdapterCompatible(id, version), true, `${id} latest target must be admitted`);
 }

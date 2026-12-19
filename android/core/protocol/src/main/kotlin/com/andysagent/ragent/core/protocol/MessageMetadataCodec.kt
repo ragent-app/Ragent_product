@@ -255,22 +255,14 @@ fun buildAnsweredQuestionIndex(sources: List<AsyncAnswerMatchSource>): AnsweredQ
 
     sources.forEach { src ->
         answeredIdsOnly.addAll(src.answeredIds.filter { it.isNotBlank() })
-        src.replies.forEach { reply ->
-            if (reply.questionItemId.isNotBlank()) {
-                answersById[reply.questionItemId] = reply.answer
-                answeredIdsOnly.add(reply.questionItemId)
-            }
-            if (reply.question.isNotBlank() && reply.answer.isNotBlank()) {
-                answersByQuestionText[normalizeQuestionLookupKey(reply.question)] = reply.answer
-            }
-        }
         val parsed = QuestionReplyEnvelopeCodec.parse(src.text)
-        parsed.replies.forEach { reply ->
+        (src.replies + parsed.replies).forEach { reply ->
             if (reply.questionItemId.isNotBlank()) {
                 answersById[reply.questionItemId] = reply.answer
                 answeredIdsOnly.add(reply.questionItemId)
-            }
-            if (reply.question.isNotBlank() && reply.answer.isNotBlank()) {
+            } else if (reply.question.isNotBlank() && reply.answer.isNotBlank()) {
+                // A reply with an item id can only settle that item. A later prompt
+                // with the same wording must still offer its own reply controls.
                 answersByQuestionText[normalizeQuestionLookupKey(reply.question)] = reply.answer
             }
         }

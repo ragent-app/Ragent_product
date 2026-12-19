@@ -5295,7 +5295,8 @@ function hasPendingRunApproval(run) {
   if (run.privilegedBatchPending) return true;
   if (hasPendingApprovedActionPause(run)) return true;
   if (Array.isArray(run.appServerPendingApprovals)
-    && run.appServerPendingApprovals.some((entry) => entry && entry.state !== 'responded')) {
+    && run.appServerPendingApprovals.some((entry) => entry && entry.state !== 'responded'
+      && !(entry.providerMethod === 'item/tool/requestUserInput' && (entry.isBlocking ?? entry.params?.isBlocking) === false))) {
     return true;
   }
   return false;

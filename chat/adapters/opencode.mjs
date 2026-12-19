@@ -1,4 +1,4 @@
-import { fileChangeEvent, messageEvent, reasoningEvent, statusEvent, toolResultEvent, toolUseEvent, textDeltaEvent } from '../normalizer.mjs';
+import { fileChangeEvent, reasoningEvent, statusEvent, toolResultEvent, toolUseEvent, textDeltaEvent } from '../normalizer.mjs';
 import { getProviderCapabilities } from '../provider-contract.mjs';
 import { getHarnessAdapterCompatibility } from '../harness-compatibility.mjs';
 import { inferProviderFileChange, serializeProviderToolValue } from '../provider-tool-normalization.mjs';
@@ -17,9 +17,10 @@ export function createOpenCodeAdapter() {
     parseLine(line) {
       let event;
       try { event = JSON.parse(String(line || '').trim()); } catch { return []; }
+      if (!event || typeof event !== 'object') return [];
       const part = event?.part || {};
-      const text = asText(part.text);
-      const eventId = asText(event.id || event.event_id || event.messageId || event.message_id);
+      const text = typeof part.text === 'string' ? part.text : '';
+      const eventId = asText(event.id || event.event_id || event.messageId || event.message_id || part.messageID);
       const toolId = asText(
         part.id
         || part.toolCallId
@@ -46,20 +47,26 @@ export function createOpenCodeAdapter() {
       })];
       if (event.type === 'step_start') return [statusEvent('Step started', identity)];
       if (event.type === 'step_finish') return [statusEvent('Step completed', identity)];
-      if (event.type === 'tool_start' || (event.type === 'tool' && part.state?.status === 'running')) {
+      const toolEvent = event.type === 'tool' || event.type === 'tool_use';
+      if (event.type === 'tool_start' || (toolEvent && part.state?.status === 'running')) {
         const toolName = asText(part.tool || part.name) || 'tool';
         const toolInput = part.input || part.args || part.state?.input || '';
         if (toolId) tools.set(toolId, { toolName, toolInput });
         return [toolUseEvent(toolName, toolInput, { ...identity, operationLifecycle: 'started' })];
       }
-      if (event.type === 'tool_end' || (event.type === 'tool' && ['completed', 'error'].includes(part.state?.status))) {
+      if (event.type === 'tool_end' || (toolEvent && ['completed', 'error'].includes(part.state?.status))) {
         const failed = part.state?.status === 'error';
         const known = toolId ? tools.get(toolId) : null;
         const toolName = asText(part.tool || part.name) || known?.toolName || 'tool';
-        const events = [toolResultEvent(toolName, serializeProviderToolValue(part.state?.output ?? part.state?.error ?? part.output ?? ''), failed ? 1 : 0, {
+        // OpenCode 2 emits one terminal tool_use record with both input and output.
+        const events = [];
+        if (event.type === 'tool_use' && !known && part.state?.input !== undefined) {
+          events.push(toolUseEvent(toolName, part.state.input, { ...identity, operationLifecycle: 'started' }));
+        }
+        events.push(toolResultEvent(toolName, serializeProviderToolValue(part.state?.output ?? part.state?.error ?? part.output ?? ''), failed ? 1 : 0, {
           ...identity,
           operationLifecycle: failed ? 'failed' : 'completed',
-        })];
+        }));
         const change = !failed ? inferProviderFileChange({ toolName, toolInput: known?.toolInput || part.state?.input || part.input }) : null;
         if (change) events.push(fileChangeEvent(change.filePath, change.changeType, {}, {
           ...identity,
@@ -68,7 +75,10 @@ export function createOpenCodeAdapter() {
         if (toolId) tools.delete(toolId);
         return events;
       }
-      if (event.type === 'session.error') return [statusEvent(`error: ${asText(event.error || event.message) || 'OpenCode run failed'}`, { ...identity, runState: 'failed' })];
+      if (event.type === 'session.error' || event.type === 'error') {
+        const message = asText(event.error?.message || event.message || event.error) || 'OpenCode run failed';
+        return [statusEvent(`error: ${message}`, { ...identity, runState: 'failed' })];
+      }
       return [];
     },
     flush() { tools.clear(); return []; },

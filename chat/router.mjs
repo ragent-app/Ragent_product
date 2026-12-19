@@ -144,6 +144,7 @@ import { handleBrowserInternalRoutes } from './router-browser-internal-routes.mj
 import { handleRunAuthRecoveryInternalRoutes } from './router-run-auth-recovery-routes.mjs';
 import { handleTemporaryControlRunCheck } from './router-temporary-control-run-check.mjs';
 import { handleSessionControlInternalRoutes } from './router-session-control-routes.mjs';
+import { handlePasswordlessSudo } from './router-passwordless-sudo.mjs';
 import { handleCollaborationRoutes } from './router-collaboration-routes.mjs';
 import { handleOrchestrationRoutes } from './router-orchestration-routes.mjs';
 import { handleOrganizationRoutes } from './router-organization-routes.mjs';
@@ -382,6 +383,8 @@ async function readSessionMessagePayload(req, pathname) {
       requestId: typeof payload?.requestId === 'string' ? payload.requestId.trim() : '',
       runId: typeof payload?.runId === 'string' ? payload.runId.trim() : '',
       text: typeof payload?.text === 'string' ? payload.text : '',
+      ...(Array.isArray(payload?.asyncQuestionReplies) ? { asyncQuestionReplies: payload.asyncQuestionReplies } : {}),
+      steerIfRunning: payload?.steerIfRunning === true,
       tool: typeof payload?.tool === 'string' ? payload.tool.trim() : '',
       providerProfile: typeof payload?.providerProfile === 'string' ? payload.providerProfile.trim() : '',
       model: typeof payload?.model === 'string' ? payload.model.trim() : '',
@@ -459,6 +462,8 @@ async function readSessionMessagePayload(req, pathname) {
     requestId: parseFormString(formData.get('requestId')),
     runId: parseFormString(formData.get('runId')),
     text: parseFormString(formData.get('text')),
+    asyncQuestionReplies: parseFormJson(parseFormString(formData.get('asyncQuestionReplies')), []),
+    steerIfRunning: parseFormString(formData.get('steerIfRunning')) === 'true',
     tool: parseFormString(formData.get('tool')),
     providerProfile: parseFormString(formData.get('providerProfile')),
     model: parseFormString(formData.get('model')),
@@ -1997,6 +2002,10 @@ export async function handleRequest(req, res) {
       code: sessionControlAuth.errorCode,
     });
     return;
+  }
+  if (sessionControlAuth?.principal?.capabilityOperation === 'session.sudo.execute') {
+    return handlePasswordlessSudo({ req, res, principal: sessionControlAuth.principal,
+      getRun, getRunManifest, getSession, resolveRiskMode: resolveSessionRiskModeForRun, writeJson });
   }
   const runCapabilityAuth = pathname.startsWith('/api/collaborations')
     ? await authenticateCollaborationCapability(req, { pathname, method: req.method })

@@ -2243,7 +2243,9 @@ class MainActivity : ComponentActivity() {
                             is WorkbenchEvent.DecisionWriteInChanged -> chat.onEvent(ChatEvent.DecisionWriteInChanged(event.questionId, event.text, event.questionIndex))
                             is WorkbenchEvent.SubmitDecision -> chat.onEvent(ChatEvent.SubmitDecision(event.questionId))
                             is WorkbenchEvent.SkipDecision -> chat.onEvent(ChatEvent.SkipDecision(event.questionId))
-                            is WorkbenchEvent.SubmitAsyncQuestionReplies -> chat.onEvent(ChatEvent.SubmitAsyncQuestionReplies(event.replies, event.trailingText))
+                            is WorkbenchEvent.SubmitAsyncQuestionReplies -> chat.onEvent(
+                                ChatEvent.SubmitAsyncQuestionReplies(event.replies, event.trailingText, event.followupId),
+                            )
                             is WorkbenchEvent.SubmitElicitation -> chat.onEvent(ChatEvent.SubmitElicitation(event.approvalId, event.action, event.contentJson))
                             is WorkbenchEvent.SelectApprovalAction -> chat.onEvent(ChatEvent.SelectApprovalAction(event.approvalId, event.actionId, event.selected))
                             is WorkbenchEvent.Approve -> chat.onEvent(ChatEvent.Approve(event.approvalId))

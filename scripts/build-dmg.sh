@@ -9,7 +9,7 @@ set -euo pipefail
 # Env overrides:
 #   RAGENT_DMG_OUTPUT_DIR    output directory (default: <repo>/release)
 #   RAGENT_PACKAGE_VERSION   manual version override
-#   RAGENT_NODE_VERSION      bundled Node version (default: v24.12.0)
+#   RAGENT_NODE_VERSION      bundled Node version (default: v24.24.0)
 #   RAGENT_NODE_CACHE_DIR    Node tarball cache (default: ~/.cache/ragent-build)
 #   RAGENT_NPM_REGISTRY      npm registry (default: https://registry.npmjs.org)
 #   RAGENT_CODEX_VERSION     codex version (default: adapter catalog target)
@@ -51,7 +51,7 @@ case "$ARCH" in
 esac
 
 OUTPUT_DIR="${RAGENT_DMG_OUTPUT_DIR:-$ROOT/release}"
-NODE_VERSION="${RAGENT_NODE_VERSION:-v24.12.0}"
+NODE_VERSION="${RAGENT_NODE_VERSION:-v24.24.0}"
 [[ "$NODE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -s "$ROOT/third_party_licenses/node/${NODE_VERSION}-LICENSE.txt" ] || {
   echo 'Bundled Node version requires its matching third-party license notice.' >&2
   exit 1

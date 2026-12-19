@@ -9,10 +9,12 @@ import {
   PRIVILEGED_TOKEN_AUTH_MODE_INSTALL_AUTO,
   PRIVILEGED_TOKEN_AUTH_MODE_OWNER_CLICK,
   PRIVILEGED_TOKEN_AUTH_MODE_PASSKEY,
+  PRIVILEGED_TOKEN_AUTH_MODE_SUDO,
   PRIVILEGED_TOKEN_TTL_MAX_MS,
   signPrivilegedToken,
 } from './privileged-token.mjs';
 import { signSemanticCapability } from './semantic-capability.mjs';
+import { decodeSudoInvocation } from './linux-passwordless-sudo.mjs';
 import {
   requestPrivilegedExecutor,
   PRIVILEGED_EXECUTOR_ACTION_EXEC,
@@ -259,7 +261,11 @@ export async function executePrivilegedOp(op, options = {}) {
   // requirement; the op is still bound to the exact checked subset via
   // signedManifestHash === batchManifestHash, and the token stays one-shot,
   // short-TTL, and cgroup-bound. Any unknown authMode still fails closed.
-  if (trimString(options.authMode) !== PRIVILEGED_TOKEN_AUTH_MODE_INSTALL_AUTO) {
+  if (authMode === PRIVILEGED_TOKEN_AUTH_MODE_SUDO) {
+    if (!decodeSudoInvocation({ category, command, cwd })) {
+      return { ok: false, opId: op.opId, code: 'SUDO_SCOPE_DENIED', error: 'Invalid managed sudo invocation' };
+    }
+  } else if (authMode !== PRIVILEGED_TOKEN_AUTH_MODE_INSTALL_AUTO) {
     const credentialId = trimString(options.webauthnCredentialId);
     const signedManifestHash = trimString(options.signedManifestHash);
     const batchManifestHash = trimString(op?.batchManifestHash);
@@ -338,6 +344,11 @@ export async function executePrivilegedOp(op, options = {}) {
     category: tokenPayload.category,
     exitCode: result.exitCode ?? null,
     auditId: trimString(result.auditId),
+    ...(authMode === PRIVILEGED_TOKEN_AUTH_MODE_SUDO ? {
+      stdout: result.stdout || '', stderr: result.stderr || '',
+      truncated: Boolean(result.stdoutTruncated || result.stderrTruncated),
+      timedOut: result.timedOut === true,
+    } : {}),
     stdoutRef: trimString(result.stdoutRef || result.stdout),
     error: !response?.ok ? trimString(response?.error) : '',
     code: !response?.ok ? trimString(response?.code) : '',

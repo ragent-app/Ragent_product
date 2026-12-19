@@ -39,6 +39,7 @@ const OPERATIONS = Object.freeze([
   'session.process.read',
   'session.process.create',
   'session.process.cancel',
+  'session.sudo.execute',
   'session.consultation.manage',
   'session.asset.publish',
   'session.assistant_message.publish',
@@ -276,6 +277,8 @@ export function sessionControlOperation(pathname, method) {
       && parts[3] === 'cancel' && normalizedMethod === 'POST') return 'session.process.cancel';
   if (parts.length === 3 && parts[0] === 'api' && parts[1] === 'managed-processes' && normalizedMethod === 'DELETE') return 'session.process.cancel';
   if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'sessions'
+      && parts[3] === 'passwordless-sudo' && normalizedMethod === 'POST') return 'session.sudo.execute';
+  if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'sessions'
       && parts[3] === 'managed-processes' && normalizedMethod === 'POST') return 'session.process.create';
   if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'sessions'
       && parts[3] === 'delegate' && normalizedMethod === 'POST') return 'session.delegate';
@@ -493,7 +496,7 @@ async function authenticateSessionControlDetailed(req, {
     const targetRun = await getRunImpl(decodeURIComponent(parts[2] || '')).catch(() => null);
     if (!targetRun || !await isSessionInRoot(targetRun.sessionId, rootSessionId, getSessionImpl)) return invalidResult();
     targetSessionId = text(targetRun.sessionId);
-  } else if (operation === 'session.asset.publish'
+  } else if (operation === 'session.asset.publish' || operation === 'session.sudo.execute'
       || operation === 'session.assistant_message.publish') {
     targetSessionId = decodeURIComponent(parts[2] || '');
     if (targetSessionId !== rootSessionId) return invalidResult();

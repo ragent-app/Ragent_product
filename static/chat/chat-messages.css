@@ -3939,6 +3939,10 @@ body.message-image-viewer-open { overflow: hidden; }
   gap: 8px;
 }
 
+.async-followup-card .async-question-card__actions[hidden] {
+  display: none;
+}
+
 .async-question-card__input {
   flex: 1 1 auto;
   min-width: 0;

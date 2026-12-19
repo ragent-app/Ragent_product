@@ -7,8 +7,7 @@ import kotlinx.serialization.json.Json
 
 /**
  * The small, human-readable sentence shown while a run is active.  This is a
- * presentation projection, not an audit record: [TimelineItem.Operation.detail]
- * remains the source of truth for the expandable operation row.
+ * presentation projection. Operation details stay in the timeline data.
  */
 data class RunActionUiState(
     val kind: String,
@@ -23,30 +22,40 @@ data class RunActionUiState(
 )
 
 object RunActionFormatter {
+    private val terminalStates = setOf("completed", "complete", "done", "success", "succeeded",
+        "failed", "error", "declined", "denied", "interrupted", "cancelled", "canceled")
+
     /** Web-style optimistic tool activity must not wait for a slower HTTP snapshot. */
     fun project(status: RunActionStatus, phase: String?, items: List<TimelineItem>, activity: JsonObject?, runId: String?): RunActionUiState? {
         if (status == RunActionStatus.Other) return null
         if (status == RunActionStatus.WaitingApproval) return forRun(status, phase, items, runId)
-        val canonical = fromServer(activity, runId)
-        val activityState = (activity?.get("state") as? JsonPrimitive)?.contentOrNull
-        val actionRequired = (activity?.get("actionRequired") as? JsonPrimitive)?.contentOrNull == "true"
-        if (canonical != null && (actionRequired || activityState in setOf("queued", "waiting_user", "waiting_approval", "approval_requested"))) return canonical
+        fun activityValue(key: String) = (activity?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val snapshot = fromServer(activity, runId)
+        val activityState = activityValue("state")
+        val actionRequired = activityValue("actionRequired") == "true"
+        if (snapshot != null && (actionRequired || activityState in setOf("queued", "waiting_user", "waiting_approval", "approval_requested"))) return snapshot
         val current = items.drop(items.indexOfLast { it is TimelineItem.Message && it.role == TimelineRole.User } + 1)
         if (current.filterIsInstance<TimelineItem.Message>().any { message ->
                 (runId.isNullOrBlank() || message.runId == runId) && message.asyncQuestions.any { !it.isAnswered }
             }) return RunActionUiState("question", "Waiting for an answer", presentationVerb = "answer")
-        val activeOperations = current.filterIsInstance<TimelineItem.Operation>().filter {
-            (runId.isNullOrBlank() || it.runId == runId) &&
-                it.status in setOf(TimelineOperationStatus.Pending, TimelineOperationStatus.InProgress)
+        val operations = current.filterIsInstance<TimelineItem.Operation>().filter { runId.isNullOrBlank() || it.runId == runId }
+        fun matchesSnapshot(op: TimelineItem.Operation) = snapshot != null && (
+            snapshot.operationId == op.id ||
+            (!op.providerToolUseId.isNullOrBlank() && op.providerToolUseId == activityValue("providerToolUseId")) ||
+            (!op.providerItemId.isNullOrBlank() && op.providerItemId == activityValue("providerItemId"))
+        )
+        // A tool result may reach the transcript before the next activity snapshot.
+        val ended = activityState in terminalStates || activityValue("operationState") in terminalStates ||
+            operations.any { (it.status == TimelineOperationStatus.Completed || it.status == TimelineOperationStatus.Failed) && matchesSnapshot(it) }
+        val canonical = snapshot.takeUnless { ended }
+        val activeOperations = operations.filter {
+            (it.status == TimelineOperationStatus.Pending || it.status == TimelineOperationStatus.InProgress) &&
+                !(ended && matchesSnapshot(it))
         }
         val active = activeOperations.lastOrNull { !it.isReasoning } ?: activeOperations.lastOrNull()
-        fun activityValue(key: String) = (activity?.get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if (ended && active == null) return fromProgressPlan(items, runId) ?: forRun(status, phase, emptyList(), runId)
         val sourceSeq = activityValue("startSeq").toLongOrNull() ?: activityValue("sourceSeq").toLongOrNull() ?: 0L
-        val sameOperation = active != null && (
-            (canonical?.operationId != null && canonical.operationId == active.id) ||
-            (active.providerToolUseId?.isNotBlank() == true && active.providerToolUseId == activityValue("providerToolUseId")) ||
-            (active.providerItemId?.isNotBlank() == true && active.providerItemId == activityValue("providerItemId"))
-        )
+        val sameOperation = active != null && matchesSnapshot(active)
         val liveStartSeq = active?.durableStartSeq ?: 0L
         val liveToolIsNewer = active != null && !sameOperation && liveStartSeq > 0L && (sourceSeq == 0L || liveStartSeq > sourceSeq)
         val descriptionSeq = activityValue("activityDescriptionSeq").toLongOrNull() ?: 0L
@@ -100,7 +109,7 @@ object RunActionFormatter {
             active?.webAction.isNullOrBlank()
         return if ((thinkingProgressEligible || lowConfidenceToolEligible) &&
             activityState in setOf("running", "working", "started", "in_progress") && !actionRequired &&
-            activityValue("operationState") !in setOf("completed", "complete", "done", "success", "succeeded", "failed", "error", "declined", "denied", "interrupted", "cancelled", "canceled") &&
+            !ended &&
             currentRun != null && progressValue("runId") == currentRun &&
             progressValue("source") == "codex_summary_title" && progressValue("turnId").isNotBlank() &&
             progressValue("turnId") == activityValue("providerTurnId") &&

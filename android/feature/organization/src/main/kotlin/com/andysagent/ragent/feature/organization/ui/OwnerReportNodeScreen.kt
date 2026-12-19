@@ -112,7 +112,10 @@ fun OwnerReportNodeScreen(repo: FactoryWorkflowRepository, organizationId: Strin
     val available = models?.objects("catalogs").orEmpty().filter { it.text("status") == "fresh" && it.text("providerProfileId").isNotBlank() }
     val selectedCatalog = available.firstOrNull { it.text("providerProfileId") == provider }
     val availableModels = selectedCatalog?.objects("models").orEmpty().filter { it.text("model").isNotBlank() }
-    val efforts = models?.strings("effortLevels").orEmpty()
+    val selectedModel = availableModels.firstOrNull { it.text("model") == model }
+    val capabilities = selectedModel?.get("capabilities") as? JsonObject
+    val modelEffort = capabilities?.get("effort") as? JsonObject
+    val efforts = modelEffort?.strings("levels").orEmpty().ifEmpty { models?.strings("effortLevels").orEmpty() }
     val support = catalog?.get("readOnlySupport") as? JsonObject
     val readOnlyAvailable = (support?.get("available") as? JsonPrimitive)?.booleanOrNull == true
     Column(Modifier.fillMaxSize().background(LocalRagentColors.current.canvas).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,7 +169,7 @@ fun OwnerReportNodeScreen(repo: FactoryWorkflowRepository, organizationId: Strin
             Text(stringResource(R.string.owner_node_budget), color = colors.secondaryContent)
             AgentoTextField(value = tokenLimit, onValueChange = { tokenLimit = it; previewDigest = ""; previewInput = null }, label = stringResource(R.string.owner_node_tokens), singleLine = true, showLabelWhenFilled = true)
             AgentoTextField(value = costLimit, onValueChange = { costLimit = it; previewDigest = ""; previewInput = null }, label = stringResource(R.string.owner_node_cost), singleLine = true, showLabelWhenFilled = true)
-            AgentoButton(stringResource(R.string.owner_node_preview), enabled = !busy && stableAccountScope && readOnlyAvailable && agents.any { it.text("agentId") == agentId } && selectedCatalog != null && availableModels.any { it.text("model") == model } && effort in efforts, onClick = {
+            AgentoButton(stringResource(R.string.owner_node_preview), enabled = !busy && stableAccountScope && readOnlyAvailable && agents.any { it.text("agentId") == agentId } && selectedCatalog != null && selectedModel != null && effort in efforts, onClick = {
                 val revision = (catalog?.get("revision") as? JsonPrimitive)?.intOrNull
                 if (revision == null) { status = conflictText; return@AgentoButton }
                 val tokens = tokenLimit.toLongOrNull(); val cost = costLimit.toDoubleOrNull()

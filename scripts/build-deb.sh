@@ -193,7 +193,7 @@ if [ "${RAGENT_PRINT_VERSION_ONLY:-0}" = "1" ]; then
   printf '%s\n' "$VERSION"
   exit 0
 fi
-NODE_VERSION="${RAGENT_NODE_VERSION:-v24.12.0}"
+NODE_VERSION="${RAGENT_NODE_VERSION:-v24.24.0}"
 [[ "$NODE_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -s "$ROOT/third_party_licenses/node/${NODE_VERSION}-LICENSE.txt" ] || {
   echo 'Bundled Node version requires its matching third-party license notice.' >&2
   exit 1

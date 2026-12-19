@@ -161,7 +161,8 @@
 
     let body = "";
     if (canUseEnvelope) {
-      body = `${QUESTION_REPLY_OPEN_MARKER}${JSON.stringify(normalized)}</send_user_message_question_reply>`;
+      const json = JSON.stringify(normalized).replace(/<\//g, "<\\/");
+      body = `${QUESTION_REPLY_OPEN_MARKER}${json}</send_user_message_question_reply>`;
     } else {
       body = normalized
         .map((entry) => {
@@ -460,7 +461,7 @@
     const { bucket } = getBucket(sid, true);
     const state = getResolvedItemState(bucket, item);
     const draft = getItemDraft(bucket, item.id);
-    const card = el("div", `async-question-card async-question-card--${variant}`);
+    const card = el("div", item.followup ? "async-followup-card" : `async-question-card async-question-card--${variant}`);
     if (!card) return null;
     card.dataset.asyncQuestionItemId = item.id;
     card.dataset.asyncQuestionState = state.status;
@@ -478,12 +479,12 @@
       );
       summaryRow.appendChild(check);
       if (item.question || item.title) summaryRow.appendChild(questionLabel);
-      summaryRow.appendChild(answerLabel);
+      if (!item.followup) summaryRow.appendChild(answerLabel);
       card.appendChild(summaryRow);
       return card;
     }
 
-    const header = el("div", "async-question-card__header");
+    const header = el("div", item.followup ? "async-followup-card__header" : "async-question-card__header");
     const badge = el("span", "async-question-card__badge", item.title || tr("asyncQuestion.badge"));
     header.appendChild(badge);
     if (variant === "panel" && Number.isFinite(Number(item.index))) {
@@ -567,7 +568,7 @@
         syncSubmitDisabled();
       });
       input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && !event.shiftKey) {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
           event.preventDefault();
           if (!sendBtn.disabled) {
             void submitSingleItemReply(sid, item);
@@ -575,6 +576,20 @@
         }
       });
       actionsRow.appendChild(input);
+      if (item.followup) {
+        const quickReply = el("button", "async-followup-card__action", tr("asyncQuestion.quickReply"));
+        quickReply.type = "button";
+        quickReply.disabled = state.status === "sending";
+        quickReply.setAttribute("aria-expanded", draft.expanded ? "true" : "false");
+        actionsRow.hidden = !draft.expanded;
+        quickReply.addEventListener("click", () => {
+          draft.expanded = !draft.expanded;
+          quickReply.setAttribute("aria-expanded", String(draft.expanded));
+          actionsRow.hidden = !draft.expanded;
+          if (draft.expanded) input.focus();
+        });
+        header.appendChild(quickReply);
+      }
     }
 
     sendBtn.addEventListener("click", () => {
@@ -586,34 +601,39 @@
     return card;
   }
 
-  async function submitReplies(sessionId, replyEntries, trailingText = "") {
+  async function submitReplies(sessionId, replyEntries, trailingText = "", followupId = "") {
     const sid = resolveSessionId(sessionId);
     const { bucket } = getBucket(sid, true);
     const normalized = (Array.isArray(replyEntries) ? replyEntries : [replyEntries])
       .map(normalizeQuestionReplyEntry)
       .filter((entry) => entry && entry.answer);
-    if (normalized.length === 0) {
+    if (normalized.length === 0 && (!followupId || !trailingText.trim())) {
       notifyToast(tr("asyncQuestion.emptyError"));
       return false;
     }
 
-    const submittingIds = normalized.map((entry) => entry.questionItemId).filter(Boolean);
+    // Notifications have no question index. Use the local id for the card
+    // only, and steer the run with plain text instead of a question envelope.
+    const submittingIds = followupId ? [followupId] : normalized.map((entry) => entry.questionItemId).filter(Boolean);
+    if (submittingIds.some((id) => bucket.submittingIds.has(id) || bucket.answeredById.has(id))) return false;
     for (const id of submittingIds) {
       bucket.submittingIds.add(id);
     }
     refreshRenderedCards(sid, submittingIds);
     renderFloatingPanel(sid);
 
-    const requestId = typeof root?.createRequestId === "function"
-      ? root.createRequestId()
-      : `asyncq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const text = buildAsyncQuestionReplyText(normalized, trailingText);
+    const draft = submittingIds.length ? getItemDraft(bucket, submittingIds[0]) : null;
+    const requestId = draft?.lastAttempt?.text === text ? draft.lastAttempt.requestId
+      : typeof root?.createRequestId === "function" ? root.createRequestId()
+        : `asyncq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    if (draft) draft.lastAttempt = { text, requestId };
     const payload = {
       sessionId: sid,
       requestId,
       text,
       steerIfRunning: true,
-      asyncQuestionReplies: normalized,
+      ...(normalized.length ? { asyncQuestionReplies: normalized } : {}),
     };
 
     let ok = false;
@@ -624,7 +644,7 @@
           action: "send",
           ...payload,
         });
-        ok = res !== false && !res?.error;
+        ok = res === true || Boolean(res?.ok && !res.error);
         if (!ok && res?.error) errorMessage = String(res.error);
       } else if ((typeof root?.RagentTransport?.fetch === "function" || typeof root?.fetch === "function") && sid && sid !== "__default__") {
         const fetchImpl = root?.RagentTransport?.mode === "remote" && typeof root?.RagentTransport?.fetch === "function"
@@ -637,7 +657,7 @@
             requestId,
             text,
             steerIfRunning: true,
-            asyncQuestionReplies: normalized,
+            ...(normalized.length ? { asyncQuestionReplies: normalized } : {}),
           }),
         });
         ok = Boolean(resp && resp.ok);
@@ -655,6 +675,10 @@
     }
 
     if (ok) {
+      if (followupId) {
+        applyAnsweredRecord(bucket, followupId);
+        bucket.draftById.delete(followupId);
+      }
       for (const entry of normalized) {
         if (entry.questionItemId) {
           applyAnsweredRecord(bucket, entry.questionItemId, entry.answer);
@@ -681,6 +705,7 @@
       notifyToast(tr("asyncQuestion.emptyError"));
       return false;
     }
+    if (item.followup) return submitReplies(sid, [], answer, item.id);
     return submitReplies(sid, [{
       questionItemId: item.id,
       question: item.question || item.title || "",
@@ -699,11 +724,12 @@
     const container = doc.getElementById("messagesInner");
     if (!container?.querySelectorAll) return;
 
-    const nodes = container.querySelectorAll(".async-question-card[data-async-question-item-id]");
+    const nodes = container.querySelectorAll(".async-question-card[data-async-question-item-id], .async-followup-card[data-async-question-item-id]");
     nodes.forEach((existingCard) => {
       const itemId = existingCard.dataset?.asyncQuestionItemId || "";
       if (!itemId || (idFilter && !idFilter.has(itemId))) return;
-      const item = bucket.itemsById.get(itemId);
+      const item = existingCard.classList?.contains("async-followup-card")
+        ? followupItem(itemId) : bucket.itemsById.get(itemId);
       if (!item) return;
       const nextCard = createInteractiveQuestionCard(item, {
         sessionId: sid,
@@ -789,6 +815,10 @@
     notifyLayoutChanged();
   }
 
+  function followupItem(id) {
+    return { id, title: tr("asyncQuestion.followUpBadge"), followup: true, options: [] };
+  }
+
   function renderInStreamMessageQuestions(evt, { sessionId = "" } = {}) {
     if (!isAsyncQuestionMessage(evt)) return null;
     const sid = resolveSessionId(sessionId || evt?.sessionId);
@@ -796,19 +826,8 @@
     const rawList = Array.isArray(evt.asyncQuestions) ? evt.asyncQuestions : [];
 
     if (rawList.length === 0) {
-      const card = el("div", "async-followup-card");
-      if (!card) return null;
-      const header = el("div", "async-followup-card__header");
-      header.appendChild(el("span", "async-question-card__badge async-question-card__badge--followup", tr("asyncQuestion.followUpBadge")));
-      const quickReply = el("button", "async-followup-card__action", tr("asyncQuestion.quickReply"));
-      quickReply.type = "button";
-      quickReply.addEventListener("click", () => {
-        const input = root.document?.getElementById("msgInput") || root.document?.querySelector?.("[data-composer-input]");
-        input?.focus?.();
-      });
-      header.appendChild(quickReply);
-      card.appendChild(header);
-      return card;
+      const messageId = evt.asyncQuestionMessageId || evt.canonicalMessageId || evt.providerMessageId || evt.itemId || evt.id || evt.seq;
+      return createInteractiveQuestionCard(followupItem(`followup:${messageId}`), { sessionId: sid });
     }
 
     const wrapper = el("div", "async-question-stream-group");

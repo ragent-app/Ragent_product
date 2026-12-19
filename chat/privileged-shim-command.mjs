@@ -101,7 +101,7 @@ function clampOutput(value) {
   return `${Buffer.from(text, 'utf8').subarray(0, MAX_PRIVILEGED_SHIM_OUTPUT_BYTES - 3).toString('utf8')}...`;
 }
 
-function main() {
+async function main() {
   const argv = process.argv.slice(2);
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(`${buildPrivilegedShimUsageText()}\n`);
@@ -109,6 +109,19 @@ function main() {
   }
   const parsedArgv = parsePrivilegedShimArgv(argv);
   if (!parsedArgv.ok) failUsage(parsedArgv.message);
+
+  if (process.platform === 'linux' && process.env.RAGENT_MANAGED_SUDO === '1'
+      && ['', 'other'].includes(parsedArgv.declaredCategory)) {
+    const { allowedSudoInvocation, sudoCommandArgv } = await import('./linux-passwordless-sudo.mjs');
+    const args = argv.slice(argv.indexOf('--') + 1);
+    const command = ['sudo', '/usr/bin/sudo', '/bin/sudo'].includes(args[0]) ? sudoCommandArgv(args.slice(1)) : args;
+    const mode = process.env.RAGENT_MANAGED_SUDO_MODE;
+    if (allowedSudoInvocation({ argv: command, mode })) {
+      const { runManagedSudo } = await import('./passwordless-sudo-command.mjs');
+      return runManagedSudo(command);
+    }
+    if (mode === 'full-auto') fail(PRIVILEGED_SHIM_EXIT.USAGE, 'Operation outside managed sudo scope. Run scripts as the ordinary user and elevate only eligible commands.');
+  }
 
   const socketPath = (process.env[PRIVILEGED_SHIM_SOCKET_ENV] || '').trim();
   if (!socketPath) {
@@ -239,5 +252,5 @@ const isMainEntry = (() => {
   }
 })();
 if (isMainEntry) {
-  main();
+  main().catch(error => fail(PRIVILEGED_SHIM_EXIT.CHANNEL_UNAVAILABLE, error.message));
 }
