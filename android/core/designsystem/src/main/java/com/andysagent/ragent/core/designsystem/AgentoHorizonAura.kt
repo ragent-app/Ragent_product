@@ -422,6 +422,51 @@ private const val RagentHorizonAuraAgsl = """
     }
 """
 
+/** Match the web shell's resting glow. The page and the navigation strip draw the same ellipses. */
+@Composable
+fun StaticHorizonAura(
+    spec: HorizonEdgeAuraSpec,
+    modifier: Modifier = Modifier,
+    bottomBleedPx: Float = 0f,
+    viewportHeightPx: Float? = null,
+) {
+    val colors = LocalRagentColors.current
+    val dark = colors.canvas.red < 0.5f
+    val tint = when (spec.phase) {
+        AgentoAuraPhase.WaitingApproval -> colors.waiting
+        AgentoAuraPhase.Error -> colors.error
+        AgentoAuraPhase.Completed -> colors.success
+        else -> null
+    }
+    val primary = tint ?: colors.actionPrimary
+    val secondary = tint ?: colors.accentPrimary
+    Canvas(modifier.fillMaxSize().testTag("agento-horizon-aura")) {
+        val bottom = size.height + bottomBleedPx
+        val height = (viewportHeightPx ?: bottom) * spec.heightFraction
+        if (size.width <= 0f || height <= 0f) return@Canvas
+        fun ellipse(x: Float, y: Float, rx: Float, ry: Float, color: Color, opacity: Float) {
+            val center = Offset(size.width * x, bottom + height * y)
+            val radius = size.width * rx * 0.72f
+            val brush = Brush.radialGradient(
+                colors = listOf(color.copy(alpha = opacity * 0.52f), color.copy(alpha = 0f)),
+                center = center,
+                radius = radius,
+            )
+            withTransform({ scale(1f, height * ry / (size.width * rx), center) }) {
+                drawCircle(brush, radius, center)
+            }
+        }
+        if (spec.ownerKey == "chat") {
+            ellipse(0.50f, 0.08f, 0.64f, 0.96f, primary, if (dark) 0.24f else 0.22f)
+            ellipse(0.24f, 0.10f, 0.50f, 0.82f, tint ?: Color(0xFF8F70F5), 0.22f)
+            ellipse(0.76f, 0.10f, 0.50f, 0.82f, tint ?: Color(0xFF52C2FA), 0.20f)
+        } else {
+            ellipse(0.24f, 0.08f, 0.62f, 0.78f, primary, if (dark) 0.24f else 0.22f)
+            ellipse(0.78f, 0.12f, 0.58f, 0.76f, secondary, if (dark) 0.18f else 0.16f)
+        }
+    }
+}
+
 @Composable
 fun AgentoHorizonAura(
     phase: AgentoAuraPhase,
@@ -432,7 +477,6 @@ fun AgentoHorizonAura(
     bottomBleedPx: Float = 0f,
     renderHeightOverridePx: Float? = null,
     verticalOffsetPx: Float = 0f,
-    sharedClock: HorizonEdgeAuraController? = null,
 ) {
     val motionPreference = LocalMotionPolicy.current.preference
     val backgrounded = LocalAgentoBackgrounded.current
@@ -450,8 +494,7 @@ fun AgentoHorizonAura(
     val frameNowMs = remember { mutableLongStateOf(phaseEnteredAtMs.longValue) }
     val animTimeSec = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
 
-    LaunchedEffect(phase, motionPreference, backgrounded, sharedClock != null) {
-        if (sharedClock != null) return@LaunchedEffect
+    LaunchedEffect(phase, motionPreference, backgrounded) {
         val enterMs = System.currentTimeMillis()
         phaseEnteredAtMs.longValue = enterMs
         frameNowMs.longValue = enterMs
@@ -499,21 +542,13 @@ fun AgentoHorizonAura(
         }
     }
 
-    val resolvedPhaseEnteredAtMs = sharedClock?.phaseEnteredAtMs?.longValue ?: phaseEnteredAtMs.longValue
-    val resolvedFrameNowMsProvider: () -> Long = sharedClock?.let { clock ->
-        { clock.frameNowMs.longValue }
-    } ?: { frameNowMs.longValue }
-    val resolvedTimeSecProvider: () -> Float = sharedClock?.let { clock ->
-        { clock.animTimeSec.floatValue }
-    } ?: { animTimeSec.floatValue }
-
     if (runtimeShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         AgslHorizonAuraCanvas(
             runtimeShader = runtimeShader,
             phase = phase,
-            phaseEnteredAtMs = resolvedPhaseEnteredAtMs,
-            frameNowMsProvider = resolvedFrameNowMsProvider,
-            timeSecProvider = resolvedTimeSecProvider,
+            phaseEnteredAtMs = phaseEnteredAtMs.longValue,
+            frameNowMsProvider = { frameNowMs.longValue },
+            timeSecProvider = { animTimeSec.floatValue },
             isDark = isDark,
             voiceLevel = voiceLevel,
             ambientIntensity = clampedAmbient,
@@ -533,8 +568,8 @@ fun AgentoHorizonAura(
     } else {
         FallbackHorizonAuraCanvas(
             phase = phase,
-            phaseEnteredAtMs = resolvedPhaseEnteredAtMs,
-            frameNowMsProvider = resolvedFrameNowMsProvider,
+            phaseEnteredAtMs = phaseEnteredAtMs.longValue,
+            frameNowMsProvider = { frameNowMs.longValue },
             isDark = isDark,
             voiceLevel = voiceLevel,
             ambientIntensity = clampedAmbient,

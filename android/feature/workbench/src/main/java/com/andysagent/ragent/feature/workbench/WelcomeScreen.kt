@@ -51,7 +51,7 @@ fun WelcomeScreen(
     signedIn: Boolean = false,
     onLearnConnectionMethods: () -> Unit = {},
     onSkip: () -> Unit = {},
-    onDemoSignIn: (() -> Unit)? = null,
+    onRegisterRagent: (() -> Unit)? = null,
     onSetUpComputer: () -> Unit = onScanPairing,
     onLocalRuntime: () -> Unit = {},
     showLocalRuntime: Boolean = false,
@@ -79,7 +79,7 @@ fun WelcomeScreen(
                 onScanPairing = onScanPairing,
                 onLearnConnectionMethods = onLearnConnectionMethods,
                 onSkip = onSkip,
-                onDemoSignIn = onDemoSignIn,
+                onRegisterRagent = onRegisterRagent,
                 onSetUpComputer = onSetUpComputer,
                 onLocalRuntime = onLocalRuntime,
                 showLocalRuntime = showLocalRuntime,
@@ -96,7 +96,7 @@ private fun WelcomeConnectionContent(
     onScanPairing: () -> Unit,
     onLearnConnectionMethods: () -> Unit,
     onSkip: () -> Unit,
-    onDemoSignIn: (() -> Unit)?,
+    onRegisterRagent: (() -> Unit)?,
     onSetUpComputer: () -> Unit,
     onLocalRuntime: () -> Unit,
     showLocalRuntime: Boolean,
@@ -136,6 +136,10 @@ private fun WelcomeConnectionContent(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 12.dp))
         if (!signedIn) {
             Spacer(Modifier.height(8.dp))
+            onRegisterRagent?.let { register ->
+                OnboardingTextAction(stringResource(R.string.ragent_register_title), register,
+                    Modifier.testTag("welcome-register-ragent"))
+            }
             OnboardingTextAction(stringResource(R.string.journey_reverse_sign_in), onScanPairing,
                 Modifier.widthIn(max = 288.dp).testTag("sign-in-from-computer"), quiet = true)
         }

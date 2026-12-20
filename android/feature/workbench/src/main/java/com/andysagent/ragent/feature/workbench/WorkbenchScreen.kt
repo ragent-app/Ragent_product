@@ -214,7 +214,7 @@ import com.andysagent.ragent.core.agentui.R as AgentUiR
 import com.andysagent.ragent.core.designsystem.AgentoArtifactSurface
 import com.andysagent.ragent.core.designsystem.AgentoAuraPhase
 import com.andysagent.ragent.core.designsystem.AgentoButton
-import com.andysagent.ragent.core.designsystem.AgentoHorizonAura
+import com.andysagent.ragent.core.designsystem.StaticHorizonAura
 import com.andysagent.ragent.core.designsystem.AgentoMotion
 import com.andysagent.ragent.core.designsystem.HorizonEdgeAuraSpec
 import com.andysagent.ragent.core.designsystem.LocalHorizonEdgeAuraController
@@ -372,6 +372,7 @@ fun WorkbenchScreen(
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit = {},
     onRequestBrowserSignIn: (GoogleSignInRequest) -> Unit = {},
     onRequestDemoSignIn: () -> Unit = {},
+    onRequestRagentRegistration: (() -> Unit)? = null,
     onRequestComputerDiscovery: () -> Unit = {},
     googleSignInSuccess: GoogleSignInRequest? = null,
     onGoogleSignInSuccessAction: (GoogleSignInSuccessAction) -> Unit = {},
@@ -451,24 +452,26 @@ fun WorkbenchScreen(
             BackHandler { onPairingOnboardingEvent(PairingOnboardingEvent.BackToWelcome) }
         }
         when (fullScreenOnboarding?.step ?: PairingOnboardingStep.Welcome) {
+            // Only the container may record the sign-in backdrop. Recording it again in
+            // the child would start a second recording on the same RenderNode.
             PairingOnboardingStep.Welcome -> Box(modifier = modifier.fillMaxSize()) {
                 if (!welcomeSignedIn) {
                     WelcomeScreen(
                         onConnectComputer = { onPairingOnboardingEvent(PairingOnboardingEvent.ContinueFromWelcome) },
+                        onRegisterRagent = onRequestRagentRegistration,
                         onScanPairing = onScanPairingFromWelcome,
                         onLearnConnectionMethods = { onPairingOnboardingEvent(PairingOnboardingEvent.LearnConnectionMethods) },
                         onLocalRuntime = onLocalRuntime,
                         showLocalRuntime = showLocalRuntime,
-                        modifier = modifier,
                     )
                 } else if (welcomeComputerLookup != null && welcomeComputerLookup != AccountComputerLookup.Empty) {
-                    AccountComputerLookupScreen(welcomeComputerLookup, onRequestComputerDiscovery, modifier)
+                    AccountComputerLookupScreen(welcomeComputerLookup, onRequestComputerDiscovery, Modifier)
                 } else {
                     WelcomeScreen(onConnectComputer = onSetUpComputer,
                         onScanPairing = onScanPairingFromWelcome, onSetUpComputer = onSetUpComputer,
                         onLocalRuntime = onLocalRuntime,
                         showLocalRuntime = showLocalRuntime,
-                        signedIn = true, modifier = modifier)
+                        signedIn = true)
                 }
                 if (scannerErrorReturningToWelcome || temporaryPairingAtWelcome) {
                     PairingOnboardingDialog(
@@ -490,6 +493,7 @@ fun WorkbenchScreen(
                 onLocalRuntime = onLocalRuntime,
                 showLocalRuntime = showLocalRuntime,
                 onContinueWithDemo = onRequestDemoSignIn,
+                onRegisterRagent = onRequestRagentRegistration,
                 onContinue = {
                     val request = when (fullScreenOnboarding!!.mode) {
                         PairingOnboardingMode.SignIn -> GoogleSignInRequest.Account
@@ -3610,40 +3614,16 @@ private fun ChatSurface(
         val navBottomPx = readingNavigationInsets.getBottom(density)
         val imeVisible = !organizationCollapsed && (imeBottomPx > navBottomPx + 4)
         val showChatAura = !organizationHasCollaborators && !composerFullscreenActive && !entryPreparing
-        val isRestingAuraPhase = chatAuraPhase == AgentoAuraPhase.Idle || chatAuraPhase == AgentoAuraPhase.Completed
-        val chatAuraAmbient by animateFloatAsState(
-            targetValue = when {
-                imeVisible && isRestingAuraPhase -> 0.34f
-                imeVisible -> 0.46f
-                isRestingAuraPhase -> 0.72f
-                else -> 1.0f
-            },
-            animationSpec = tween(durationMillis = motionPolicy().duration(if (imeVisible) 220 else 420), easing = FastOutSlowInEasing),
-            label = "chat-aura-ambient",
-        )
-        val chatAuraHeight by animateFloatAsState(
-            targetValue = when {
-                imeVisible && isRestingAuraPhase -> 0.15f
-                imeVisible -> 0.19f
-                isRestingAuraPhase -> 0.27f
-                else -> 0.34f
-            },
-            animationSpec = tween(durationMillis = motionPolicy().duration(if (imeVisible) 220 else 420), easing = FastOutSlowInEasing),
-            label = "chat-aura-height",
+        val chatAura = HorizonEdgeAuraSpec(
+            ownerKey = "chat",
+            phase = chatAuraPhase,
+            heightFraction = if (imeVisible) 0.15f else 0.27f,
+            renderInEdgeStrip = !imeVisible,
         )
         SideEffect {
             val controller = edgeAuraController ?: return@SideEffect
             if (state.chatOpen && showChatAura) {
-                controller.register(
-                    HorizonEdgeAuraSpec(
-                        ownerKey = "chat",
-                        phase = chatAuraPhase,
-                        voiceLevel = state.voice.waveformLevel,
-                        ambientIntensity = chatAuraAmbient,
-                        heightFraction = chatAuraHeight,
-                        renderInEdgeStrip = !imeVisible,
-                    ),
-                )
+                controller.register(chatAura)
             } else {
                 controller.clear("chat")
             }
@@ -3685,13 +3665,9 @@ private fun ChatSurface(
                         ),
                 )
                 if (!composerFullscreenActive && !entryPreparing) {
-                    AgentoHorizonAura(
-                        phase = chatAuraPhase,
-                        voiceLevel = state.voice.waveformLevel,
-                        ambientIntensity = chatAuraAmbient,
-                        heightFraction = chatAuraHeight,
+                    StaticHorizonAura(
+                        spec = chatAura,
                         bottomBleedPx = if (imeVisible) 0f else bottomSafeInsetPx,
-                        sharedClock = edgeAuraController,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()

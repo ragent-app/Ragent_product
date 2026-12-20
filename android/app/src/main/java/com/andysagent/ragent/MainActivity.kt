@@ -109,6 +109,8 @@ import com.andysagent.ragent.core.navigation.AgentoDestination
 import com.andysagent.ragent.feature.workbench.WorkbenchScreen
 import com.andysagent.ragent.feature.workbench.accounts.AccountsViewModel
 import com.andysagent.ragent.feature.workbench.accounts.AccountsViewModelFactory
+import com.andysagent.ragent.feature.workbench.accounts.RagentAuthMode
+import com.andysagent.ragent.feature.workbench.accounts.offerRagentPasswordSave
 import com.andysagent.ragent.feature.workbench.accounts.AvatarImageCache
 import com.andysagent.ragent.feature.workbench.AppShellEvent
 import com.andysagent.ragent.feature.workbench.AppShellViewModel
@@ -296,7 +298,7 @@ class MainActivity : ComponentActivity() {
     private var pendingPairingUri by mutableStateOf<String?>(null)
     private var pendingGoogleSignIn by mutableStateOf<GoogleSignInRequest?>(null)
     private var pendingBrowserAgreement by mutableStateOf(false)
-    private var pendingDemoAgreement by mutableStateOf(false)
+    private var pendingRagentAuthMode by mutableStateOf<RagentAuthMode?>(null)
     private var signInVoiceConsentPending = false
     private var googleSignInToLaunch by mutableStateOf<GoogleSignInRequest?>(null)
     private var googleSignInSuccess by mutableStateOf<GoogleSignInRequest?>(null)
@@ -1825,13 +1827,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestBrowserSignIn = { request ->
                         requestError = null
+                        pendingRagentAuthMode = null
                         pendingBrowserAgreement = true
                         pendingGoogleSignIn = request
                     },
-                    onRequestDemoSignIn = {
-                        pendingDemoAgreement = true
-                        pendingGoogleSignIn = GoogleSignInRequest.Account
-                    },
+                    onRequestDemoSignIn = { requestRagentAuth(RagentAuthMode.SignIn) },
+                    onRequestRagentRegistration = { requestRagentAuth(RagentAuthMode.Register) },
                     onRequestComputerDiscovery = {
                         requestError = null
                         runtimeScope.launch {
@@ -2354,6 +2355,7 @@ class MainActivity : ComponentActivity() {
                 }
                 com.andysagent.ragent.feature.workbench.ContentReportHost(contentReports)
                 com.andysagent.ragent.feature.workbench.accounts.RagentAccountAuthDialog(
+                    activity = this@MainActivity,
                     state = demoSignInState,
                     onSelectMode = demoSignIn::selectMode,
                     onIdentifierChanged = demoSignIn::identifierChanged,
@@ -2362,34 +2364,32 @@ class MainActivity : ComponentActivity() {
                     onPasswordChanged = demoSignIn::passwordChanged,
                     onDisplayNameChanged = demoSignIn::displayNameChanged,
                     onSendCode = demoSignIn::requestEmailCode,
-                    onSubmit = demoSignIn::submit,
+                    onSubmit = { demoSignIn.submit(this@MainActivity::offerRagentPasswordSave) },
+                    onSavedPassword = demoSignIn::signInWithSavedPassword,
                     onDismiss = {
                         signInVoiceConsentPending = false
                         demoSignIn.dismiss()
                     },
                 )
                 pendingGoogleSignIn?.let { request ->
+                    val ragentMode = pendingRagentAuthMode
                     GoogleSignInConfirmationDialog(
                         request = request,
                         backdropLayer = signInBackdrop.takeIf { signInBackdropReady },
-                        isDemoSignIn = pendingDemoAgreement,
-                        onDemoSignIn = {
-                            pendingGoogleSignIn = null
-                            pendingDemoAgreement = true
-                            pendingGoogleSignIn = request
-                        },
+                        ragentMode = ragentMode,
+                        onDemoSignIn = { requestRagentAuth(RagentAuthMode.SignIn, request) },
                         onConfirm = {
                             pendingGoogleSignIn = null
                             signInVoiceConsentPending = true
-                            if (request == GoogleSignInRequest.Account) {
+                            if (ragentMode == null && request == GoogleSignInRequest.Account) {
                                 accounts.onEvent(AccountsEvent.SignIn)
                             }
                             when {
-                                pendingDemoAgreement -> demoSignIn.open()
+                                ragentMode != null -> demoSignIn.open(ragentMode)
                                 pendingBrowserAgreement -> browserSignInRequest = request
                                 else -> googleSignInToLaunch = request
                             }
-                            pendingDemoAgreement = false
+                            pendingRagentAuthMode = null
                             pendingBrowserAgreement = false
                         },
                         onDismiss = {
@@ -2399,7 +2399,7 @@ class MainActivity : ComponentActivity() {
                             }
                             pendingGoogleSignIn = null
                             pendingBrowserAgreement = false
-                            pendingDemoAgreement = false
+                            pendingRagentAuthMode = null
                         },
                     )
                 }
@@ -2539,6 +2539,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestRagentAuth(
+        mode: RagentAuthMode,
+        request: GoogleSignInRequest = GoogleSignInRequest.Account,
+    ) {
+        pendingBrowserAgreement = false
+        pendingRagentAuthMode = mode
+        pendingGoogleSignIn = request
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -2579,7 +2588,7 @@ internal fun GoogleSignInConfirmationDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onDemoSignIn: (() -> Unit)? = null,
-    isDemoSignIn: Boolean = false,
+    ragentMode: RagentAuthMode? = null,
     backdropLayer: GraphicsLayer? = null,
 ) {
     val uriHandler = LocalUriHandler.current
@@ -2607,7 +2616,12 @@ internal fun GoogleSignInConfirmationDialog(
                 color = LocalRagentColors.current.secondaryContent,
             )
             Text(
-                text = if (isDemoSignIn) stringResource(WorkbenchR.string.ragent_login_title) else detail,
+                text = when (ragentMode) {
+                    RagentAuthMode.Register -> stringResource(WorkbenchR.string.ragent_register_title)
+                    RagentAuthMode.SignIn -> stringResource(WorkbenchR.string.ragent_login_title)
+                    RagentAuthMode.ResetPassword -> stringResource(WorkbenchR.string.ragent_reset_title)
+                    null -> detail
+                },
                 style = androidx.compose.material3.MaterialTheme.typography.bodyLarge,
                 color = LocalRagentColors.current.secondaryContent,
             )
@@ -2619,7 +2633,7 @@ internal fun GoogleSignInConfirmationDialog(
             TextButton(onClick = { uriHandler.openUri("https://support.agentoncloud.com/privacy/") }) {
                 Text(stringResource(WorkbenchR.string.account_privacy_open))
             }
-            onDemoSignIn?.takeUnless { isDemoSignIn }?.let { onDemo ->
+            onDemoSignIn?.takeIf { ragentMode == null }?.let { onDemo ->
                 AgentoButton(
                     text = stringResource(WorkbenchR.string.ragent_login_title),
                     onClick = onDemo,

@@ -102,7 +102,7 @@ class RagentAccountAuthViewModel(
 
     fun selectMode(mode: RagentAuthMode) {
         val current = mutableState.value
-        if (current.busy || current.sendingCode) return
+        if (current.busy || current.sendingCode || current.mode == mode) return
         mutableState.value = current.copy(
             mode = mode,
             password = "",
@@ -200,7 +200,19 @@ class RagentAccountAuthViewModel(
         }
     }
 
-    fun submit() {
+    fun signInWithSavedPassword(identifier: String, password: String) {
+        val current = mutableState.value
+        if (!current.open || current.mode != RagentAuthMode.SignIn || current.busy) return
+        val input = current.copy(identifier = identifier, password = password, error = null)
+        if (!input.canSubmit) {
+            mutableState.value = current.copy(password = "", error = RagentAuthError.Credentials)
+            return
+        }
+        mutableState.value = input
+        submit()
+    }
+
+    fun submit(onPasswordAccepted: ((String, String) -> Unit)? = null) {
         val input = mutableState.value
         if (!input.open || !input.canSubmit || submitJob?.isActive == true) return
         mutableState.value = input.copy(busy = true, error = null, infoPasswordReset = false)
@@ -234,6 +246,8 @@ class RagentAccountAuthViewModel(
                         )
                     }
                 }
+                val identifier = if (input.mode == RagentAuthMode.SignIn) input.identifier else input.email
+                onPasswordAccepted?.invoke(identifier.trim(), input.password)
             } catch (cancelled: CancellationException) {
                 mutableState.value = RagentAccountAuthUiState()
                 throw cancelled

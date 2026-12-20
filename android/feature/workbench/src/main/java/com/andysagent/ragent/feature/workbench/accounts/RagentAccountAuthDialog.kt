@@ -1,23 +1,29 @@
 package com.andysagent.ragent.feature.workbench.accounts
 
+import android.app.Activity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.AutofillType
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -27,8 +33,10 @@ import com.andysagent.ragent.core.designsystem.AgentoAlertDialog as AlertDialog
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
 import com.andysagent.ragent.feature.workbench.R
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun RagentAccountAuthDialog(
+    activity: Activity,
     state: RagentAccountAuthUiState,
     onSelectMode: (RagentAuthMode) -> Unit,
     onIdentifierChanged: (String) -> Unit,
@@ -38,6 +46,7 @@ fun RagentAccountAuthDialog(
     onDisplayNameChanged: (String) -> Unit,
     onSendCode: () -> Unit,
     onSubmit: () -> Unit,
+    onSavedPassword: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (!state.open) return
@@ -52,16 +61,25 @@ fun RagentAccountAuthDialog(
         RagentAuthMode.Register -> R.string.ragent_register_submit
         RagentAuthMode.ResetPassword -> R.string.ragent_reset_submit
     }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.accentPrimary,
+        unfocusedBorderColor = colors.secondaryContent.copy(alpha = 0.54f),
+        focusedLabelColor = colors.accentPrimary,
+        unfocusedLabelColor = colors.secondaryContent,
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnBackPress = !state.busy, dismissOnClickOutside = !state.busy),
+        modifier = Modifier.background(colors.canvas, RoundedCornerShape(28.dp)),
+        properties = DialogProperties(
+            dismissOnBackPress = !state.busy,
+            dismissOnClickOutside = !state.busy,
+            usePlatformDefaultWidth = false,
+        ),
         title = { Text(stringResource(titleRes)) },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Row(
+            // AgentoAlertDialog already scrolls its text slot.
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -89,34 +107,46 @@ fun RagentAccountAuthDialog(
                     RagentAuthMode.SignIn -> {
                         Text(stringResource(R.string.ragent_login_description))
                         OutlinedTextField(
+                            colors = fieldColors,
                             value = state.identifier,
                             onValueChange = onIdentifierChanged,
                             label = { Text(stringResource(R.string.ragent_login_email_or_username)) },
                             enabled = !state.busy,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().accountAutofill(
+                                AutofillType.Username, AutofillType.EmailAddress, onFill = onIdentifierChanged,
+                            ),
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
                         )
                         OutlinedTextField(
+                            colors = fieldColors,
                             value = state.password,
                             onValueChange = onPasswordChanged,
                             label = { Text(stringResource(R.string.ragent_login_password)) },
                             enabled = !state.busy,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().accountAutofill(
+                                AutofillType.Password, onFill = onPasswordChanged,
+                            ),
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         )
+                        SavedPasswordButton(activity, enabled = !state.busy, onSelected = onSavedPassword)
                     }
-                    RagentAuthMode.Register -> {
-                        Text(stringResource(R.string.ragent_register_description))
+                    RagentAuthMode.Register, RagentAuthMode.ResetPassword -> {
+                        val registering = state.mode == RagentAuthMode.Register
+                        Text(stringResource(if (registering) R.string.ragent_register_description else R.string.ragent_reset_description))
                         OutlinedTextField(
+                            colors = fieldColors,
                             value = state.email,
                             onValueChange = onEmailChanged,
                             label = { Text(stringResource(R.string.ragent_auth_email)) },
-                            enabled = !state.busy,
+                            enabled = !state.busy && !state.sendingCode,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().accountAutofill(
+                                if (registering) AutofillType.NewUsername else AutofillType.Username,
+                                AutofillType.EmailAddress, onFill = onEmailChanged,
+                            ),
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
                         )
                         Row(
@@ -125,6 +155,7 @@ fun RagentAccountAuthDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             OutlinedTextField(
+                                colors = fieldColors,
                                 value = state.code,
                                 onValueChange = onCodeChanged,
                                 label = { Text(stringResource(R.string.ragent_auth_code)) },
@@ -144,69 +175,29 @@ fun RagentAccountAuthDialog(
                             }
                         }
                         OutlinedTextField(
+                            colors = fieldColors,
                             value = state.password,
                             onValueChange = onPasswordChanged,
                             label = { Text(stringResource(R.string.ragent_auth_new_password)) },
                             enabled = !state.busy,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().accountAutofill(
+                                AutofillType.NewPassword, onFill = onPasswordChanged,
+                            ),
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         )
-                        OutlinedTextField(
-                            value = state.displayName,
-                            onValueChange = onDisplayNameChanged,
-                            label = { Text(stringResource(R.string.ragent_auth_display_name)) },
-                            enabled = !state.busy,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    RagentAuthMode.ResetPassword -> {
-                        Text(stringResource(R.string.ragent_reset_description))
-                        OutlinedTextField(
-                            value = state.email,
-                            onValueChange = onEmailChanged,
-                            label = { Text(stringResource(R.string.ragent_auth_email)) },
-                            enabled = !state.busy,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        if (registering) {
                             OutlinedTextField(
-                                value = state.code,
-                                onValueChange = onCodeChanged,
-                                label = { Text(stringResource(R.string.ragent_auth_code)) },
+                                colors = fieldColors,
+                                value = state.displayName,
+                                onValueChange = onDisplayNameChanged,
+                                label = { Text(stringResource(R.string.ragent_auth_display_name)) },
                                 enabled = !state.busy,
                                 singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedButton(
-                                onClick = onSendCode,
-                                enabled = state.canSendCode,
-                            ) {
-                                Text(
-                                    if (state.codeCooldownSeconds > 0) "${state.codeCooldownSeconds}s"
-                                    else stringResource(R.string.ragent_auth_send_code),
-                                )
-                            }
                         }
-                        OutlinedTextField(
-                            value = state.password,
-                            onValueChange = onPasswordChanged,
-                            label = { Text(stringResource(R.string.ragent_auth_new_password)) },
-                            enabled = !state.busy,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        )
                     }
                 }
 

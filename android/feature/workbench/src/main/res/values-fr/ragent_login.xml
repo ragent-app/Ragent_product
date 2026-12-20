@@ -3,4 +3,32 @@
     <string name="ragent_login_username">Compte Ragent</string><string name="ragent_login_password">Mot de passe</string>
     <string name="ragent_login_credentials_error">Vérifiez votre compte et votre mot de passe, puis réessayez.</string><string name="ragent_login_unavailable_error">La connexion Ragent est indisponible. Réessayez plus tard.</string>
     <string name="ragent_login_failed_error">Connexion impossible. Réessayez.</string><string name="ragent_login_connections_error">Fermez la connexion existante avant de réessayer.</string>
+    <string name="ragent_login_email_or_username">Adresse e-mail ou compte Ragent</string>
+    <string name="ragent_auth_tab_signin">Connexion</string>
+    <string name="ragent_auth_tab_register">Inscription</string>
+    <string name="ragent_auth_tab_reset">Mot de passe oublié</string>
+    <string name="ragent_register_title">Créer un compte Ragent</string>
+    <string name="ragent_register_description">Inscrivez-vous avec votre adresse e-mail et votre code de vérification.</string>
+    <string name="ragent_register_submit">Créer le compte</string>
+    <string name="ragent_reset_title">Réinitialiser le mot de passe</string>
+    <string name="ragent_reset_description">Saisissez l’adresse e-mail associée à votre compte et le code de vérification pour définir un nouveau mot de passe.</string>
+    <string name="ragent_reset_submit">Réinitialiser le mot de passe</string>
+    <string name="ragent_reset_done">Mot de passe mis à jour. Connectez-vous avec votre nouveau mot de passe.</string>
+    <string name="ragent_auth_email">Adresse e-mail</string>
+    <string name="ragent_auth_code">Code de vérification</string>
+    <string name="ragent_auth_send_code">Envoyer le code</string>
+    <string name="ragent_auth_code_sent">Code de vérification envoyé. Consultez votre boîte de réception.</string>
+    <string name="ragent_auth_new_password">Mot de passe (10 caractères minimum)</string>
+    <string name="ragent_auth_display_name">Nom affiché (facultatif)</string>
+    <string name="ragent_auth_email_taken_error">Cette adresse e-mail est déjà enregistrée. Connectez-vous à votre compte.</string>
+    <string name="ragent_auth_invalid_email_error">Saisissez une adresse e-mail valide.</string>
+    <string name="ragent_auth_invalid_password_error">Le mot de passe doit comporter au moins 10 caractères.</string>
+    <string name="ragent_auth_invalid_code_error">Le code de vérification est incorrect.</string>
+    <string name="ragent_auth_expired_code_error">Le code de vérification a expiré. Demandez un nouveau code.</string>
+    <string name="ragent_auth_code_cooldown_error">Patientez avant de demander un nouveau code.</string>
+    <string name="ragent_auth_account_locked_error">Trop de tentatives. Réessayez plus tard ou réinitialisez votre mot de passe.</string>
+    <string name="ragent_auth_email_unavailable_error">Le service de vérification par e-mail est actuellement indisponible.</string>
+    <string name="ragent_auth_use_saved_password">Utiliser un mot de passe enregistré</string>
+    <string name="ragent_auth_no_saved_password">Aucun mot de passe enregistré n’a été trouvé. Saisissez votre identifiant et votre mot de passe manuellement.</string>
+    <string name="ragent_auth_password_manager_unavailable">Impossible d’ouvrir le gestionnaire de mots de passe. Saisissez votre identifiant et votre mot de passe manuellement.</string>
 </resources>

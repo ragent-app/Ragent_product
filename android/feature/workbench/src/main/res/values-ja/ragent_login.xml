@@ -3,4 +3,32 @@
     <string name="ragent_login_username">Ragentアカウント</string><string name="ragent_login_password">パスワード</string>
     <string name="ragent_login_credentials_error">アカウントとパスワードを確認して、もう一度お試しください。</string><string name="ragent_login_unavailable_error">Ragentログインは現在利用できません。後でもう一度お試しください。</string>
     <string name="ragent_login_failed_error">ログインできませんでした。もう一度お試しください。</string><string name="ragent_login_connections_error">現在の接続を切断してから、もう一度お試しください。</string>
+    <string name="ragent_login_email_or_username">メールアドレスまたはRagentアカウント</string>
+    <string name="ragent_auth_tab_signin">ログイン</string>
+    <string name="ragent_auth_tab_register">新規登録</string>
+    <string name="ragent_auth_tab_reset">パスワード再設定</string>
+    <string name="ragent_register_title">Ragentアカウントを作成</string>
+    <string name="ragent_register_description">メールアドレスと確認コードを使って登録します。</string>
+    <string name="ragent_register_submit">アカウントを作成</string>
+    <string name="ragent_reset_title">パスワードの再設定</string>
+    <string name="ragent_reset_description">登録済みのメールアドレスと確認コードを入力し、新しいパスワードを設定してください。</string>
+    <string name="ragent_reset_submit">パスワードを再設定</string>
+    <string name="ragent_reset_done">パスワードを更新しました。新しいパスワードでログインしてください。</string>
+    <string name="ragent_auth_email">メールアドレス</string>
+    <string name="ragent_auth_code">確認コード</string>
+    <string name="ragent_auth_send_code">コードを送信</string>
+    <string name="ragent_auth_code_sent">確認コードを送信しました。受信トレイをご確認ください。</string>
+    <string name="ragent_auth_new_password">パスワード（10文字以上）</string>
+    <string name="ragent_auth_display_name">表示名（任意）</string>
+    <string name="ragent_auth_email_taken_error">このメールアドレスはすでに登録されています。ログインしてください。</string>
+    <string name="ragent_auth_invalid_email_error">有効なメールアドレスを入力してください。</string>
+    <string name="ragent_auth_invalid_password_error">パスワードは10文字以上で入力してください。</string>
+    <string name="ragent_auth_invalid_code_error">確認コードが正しくありません。</string>
+    <string name="ragent_auth_expired_code_error">確認コードの有効期限が切れました。新しいコードをリクエストしてください。</string>
+    <string name="ragent_auth_code_cooldown_error">しばらく待ってから、もう一度コードをリクエストしてください。</string>
+    <string name="ragent_auth_account_locked_error">試行回数が多すぎます。後でもう一度試すか、パスワードを再設定してください。</string>
+    <string name="ragent_auth_email_unavailable_error">現在、メール認証サービスを利用できません。</string>
+    <string name="ragent_auth_use_saved_password">保存済みのパスワードを使用</string>
+    <string name="ragent_auth_no_saved_password">保存済みのパスワードが見つかりません。アカウントとパスワードを手動で入力してください。</string>
+    <string name="ragent_auth_password_manager_unavailable">パスワード マネージャーを開けません。アカウントとパスワードを手動で入力してください。</string>
 </resources>

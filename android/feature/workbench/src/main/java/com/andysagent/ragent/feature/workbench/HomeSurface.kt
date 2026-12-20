@@ -67,7 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.agentui.AgentConnectionStatus
 import com.andysagent.ragent.core.designsystem.AgentoAuraPhase
 import com.andysagent.ragent.core.designsystem.AgentoBreathingDot
-import com.andysagent.ragent.core.designsystem.AgentoHorizonAura
+import com.andysagent.ragent.core.designsystem.StaticHorizonAura
 import com.andysagent.ragent.core.designsystem.HorizonEdgeAuraSpec
 import com.andysagent.ragent.core.designsystem.LocalHorizonEdgeAuraController
 import com.andysagent.ragent.core.designsystem.LocalSystemBottomInsetPx
@@ -223,18 +223,11 @@ fun HomeSurface(
     }
     val edgeAuraController = LocalHorizonEdgeAuraController.current
     val bottomSafeInsetPx = LocalSystemBottomInsetPx.current
+    val homeAura = HorizonEdgeAuraSpec(ownerKey = "home", phase = homeAuraPhase)
     SideEffect {
         val controller = edgeAuraController ?: return@SideEffect
         if (isActivePage && !state.projectCatalogLoading) {
-            controller.register(
-                HorizonEdgeAuraSpec(
-                    ownerKey = "home",
-                    phase = homeAuraPhase,
-                    ambientIntensity = 0.48f,
-                    heightFraction = 0.25f,
-                    renderInEdgeStrip = true,
-                ),
-            )
+            controller.register(homeAura)
         } else {
             controller.clear("home")
         }
@@ -263,12 +256,9 @@ fun HomeSurface(
                 .fillMaxSize()
                 .background(canvasBrush),
         ) {
-            AgentoHorizonAura(
-                phase = AgentoAuraPhase.Idle,
-                ambientIntensity = 0.48f,
-                heightFraction = 0.25f,
+            StaticHorizonAura(
+                spec = homeAura,
                 bottomBleedPx = bottomSafeInsetPx,
-                sharedClock = edgeAuraController,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth(),
@@ -321,12 +311,9 @@ fun HomeSurface(
             // nested-scroll deltas that a LazyColumn consumes itself.
             .pullRefresh(pullRefreshState),
     ) {
-        AgentoHorizonAura(
-            phase = homeAuraPhase,
-            ambientIntensity = 0.48f,
-            heightFraction = 0.25f,
+        StaticHorizonAura(
+            spec = homeAura,
             bottomBleedPx = bottomSafeInsetPx,
-            sharedClock = edgeAuraController,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth(),

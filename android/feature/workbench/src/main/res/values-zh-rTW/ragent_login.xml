@@ -1,5 +1,5 @@
 <resources>
-    <string name="ragent_login_title">Ragent登入</string><string name="ragent_login_description">使用 Ragent 帳號和密碼登入。</string>
+    <string name="ragent_login_title">Ragent 帳號登入</string><string name="ragent_login_description">使用 Ragent 帳號和密碼登入。</string>
     <string name="ragent_login_username">Ragent帳號</string><string name="ragent_login_password">密碼</string>
     <string name="ragent_login_credentials_error">請檢查帳號和密碼後重試。</string><string name="ragent_login_unavailable_error">Ragent登入暫時無法使用，請稍後重試。</string>
     <string name="ragent_login_failed_error">登入未完成，請重試。</string><string name="ragent_login_connections_error">請先中斷目前的連線，再重試。</string>
@@ -28,4 +28,7 @@
     <string name="ragent_auth_code_cooldown_error">發送過於頻繁，請稍後再試。</string>
     <string name="ragent_auth_account_locked_error">嘗試次數過多，請稍後再試或重設密碼。</string>
     <string name="ragent_auth_email_unavailable_error">電子郵件驗證服務目前無法使用。</string>
+    <string name="ragent_auth_use_saved_password">使用已儲存的密碼</string>
+    <string name="ragent_auth_no_saved_password">找不到已儲存的密碼。請手動輸入帳號和密碼。</string>
+    <string name="ragent_auth_password_manager_unavailable">無法開啟密碼管理工具。請手動輸入帳號和密碼。</string>
 </resources>

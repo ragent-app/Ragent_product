@@ -32,4 +32,7 @@
     <string name="ragent_auth_code_cooldown_error">Please wait before requesting another code.</string>
     <string name="ragent_auth_account_locked_error">Too many attempts. Try again later or reset your password.</string>
     <string name="ragent_auth_email_unavailable_error">Email verification service is currently unavailable.</string>
+    <string name="ragent_auth_use_saved_password">Use a saved password</string>
+    <string name="ragent_auth_no_saved_password">No saved password found. Enter your account and password manually.</string>
+    <string name="ragent_auth_password_manager_unavailable">Couldn’t open the password manager. Enter your account and password manually.</string>
 </resources>

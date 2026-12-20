@@ -22,7 +22,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
-import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
 private val LocalSystemBarsReserved = staticCompositionLocalOf { false }
@@ -34,8 +33,6 @@ val LocalAgentoPageBackdropOrigin = compositionLocalOf { IntOffset.Zero }
 data class HorizonEdgeAuraSpec(
     val ownerKey: String,
     val phase: AgentoAuraPhase,
-    val voiceLevel: Float = 0f,
-    val ambientIntensity: Float = 1f,
     val heightFraction: Float = 0.32f,
     val renderInEdgeStrip: Boolean = true,
 )
@@ -46,10 +43,6 @@ class HorizonEdgeAuraController {
 
     val activeSpec: HorizonEdgeAuraSpec?
         get() = registrations["chat"] ?: registrations["home"]
-
-    internal val phaseEnteredAtMs = mutableLongStateOf(System.currentTimeMillis())
-    internal val frameNowMs = mutableLongStateOf(phaseEnteredAtMs.longValue)
-    internal val animTimeSec = mutableFloatStateOf(0f)
 
     fun register(spec: HorizonEdgeAuraSpec) {
         registrations[spec.ownerKey] = spec
@@ -76,55 +69,10 @@ fun AgentoSystemSafeArea(content: @Composable () -> Unit) {
     val controller = remember { HorizonEdgeAuraController() }
     val colors = LocalRagentColors.current
     val canvas = colors.canvas
-    val isDark = canvas.red < 0.5f
-    val motionPreference = LocalMotionPolicy.current.preference
-    val backgrounded = LocalAgentoBackgrounded.current
     val density = LocalDensity.current
     val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val bottomInsetPx = safeInsets.getBottom(density).toFloat()
     val activeSpec = controller.activeSpec
-
-    LaunchedEffect(activeSpec?.ownerKey, activeSpec?.phase, motionPreference, isDark, backgrounded) {
-        val current = activeSpec ?: return@LaunchedEffect
-        val enterMs = System.currentTimeMillis()
-        controller.phaseEnteredAtMs.longValue = enterMs
-        controller.frameNowMs.longValue = enterMs
-        if (motionPreference != MotionPreference.Full || backgrounded) {
-            return@LaunchedEffect
-        }
-        var lastDrawNs = 0L
-        var prevFrameNs = 0L
-        while (isActive) {
-            var shouldContinue = true
-            withFrameNanos { nowNs ->
-                if (prevFrameNs == 0L) prevFrameNs = nowNs
-                val nowMs = System.currentTimeMillis()
-                val elapsedMs = (nowMs - enterMs).coerceAtLeast(0L)
-                val latestVoiceLevel = controller.activeSpec?.voiceLevel ?: current.voiceLevel
-                val optics = computeAgentoAuraOptics(
-                    phase = current.phase,
-                    phaseElapsedMs = elapsedMs,
-                    nowMs = nowMs,
-                    isDark = isDark,
-                    voiceLevel = latestVoiceLevel,
-                )
-                if (optics.shouldSleep) {
-                    controller.frameNowMs.longValue = nowMs
-                    shouldContinue = false
-                    return@withFrameNanos
-                }
-                val gapMs = if (lastDrawNs == 0L) Long.MAX_VALUE else (nowNs - lastDrawNs) / 1_000_000L
-                if (gapMs >= optics.targetFrameMs) {
-                    val dtSec = ((nowNs - prevFrameNs).coerceIn(0L, 50_000_000L)) / 1_000_000_000f
-                    controller.animTimeSec.floatValue = (controller.animTimeSec.floatValue + dtSec * optics.speed) % 10_000f
-                    controller.frameNowMs.longValue = nowMs
-                    lastDrawNs = nowNs
-                    prevFrameNs = nowNs
-                }
-            }
-            if (!shouldContinue) break
-        }
-    }
 
     // Paint only reserved bands: a separate Dialog must keep its interior transparent.
     Box(Modifier.fillMaxSize().drawBehind {
@@ -145,14 +93,9 @@ fun AgentoSystemSafeArea(content: @Composable () -> Unit) {
                     .height(with(density) { bottomInsetPx.toDp() })
                     .clipToBounds(),
             ) {
-                AgentoHorizonAura(
-                    phase = activeSpec.phase,
-                    voiceLevel = activeSpec.voiceLevel,
-                    ambientIntensity = activeSpec.ambientIntensity,
-                    heightFraction = activeSpec.heightFraction,
-                    renderHeightOverridePx = safeViewportHeightPx + bottomInsetPx,
-                    verticalOffsetPx = -safeViewportHeightPx,
-                    sharedClock = controller,
+                StaticHorizonAura(
+                    spec = activeSpec,
+                    viewportHeightPx = safeViewportHeightPx + bottomInsetPx,
                 )
             }
         }

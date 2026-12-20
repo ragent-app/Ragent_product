@@ -3,4 +3,32 @@
     <string name="ragent_login_username">Cuenta de Ragent</string><string name="ragent_login_password">Contraseña</string>
     <string name="ragent_login_credentials_error">Comprueba tu cuenta y contraseña e inténtalo de nuevo.</string><string name="ragent_login_unavailable_error">El inicio de sesión de Ragent no está disponible. Inténtalo más tarde.</string>
     <string name="ragent_login_failed_error">No se pudo iniciar sesión. Inténtalo de nuevo.</string><string name="ragent_login_connections_error">Cierra la conexión existente antes de volver a intentarlo.</string>
+    <string name="ragent_login_email_or_username">Correo electrónico o cuenta de Ragent</string>
+    <string name="ragent_auth_tab_signin">Iniciar sesión</string>
+    <string name="ragent_auth_tab_register">Registrarse</string>
+    <string name="ragent_auth_tab_reset">Recuperar contraseña</string>
+    <string name="ragent_register_title">Crear una cuenta de Ragent</string>
+    <string name="ragent_register_description">Regístrate con tu correo electrónico y el código de verificación.</string>
+    <string name="ragent_register_submit">Crear cuenta</string>
+    <string name="ragent_reset_title">Restablecer contraseña</string>
+    <string name="ragent_reset_description">Introduce el correo electrónico asociado a tu cuenta y el código de verificación para establecer una nueva contraseña.</string>
+    <string name="ragent_reset_submit">Restablecer contraseña</string>
+    <string name="ragent_reset_done">Contraseña actualizada. Inicia sesión con tu nueva contraseña.</string>
+    <string name="ragent_auth_email">Correo electrónico</string>
+    <string name="ragent_auth_code">Código de verificación</string>
+    <string name="ragent_auth_send_code">Enviar código</string>
+    <string name="ragent_auth_code_sent">Código de verificación enviado. Revisa tu bandeja de entrada.</string>
+    <string name="ragent_auth_new_password">Contraseña (mínimo 10 caracteres)</string>
+    <string name="ragent_auth_display_name">Nombre visible (opcional)</string>
+    <string name="ragent_auth_email_taken_error">Este correo electrónico ya está registrado. Inicia sesión con tu cuenta.</string>
+    <string name="ragent_auth_invalid_email_error">Introduce una dirección de correo electrónico válida.</string>
+    <string name="ragent_auth_invalid_password_error">La contraseña debe tener al menos 10 caracteres.</string>
+    <string name="ragent_auth_invalid_code_error">El código de verificación es incorrecto.</string>
+    <string name="ragent_auth_expired_code_error">El código de verificación ha caducado. Solicita uno nuevo.</string>
+    <string name="ragent_auth_code_cooldown_error">Espera un momento antes de solicitar otro código.</string>
+    <string name="ragent_auth_account_locked_error">Demasiados intentos. Inténtalo más tarde o restablece tu contraseña.</string>
+    <string name="ragent_auth_email_unavailable_error">El servicio de verificación por correo electrónico no está disponible en este momento.</string>
+    <string name="ragent_auth_use_saved_password">Usar una contraseña guardada</string>
+    <string name="ragent_auth_no_saved_password">No se ha encontrado ninguna contraseña guardada. Introduce tu cuenta y contraseña manualmente.</string>
+    <string name="ragent_auth_password_manager_unavailable">No se ha podido abrir el gestor de contraseñas. Introduce tu cuenta y contraseña manualmente.</string>
 </resources>

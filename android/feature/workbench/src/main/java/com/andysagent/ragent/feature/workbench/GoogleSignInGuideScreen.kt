@@ -54,6 +54,7 @@ fun GoogleSignInGuideScreen(
     onContinueWithDemo: (() -> Unit)? = null,
     onLocalRuntime: () -> Unit = {},
     showLocalRuntime: Boolean = false,
+    onRegisterRagent: (() -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
 
@@ -135,6 +136,10 @@ fun GoogleSignInGuideScreen(
                     }
 
                     Spacer(Modifier.height(8.dp))
+                    onRegisterRagent?.let { register ->
+                        OnboardingTextAction(stringResource(R.string.ragent_register_title), register,
+                            Modifier.testTag("account-register-ragent"))
+                    }
                     if (showLocalRuntime) OnboardingTextAction(stringResource(R.string.local_runtime_entry), onLocalRuntime, quiet = true)
                     onContinueWithBrowser?.let { browser ->
                         OnboardingTextAction(stringResource(R.string.sign_in_guide_continue_with_browser), browser,

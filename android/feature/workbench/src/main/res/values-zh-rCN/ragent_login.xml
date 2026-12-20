@@ -1,5 +1,5 @@
 <resources>
-    <string name="ragent_login_title">Ragent登录</string>
+    <string name="ragent_login_title">Ragent 账号登录</string>
     <string name="ragent_login_description">使用 Ragent 账号和密码登录。</string>
     <string name="ragent_login_username">Ragent账号</string>
     <string name="ragent_login_password">密码</string>
@@ -32,4 +32,7 @@
     <string name="ragent_auth_code_cooldown_error">发送过于频繁，请稍后再试。</string>
     <string name="ragent_auth_account_locked_error">尝试次数过多，请稍后再试或重置密码。</string>
     <string name="ragent_auth_email_unavailable_error">邮箱验证服务当前不可用。</string>
+    <string name="ragent_auth_use_saved_password">使用已保存的密码</string>
+    <string name="ragent_auth_no_saved_password">未找到已保存的密码。请手动输入账号和密码。</string>
+    <string name="ragent_auth_password_manager_unavailable">无法打开密码管理器。请手动输入账号和密码。</string>
 </resources>
