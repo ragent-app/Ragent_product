@@ -105,6 +105,7 @@ try {
 
   const claudeAutoRun = await createFixtureRun('claude-auto-replay');
   const claudeAutoState = {
+    turnActive: true,
     riskMode: 'recommended', cwd: root, riskContextValid: true,
     pendingApprovals: new Map(), autoApprovedMcpRequestIds: new Set(),
   };
@@ -119,6 +120,7 @@ try {
 
   const claudePromptRun = await createFixtureRun('claude-prompt-replay');
   const claudePromptState = {
+    turnActive: true,
     riskMode: 'recommended', cwd: root, riskContextValid: true,
     pendingApprovals: new Map(), autoApprovedMcpRequestIds: new Set(),
   };

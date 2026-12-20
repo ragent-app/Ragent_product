@@ -241,6 +241,7 @@ const state = {
   settingsDetailToken: 0,
   catalogGeneration: 0,
   connectGeneration: 0,
+  capabilityGeneration: 0,
   explicitNewChat: false,
 };
 
@@ -1332,6 +1333,23 @@ function updateConnectStage(stage) {
   }
 }
 
+// A recovered channel can be backed by a restarted host, or a refreshed
+// credential. Never apply the previous channel's answer to a different host.
+async function refreshConnectionCapabilities() {
+  const request = ++state.capabilityGeneration;
+  const generation = state.connectGeneration;
+  const signal = state.connectAbort?.signal;
+  let capabilities;
+  try {
+    const response = await state.transport.fetch('/api/capabilities', { method: 'GET', signal });
+    if (response.ok) capabilities = await response.json();
+  } catch {}
+  if (signal?.aborted || generation !== state.connectGeneration || request !== state.capabilityGeneration ||
+      state.connStatus !== 'ready') return;
+  state.capabilities = capabilities || {};
+  if (state.tab === 'home' || (state.tab === 'settings' && state.settingsPage === 'assistant')) renderCurrentTab();
+}
+
 async function ensureTransport() {
   if (!state.deviceIdentity && !isLocalHostMode) {
     state.deviceIdentity = await loadOrCreateBrowserDeviceIdentity();
@@ -1353,6 +1371,8 @@ async function ensureTransport() {
         state.connOffline = false;
         state.connReconnectAttempt = 0;
         if (event.recovered || event.renewed) {
+          if (event.recovered && state.capabilities?.assistantHome) state.capabilities = null;
+          void refreshConnectionCapabilities();
           void chatController?.refresh?.();
           scheduleRemoteCatalogRefresh();
         }
@@ -1444,12 +1464,15 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
       },
     });
     if (connGen !== state.connectGeneration || connectSignal.aborted) return;
-    state.capabilities = capabilities || null;
+    // null means negotiation is pending. Missing capabilities after negotiation
+    // must deny assistant access without blocking ordinary chats on older hosts.
+    state.capabilities = capabilities || {};
     state.connPathInfo = pathInfo || null;
     state.connStatus = 'ready';
     state.connOffline = false;
     state.connReconnectAttempt = 0;
     state.hasConnectedChatInstanceId = computer.instanceId;
+    if (!capabilities) void refreshConnectionCapabilities();
     try { sessionStorage.setItem(LAST_INSTANCE_KEY, computer.instanceId); } catch {}
     els.connectingOverlay.hidden = true;
 
@@ -2394,11 +2417,16 @@ function confirmUnbindComputerSheet(comp) {
         try {
           await cloudAuth.revokeDevice(comp.instanceId);
           if (state.activeComputer?.instanceId === comp.instanceId) {
+            ++state.connectGeneration;
+            ++state.catalogGeneration;
+            state.connectAbort?.abort();
             state.transport?.disconnect?.({ releaseTurn: true, silent: true });
             chatController?.destroy?.();
             chatController = null;
             els.nativeChatMount.replaceChildren();
             state.activeComputer = null;
+            state.capabilities = null;
+            assistant?.reset();
             state.hasConnectedChatInstanceId = '';
             state.connStatus = 'disconnected';
             state.projects = [];
@@ -3720,7 +3748,6 @@ function clearSignedInState() {
   els.settingsDetailMount.dataset.detailToken = String(++state.settingsDetailToken);
   clearTimeout(refreshCatalogTimer);
   state.connectAbort?.abort();
-  assistant?.reset();
   closeSheet();
   closeCommandPalette();
   els.sheetBody.replaceChildren();
@@ -3743,6 +3770,7 @@ function clearSignedInState() {
   chatController = null;
   els.nativeChatMount.replaceChildren();
   state.activeComputer = null;
+  assistant?.reset();
   state.hasConnectedChatInstanceId = '';
   state.connStatus = 'disconnected';
   state.projects = [];

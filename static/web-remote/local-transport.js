@@ -272,15 +272,17 @@ export class LocalWebTransportController {
       err.status = capResp.status;
       throw err;
     }
-    if (capResp.ok) {
-      this.capabilities = await capResp.json().catch(() => null);
-    }
+    const capabilities = capResp.ok ? await capResp.json().catch(() => null) : null;
     if (signal?.aborted || generation !== this._connectGeneration) {
       throw new DOMException('Aborted', 'AbortError');
     }
 
     this._connected = true;
     await this._openWebSocket(generation);
+    if (signal?.aborted || generation !== this._connectGeneration) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    this.capabilities = capabilities;
     const pathInfo = { mode: 'local', label: window.location.host || 'localhost' };
     this._emitState({ status: 'ready', pathInfo, offline: false, attempt: 0 });
     return { capabilities: this.capabilities, pathInfo };

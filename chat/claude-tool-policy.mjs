@@ -106,7 +106,9 @@ export function decideClaudeToolApproval(approval, { riskMode = '' } = {}) {
   if (!reason) return null;
   const input = inputObject(approval);
   if (!validateKnownInput(toolName, input)) {
-    if (riskMode === 'full-auto') {
+    // Web access is scoped to validated network requests. An invalid URL
+    // (including file:) cannot be treated as a safe web operation.
+    if (riskMode === 'full-auto' && !CAUTION_TOOLS.has(toolName)) {
       const risk = { ...riskFor('safe', `full-auto: ${toolName}`), confidence: 'high' };
       return { decision: 'auto-allow', reason: `full-auto: ${toolName}`, risk };
     }

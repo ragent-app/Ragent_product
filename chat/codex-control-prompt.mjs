@@ -69,6 +69,13 @@ function exchangePrompt({ socket, child, prompt, cwd, model, effort, developerIn
     const finish = (error) => {
       if (settled) return;
       settled = true;
+      if (isolatedConversation && error) {
+        // Only fixed local failure categories. Never log RPC payloads,
+        // account identifiers, prompts, or the provider's error text.
+        const stage = checkingAccount ? 'account' : !threadId ? 'startup'
+          : !turnSent ? 'isolation' : !turnId ? 'turn-start' : 'inference';
+        console.warn('[home-assistant] Codex request failed at %s', stage);
+      }
       clearTimeout(timer);
       // Interrupt only this fresh thread's turn. Never terminate the shared
       // process, retry a prompt, or cancel another caller's work.
@@ -131,6 +138,9 @@ function exchangePrompt({ socket, child, prompt, cwd, model, effort, developerIn
         return;
       }
       if (message.id === 1 && !message.method) {
+        if (isolatedConversation && Number.isInteger(message.error?.code)) {
+          console.warn('[home-assistant] Codex thread/start RPC code %d', message.error.code);
+        }
         if (message.error || !message.result?.thread?.id) return finish(new Error('Codex background thread could not start'));
         threadId = String(message.result.thread.id);
         // Older servers can silently ignore isolation. Never send a user
@@ -141,12 +151,20 @@ function exchangePrompt({ socket, child, prompt, cwd, model, effort, developerIn
           }));
         }
         turnSent = true;
-        write(buildCodexAppServerTurnStartMessage({
-          threadId, text: prompt, cwd, model, reasoningEffort: effort, permissionMode: 'never-read-only',
-        }));
+        const turn = buildCodexAppServerTurnStartMessage({
+          threadId, text: prompt, cwd: isolatedConversation ? undefined : cwd,
+          model, reasoningEffort: effort, permissionMode: 'never-read-only',
+        });
+        // Even a cwd-only override reintroduces the default local environment
+        // on 0.179. Keep the thread's explicitly empty environment list.
+        if (isolatedConversation) turn.params.environments = [];
+        write(turn);
         return;
       }
       if (message.id === 2 && !message.method) {
+        if (isolatedConversation && Number.isInteger(message.error?.code)) {
+          console.warn('[home-assistant] Codex turn/start RPC code %d', message.error.code);
+        }
         if (message.error) return finish(new Error('Codex background turn could not start'));
         turnId ||= String(message.result?.turn?.id || '');
         return;

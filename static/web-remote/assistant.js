@@ -54,7 +54,7 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
   };
   let host = '', epoch = 0, session = '', recognition, mode = 'text', voiceGeneration = 0;
   let pending = false, loading, initialized = false, providers, chosen, retryTurn;
-  let language, setupKey, providerRequest = 0;
+  let language, setupKey, accessMode, providerRequest = 0;
   const completed = new Set();
   const body = el('div', 'assistant-thread');
   const intro = el('div', 'assistant-intro');
@@ -154,9 +154,9 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
     const empty = !history.childElementCount && !state.sessions.length;
     const first = ready() && !voice && !completed.has(host) && empty;
     const choosing = first && providers === false;
-    const prepared = first && providers === true && Boolean(chosen);
+    const prepared = first && available() && providers === true && Boolean(chosen);
     const connecting = !state.directoryLoaded || state.connStatus === 'connecting' ||
-      (state.connStatus === 'ready' && (!state.capabilities || (first && providers == null)));
+      (state.connStatus === 'ready' && !state.capabilities);
     mount.classList.toggle('setup', choosing || !available());
     mount.classList.toggle('choosing', choosing);
     mount.classList.toggle('prepared', prepared);
@@ -324,7 +324,14 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
   }
   function update() {
     const instance = state.activeComputer?.instanceId || '';
-    if (host !== instance) { reset(); host = instance; }
+    const access = !ready() ? null : supportsRuntime() ? 'runtime' : available() ? 'builtin' : 'chat';
+    // Keep the conversation through a transient reconnect, but discard the old
+    // history and provider selection if the owner or runtime grant changed.
+    if (host !== instance || (access && accessMode && accessMode !== access)) {
+      reset();
+      host = instance;
+    }
+    if (access) accessMode = access;
     if (!ready()) initialized = false;
     if (!available() && mode !== 'text') leave();
     renderIntro();
@@ -473,6 +480,7 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
   }
   function reset() {
     ++epoch;
+    accessMode = null;
     runtime.reset();
     leave();
     session = host = field.value = '';

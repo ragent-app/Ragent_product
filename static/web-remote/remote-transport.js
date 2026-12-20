@@ -394,14 +394,17 @@ export class RemoteWebTransportController {
     });
 
     onStage?.('negotiating_capabilities');
+    let capabilities = null;
     try {
       const capResp = await this.fetch('/api/capabilities', { method: 'GET', signal });
-      if (capResp.ok) this.capabilities = await capResp.json();
-    } catch {
-      this.capabilities = null;
-    }
+      if (capResp.ok) capabilities = await capResp.json();
+    } catch {}
 
     const pathInfo = await client.getConnectionPathInfo();
+    if (signal?.aborted || generation !== this._connectGeneration) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    this.capabilities = capabilities;
     this._emitState({ status: 'ready', pathInfo });
     return { capabilities: this.capabilities, pathInfo };
   }

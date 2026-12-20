@@ -1304,12 +1304,18 @@ function extractLifecycleAction(utterance) {
   return 'update';
 }
 
-function isPureReadQuestion(utterance) {
+function isPureReadQuestion(utterance, rule) {
   const trimmed = text(utterance, 4000);
   if (!trimmed) return false;
   // Never treat imperative cues or compound read+action clauses as pure read questions.
   const hasImperativeOrCompoundCue = /(?:帮我|请|立刻|马上|现在|去|把|给我|想要|同意|执行|并且|顺便|然后|并(?=[去把批准合并发暂停恢复唤醒取消完成归档])|please|can you|could you|would you|let's|go ahead|now\b|execute|do it|\band\b|\bthen\b|\balso\b|&&|;|；)/iu.test(trimmed);
   if (hasImperativeOrCompoundCue) return false;
+  // In a question about delivery, a previously sent message is the object
+  // of the query. A separate send instruction must still require approval.
+  if (rule?.actionKind === 'external_send' && /(?:如何|怎样|怎么)(?:确认|检查|判断|核对|查看)/u.test(trimmed)) {
+    const rest = trimmed.replace(/(?:已(?:经)?|从(?:手机|电脑|网页)(?:端)?)?发送(?:过)?的(?:这条|那条)?(?:消息|邮件|通知)/gu, '');
+    if (rest !== trimmed && !rule.pattern.test(rest)) return true;
+  }
   // Strict explanatory diagnostic question about a past failure/block ("为什么上次合并 PR 失败了？", "Why did email send fail?")
   const isExplanatoryFailureQuestion = /(?:为什么|为啥|为何|原因|根因|why\s+(?:did|was|were|is)|what\s+caused|how\s+come).*(?:失败|阻塞|出错|卡住|被暂停|需要审批|fail|failed|error|block|blocked|reject|rejected)/iu.test(trimmed);
   if (isExplanatoryFailureQuestion) return true;

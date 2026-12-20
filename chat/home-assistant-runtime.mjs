@@ -77,6 +77,8 @@ export async function answerHomeQuestion({ session, runtime, historyTurns, utter
   } catch (cause) {
     if (['CODEX_CONTROL_BROKER_REQUIRED', 'CODEX_CONTROL_ACCOUNT_UNVERIFIED',
       'ASSISTANT_RUNTIME_UNAVAILABLE'].includes(cause?.code)) throw unavailable();
+    console.warn('[home-assistant] %s failed during %s', runtime.tool,
+      conversationScope ? 'inference' : 'provider preparation');
     throw error('The assistant could not complete this request', 503, 'ASSISTANT_INFERENCE_FAILED');
   } finally {
     if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});

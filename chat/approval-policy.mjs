@@ -52,13 +52,14 @@ const HARD_REDLINE_REASON_CODES = new Set([
   'delete_filesystem_root',
   'delete_system_path',
   'delete_home_root',
+  'delete_git_metadata',
   'destructive_erase',
 ]);
 
 /**
  * Hard redlines that are never auto-allowed even under full-auto:
  * touching Ragent control-plane protected roots/secrets, or catastrophic
- * root/system/home-directory destruction.
+ * root/system/home-directory or repository metadata destruction.
  */
 export function isHardRedlineRisk(risk) {
   if (!risk || typeof risk !== 'object') return false;

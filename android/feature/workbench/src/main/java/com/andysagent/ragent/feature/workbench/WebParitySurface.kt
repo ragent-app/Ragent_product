@@ -158,7 +158,7 @@ fun WebParitySurface(
     val writable = if (crossProviders) selectedProviderInstance?.available == true && !state.actionInProgress
         else connectedForWrites && !(page == WebParityPage.Connectors && state.actionInProgress)
     CompositionLocalProvider(LocalRemoteSettingsWritable provides writable) {
-    AgentoSurface(modifier.fillMaxSize(), color = if (page == WebParityPage.ModelProviders || page == WebParityPage.Harnesses)
+    AgentoSurface(modifier.fillMaxSize(), color = if (page == WebParityPage.Harnesses)
         LocalRagentColors.current.surfaceLow else LocalRagentColors.current.canvas) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (page != WebParityPage.Devices) SettingsWebHeader(
@@ -189,26 +189,9 @@ fun WebParitySurface(
                         when (page) {
                             WebParityPage.Agents -> AgentsAppsPage(state, onEvent, projectId)
                             WebParityPage.Connectors -> ConnectorsPage(state, onEvent)
-                            WebParityPage.ModelProviders -> if (crossProviders) {
-                                Column(Modifier.fillMaxSize().background(LocalRagentColors.current.surfaceLow)) {
-                                    if (state.providerTargetId == null || selectedProviderInstance?.available != true)
-                                        ProviderInstanceSelector(state, onEvent, targetConnectionStates = targetConnectionStates)
-                                    if (state.providerTargetId == null) AccountProvidersOverview(state, onEvent)
-                                    else if (selectedProviderInstance?.available == true) key(state.providerTargetId) {
-                                        ProvidersPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, providerLabel,
-                                            instanceSelector = { ProviderInstanceSelector(state, onEvent, Modifier, targetConnectionStates) },
-                                            onManageHarnesses = onManageHarnesses, targetId = state.providerTargetId)
-                                    } else Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        if (selectedProviderInstance?.loading == true) Text(stringResource(R.string.pi_loading))
-                                        else {
-                                            val connected = selectedProviderInstance?.instance?.id?.let(targetConnectionStates::get) == RuntimeConnectionState.Connected
-                                            Text(stringResource(if (connected) R.string.pi_config_failed_connected else R.string.pi_config_failed))
-                                            ProviderInstanceFailureText(selectedProviderInstance?.failure)
-                                        }
-                                        OnboardingTextAction(stringResource(R.string.pi_retry), { state.providerTargetId?.let { onEvent(WebParityEvent.RetryProviderInstance(it)) } })
-                                    }
-                                }
-                            } else ProvidersPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, targetLabel,
+                            WebParityPage.ModelProviders -> if (crossProviders) ProviderDirectory(
+                                state, selectedProviderInstance, onEvent, targetConnectionStates, onManageHarnesses,
+                            ) else ProvidersPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, targetLabel,
                                 onManageHarnesses = onManageHarnesses, targetId = targetId)
                             WebParityPage.Harnesses -> HarnessesPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, targetId)
                             WebParityPage.Devices -> DevicesPage(
@@ -932,9 +915,69 @@ private fun ProviderQuotaSection(snapshot: JsonObject) {
 }
 
 @Composable
+private fun ProviderDirectory(
+    state: WebParityUiState,
+    selected: ProviderInstanceSnapshot?,
+    onEvent: (WebParityEvent) -> Unit,
+    targetConnectionStates: Map<String, RuntimeConnectionState>,
+    onManageHarnesses: (() -> Unit)?,
+) {
+    val restricted = LocalRestrictedDemoEnvironment.current
+    var picking by remember { mutableStateOf(false) }
+    var addTarget by remember { mutableStateOf<String?>(null) }
+    // An overview action selects the management computer only. The current chat
+    // and provider writes must keep their independent target checks.
+    LaunchedEffect(state.providerTargetId, selected?.loading, selected?.available, restricted) {
+        if (restricted || state.providerTargetId != addTarget || selected?.loading == false && !selected.available) {
+            addTarget = null
+        }
+    }
+    if (selected?.available == true) {
+        key(selected.instance.id) {
+            ProvidersPage(restrictDemoParityState(state, restricted), onEvent, selected.instance.label,
+                onManageHarnesses = onManageHarnesses, targetId = selected.instance.id,
+                targetConnectionStates = targetConnectionStates,
+                startAdding = addTarget == selected.instance.id && !selected.loading,
+                onAddHandled = { addTarget = null })
+        }
+        return
+    }
+    val overview = state.providerTargetId == null
+    val canPick = !state.actionInProgress && state.providerOAuthJob?.terminal != false &&
+        state.providerInstances.any { it.available && !it.loading }
+    Column(Modifier.fillMaxSize()) {
+        ProviderToolbar(state, onEvent, targetConnectionStates, addEnabled = canPick,
+            onAdd = if (overview) ({ picking = true }) else null)
+        if (overview) AccountProvidersOverview(state, onEvent)
+        else SettingsGroup(Modifier.padding(horizontal = MobileList.gutter, vertical = 12.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (selected?.loading == true) Text(stringResource(R.string.pi_loading))
+                else {
+                    val connected = selected?.instance?.id?.let(targetConnectionStates::get) == RuntimeConnectionState.Connected
+                    Text(stringResource(if (connected) R.string.pi_config_failed_connected else R.string.pi_config_failed))
+                    ProviderInstanceFailureText(selected?.failure)
+                }
+                OnboardingTextAction(stringResource(R.string.pi_retry), {
+                    state.providerTargetId?.let { onEvent(WebParityEvent.RetryProviderInstance(it)) }
+                })
+            }
+        }
+    }
+    if (picking && overview && !restricted) {
+        ProviderAddTargetPicker(state, onDismiss = { picking = false }, onPick = { id ->
+            picking = false
+            addTarget = id
+            onEvent(WebParityEvent.SelectProviderInstance(id))
+        })
+    }
+}
+
+@Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> Unit, targetLabel: String?,
-    instanceSelector: (@Composable () -> Unit)? = null, onManageHarnesses: (() -> Unit)? = null, targetId: String? = null) {
+    onManageHarnesses: (() -> Unit)? = null, targetId: String? = null,
+    targetConnectionStates: Map<String, RuntimeConnectionState> = emptyMap(),
+    startAdding: Boolean = false, onAddHandled: () -> Unit = {}) {
     var dialog by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
     var firstTool by remember { mutableStateOf<ProviderHarnessChoice?>(null) }
@@ -955,19 +998,21 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
         if (targetId.isNullOrBlank()) installedProviderHarnessChoices(state.harnesses)
         else advertisedProviderHarnessChoices(state.harnesses)
     }
-    Column(Modifier.fillMaxSize().background(LocalRagentColors.current.surfaceLow)) {
-      FlowRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
-          horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        instanceSelector?.invoke()
-        if (!restrictedDemo) {
-            RemoteSettingsAction(stringResource(R.string.sp_add_provider), {
-                editingProvider = null
-                firstTool = null
-                dialog = true
-            }, enabled = writable, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Plus, null, Modifier.size(16.dp)) })
+    LaunchedEffect(startAdding) {
+        if (startAdding) {
+            if (writable && state.providerOAuthJob?.terminal != false) dialog = true
+            onAddHandled()
         }
-      }
-      LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 80.dp)) {
+    }
+    val gutter = MobileList.gutter
+    Column(Modifier.fillMaxSize().background(LocalRagentColors.current.canvas)) {
+      ProviderToolbar(state, onEvent, targetConnectionStates, addEnabled = writable, onAdd = {
+          editingProvider = null
+          firstTool = null
+          dialog = true
+      })
+      LazyColumn(Modifier.weight(1f).fillMaxWidth().mobileListEdges(),
+          contentPadding = PaddingValues(start = gutter, end = gutter, top = 12.dp, bottom = 80.dp)) {
         state.providerSavedTarget?.let { saved -> item(key = "provider-saved") {
             Text(stringResource(R.string.pi_saved, saved), style = MaterialTheme.typography.bodySmall)
         } }
@@ -1000,7 +1045,10 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
         }
         items(state.providers, key = { it.id }) { provider ->
             val harnessInstalled = state.providerHarnessesLoaded && state.harnesses.any { it.id == provider.agentType && it.installed }
-            RuntimeGroup(Modifier.fillMaxWidth().testTag("provider-card-${provider.id}")) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("provider-card-${provider.id}")
+                .clip(com.andysagent.ragent.core.designsystem.AgentoShapes.CardLarge)
+                .background(LocalRagentColors.current.quietSurface).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(modifier = Modifier.testTag("provider-info-${provider.id}"), horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact), verticalAlignment = Alignment.Top) {
                     AgentoWebIcon(runtimeMark(provider.agentType), null, Modifier.size(24.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Grid)) {
