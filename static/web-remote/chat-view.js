@@ -440,17 +440,41 @@ function normalizePlanComparisonText(value) {
   return String(value || '').replace(/<\/?proposed_plan>/gi, '').replace(/\s+/g, ' ').trim();
 }
 
-function isFinalAnswerPhase(ev) {
-  const phase = String(ev?.messagePhase || ev?.phase || ev?.metadata?.messagePhase || '').toLowerCase();
-  return phase === 'final_answer' || phase === 'final';
+function isCompletedAssistantMessage(ev) {
+  return ((ev.type === 'message' && ev.role === 'assistant') || ev.type === 'assistant_message')
+    && (!ev.messageState || ev.messageState === 'completed') && ev.completed !== false
+    && ev.textMode !== 'delta' && isAssistantMessageEvent(ev);
 }
 
-/**
- * Exact port of TurnGroupProjector + splitTurnEntries (TurnTimelineModels.kt:204-253, 332-543).
- * Groups events into turns anchored by each user prompt. Within each turn, finds the final
- * assistant reply and collapses all preceding thinking rows, tool operations, AND intermediate
- * assistant commentary into processEntries under a single quiet "处理过程 >" toggle!
- */
+function isIndependentReply(ev) {
+  const phase = String(ev.messagePhase || ev.phase || ev.metadata?.messagePhase || '').trim().toLowerCase();
+  if (!phase) return isCompletedAssistantMessage(ev);
+  return (phase === 'final_answer' || phase === 'final') && isAssistantMessageEvent(ev);
+}
+
+function isInternalCompactionEvent(ev, previous) {
+  if (ev.source === 'context_compaction_handoff') return true;
+  if (ev.type === 'message' && ev.role === 'assistant' && !ev.runId) {
+    const text = extractEventText(ev).trimStart();
+    return text.startsWith('# Auto Compress\n') && text.includes('## Kept in current context');
+  }
+  if (ev.role !== 'system') return false;
+  if (ev.type === 'context_operation') {
+    return ev.operation === 'compact_context' && ev.trigger === 'automatic'
+      && (ev.phase === 'queued' || ev.phase === 'applied');
+  }
+  if (ev.type !== 'status') return false;
+  // The host emits a plain status alongside the structured operation. Only
+  // suppress its automatic maintenance notices, never failures or reply text.
+  const text = extractEventText(ev).trim();
+  return /^Current context (?:exceeded (?:the model window \([^()\r\n]+\)|[\d,.\s]+ tokens)|overflowed) — compacting conversation…$/u.test(text)
+    || (text === 'Auto Compress finished — continue from the handoff below'
+      && previous?.type === 'context_operation' && previous.operation === 'compact_context'
+      && previous.trigger === 'automatic' && previous.phase === 'applied');
+}
+
+// Both the main conversation and the member pane receive projected history.
+// A run can deliver several independent replies between user prompts.
 function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
   const answeredCards = new Map();
   for (const group of questionGroups) {
@@ -458,15 +482,35 @@ function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
       for (const item of group.items) answeredCards.set(item.id, item.answeredText);
     }
   }
-  const rawVisible = (events || []).filter((ev) => !HIDDEN_EVENT_TYPES.has(String(ev?.type || '').toLowerCase()));
+  const rawVisible = (events || []).filter((ev, index) =>
+    !HIDDEN_EVENT_TYPES.has(String(ev?.type || '').toLowerCase())
+    && !isInternalCompactionEvent(ev, events[index - 1]));
   const planBodiesByRun = new Map();
   const mergedPlanByKey = new Map();
+  const completedById = new Map();
   const coalesced = [];
   for (const ev of rawVisible) {
     // Keep process history in the run inspector. Never project shell output
     // (which can have role=system) into the chat transcript as a notice.
     if ((isProcessOnlyEvent(ev) || ev.type === 'codex_summary_title')
         && !ev.attachments?.length && !isAsyncMessageEvent(ev)) continue;
+    // Overlapping pages can contain two revisions of one message. Keep its
+    // original place. Neither the run id nor matching prose proves a replay.
+    if (ev.canonicalMessageId && isCompletedAssistantMessage(ev)) {
+      const idx = completedById.get(ev.canonicalMessageId);
+      if (idx !== undefined) {
+        const prev = coalesced[idx];
+        if ((ev.lastEventSeq || eventSeq(ev)) >= (prev.lastEventSeq || eventSeq(prev))) {
+          coalesced[idx] = {
+            ...prev, ...ev, seq: prev.seq,
+            ...(ev.textMode === 'metadata' ? { content: extractEventText(prev) } : {}),
+            attachments: ev.attachments?.length ? ev.attachments : prev.attachments,
+          };
+        }
+        continue;
+      }
+      completedById.set(ev.canonicalMessageId, coalesced.length);
+    }
     if (isPlanEvent(ev)) {
       const intent = String(ev.planIntent || '').trim().toLowerCase() || 'proposal';
       const pid = String(ev.planId || ev.artifactId || ev.id || '').trim();
@@ -551,18 +595,13 @@ function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
     const isTurnActive = isLastTurn && isSessionWorking;
     const entries = turn.entries;
 
-    // Locate finalIndex: prefer explicit final_answer phase, else when settled use last assistant message
-    let finalIndex = -1;
-    for (let j = entries.length - 1; j >= 0; j -= 1) {
-      if (isAssistantMessageEvent(entries[j]) && isFinalAnswerPhase(entries[j])) {
-        finalIndex = j;
-        break;
-      }
-    }
-    if (finalIndex === -1 && !isTurnActive) {
+    // A settled turn may have only a commentary row for its actual answer.
+    // Use that fallback only if there is no independent completed reply.
+    let fallbackIndex = -1;
+    if (!isTurnActive && !entries.some(isIndependentReply)) {
       for (let j = entries.length - 1; j >= 0; j -= 1) {
         if (isAssistantMessageEvent(entries[j])) {
-          finalIndex = j;
+          fallbackIndex = j;
           break;
         }
       }
@@ -571,31 +610,14 @@ function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
     const processEntries = [];
     const outsideEntries = [];
 
-    if (finalIndex >= 0) {
-      for (let j = 0; j < entries.length; j += 1) {
-        const entry = entries[j];
-        if (j < finalIndex) {
-          if (isPlanEvent(entry) || isAsyncMessageEvent(entry)) {
-            outsideEntries.push(entry);
-          } else if (isNoticeEvent(entry)) {
-            if (extractEventText(entry).trim()) outsideEntries.push(entry);
-          } else {
-            processEntries.push(entry);
-          }
-        } else {
-          outsideEntries.push(entry);
-        }
-      }
-    } else {
-      // Turn has no assistant final_answer bubble yet (or only a Plan card)
-      for (const entry of entries) {
-        if (isPlanEvent(entry) || isAsyncMessageEvent(entry)) {
-          outsideEntries.push(entry);
-        } else if (isNoticeEvent(entry)) {
-          if (extractEventText(entry).trim()) outsideEntries.push(entry);
-        } else {
-          processEntries.push(entry);
-        }
+    for (const [index, entry] of entries.entries()) {
+      if (isIndependentReply(entry) || index === fallbackIndex || isPlanEvent(entry) || isAsyncMessageEvent(entry)
+          || (entry.attachments?.length && isAssistantMessageEvent(entry))) {
+        outsideEntries.push(entry);
+      } else if (isNoticeEvent(entry)) {
+        if (extractEventText(entry).trim()) outsideEntries.push(entry);
+      } else {
+        processEntries.push(entry);
       }
     }
 
@@ -728,6 +750,8 @@ function normalizeApprovalEntry(raw, fallbackRunId = '') {
   }
   return {
     ...raw,
+    batchGroup: null,
+    handoffOnly: Boolean(raw.batchId || raw.privilegedBatchId || raw.privileged === true),
     questions: raw.questions ?? raw.params?.questions ?? raw.params?.input?.questions,
     isBlocking: raw.isBlocking ?? raw.params?.isBlocking ?? true,
     approvalId,
@@ -739,36 +763,109 @@ function isBlockingApproval(apr) {
   return !(apr.isBlocking === false && (apr.kind === 'question' || apr.questions?.length));
 }
 
-function extractPendingApprovalsFromSnapshot(data, activeRun, events) {
-  const resolvedIds = new Set();
-  for (const ev of (Array.isArray(events) ? events : [])) {
-    if (ev?.type === 'approval_response') {
-      const id = String(ev.approvalId || '').trim();
-      if (id) resolvedIds.add(id);
-    }
-  }
+const batchCategories = { other: 'privileged_other', delete: 'destructive_delete' };
+const approvalKey = (runId, id, category = '') => JSON.stringify([runId, id, category]);
+
+// A turn requestId can cover both a tool and an unrelated question. Only
+// operation/provider identities in the same run can supersede a regular card.
+function approvalAliases(item) {
+  return [item?.approvalId, item?.providerRequestId, item?.providerItemId, item?.providerToolUseId,
+    item?.id, item?.opId, item?.actionId, item?.batchId].map((v) => String(v ?? '').trim()).filter(Boolean);
+}
+
+function extractPendingApprovalsFromSnapshot(data, activeRun, ctx) {
   const fallbackRunId = String(
     activeRun?.id
     || activeRun?.runId
     || data?.runActivity?.runId
     || data?.session?.activity?.run?.id
+    || ctx.activeRunId
     || '',
   ).trim();
+  const events = ctx.events.filter((ev) => ev && (!ev.sessionId || ev.sessionId === ctx.sessionId));
+  const resolved = new Set(ctx.approvalReceipts);
+  const shadowed = new Set();
+  const terminal = new Set();
+  const actionStates = new Map();
+  for (const ev of events) {
+    const run = ev.runId || fallbackRunId;
+    if (ev.type === 'approval_response' && ev.approvalId) resolved.add(approvalKey(run, ev.approvalId));
+    if (ev.type === 'run_terminal' && ev.runId) terminal.add(ev.runId);
+    if (ev.type === 'privileged_batch_response') {
+      const category = batchCategories[ev.category] || ev.category;
+      if (category) resolved.add(approvalKey(run, ev.batchId, category));
+    }
+    if (ev.type === 'approved_action_batch_response') resolved.add(approvalKey(run, ev.batchId, 'actions'));
+    if (ev.type === 'approved_action_state') actionStates.set(approvalKey(run, ev.batchId, ev.actionId), ev.state);
+  }
+  if (['completed', 'failed', 'idle', 'cancelled', 'canceled', 'interrupted'].includes(
+    data?.runActivity?.state || activeRun?.state || activeRun?.status,
+  )) terminal.add(fallbackRunId);
+
   const byId = new Map();
+  const batches = new Map();
+  for (const ev of events) {
+    if (ev.type !== 'privileged_batch_request' && ev.type !== 'approved_action_batch_request') continue;
+    const runId = ev.runId || fallbackRunId;
+    const batchId = ev.batchId;
+    for (const id of approvalAliases(ev)) shadowed.add(approvalKey(runId, id));
+    for (const field of ev.type === 'privileged_batch_request' ? ['other', 'delete', 'installAuto'] : ['actions']) {
+      const operations = Array.isArray(ev[field]) ? ev[field] : [];
+      if (!operations.length) continue;
+      for (const op of operations) {
+        for (const id of approvalAliases(op)) shadowed.add(approvalKey(runId, id));
+      }
+      // Even a resolved batch must continue suppressing its provider shadow.
+      const category = batchCategories[field] || field;
+      const key = approvalKey(runId, batchId, category);
+      if (field === 'installAuto' || terminal.has(runId) || resolved.has(key)
+        || (fallbackRunId && runId !== fallbackRunId)) continue;
+      // A provider's approval_response only settles its own tool request.
+      // A privileged category stays pending until the host resolves it.
+      const pending = field === 'actions' ? operations.filter((op) => {
+        const state = actionStates.get(approvalKey(runId, batchId, op?.actionId)) || op?.state;
+        return !state || ['proposed', 'classified', 'waiting_user', 'pending'].includes(state);
+      }) : operations;
+      if (!pending.length) continue;
+      // A partial or malformed list is unsafe: the host denies every unchecked
+      // op in this category. Managed actions require a separate signed manifest.
+      const handoffOnly = field === 'actions' || typeof ev.runId !== 'string' || !ev.runId.trim()
+        || typeof batchId !== 'string' || !batchId.trim()
+        || new Set(operations.map((op) => op?.opId)).size !== operations.length
+        || operations.some((op) => typeof op?.opId !== 'string' || !op.opId.trim()
+          || typeof op.command !== 'string' || !op.command.trim());
+      const defaults = ev.defaultSelected?.[field] ?? ev.defaultSelected?.[category];
+      const batchGroup = {
+        category, operations: pending, defaults: Array.isArray(defaults) ? defaults : [],
+        passkeyRequired: ev.passkeyRequired !== false, unavailable: Boolean(ev.executorUnavailableReasonCode),
+      };
+      batches.set(key, {
+        approvalId: key, runId, batchId, batchGroup, handoffOnly,
+        title: t(field === 'delete' ? 'chat.batch.delete' : field === 'other' ? 'chat.batch.other' : 'chat.approval_title'),
+        revision: JSON.stringify([batchGroup, handoffOnly]),
+      });
+    }
+  }
   const push = (raw) => {
     const norm = normalizeApprovalEntry(raw, fallbackRunId);
-    if (!norm || resolvedIds.has(norm.approvalId)) return;
-    byId.set(norm.approvalId, norm);
+    if (!norm || (raw.sessionId && raw.sessionId !== ctx.sessionId)) return;
+    const key = approvalKey(norm.runId, norm.approvalId);
+    if (resolved.has(key)
+      || approvalAliases(norm).some((id) => shadowed.has(approvalKey(norm.runId, id)))) return;
+    // The snapshot can mark a provider request privileged before its delayed
+    // batch arrives. A thinner replay of the same request must not downgrade it.
+    if (byId.get(key)?.handoffOnly) norm.handoffOnly = true;
+    byId.set(key, norm);
   };
   if (Array.isArray(data?.pendingApprovals)) data.pendingApprovals.forEach(push);
   else if (data?.pendingApproval) push(data.pendingApproval);
   if (Array.isArray(activeRun?.pendingApprovals)) activeRun.pendingApprovals.forEach(push);
   if (Array.isArray(activeRun?.appServerPendingApprovals)) activeRun.appServerPendingApprovals.forEach(push);
   if (Array.isArray(data?.runActivity?.pendingApprovals)) data.runActivity.pendingApprovals.forEach(push);
-  for (const ev of (Array.isArray(events) ? events : [])) {
+  for (const ev of events) {
     if (ev?.type === 'approval_request') push(ev);
   }
-  return [...byId.values()];
+  return [...batches.values(), ...byId.values()];
 }
 
 function extractAsyncQuestionsFromEvents(events, acceptedAnswers) {
@@ -900,6 +997,7 @@ export function createNativeChatController({
     submittingPlanIds: new Set(),
     expandedAnsweredQuestions: new Set(),
     approvalDrafts: new Map(),
+    approvalReceipts: new Set(),
     asyncQuestionDrafts: new Map(),
     stepTraces: [],
     currentAction: '',
@@ -2863,7 +2961,7 @@ export function createNativeChatController({
       ctx.totalTokens = Number(usageObj.totalTokens || ((Number(usageObj.inputTokens) || 0) + (Number(usageObj.outputTokens) || 0))) || 0;
     }
 
-    ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx.events);
+    ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx);
     ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
 
     const statusCandidates = [
@@ -3023,6 +3121,7 @@ export function createNativeChatController({
     ctx.pendingApprovals = [];
     ctx.asyncQuestionGroups = [];
     ctx.approvalDrafts.clear();
+    ctx.approvalReceipts.clear();
     ctx.asyncQuestionDrafts.clear();
     ctx.acceptedAsyncAnswers.clear();
     ctx.asyncQuestionAttempts.clear();
@@ -3164,7 +3263,7 @@ export function createNativeChatController({
   function computeTimelineRenderSignature() {
     const lastEv = ctx.events.length ? ctx.events[ctx.events.length - 1] : null;
     const lastEvKey = lastEv ? `${lastEv.id || ''}:${eventSeq(lastEv)}:${String(lastEv.state || lastEv.status || '')}` : '';
-    const aprIds = ctx.pendingApprovals.map((a) => `${a.approvalId || ''}:${a.status || ''}`).join(',');
+    const aprIds = ctx.pendingApprovals.map((a) => [a.runId, a.approvalId, a.status, a.revision].join(':')).join(',');
     const qIds = ctx.asyncQuestionGroups
       .map((g) => `${g.key}:${(g.items || []).filter((q) => !q.answered).length}`)
       .join(',');
@@ -3316,10 +3415,10 @@ export function createNativeChatController({
               : (data?.pendingApproval ? [data.pendingApproval] : []),
           },
           activeRun,
-          ctx.events,
+          ctx,
         );
       } else if (incoming.length) {
-        ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx.events);
+        ctx.pendingApprovals = extractPendingApprovalsFromSnapshot(data, activeRun, ctx);
       }
       if (incoming.length) {
         ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
@@ -3810,45 +3909,81 @@ export function createNativeChatController({
     }
     const gen = ctx.openGeneration;
     const runId = approval.runId || ctx.activeRunId;
-    if (!runId || !approval.approvalId) {
+    const group = approval.batchGroup;
+    const key = approvalKey(approval.runId, approval.approvalId);
+    const draft = ctx.approvalDrafts.get(key);
+    const instanceId = transport.getActiveInstance?.()?.instanceId;
+    const sameTarget = () => gen === ctx.openGeneration && transport === getTransport?.()
+      && instanceId === transport.getActiveInstance?.()?.instanceId;
+    const current = () => sameTarget() && transport.isRealtimeConnected()
+      && ctx.pendingApprovals.some((item) => item.approvalId === approval.approvalId
+        && item.runId === approval.runId && item.revision === approval.revision && !item.handoffOnly);
+    if (!runId || !approval.approvalId || !draft || !current()) {
       onToast?.(t('chat.approval_failed'));
       return;
     }
-    const draft = approval.questions?.length ? ctx.approvalDrafts.get(approval.approvalId) : null;
-    if (draft?.submitting) return;
-    const fingerprint = draft && JSON.stringify([decision, extraPayload]);
-    const requestId = draft && draft.fingerprint === fingerprint
+    if (draft.submitting) return;
+    const checkedOpIds = group && decision === 'approve'
+      ? group.operations.filter((op) => draft.selected.has(op.opId)).map((op) => op.opId) : [];
+    if (group && decision !== 'deny' && (!checkedOpIds.length || group.unavailable)) return;
+    const fingerprint = JSON.stringify([decision, extraPayload, checkedOpIds]);
+    const requestId = draft.fingerprint === fingerprint
       ? draft.requestId : `apr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    if (draft) {
-      Object.assign(draft, { submitting: true, fingerprint, requestId });
-      renderTimeline();
-    }
-    try {
-      const res = await transport.fetch(
-        `/api/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approval.approvalId)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            decision,
-            requestId,
-            ...extraPayload,
-          }),
-        },
-      );
-      if (gen !== ctx.openGeneration) return;
-      if (!res.ok && (draft || (res.status !== 404 && res.status !== 409))) {
-        const err = await res.json().catch(() => ({}));
-        if (res.status === 404 || res.status === 409) void fetchDelta();
-        throw new Error(err?.error || `${t('chat.approval_failed')} (${res.status})`);
+    Object.assign(draft, { submitting: true, fingerprint, requestId });
+    renderInbox();
+    const base = '/api/runs/' + encodeURIComponent(runId);
+    const post = async (path, body) => {
+      const res = await transport.fetch(base + path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, requestId }),
+      });
+      const result = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (result?.code === 'WEBAUTHN_CREDENTIAL_REQUIRED') throw new Error(t('chat.batch.passkey'));
+        throw new Error(result?.error || `${t('chat.approval_failed')} (${res.status})`);
       }
-      ctx.pendingApprovals = ctx.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId);
-      ctx.approvalDrafts.delete(approval.approvalId);
+      if (!result || result.error || result.ok === false) throw new Error(result?.error || t('chat.approval_failed'));
+      return result;
+    };
+    try {
+      let duplicate = false;
+      if (group) {
+        const path = '/privileged-batches/' + encodeURIComponent(approval.batchId) + '/categories/' + group.category;
+        let webauthnProof;
+        if (checkedOpIds.length && group.passkeyRequired) {
+          // Challenge and assertion must cover exactly the same signed subset.
+          if (!globalThis.PublicKeyCredential?.parseRequestOptionsFromJSON || !navigator.credentials?.get) {
+            throw new Error(t('chat.batch.passkey'));
+          }
+          const options = await post(path + '/webauthn-challenge', { checkedOpIds });
+          if (!current()) return;
+          if (options?.publicKey?.userVerification !== 'required') throw new Error(t('chat.batch.passkey'));
+          const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey);
+          const credential = await navigator.credentials.get({ publicKey });
+          if (!current()) return;
+          const proof = credential?.toJSON?.();
+          if (!proof?.response?.signature || !proof.id) throw new Error(t('chat.batch.passkey'));
+          webauthnProof = { id: proof.id, rawId: proof.rawId, response: proof.response };
+        }
+        const result = await post(path, { checkedOpIds, webauthnProof });
+        if (result?.batchId !== approval.batchId || result?.category !== group.category) {
+          throw new Error(t('chat.approval_failed'));
+        }
+        duplicate = result.duplicate === true;
+      } else {
+        const result = await post('/approvals/' + encodeURIComponent(approval.approvalId), { decision, ...extraPayload });
+        duplicate = result?.duplicate === true;
+      }
+      if (!sameTarget()) return;
+      ctx.approvalReceipts.add(group ? approval.approvalId : key);
+      ctx.pendingApprovals = ctx.pendingApprovals.filter((a) => a.approvalId !== approval.approvalId || a.runId !== approval.runId);
+      ctx.approvalDrafts.delete(key);
       if (!ctx.pendingApprovals.some(isBlockingApproval) && ctx.runStatus === 'waiting') {
         ctx.runStatus = ctx.activeRunId ? 'running' : 'idle';
       }
       if (!extraPayload.emptySkip) {
-        onToast?.(decision === 'deny' ? t('chat.denied') : t(draft ? 'chat.question.answered' : 'chat.approved'));
+        onToast?.(t(duplicate ? 'chat.batch.handled' : decision === 'deny' ? 'chat.denied'
+          : approval.questions?.length ? 'chat.question.answered' : 'chat.approved'));
       }
       notifyOuterState();
       renderComposerControls();
@@ -3856,12 +3991,13 @@ export function createNativeChatController({
       void fetchDelta();
       onCatalogDirty?.();
     } catch (err) {
-      if (gen !== ctx.openGeneration) return;
-      if (draft) {
-        draft.submitting = false;
-        renderTimeline();
-      }
-      onToast?.(err?.message || t('chat.approval_failed'));
+      if (!sameTarget()) return;
+      onToast?.(group && ['NotAllowedError', 'SecurityError', 'NotSupportedError'].includes(err?.name)
+        ? t('chat.batch.passkey') : err?.message || t('chat.approval_failed'));
+      void fetchDelta();
+    } finally {
+      draft.submitting = false;
+      if (gen === ctx.openGeneration) renderInbox();
     }
   }
 
@@ -4051,8 +4187,12 @@ export function createNativeChatController({
       return;
     }
     const first = ctx.pendingApprovals[0];
+    const firstQuestion = first?.questions?.length > 0;
+    const pendingLabel = firstQuestion ? t('chat.question.pending') : t('chat.approval_pending');
+    const detail = firstQuestion ? '' : first?.title || first?.toolName;
     for (const [kind, amount, label, glyph] of [
-      ['approval', count, [t('chat.approval_pending'), first?.title || first?.toolName || (count > 1 ? count : '')].filter(Boolean).join(' · '), 'shield-check'],
+      ['approval', count, [pendingLabel, detail || (count > 1 ? count : '')].filter(Boolean).join(' · '),
+        firstQuestion ? 'message-circle-question' : 'shield-check'],
       ['queue', queued, queued + ' · ' + t('chat.queue'), 'list-ordered'],
     ]) {
       let pill = inbox.querySelector('[data-inbox="' + kind + '"]');
@@ -4081,7 +4221,8 @@ export function createNativeChatController({
     const approvals = scope === 'queue' ? [] : ctx.pendingApprovals;
     if (!messages.length && !approvals.length) return closePopover();
     const signature = JSON.stringify([
-      approvals.map((item) => [item.approvalId, item.id, item.status, ctx.approvalDrafts.get(String(item.approvalId || item.id || 'apr'))?.submitting]),
+      approvals.map((item) => [item.runId, item.approvalId, item.status, item.revision, item.handoffOnly,
+        ctx.approvalDrafts.get(approvalKey(item.runId, item.approvalId))?.submitting]),
       messages.map((item) => [item.requestId, ctx.queueBusy.has(item.requestId)]),
     ]);
     // Keep form nodes mounted through streaming updates and keyboard resize.
@@ -4091,7 +4232,7 @@ export function createNativeChatController({
     const focus = document.activeElement;
     popoverEl.dataset.mode = 'inbox';
     popoverEl.replaceChildren();
-    pickerHeader(t(approvals.length ? 'chat.approval_title' : 'chat.queue'));
+    pickerHeader(t(!approvals.length ? 'chat.queue' : approvals[0].questions?.length ? 'chat.question.pending' : 'chat.approval_title'));
     for (const apr of approvals) popoverEl.appendChild(buildApprovalCard(apr));
     for (const message of messages) {
       const item = document.createElement('div');
@@ -5724,18 +5865,78 @@ export function createNativeChatController({
     return card;
   }
 
+  function appendBatchControls(card, apr, draft) {
+    const group = apr.batchGroup;
+    if (apr.handoffOnly || !group) {
+      for (const op of group?.operations || []) {
+        const description = op?.summary || op?.description || op?.command;
+        if (description) teamNote(card, description);
+      }
+      teamNote(card, t('chat.batch.android'));
+      return;
+    }
+    const selectable = !group.unavailable && !draft.submitting;
+    if (!draft.selected) {
+      draft.selected = new Set(group.operations.filter((op) => group.defaults.includes(op.opId)).map((op) => op.opId));
+    }
+    const approve = teamButton(t('chat.batch.approve'), () => void submitApproval(apr, 'approve'));
+    const deny = teamButton(t('chat.deny'), () => void submitApproval(apr, 'deny'));
+    approve.className = 'pill-btn pill-btn-primary pill-btn-sm';
+    deny.className = 'pill-btn pill-btn-danger pill-btn-sm';
+    approve.disabled = !selectable || !draft.selected.size;
+    deny.disabled = Boolean(draft.submitting);
+    for (const op of group.operations) {
+      const row = document.createElement('label');
+      row.className = 'approval-batch-op';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = draft.selected.has(op.opId);
+      box.disabled = !selectable;
+      box.addEventListener('change', () => {
+        if (box.checked) draft.selected.add(op.opId);
+        else draft.selected.delete(op.opId);
+        approve.disabled = !selectable || !draft.selected.size;
+      });
+      const detail = document.createElement('span');
+      const summary = op.explanation?.summary || op.description;
+      if (summary && summary !== op.command) detail.textContent = summary;
+      const command = document.createElement('code');
+      command.className = 'approval-card-cmd';
+      command.textContent = op.command;
+      detail.append(command);
+      if (op.cwd) {
+        const cwd = document.createElement('small');
+        cwd.textContent = op.cwd;
+        detail.append(cwd);
+      }
+      if ((op.risk?.tier || op.risk) === 'danger') detail.prepend(createIconSvg('shield-alert', 16));
+      row.append(box, detail);
+      card.append(row);
+    }
+    teamNote(card, t(group.unavailable ? 'chat.batch.unavailable' : 'chat.batch.scope'));
+    const actions = document.createElement('div');
+    actions.className = 'approval-card-actions';
+    if (!group.unavailable) actions.append(approve);
+    actions.append(deny);
+    card.append(actions);
+  }
+
   function buildApprovalCard(apr) {
     const card = document.createElement('div');
     card.className = 'approval-card';
     const questions = Array.isArray(apr.questions) && apr.questions.length ? apr.questions : null;
     const optional = !isBlockingApproval(apr);
 
-    const head = document.createElement('div');
-    head.className = 'approval-card-head';
-    head.append(createIconSvg(questions ? 'chat' : 'shield', 18), document.createTextNode(
-      apr.title || t(optional ? 'chat.question.optional' : questions ? 'chat.question.title' : 'chat.approval_title'),
-    ));
-    card.appendChild(head);
+    const title = questions && (apr.title === apr.toolName || /^(?:AskUserQuestion|ask_user_question|request_user_input|item\/tool\/requestUserInput)$/i.test(apr.title))
+      ? '' : apr.title;
+    if (!questions || optional || title) {
+      const head = document.createElement('div');
+      head.className = 'approval-card-head';
+      head.append(createIconSvg(questions ? 'message-circle-question' : 'shield', 18), document.createTextNode(
+        title || t(optional ? 'chat.question.optional' : 'chat.approval_title'),
+      ));
+      card.appendChild(head);
+    }
 
     if (apr.summary || apr.description || (!questions && apr.reason) || apr.message) {
       const p = document.createElement('p');
@@ -5745,16 +5946,27 @@ export function createNativeChatController({
       card.appendChild(p);
     }
 
-    // 1. Multi-question approval (e.g. ask_user_question / request_user_input)
-    const draftKey = String(apr.approvalId || apr.id || 'apr');
-    const draftBucket = ctx.approvalDrafts.get(draftKey) || {};
+    const draftKey = approvalKey(apr.runId, apr.approvalId);
+    const existing = ctx.approvalDrafts.get(draftKey);
+    const draftBucket = existing && existing.revision === apr.revision ? existing : { revision: apr.revision };
     ctx.approvalDrafts.set(draftKey, draftBucket);
-
+    if (apr.batchGroup || apr.handoffOnly) {
+      appendBatchControls(card, apr, draftBucket);
+      return card;
+    }
+    // 1. Multi-question approval (e.g. ask_user_question / request_user_input)
     if (questions) {
+      card.classList.add('approval-question');
       if (!Array.isArray(draftBucket.answersState) || draftBucket.answersState.length !== questions.length) {
         draftBucket.answersState = questions.map(() => ({ selected: new Set(), custom: '' }));
       }
       const answersState = draftBucket.answersState;
+      const submitBtn = document.createElement('button');
+      const hasAnswer = (answer) => answer.selected.size > 0 || Boolean(answer.custom.trim());
+      const syncSubmit = () => {
+        submitBtn.disabled = Boolean(draftBucket.submitting)
+          || !(optional ? answersState.some(hasAnswer) : answersState.every(hasAnswer));
+      };
       const codex = apr.providerMethod === 'item/tool/requestUserInput' || apr.source === 'codex-app-server'
         || apr.approvalId.startsWith('item/tool/requestUserInput:') || optional;
       questions.forEach((q, qIdx) => {
@@ -5768,69 +5980,93 @@ export function createNativeChatController({
           h.textContent = String(q.header);
           block.appendChild(h);
         }
+        const opts = Array.isArray(q?.options) ? q.options : [];
+        if (opts.length) {
+          const hint = document.createElement('small');
+          hint.textContent = t(isMulti ? 'chat.question.select_multiple' : 'chat.question.select_one');
+          block.append(hint);
+        }
         const prompt = document.createElement('p');
         prompt.className = 'question-item-prompt';
         prompt.textContent = String(q?.question || q?.prompt || q?.title || '');
         block.appendChild(prompt);
 
-        const opts = Array.isArray(q?.options) ? q.options : [];
         if (opts.length) {
           const chipWrap = document.createElement('div');
           chipWrap.className = 'question-options-wrap';
+          chipWrap.classList.toggle('is-multiple', isMulti);
           opts.forEach((rawOpt, value) => {
             const label = typeof rawOpt === 'string' ? rawOpt : String(rawOpt?.label || rawOpt?.value || '');
             if (!label) return;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `question-option-chip${st.selected.has(value) ? ' is-selected' : ''}`;
+            btn.value = String(value);
             btn.disabled = Boolean(draftBucket.submitting);
-            btn.textContent = label;
-            if (rawOpt?.description) btn.title = String(rawOpt.description);
+            btn.setAttribute('aria-pressed', String(st.selected.has(value)));
+            const copy = document.createElement('span');
+            copy.textContent = label;
+            if (rawOpt?.description && String(rawOpt.description).trim() !== label.trim()) {
+              const note = document.createElement('small');
+              note.textContent = rawOpt.description;
+              copy.append(note);
+            }
+            const indicator = document.createElement('span');
+            indicator.className = 'question-indicator';
+            indicator.append(createIconSvg('check', 13));
+            btn.append(indicator, copy);
             btn.addEventListener('click', () => {
               if (isMulti) {
                 if (st.selected.has(value)) st.selected.delete(value);
                 else st.selected.add(value);
-                btn.classList.toggle('is-selected', st.selected.has(value));
               } else {
                 st.selected.clear();
                 st.selected.add(value);
                 st.custom = '';
                 input.value = '';
-                for (const s of chipWrap.querySelectorAll('.question-option-chip')) {
-                  s.classList.toggle('is-selected', s === btn);
-                }
               }
+              syncSelection();
             });
             chipWrap.appendChild(btn);
           });
           block.appendChild(chipWrap);
         }
 
-        const input = document.createElement('input');
-        input.type = q?.isSecret ? 'password' : 'text';
+        const input = document.createElement(q?.isSecret ? 'input' : 'textarea');
+        if (q?.isSecret) input.type = 'password';
+        else input.rows = 1;
         input.className = 'text-input question-custom-input';
         input.dataset.draftFocusKey = `apr:${draftKey}:${qIdx}`;
         input.disabled = Boolean(draftBucket.submitting);
         input.value = st.custom;
-        input.placeholder = opts.length ? t('chat.question.custom_placeholder') : t('chat.question.input_placeholder');
+        const syncSelection = () => {
+          block.querySelectorAll('.question-option-chip').forEach((btn) => {
+            const selected = st.selected.has(Number(btn.value));
+            btn.classList.toggle('is-selected', selected);
+            btn.setAttribute('aria-pressed', String(selected));
+          });
+          syncSubmit();
+        };
         input.addEventListener('input', () => {
           st.custom = input.value;
-          if (!isMulti && st.custom.trim()) {
-            st.selected.clear();
-            block.querySelectorAll('.is-selected').forEach((btn) => btn.classList.remove('is-selected'));
-          }
+          if (!isMulti && st.custom.trim()) st.selected.clear();
+          syncSelection();
         });
-        if (!codex || !opts.length || q.isOther !== false) block.appendChild(input);
+        if (!codex || !opts.length || q.isOther !== false) {
+          const label = document.createElement('label');
+          label.textContent = t(opts.length ? 'chat.question.additional' : 'chat.question.input_placeholder');
+          label.append(input);
+          block.append(label);
+        }
         card.appendChild(block);
       });
 
       const actions = document.createElement('div');
       actions.className = 'approval-card-actions';
-      const submitBtn = document.createElement('button');
       submitBtn.type = 'button';
-      submitBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      submitBtn.disabled = Boolean(draftBucket.submitting);
-      submitBtn.textContent = t(draftBucket.submitting ? 'chat.question.submitting' : 'chat.question.submit');
+      submitBtn.className = 'rg-action pill-btn pill-btn-primary';
+      syncSubmit();
+      submitBtn.textContent = t(draftBucket.submitting ? 'chat.question.submitting' : 'chat.question.answer');
       submitBtn.addEventListener('click', () => {
         const customAnswers = answersState.map((st) => st.custom.trim());
         const multiChoices = answersState.map((st) => [...st.selected]);
@@ -5865,7 +6101,7 @@ export function createNativeChatController({
 
       const denyBtn = document.createElement('button');
       denyBtn.type = 'button';
-      denyBtn.className = optional ? 'pill-btn pill-btn-sm' : 'pill-btn pill-btn-danger pill-btn-sm';
+      denyBtn.className = 'text-action-btn';
       denyBtn.disabled = Boolean(draftBucket.submitting);
       denyBtn.textContent = t(optional ? 'chat.question.skip' : 'chat.deny');
       denyBtn.addEventListener('click', () => {
@@ -5939,6 +6175,7 @@ export function createNativeChatController({
       const actions = document.createElement('div');
       actions.className = 'approval-card-actions';
       const acceptBtn = document.createElement('button');
+      acceptBtn.disabled = Boolean(draftBucket.submitting);
       acceptBtn.type = 'button';
       acceptBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
       acceptBtn.textContent = t('chat.question.submit');
@@ -5954,6 +6191,7 @@ export function createNativeChatController({
         });
       });
       const declineBtn = document.createElement('button');
+      declineBtn.disabled = Boolean(draftBucket.submitting);
       declineBtn.type = 'button';
       declineBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
       declineBtn.textContent = t('chat.deny');
@@ -5995,6 +6233,7 @@ export function createNativeChatController({
     denyBtn.textContent = t('chat.deny');
     denyBtn.addEventListener('click', () => { void submitApproval(apr, 'deny'); });
 
+    for (const button of [allowBtn, sessionBtn, denyBtn]) button.disabled = Boolean(draftBucket.submitting);
     actions.append(allowBtn, sessionBtn, denyBtn);
     card.appendChild(actions);
     return card;
