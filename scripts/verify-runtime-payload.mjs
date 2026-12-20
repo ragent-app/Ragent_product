@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,9 +20,21 @@ function within(root, path) {
   const rel = relative(root, path);
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
+// The signed @openai/codex 0.179.0 Darwin ARM64 CLI joins four static strings
+// in its constant pool (offset 242562945). The resulting identifier matches
+// the provider token pattern. This is the digest of the unmodified executable
+// from the npm archive, verified with Apple's codesign (Team ID 2DC432GLL2).
+// Scan every byte, and report this exact reviewed artifact separately.
+const reviewedDarwinCli = {
+  path: 'Resources/app/vendor/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex',
+  bytes: 298985840,
+  sha256: 'dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf',
+};
+
 export async function scanRuntimePayload(root) {
   root = await realpath(resolve(root));
   const findings = [];
+  const reviewed = [];
   let files = 0;
   const walk = async (dir) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -44,18 +58,29 @@ export async function scanRuntimePayload(root) {
       let overlap = '';
       let preceding = '';
       const found = new Set();
-      for await (const chunk of createReadStream(path, { encoding: 'utf8', highWaterMark: 64 * 1024 })) {
-        const text = preceding + overlap + chunk;
+      const digest = name === reviewedDarwinCli.path && facts.size === reviewedDarwinCli.bytes
+        ? createHash('sha256') : null;
+      const decoder = new StringDecoder('utf8');
+      for await (const chunk of createReadStream(path, { highWaterMark: 64 * 1024 })) {
+        digest?.update(chunk);
+        const text = preceding + overlap + decoder.write(chunk);
         for (const kind of secretKinds(text)) found.add(kind);
         const nextStart = Math.max(0, text.length - 32768);
         preceding = nextStart ? text[nextStart - 1] : '';
         overlap = text.slice(nextStart);
       }
-      for (const kind of found) findings.push({ path: name, kind });
+      const tail = decoder.end();
+      if (tail) for (const kind of secretKinds(preceding + overlap + tail)) found.add(kind);
+      const verified = digest?.digest('hex') === reviewedDarwinCli.sha256;
+      for (const kind of found) {
+        if (verified && kind === 'provider-secret') {
+          reviewed.push({ path: name, kind, sha256: reviewedDarwinCli.sha256, reason: 'codex-0.179.0-constant-pool' });
+        } else findings.push({ path: name, kind });
+      }
     }
   };
   await walk(root);
-  return { ok: findings.length === 0, files, findings };
+  return { ok: findings.length === 0, files, findings, ...(reviewed.length ? { reviewed } : {}) };
 }
 async function main() {
   const [root, ...extra] = process.argv.slice(2);
