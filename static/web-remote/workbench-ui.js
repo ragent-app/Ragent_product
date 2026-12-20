@@ -1,5 +1,5 @@
 import { createIconSvg as icon } from './icons.js';
-import { t } from './i18n.js';
+import { getLocale, t } from './i18n.js';
 
 // All user and server text stays in text nodes. The DOM structure mirrors the
 // reusable group, work row, project and empty state components in the design.
@@ -72,28 +72,55 @@ function workCopy(title, detail) {
   return view('span', 'rg-work-copy', view('strong', '', title), detail ? view('small', '', detail) : null);
 }
 
+function catalogMark(cls, label, glyph) {
+  const mark = view('span', cls, glyph);
+  mark.setAttribute('role', 'img');
+  mark.setAttribute('aria-label', label);
+  mark.title = label;
+  return mark;
+}
+
+function pinMark() {
+  return catalogMark('rg-catalog-pin', t('sessions.pinned'), icon('pin', 14));
+}
+
 export function projectGroup(title, projects, open, add) {
   return view('section', 'rg-work', sectionTitle(title, add, t('library.add'), 'plus'),
     view('div', 'rg-work-list', ...projects.map(project =>
-      control('rg-work-row', () => open(project), icon('folder', 30), workCopy(project.name, project.folder),
+      control('rg-work-row', () => open(project), view('span', 'rg-emblem', icon('folder', 32)),
+        workCopy(project.name, project.folder), project.pinned ? pinMark() : null,
         view('span', 'rg-caret', icon('chevron-right', 16))))));
+}
+
+function sessionTime(timestamp, today, dateFormat) {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  if (date.toDateString() !== today) return dateFormat.format(date);
+  return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
 }
 
 export function sessionGroup(title, sessions, { active, projects, open, more, all }) {
   const list = view('div', 'rg-work-list');
   const root = view('section', 'rg-work', title && sectionTitle(title, all, t('library.all')), list);
   const names = new Map(projects.map(p => [p.id, p.name]));
+  const today = new Date().toDateString();
+  const dateFormat = new Intl.DateTimeFormat(getLocale(), { month: 'short', day: 'numeric' });
   for (const session of sessions) {
     const waiting = session.status === 'waiting';
     const status = waiting ? session.question ? 'question' : 'approval'
-      : session.status === 'running' ? 'working' : session.status === 'failed' ? 'failed' : 'done';
-    const glyph = session.members > 1 ? 'users' : session.pinned ? 'pin'
-      : ({ question:'message-circle-question', approval:'shield-check', working:'loader-circle',
-        failed:'circle-alert', done:'check' })[status];
+      : session.status === 'running' ? 'working' : session.cancelled ? 'cancelled'
+        : session.status === 'failed' ? 'failed' : 'done';
+    const glyph = ({ question:'message-circle-question', approval:'shield-check', working:'loader-circle',
+      failed:'info', cancelled:'info', done: session.members > 1 ? 'users' : 'chat' })[status];
+    const error = status === 'failed' || status === 'cancelled';
+    const mark = error
+      ? catalogMark('rg-emblem ' + status, t(status === 'failed' ? 'chat.member_failed' : 'chat.stopped'), icon(glyph, 20))
+      : view('span', 'rg-emblem ' + status, icon(glyph, 20));
     const detail = [names.get(session.projectId), session.members > 1 && t('library.members', {n:session.members}),
-      t(status === 'failed' ? 'sessions.status.failed' : 'library.' + status)].filter(Boolean).join(' · ');
-    const row = control('rg-work-row', null, view('span', 'rg-emblem ' + status, icon(glyph, 21)),
-      workCopy(session.title, detail));
+      waiting || status === 'working' ? t('library.' + status) : sessionTime(session.activityMs, today, dateFormat),
+    ].filter(Boolean).join(' · ');
+    const row = control('rg-work-row', null, mark, workCopy(session.title, detail),
+      session.pinned ? pinMark() : null, session.unread ? catalogMark('rg-unread-dot', t('sessions.unread')) : null);
     if (active === session.id) row.setAttribute('aria-current', 'page');
     let timer, start, held = false;
     const cancel = () => { clearTimeout(timer); start = null; };

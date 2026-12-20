@@ -62,7 +62,7 @@ export function createSessionListItem(session) {
 // detailed session and transcript data stay on the existing detail routes.
 export function createCompactSessionListItem(session) {
   if (!session || typeof session !== 'object') return null;
-  const fields = ['id', 'title', 'name', 'projectId', 'templateId', 'status', 'latestSeq',
+  const fields = ['id', 'title', 'name', 'projectId', 'templateId', 'pinned', 'status', 'latestSeq',
     'lastActivityAt', 'lastEventAt', 'updatedAt', 'created', 'lastAssistantMessageAt',
     'lastReviewedAt', 'workflowStateChangedAt', 'workflowState', 'waitingAction', 'attentionKind'];
   const compact = Object.fromEntries(fields.filter((field) => Object.hasOwn(session, field))

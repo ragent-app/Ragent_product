@@ -297,35 +297,53 @@ function getAccountDisplay() {
   return { name, sub, initial };
 }
 
+function catalogTime(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const ms = typeof value === 'number' ? value : /^\d+$/.test(text) ? Number(text) : Date.parse(text);
+  return ms > 0 && Number.isFinite(new Date(ms).getTime()) ? ms : 0;
+}
+
+const CATALOG_WORKING = new Set(['running', 'working', 'streaming', 'active', 'queued', 'accepted', 'starting', 'preparing']);
+const CATALOG_WAITING = new Set(['waiting_user', 'waiting', 'waiting_approval', 'awaiting_approval', 'awaiting_decision']);
+const CATALOG_TERMINAL = new Set(['done', 'completed', 'complete', 'failed', 'error', 'cancelled', 'canceled']);
+
 function normalizeSession(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = String(raw.id || raw.sessionId || '').trim();
   if (!id) return null;
   const runState = String(raw.activity?.run?.state || raw.activity?.state || '').trim().toLowerCase();
-  const statusRaw = String(runState || raw.status || raw.runStatus || raw.state || 'idle').trim().toLowerCase();
+  const sessionState = String(raw.status || raw.runStatus || raw.state || '').trim().toLowerCase();
   const workflowState = String(raw.workflowState || '').trim().toLowerCase();
+  // A session may have started the next turn while its last run still shows
+  // a terminal state. Ignore that stale run and non-actionable idle snapshots.
+  const preferRun = CATALOG_WORKING.has(runState)
+    || (CATALOG_TERMINAL.has(runState) && !CATALOG_WORKING.has(sessionState));
+  const statusRaw = preferRun ? runState : sessionState || workflowState || runState;
   const attentionKind = String(raw.attentionKind || '').trim().toLowerCase();
+  const waitingAction = String(raw.waitingAction || attentionKind || raw.activity?.run?.kind || '').trim().toLowerCase();
   const hasApproval = Boolean(
     raw.pendingApproval
     || Number(raw.pendingApprovals) > 0
     || raw.waitingAction
     || attentionKind === 'approval'
     || attentionKind === 'question'
+    || attentionKind === 'reply'
     || attentionKind === 'waiting_user'
-    || workflowState === 'waiting_user'
-    || statusRaw.includes('approval')
-    || statusRaw === 'waiting_user'
-    || statusRaw === 'waiting',
+    || CATALOG_WAITING.has(workflowState)
+    || CATALOG_WAITING.has(sessionState)
+    || CATALOG_WAITING.has(runState)
+    || runState.includes('approval')
+    || sessionState.includes('approval'),
   );
-  const isRunning = !hasApproval && ['running', 'working', 'streaming', 'active', 'queued', 'starting', 'preparing'].includes(statusRaw);
+  const isRunning = !hasApproval && CATALOG_WORKING.has(statusRaw);
   const isFailed = statusRaw === 'failed' || statusRaw === 'error' || attentionKind === 'failed' || attentionKind === 'error';
   const rawUpdated = raw.updatedAt || raw.lastActivityAt || raw.lastEventAt || raw.lastMessageAt || raw.createdAt || raw.created || '';
-  const updatedMs = typeof rawUpdated === 'number'
-    ? rawUpdated
-    : (Date.parse(rawUpdated) || 0);
-  const reviewedMs = typeof raw.lastReviewedAt === 'number'
-    ? raw.lastReviewedAt
-    : (Date.parse(raw.lastReviewedAt || '') || 0);
+  const updatedMs = catalogTime(rawUpdated);
+  const reviewedMs = catalogTime(raw.lastReviewedAt);
+  const assistantMs = catalogTime(raw.lastAssistantMessageAt);
+  // A missing review timestamp means never reviewed. Only an actual assistant
+  // message can set the unread dot; metadata and activity changes cannot.
+  const unread = !isRunning && assistantMs > reviewedMs && (raw.lastReviewedAt == null || reviewedMs > 0);
   return {
     id,
     title: String(raw.title || raw.name || t('chat.untitled')).trim() || t('chat.untitled'),
@@ -333,10 +351,14 @@ function normalizeSession(raw) {
     folder: String(raw.folder || raw.rootPath || raw.cwd || '').trim(),
     pinned: Boolean(raw.pinned),
     status: hasApproval ? 'waiting' : isRunning ? 'running' : isFailed ? 'failed' : 'completed',
-    question: attentionKind === 'question' || attentionKind === 'waiting_user',
+    question: ['question', 'reply', 'waiting_user'].includes(waitingAction)
+      || (workflowState === 'waiting_user' && waitingAction !== 'approval'),
+    cancelled: statusRaw === 'cancelled' || statusRaw === 'canceled',
     members: Number(raw.teamMemberCount || raw.team?.members?.length || 0),
     updatedMs,
+    activityMs: catalogTime(raw.lastActivityAt) || catalogTime(raw.lastEventAt) || updatedMs,
     reviewedMs,
+    unread,
     unreadAttention: hasApproval || (isFailed && (!reviewedMs || reviewedMs < updatedMs)),
     tool: String(raw.tool || ''),
     model: String(raw.model || ''),
@@ -1570,6 +1592,16 @@ function showCreateMenu() {
 }
 
 // ---- SessionsSurface Renderer (Two-Level Projects -> Project Sessions + Search) ----
+function byRecentSession(a, b) {
+  return Number(b.pinned) - Number(a.pinned) || b.activityMs - a.activityMs;
+}
+
+function byProjectSession(a, b) {
+  const active = s => Number(s.status === 'running' || s.status === 'waiting');
+  return Number(b.pinned) - Number(a.pinned) || active(b) - active(a)
+    || b.activityMs - a.activityMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 function renderSessionsSurface() {
   const query = state.searchQuery.trim().toLowerCase();
   els.sessionsSearchClearBtn.hidden = !query;
@@ -1619,25 +1651,25 @@ function renderSessionsSurface() {
       els.sessionsContentMount.appendChild(buildProjectsGroup(t('sessions.matched_projects'), matchedProjects));
     }
     if (matchedSessions.length) {
-      els.sessionsContentMount.appendChild(buildSessionsGroup(t('sessions.matched_chats'), matchedSessions));
+      els.sessionsContentMount.appendChild(buildSessionsGroup(t('sessions.matched_chats'), matchedSessions.sort(byRecentSession)));
     }
     return;
   }
 
   const mount = els.sessionsContentMount;
-  const sorted = [...state.sessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedMs - a.updatedMs);
+  const sorted = [...state.sessions].sort(byRecentSession);
   if (selectedProject) {
     const projectId = selectedProject.id;
-    const chats = sorted.filter(s => s.projectId === projectId);
+    const chats = sorted.filter(s => s.projectId === projectId).sort(byProjectSession);
     mount.append(projectHeader(selectedProject, state.activeComputer?.alias,
       () => openChatOverlay({ startNew: true, projectId }),
       () => { state.filesInitialWorkspace = selectedProject.folder; openSettingsSubpage('files'); }));
-    if (chats.length) mount.append(buildSessionsGroup(t('library.chats'), chats));
+    if (chats.length) mount.append(buildSessionsGroup(t('library.chats'), chats, null, []));
     else mount.append(empty('messages-square', t('sessions.empty_project', { name: selectedProject.name })));
     return;
   }
 
-  const direct = sorted.filter(s => !s.projectId);
+  const direct = sorted.filter(s => !s.projectId).sort(byProjectSession);
   const linked = sorted.filter(s => s.projectId);
   const all = () => openSheet({ title: t('library.chats'), renderBody(body) {
     body.append(buildSessionsGroup('', sorted));
@@ -1664,7 +1696,20 @@ function renderSessionsSurface() {
 }
 
 function buildProjectsGroup(title, projects, add) {
-  return projectGroup(title, projects, project => {
+  // Match ProjectsReferenceSpec across the full catalog, even when the
+  // project's latest activity is outside the three-row recent preview.
+  const running = new Set();
+  const latest = new Map();
+  for (const session of state.sessions) {
+    if (!session.projectId) continue;
+    if (session.status === 'running') running.add(session.projectId);
+    latest.set(session.projectId, Math.max(latest.get(session.projectId) || 0, session.activityMs));
+  }
+  const ordered = [...projects].sort((a, b) => Number(b.pinned) - Number(a.pinned)
+    || Number(running.has(b.id)) - Number(running.has(a.id))
+    || (latest.get(b.id) || 0) - (latest.get(a.id) || 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return projectGroup(title, ordered, project => {
     state.selectedProjectId = project.id;
     state.searchQuery = els.sessionsSearchInput.value = '';
     pushHistoryLayer('project:' + project.id);
@@ -1672,9 +1717,9 @@ function buildProjectsGroup(title, projects, add) {
   }, add);
 }
 
-function buildSessionsGroup(title, sessions, all) {
+function buildSessionsGroup(title, sessions, all, projects = state.projects) {
   return sessionGroup(title, sessions, {
-    active: isDesktop() && state.activeSessionId, projects: state.projects, more: openSessionActionsSheet, all,
+    active: isDesktop() && state.activeSessionId, projects, more: openSessionActionsSheet, all,
     open(session) {
       if (state.sheetOpen) closeSheet();
       openChatOverlay({ sessionId: session.id, sessionTitle: session.title });

@@ -487,6 +487,12 @@
 .chat-picker-row:disabled { opacity: 1; }
 .chat-picker-row > svg:first-child { color: var(--rg-ink); }
 .chat-picker-row > svg:first-child + span:not(.chat-row-value) { margin-inline-end: auto; }
+/* Give the model name the remaining space before wrapping a short label. */
+:is(.chat-picker-row, .composer-action-row) > span:has(+ .chat-row-value) {
+  flex-shrink: 0;
+  max-inline-size: 55%;
+  overflow-wrap: anywhere;
+}
 .chat-picker-row > svg { color: var(--rg-muted); flex-shrink: 0; }
 .chat-picker-row:not([aria-pressed]) > svg:last-child { opacity: .6; }
 .chat-picker-row > .chat-row-value { margin-inline-end: -7px; font-weight: 400; }

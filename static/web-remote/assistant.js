@@ -173,6 +173,7 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
       task.replaceChildren(t('assistant.task'), createIconSvg('arrow-right', 16));
     }
     next.hidden = connecting || voice || choosing || prepared || available();
+    next.classList.toggle('new-chat', ready() && !available());
     next.textContent = t(ready() ? 'nav.new_chat' : 'assistant.connect');
     guide.hidden = !choosing && next.hidden;
     guide.textContent = t(choosing ? 'assistant.setup' : ready() ? 'assistant.offline'
