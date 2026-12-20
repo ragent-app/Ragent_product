@@ -675,8 +675,6 @@ fun buildAgentInlineMarkdown(
             background = codeBackground,
         ),
     )
-    // Wrap in a paragraph so the upstream single-paragraph builder treats the
-    // whole fragment as one PARAGRAPH node regardless of surrounding blocks.
     val settingsImpl = com.andysagent.ragent.core.agentui.markdown.AgentMarkdownAnnotatorSettings(
         linkTextSpanStyle = settings.linkStyle,
         codeSpanStyle = settings.codeSpanStyle,

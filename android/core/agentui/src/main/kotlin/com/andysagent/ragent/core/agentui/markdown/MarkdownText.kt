@@ -107,24 +107,17 @@ class AgentMarkdownAnnotatorSettings(
     val linkInteractionListener: LinkInteractionListener? = null,
 )
 
-/**
- * Extension function to build an `AnnotatedString` from a Markdown string.
- * This function will parse the Markdown content and apply the given styles to the text.
- *
- * It only supports TEXT and PARAGRAPH nodes.
- */
+/** The caller has already separated headings, paragraphs, list items and table cells. */
 fun String.buildMarkdownAnnotatedString(
     style: TextStyle,
     annotatorSettings: AgentMarkdownAnnotatorSettings,
     flavour: MarkdownFlavourDescriptor = GFMFlavourDescriptor(),
 ): AnnotatedString {
-    val content = this
-    val parsedTree = MarkdownParser(flavour).buildMarkdownTreeFromString(content)
-    val textNode = parsedTree.children.firstOrNull { node ->
-        node.type == MarkdownTokenTypes.TEXT || node.type == MarkdownElementTypes.PARAGRAPH
-    }
-    if (textNode == null) return buildAnnotatedString { }
-    return content.buildMarkdownAnnotatedString(
+    if (isEmpty()) return AnnotatedString("")
+    // A second block parse turns a numbered heading's label into a list and
+    // drops it when looking for a paragraph. Interpret only inline syntax.
+    val textNode = MarkdownParser(flavour).parseInline(MarkdownElementTypes.PARAGRAPH, this, 0, length)
+    return buildMarkdownAnnotatedString(
         textNode = textNode,
         style = style,
         annotatorSettings = annotatorSettings
