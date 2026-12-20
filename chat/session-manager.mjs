@@ -5681,7 +5681,6 @@ async function launchDetachedRunWithAgySlotUnlocked(sessionId, run, manifest) {
       const completed = settled?.state === 'completed';
       const outcome = completed ? 'success' : (settled?.cancelRequested === true ? 'cancelled' : 'error');
       await releaseAgyRunSlot(run.id, { outcome });
-      releaseHarnessRunBudget(run.id, { schedule: true, outcome });
       if (completed) return { queued: false, spawned: null, providerId };
       if (!terminal) stopObservedRun(run.id);
       throw error;
@@ -5690,15 +5689,8 @@ async function launchDetachedRunWithAgySlotUnlocked(sessionId, run, manifest) {
     // Keep observing the same Run instead of surfacing a definitive failure.
     return { queued: false, spawned: null, providerId };
   }
-  const afterLaunch = await getRun(run.id);
-  if (!afterLaunch || isTerminalRunState(afterLaunch.state) || afterLaunch.cancelRequested === true) {
-    const completed = afterLaunch?.state === 'completed';
-    if (afterLaunch && !completed) await requestRunCancel(run.id);
-    await releaseAgyRunSlot(run.id, { outcome: completed ? 'success' : 'cancelled' });
-    releaseHarnessRunBudget(run.id, { schedule: true, outcome: completed ? 'success' : 'cancelled' });
-    if (completed) return { queued: false, spawned, providerId };
-    throw Object.assign(new Error('Run was cancelled or completed during runner launch'), { code: 'REQUEST_CANCELLED' });
-  }
+  // Check and register under the same Run lock. A fast runner may already
+  // have published its result by the time the launch is acknowledged.
   const runnerStartedAt = nowIso();
   const startedRun = await updateRun(run.id, (current) => isTerminalRunState(current.state) || current.cancelRequested === true ? current : ({
     ...current,
@@ -5718,12 +5710,17 @@ async function launchDetachedRunWithAgySlotUnlocked(sessionId, run, manifest) {
     runnerLifecycleAcceptedAt: current.runnerLifecycleAcceptedAt || runnerStartedAt,
   }));
   if (!startedRun || isTerminalRunState(startedRun.state) || startedRun.cancelRequested === true) {
-    const completed = startedRun?.state === 'completed';
-    if (startedRun && !completed) await requestRunCancel(run.id);
-    await releaseAgyRunSlot(run.id, { outcome: completed ? 'success' : 'cancelled' });
-    releaseHarnessRunBudget(run.id, { schedule: true, outcome: completed ? 'success' : 'cancelled' });
-    if (completed) return { queued: false, spawned, providerId };
-    throw Object.assign(new Error('Run was cancelled or completed during runner launch'), { code: 'REQUEST_CANCELLED' });
+    // An acknowledged failure is a durable Run result. Preserve its error for
+    // the caller and the observer, just as for a slower provider failure.
+    const finished = startedRun?.state === 'completed'
+      || (startedRun?.state === 'failed' && startedRun.cancelRequested !== true);
+    try {
+      if (startedRun && !finished) await requestRunCancel(run.id);
+    } finally {
+      await releaseAgyRunSlot(run.id, { outcome: finished ? harnessOutcomeForRun(startedRun) : 'cancelled' });
+    }
+    if (finished) return { queued: false, spawned, providerId };
+    throw Object.assign(new Error('Run was cancelled during runner launch'), { code: 'REQUEST_CANCELLED' });
   }
   const promptReadyToRunnerMs = isoDurationMs(startedRun?.promptReadyAt, startedRun?.runnerStartedAt || runnerStartedAt);
   if (promptReadyToRunnerMs !== null && !run.runnerStartedAt) {
@@ -14726,7 +14723,9 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
     );
   }
 
-  if (!currentMessageExecution() && effectiveTool !== session.tool) {
+  // A per-turn override must not erase the session's provider or AgY binding.
+  // Still repair a stored tool when resolving its own canonical runtime.
+  if (!currentMessageExecution() && effectiveTool !== session.tool && (!requestedTool || requestedTool === previousTool)) {
     const updatedToolSession = await updateSessionTool(sessionId, effectiveTool);
     if (updatedToolSession) {
       session = updatedToolSession;

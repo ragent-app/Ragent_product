@@ -755,18 +755,29 @@ function runBroker() {
       await oauthLock.release();
       throw error;
     }
+    const handleUpstreamError = (error) => {
+      // Pipe errors can arrive after a write returned, or while shutdown is
+      // already closing the streams. Only the first fault starts shutdown.
+      if (stopping) return;
+      console.error(`[codex-broker] upstream error: ${error?.code || 'unknown'}`);
+      void shutdown();
+    };
     upstream.on('error', (error) => {
-      console.error(`[codex-broker] upstream error: ${error?.message || error}`);
-      upstreamReady = false;
-      for (const client of clients) client.end();
-      // A spawn error has no live authenticated child.
+      // A failed spawn has no child to emit exit. A live child retains the
+      // OAuth lock through stream failures until its actual exit below.
       if (!upstream.pid) void oauthLock?.release();
+      handleUpstreamError(error);
     });
+    upstream.stdin.on('error', handleUpstreamError);
+    upstream.stdout.on('error', handleUpstreamError);
     const reader = createInterface({ input: upstream.stdout });
+    reader.on('error', handleUpstreamError);
     reader.on('line', (line) => {
+      if (stopping) return;
       try { handleUpstreamMessage(JSON.parse(line)); } catch {}
     });
     upstream.on('exit', () => {
+      stopping = true;
       upstreamReady = false;
       upstreamMacIdentity = null;
       for (const client of clients) client.end();
@@ -776,7 +787,7 @@ function runBroker() {
     if (process.platform === 'darwin' && upstream.exitCode === null && upstream.signalCode === null) {
       upstreamMacIdentity = captureMacCodexIdentity(upstream.pid);
     }
-    try { upstream.stdin.write(`${JSON.stringify(initializeMessage())}\n`); } catch {}
+    try { upstream.stdin.write(`${JSON.stringify(initializeMessage())}\n`); } catch (error) { handleUpstreamError(error); }
   };
 
   const waitForUpstreamExit = (timeoutMs = 5_000) => {
@@ -968,6 +979,9 @@ function runBroker() {
   };
 
   const attachClient = (client) => {
+    // A peer may disconnect with writes in flight. Its close handler below
+    // still owns cleanup of that connection's requests and thread bindings.
+    client.on('error', () => client.destroy());
     if (stopping) { client.destroy(); return; }
     clients.add(client);
     let buffer = '';
@@ -1050,6 +1064,7 @@ function runBroker() {
     if (shutdownPromise) return shutdownPromise;
     shutdownPromise = (async () => {
       stopping = true;
+      upstreamReady = false;
       // Drop the listener before waiting for Codex during service shutdown.
       // The OAuth lock stays with the upstream until it actually exits.
       closeListener();

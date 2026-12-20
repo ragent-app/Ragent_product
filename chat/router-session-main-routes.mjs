@@ -1416,12 +1416,16 @@ export async function handleSessionMainRoutes({
           error.statusCode = 403;
           throw error;
         }
-        const requestedTool = authSession?.role === 'visitor'
-          ? rawManagedSession.tool
-          : (typeof payload?.tool === 'string' && payload.tool.trim() ? payload.tool.trim() : rawManagedSession.tool);
         const sessionProvider = rawManagedSession.providerProfile || rawManagedSession.providerProfileId || '';
         const explicitProvider = typeof payload?.providerProfile === 'string' ? payload.providerProfile.trim() : '';
         const explicitModel = typeof payload?.model === 'string' ? payload.model.trim() : '';
+        // Older composers echo their last tool on every send. Only a scoped
+        // runtime selection may override the session for this turn. A durable
+        // tool switch goes through PATCH, including for tools without models.
+        const selectedTool = typeof payload?.tool === 'string' ? payload.tool.trim() : '';
+        const requestedTool = authSession?.role !== 'visitor' && selectedTool &&
+          (explicitProvider || explicitModel || harnessCapabilityIds.length > 0)
+          ? selectedTool : rawManagedSession.tool;
         const ownerSelection = authSession?.role === 'owner' && !authSession.temporaryControlAdapter
           && !WORKBENCH_EXECUTION_POLICY;
         const useSessionDefaults = ownerSelection && requestedTool === rawManagedSession.tool;
