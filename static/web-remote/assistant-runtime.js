@@ -191,7 +191,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
       }
       mount.replaceChildren(group('', [{ title: t('assistant.device'), icon: 'laptop',
         value: state.activeComputer?.alias || state.activeComputer?.instanceId, onClick: connect }]),
-      group(t('assistant.inference'), rows), view('p', 'rg-field-note', error || t('assistant.next_turn')),
+      group(t('assistant.inference'), rows), view('p', 'rg-field-note', error || t(p ? 'assistant.provider_note' : 'assistant.next_turn')),
       group('', [{ title: t('assistant.voice_settings'), icon: 'audio-lines', onClick: voice }]));
       if (error) mount.append(control('rg-btn', () => void refresh(), t('nav.refresh')));
       else if (!loading && !p && (tool || (first && !staged))) mount.append(control('rg-btn',

@@ -887,6 +887,11 @@ export function createNativeChatController({
     deltaInFlight: false,
     deltaQueued: false,
     pendingRuntimePersist: null,
+    runtimeEdits: {},
+    runtimeSaveError: '',
+    runtimeRevision: 0,
+    refreshSessionMeta: false,
+    lastMetaReadAt: 0,
     openGeneration: 0,
   };
 
@@ -1012,7 +1017,7 @@ export function createNativeChatController({
   const composerFrame = document.createElement('div');
   composerFrame.className = 'agent-composer-frame';
 
-  // Popover backdrop + Anchored EffortSliderPopover / RuntimePickerPopover
+  // Backdrop and anchored runtime picker
   const popoverBackdrop = document.createElement('div');
   popoverBackdrop.className = 'composer-popover-backdrop';
   popoverBackdrop.hidden = true;
@@ -1204,7 +1209,6 @@ export function createNativeChatController({
   planBadgeClose.addEventListener('click', (e) => {
     e.stopPropagation();
     ctx.planMode = false;
-    if (ctx.sessionMeta) ctx.sessionMeta.interactionMode = 'agent';
     void persistSessionRuntime({ interactionMode: 'agent' });
     renderComposerControls();
   });
@@ -1698,7 +1702,7 @@ export function createNativeChatController({
     if (!refresh && existing?.loading) return existing.models || [];
     if (!refresh && existing?.loaded && existing.models.length > 0) return existing.models;
 
-    ctx.modelsByTool.set(key, {
+    const request = {
       models: existing?.models || [],
       defaultModel: existing?.defaultModel || '',
       effortLevels: existing?.effortLevels || null,
@@ -1706,7 +1710,8 @@ export function createNativeChatController({
       loading: true,
       loaded: Boolean(existing?.loaded),
       error: '',
-    });
+    };
+    ctx.modelsByTool.set(key, request);
     if (ctx.popoverMode === 'models' || ctx.popoverMode === 'effort') renderPopover();
 
     try {
@@ -1718,7 +1723,7 @@ export function createNativeChatController({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json().catch(() => ({}));
       const parsed = extractModelsFromApiResponse(data, id);
-      if (generation !== ctx.openGeneration || key !== modelCatalogKey(id)) return [];
+      if (generation !== ctx.openGeneration || ctx.modelsByTool.get(key) !== request) return [];
       ctx.modelsByTool.set(key, {
         ...parsed,
         loading: false,
@@ -1726,22 +1731,21 @@ export function createNativeChatController({
         error: '',
       });
 
-      // Keep selectedModel aligned with the active tool's real catalog
+      // A different provider may be selected before its predecessor responds.
+      // Finish caching by request key without modifying the new selection.
+      if (key !== modelCatalogKey(ctx.selectedTool)) return [];
       const activeToolId = ctx.selectedTool || ctx.sessionMeta?.tool || ctx.toolsCatalog[0]?.id || '';
-      if (id === activeToolId && parsed.models.length > 0) {
+      if (!ctx.sessionId && !ctx.pendingCreation && id === activeToolId && parsed.models.length > 0) {
         const hasCurrent = ctx.selectedModel && parsed.models.some((m) => m.id === ctx.selectedModel);
         if (!hasCurrent) {
-          const sessionMatch = ctx.sessionMeta?.model && parsed.models.some((m) => m.id === ctx.sessionMeta.model)
-            ? ctx.sessionMeta.model
-            : '';
-          ctx.selectedModel = sessionMatch || parsed.defaultModel || parsed.models[0].id;
+          ctx.selectedModel = parsed.defaultModel || parsed.models[0].id;
         }
       }
       renderComposerControls();
       if (ctx.popoverMode) renderPopover();
       return parsed.models;
     } catch (err) {
-      if (generation !== ctx.openGeneration || key !== modelCatalogKey(id)) return [];
+      if (generation !== ctx.openGeneration || ctx.modelsByTool.get(key) !== request) return [];
       const prev = ctx.modelsByTool.get(key);
       ctx.modelsByTool.set(key, {
         models: prev?.models || [],
@@ -1752,6 +1756,7 @@ export function createNativeChatController({
         loaded: true,
         error: err?.message || '',
       });
+      if (key !== modelCatalogKey(ctx.selectedTool)) return [];
       if (ctx.popoverMode) renderPopover();
       return prev?.models || [];
     }
@@ -1786,7 +1791,7 @@ export function createNativeChatController({
         renderComposerControls();
         if (ctx.popoverMode) renderPopover();
       } else {
-        if (!ctx.selectedTool || !list.some((tl) => tl.id === ctx.selectedTool)) {
+        if (!ctx.selectedTool || (!ctx.sessionId && !ctx.pendingCreation && !list.some((tl) => tl.id === ctx.selectedTool))) {
           const fromSession = ctx.sessionMeta?.tool && list.some((tl) => tl.id === ctx.sessionMeta.tool)
             ? ctx.sessionMeta.tool
             : '';
@@ -1821,15 +1826,16 @@ export function createNativeChatController({
   }
 
   function getSelectedToolMeta() {
-    return ctx.toolsCatalog.find((tl) => tl.id === (ctx.selectedTool || ctx.sessionMeta?.tool)) || ctx.toolsCatalog[0] || null;
+    const id = ctx.selectedTool || ctx.sessionMeta?.tool;
+    return (id ? ctx.toolsCatalog.find((tl) => tl.id === id) : ctx.toolsCatalog[0]) || null;
   }
 
   function getSelectedModelMeta() {
     const tool = getSelectedToolMeta();
     const toolId = tool?.id || ctx.selectedTool || ctx.sessionMeta?.tool || '';
     const models = getModelsForTool(toolId);
-    const targetId = ctx.selectedModel || ctx.sessionMeta?.model;
-    return models.find((m) => m.id === targetId) || models[0] || null;
+    const targetId = ctx.selectedModel || getModelsEntryForTool(toolId)?.defaultModel;
+    return (targetId ? models.find((m) => m.id === targetId) : models[0]) || null;
   }
 
   function providerFamily() {
@@ -1992,6 +1998,7 @@ export function createNativeChatController({
     popoverEl.setAttribute('role', 'dialog');
     composerHost.classList.add('has-popover');
     if (mode === 'runtime' || mode === 'effort' || mode === 'models') {
+      if (ctx.sessionId && Date.now() - ctx.lastMetaReadAt > 5000) void refreshRuntimeMeta();
       if (!ctx.toolsCatalog.length) void loadToolsCatalog();
       else void loadModelsForTool(ctx.selectedTool);
       void loadProviders();
@@ -2129,118 +2136,16 @@ export function createNativeChatController({
     if (ctx.draftProjectId) popoverEl.append(teamButton(t('chat.clear_project'), () => pick('')));
   }
 
-  // Exact Android 20dp rounded capsule track + 4dp stop dots + 32dp pure white circular thumb
-  function buildAndroidEffortSlider(effortLevels, currentIdx, onChange, onCommit) {
-    const wrap = document.createElement('div');
-    wrap.className = 'effort-slider-wrap';
-
-    const maxIdx = Math.max(1, effortLevels.length - 1);
-    let activeIdx = Math.max(0, Math.min(maxIdx, currentIdx));
-
-    const sliderHit = document.createElement('div');
-    sliderHit.className = 'android-effort-slider';
-    sliderHit.setAttribute('role', 'slider');
-    sliderHit.setAttribute('tabindex', '0');
-    sliderHit.setAttribute('aria-label', t('chat.thinking_effort'));
-    sliderHit.setAttribute('aria-valuemin', '0');
-    sliderHit.setAttribute('aria-valuemax', String(maxIdx));
-
-    const track = document.createElement('div');
-    track.className = 'android-effort-track';
-
-    const fill = document.createElement('div');
-    fill.className = 'android-effort-fill';
-    track.appendChild(fill);
-
-    const dotsWrap = document.createElement('div');
-    dotsWrap.className = 'android-effort-dots';
-    const dotEls = effortLevels.map((_, i) => {
-      const dot = document.createElement('span');
-      dot.className = 'android-effort-dot';
-      dot.style.left = `${(i / maxIdx) * 100}%`;
-      dotsWrap.appendChild(dot);
-      return dot;
+  function effortChoices(model, fallback) {
+    const levels = normalizeEffortLevels(model, fallback);
+    // The same model can offer both xhigh and max. Keep their wire IDs
+    // separate, and never assign a description by position in the catalog.
+    return levels.map((level) => {
+      const id = level.id.toLowerCase();
+      if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(id)) return level;
+      const label = t('chat.effort.' + (id === 'max' ? 'maximum' : id));
+      return { ...level, label, hint: t('chat.effort_hint.' + id) };
     });
-    track.appendChild(dotsWrap);
-
-    const thumb = document.createElement('div');
-    thumb.className = 'android-effort-thumb';
-
-    sliderHit.append(track, thumb);
-
-    const stopsRow = document.createElement('div');
-    stopsRow.className = 'effort-stops-row';
-    const stopBtns = effortLevels.map((lv, i) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'effort-stop-label';
-      btn.textContent = lv.label;
-      btn.addEventListener('click', () => {
-        setIdx(i, true);
-      });
-      stopsRow.appendChild(btn);
-      return btn;
-    });
-
-    const paint = () => {
-      const frac = activeIdx / maxIdx;
-      const pct = frac * 100;
-      fill.style.width = `${pct}%`;
-      thumb.style.left = `calc(16px + (100% - 32px) * ${frac.toFixed(4)})`;
-      sliderHit.setAttribute('aria-valuenow', String(activeIdx));
-      sliderHit.setAttribute('aria-valuetext', effortLevels[activeIdx]?.label || '');
-      dotEls.forEach((d, i) => d.classList.toggle('is-active', i <= activeIdx));
-      stopBtns.forEach((b, i) => b.classList.toggle('is-selected', i === activeIdx));
-    };
-
-    const setIdx = (nextIdx, commitNow = false) => {
-      const clamped = Math.max(0, Math.min(maxIdx, Math.round(nextIdx)));
-      if (clamped !== activeIdx) {
-        activeIdx = clamped;
-        paint();
-        onChange?.(effortLevels[activeIdx], activeIdx);
-      }
-      if (commitNow) onCommit?.(effortLevels[activeIdx], activeIdx);
-    };
-
-    const idxFromClientX = (clientX) => {
-      const rect = track.getBoundingClientRect();
-      if (rect.width <= 0) return activeIdx;
-      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      return Math.round(frac * maxIdx);
-    };
-
-    let dragging = false;
-    sliderHit.addEventListener('pointerdown', (e) => {
-      dragging = true;
-      sliderHit.setPointerCapture?.(e.pointerId);
-      setIdx(idxFromClientX(e.clientX), false);
-    });
-    sliderHit.addEventListener('pointermove', (e) => {
-      if (!dragging) return;
-      setIdx(idxFromClientX(e.clientX), false);
-    });
-    const endDrag = (e) => {
-      if (!dragging) return;
-      dragging = false;
-      sliderHit.releasePointerCapture?.(e.pointerId);
-      onCommit?.(effortLevels[activeIdx], activeIdx);
-    };
-    sliderHit.addEventListener('pointerup', endDrag);
-    sliderHit.addEventListener('pointercancel', endDrag);
-    sliderHit.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        setIdx(activeIdx + 1, true);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-        e.preventDefault();
-        setIdx(activeIdx - 1, true);
-      }
-    });
-
-    paint();
-    wrap.append(sliderHit, stopsRow);
-    return wrap;
   }
 
   function placePopover() {
@@ -2274,7 +2179,10 @@ export function createNativeChatController({
     const activeToolId = toolMeta?.id || ctx.selectedTool || ctx.sessionMeta?.tool || '';
     const modelsEntry = getModelsEntryForTool(activeToolId);
     const modelMeta = getSelectedModelMeta();
-    const effortLevels = normalizeEffortLevels(modelMeta, modelsEntry?.effortLevels);
+    const effortLevels = ['inference', 'effort'].includes(ctx.popoverMode)
+      ? effortChoices(modelMeta, modelsEntry?.effortLevels) : [];
+    const selectedEffort = String(ctx.selectedEffort || 'medium').toLowerCase();
+    const selectedLevel = effortLevels.find((item) => item.id.toLowerCase() === selectedEffort);
 
     // An unfiltered catalog still selects a specific model@provider. Reflect
     // that provider without forcing a catalog reload or altering the draft.
@@ -2282,6 +2190,13 @@ export function createNativeChatController({
     if (ctx.popoverMode === 'runtime' || ctx.popoverMode === 'inference') {
       const inference = ctx.popoverMode === 'inference';
       pickerHeader(t(inference ? 'chat.inference' : 'chat.runtime_settings'), inference);
+      if (ctx.runtimeSaveError) {
+        pickerRow(t('devices.retry'), t('chat.runtime_settings'), () => {
+          ctx.runtimeSaveError = '';
+          void persistSessionRuntime({});
+          renderPopover();
+        });
+      }
       const navigate = (mode) => {
         ctx.popoverMode = mode;
         renderPopover();
@@ -2289,7 +2204,6 @@ export function createNativeChatController({
         if (mode === 'models') void loadModelsForTool(activeToolId);
       };
       const provider = ctx.providers.find((item) => item.id === effectiveProvider);
-      const level = effortLevels.find((item) => item.id === ctx.selectedEffort);
       if (!ctx.toolsCatalog.length && onConfigureAI) {
         pickerRow(t('assistant.configure'), '', () => configureAI());
         pickerRow(t('chat.approval_mode'), t('chat.risk.' + resolveEffectiveRiskMode()), () => navigate('risk'));
@@ -2308,7 +2222,7 @@ export function createNativeChatController({
           () => setup ? configureAI(providerFamily()) : navigate('providers')).prepend(createIconSvg('layers', 21));
         if (setup) return;
         pickerRow(t('chat.model'), model, () => navigate('models')).prepend(createIconSvg('box', 19));
-        pickerRow(t('chat.thinking_effort'), level?.label || ctx.selectedEffort, () => navigate('effort')).prepend(createIconSvg('brain', 19));
+        pickerRow(t('chat.reasoning_effort'), selectedLevel?.label || ctx.selectedEffort, () => navigate('effort')).prepend(createIconSvg('brain', 19));
       }
       return;
     }
@@ -2323,7 +2237,7 @@ export function createNativeChatController({
       }
       for (const choice of ctx.providers) {
         pickerRow(choice.label, '', () => {
-          if (choice.id !== ctx.selectedProvider) {
+          if (choice.id !== ctx.selectedProvider || ctx.runtimeSaveError) {
             ctx.setupSelection = null;
             ctx.selectedProvider = choice.id;
             ctx.selectedModel = '';
@@ -2340,43 +2254,21 @@ export function createNativeChatController({
     }
 
     if (ctx.popoverMode === 'effort') {
-      pickerHeader(t('chat.thinking_effort'), true);
-      const curIdx = Math.max(0, effortLevels.findIndex((l) => l.id.toLowerCase() === String(ctx.selectedEffort || 'medium').toLowerCase()));
-      const curLevel = effortLevels[curIdx] || effortLevels[0];
-
-      // 1. Thinking Effort Header + Custom 20dp/32dp Android Slider
-      const head = document.createElement('div');
-      head.className = 'popover-head';
-      const title = document.createElement('span');
-      title.className = 'popover-title';
-      title.textContent = modelMeta?.label || ctx.selectedModel;
-      const sup = document.createElement('span');
-      sup.className = 'popover-supporting';
-      sup.textContent = curLevel?.label || '';
-      head.append(title, sup);
-      popoverEl.appendChild(head);
-
-      if (effortLevels.length > 1) {
-        popoverEl.appendChild(buildAndroidEffortSlider(
-          effortLevels,
-          curIdx,
-          (next) => {
-            if (!next) return;
-            ctx.selectedEffort = next.id;
-            sup.textContent = next.label;
-          },
-          () => {
-            void persistSessionRuntime({ effort: ctx.selectedEffort });
-          },
-        ));
+      pickerHeader(t('chat.reasoning_effort'), true);
+      for (const level of effortLevels) {
+        const row = pickerRow(level.label, '', () => {
+          ctx.selectedEffort = level.id;
+          void persistSessionRuntime({ effort: level.id });
+          goBack();
+        }, level === selectedLevel);
+        if (level.hint) {
+          const description = document.createElement('small');
+          description.textContent = level.hint;
+          row.firstElementChild.append(description);
+        }
       }
 
-      // Optional Fast Responses toggle (EffortSliderPopover.kt: when model supportsFast)
       if (modelMeta?.supportsFast || modelMeta?.fastModeSupported || modelMeta?.supportsFastResponses) {
-        const divFast = document.createElement('div');
-        divFast.className = 'popover-divider';
-        popoverEl.appendChild(divFast);
-
         const fastRow = document.createElement('div');
         fastRow.className = 'popover-row';
         const fLbl = document.createElement('span');
@@ -2559,6 +2451,7 @@ export function createNativeChatController({
         opt.addEventListener('click', () => {
           if (tl.id !== ctx.selectedTool) {
             ctx.setupSelection = null;
+            delete ctx.runtimeEdits.providerProfile;
             ctx.selectedProvider = '';
             ctx.providers = [];
           }
@@ -2570,19 +2463,11 @@ export function createNativeChatController({
           if (ctx.popoverMode === 'providers') void loadProviders();
           void persistSessionRuntime({
             tool: tl.id,
-            ...(firstModel ? { model: firstModel } : {}),
+            model: firstModel,
           });
           renderComposerControls();
           renderPopover();
-          void loadModelsForTool(tl.id).then((loadedModels) => {
-            if (ctx.selectedTool === tl.id && !ctx.selectedModel && loadedModels.length > 0) {
-              const chosen = getModelsEntryForTool(tl.id)?.defaultModel || loadedModels[0].id;
-              ctx.selectedModel = chosen;
-              void persistSessionRuntime({ tool: tl.id, model: chosen });
-              renderComposerControls();
-              if (ctx.popoverMode) renderPopover();
-            }
-          });
+          void loadModelsForTool(tl.id);
         });
         list.appendChild(opt);
       }
@@ -2733,9 +2618,78 @@ export function createNativeChatController({
   }
 
   // ---- Session Data Loading & Delta Polling ----
-  function applySnapshot(data) {
+  function updatedMillis(value) {
+    const raw = String(value ?? '').trim();
+    if (!raw) return null;
+    const numeric = Number(raw);
+    const ms = Number.isFinite(numeric) ? (numeric < 1e11 ? numeric * 1000 : numeric) : Date.parse(raw);
+    return Number.isFinite(ms) ? ms : null;
+  }
+
+  function sessionProfile(session) {
+    return session?.providerProfile || session?.providerProfileId
+      || (['codex', 'codex-cli', 'claude', 'claude-bidi', 'agy'].includes(session?.tool)
+        && /@([\w.-]+)$/.exec(session.model || '')?.[1]) || '';
+  }
+
+  function mergeSessionDelta(previous, patch) {
+    const session = { ...previous, ...patch };
+    const toolChanged = patch.tool && patch.tool !== previous?.tool;
+    const profile = sessionProfile(previous);
+    if (toolChanged || 'providerProfile' in patch || 'providerProfileId' in patch) {
+      session.providerProfile = patch.providerProfile || patch.providerProfileId || '';
+      delete session.providerProfileId;
+      if ((toolChanged || profile !== session.providerProfile) && !('model' in patch)) session.model = '';
+    }
+    return session;
+  }
+
+  // Session preferences can change on another device without a timeline event.
+  // A read started before our PATCH completed cannot supersede its receipt.
+  function syncSessionMeta(data, revision, { partial = false, preferencesOnly = false } = {}) {
+    if (!data || revision !== ctx.runtimeRevision || (data.id && data.id !== ctx.sessionId)) return;
+    const previous = ctx.sessionMeta;
+    const before = updatedMillis(previous?.updatedAt);
+    const after = updatedMillis(data.updatedAt);
+    if (before !== null && after !== null && after < before) return;
+    const session = partial ? mergeSessionDelta(previous, data) : data;
+    ctx.sessionMeta = session;
+    if (!partial) ctx.lastMetaReadAt = Date.now();
+    // A preference-only change applies to the next turn, even if the last
+    // completed run used a different mode. Explicit local choices still win.
+    if (preferencesOnly && previous && latestTurnRun && (!ctx.modeOverride || ctx.modeOverride.fromSession)
+        && ['agent', 'plan'].includes(session.interactionMode) && session.interactionMode !== previous.interactionMode) {
+      ctx.modeOverride = { value: session.interactionMode, untilRun: latestTurnRun, fromSession: true };
+    }
+    const edits = ctx.runtimeEdits;
+    if (session.tool && !('tool' in edits) && !('providerProfile' in edits) && !('model' in edits)) {
+      const provider = sessionProfile(session);
+      const catalogChanged = session.tool !== ctx.selectedTool || provider !== ctx.selectedProvider;
+      if (catalogChanged) {
+        ctx.providers = [];
+        ctx.providerFamilyLoaded = '';
+      }
+      ctx.selectedTool = session.tool;
+      ctx.selectedProvider = provider;
+      ctx.selectedModel = session.model || '';
+      if (catalogChanged) ctx.modelsByTool.delete(modelCatalogKey(session.tool));
+      if (!getModelsEntryForTool(ctx.selectedTool)?.loaded) void loadModelsForTool(ctx.selectedTool);
+      if (catalogChanged && ['runtime', 'inference', 'providers'].includes(ctx.popoverMode)) void loadProviders();
+    }
+    if (!('effort' in edits)) ctx.selectedEffort = session.effort || 'medium';
+    if (!('serviceTier' in edits)) ctx.fastResponses = String(session.serviceTier || '').trim().toLowerCase() === 'fast';
+    if (!('goal' in edits)) ctx.sessionGoalMode = session.goal?.enabled === true;
+    if (!('riskMode' in edits)) {
+      ctx.selectedRiskMode = String(session.riskMode || session.permissionMode || '').trim();
+      ctx.selectedRiskModeExplicit = Boolean(ctx.selectedRiskMode &&
+        (session.riskModeExplicit || ctx.selectedRiskMode !== resolveAccountDefaultRiskMode()));
+    }
+    if (['runtime', 'inference', 'providers', 'models', 'tools', 'risk', 'effort'].includes(ctx.popoverMode)) renderPopover();
+  }
+
+  function applySnapshot(data, revision) {
     ctx.loadError = '';
-    if (data?.session) ctx.sessionMeta = data.session;
+    syncSessionMeta(data?.session, revision, { preferencesOnly: data?.latestSeq === ctx.latestSeq });
     if (Array.isArray(data?.events)) {
       ctx.events = data.events;
       ctx.latestSeq = Number(data?.latestSeq) || ctx.events.reduce((m, e) => Math.max(m, eventSeq(e)), 0);
@@ -2790,34 +2744,6 @@ export function createNativeChatController({
       ctx.runStatus = 'idle';
       ctx.streamingText = '';
       ctx.liveProgressText = '';
-    }
-
-    if (!ctx.pendingRuntimePersist) {
-      if (ctx.sessionMeta?.tool) {
-        ctx.selectedTool = ctx.sessionMeta.tool;
-        ctx.selectedProvider = ctx.sessionMeta.providerProfile || '';
-        if (!getModelsEntryForTool(ctx.selectedTool)?.loaded) {
-          void loadModelsForTool(ctx.selectedTool);
-        }
-      }
-      if (ctx.sessionMeta?.model) ctx.selectedModel = ctx.sessionMeta.model;
-      if (ctx.sessionMeta?.effort) ctx.selectedEffort = ctx.sessionMeta.effort;
-      const sessionRiskMode = String(ctx.sessionMeta?.riskMode || ctx.sessionMeta?.permissionMode || '').trim();
-      if (sessionRiskMode) {
-        ctx.selectedRiskMode = sessionRiskMode;
-        ctx.selectedRiskModeExplicit = Boolean(
-          ctx.sessionMeta?.riskModeExplicit || sessionRiskMode !== resolveAccountDefaultRiskMode(),
-        );
-      } else {
-        ctx.selectedRiskMode = '';
-        ctx.selectedRiskModeExplicit = false;
-      }
-      if (typeof ctx.sessionMeta?.serviceTier === 'string') {
-        ctx.fastResponses = ctx.sessionMeta.serviceTier.trim().toLowerCase() === 'fast';
-      }
-    }
-    if (ctx.sessionMeta?.goal && typeof ctx.sessionMeta.goal === 'object') {
-      ctx.sessionGoalMode = ctx.sessionMeta.goal.enabled === true;
     }
 
     deriveRunArtifactsFromEvents();
@@ -2911,6 +2837,11 @@ export function createNativeChatController({
     clearRunDetails();
     ctx.sending = false;
     ctx.pendingRuntimePersist = null;
+    ctx.runtimeEdits = {};
+    ctx.runtimeSaveError = '';
+    ctx.runtimeRevision = 0;
+    ctx.refreshSessionMeta = false;
+    ctx.lastMetaReadAt = 0;
     ctx.pendingCreation = null;
     ctx.draftProjectId = nextId ? '' : String(projectId || '');
     ctx.setupSelection = !nextId && initial?.tool ? initial : null;
@@ -2949,6 +2880,7 @@ export function createNativeChatController({
     ctx.acceptedAsyncAnswers.clear();
     ctx.asyncQuestionAttempts.clear();
     ctx.submittingAsyncQuestionKeys.clear();
+    ctx.submittingPlanIds.clear();
     ctx.expandedAnsweredQuestions.clear();
     ctx.optimisticTurns = [];
     ctx.editingRequestId = '';
@@ -2997,6 +2929,7 @@ export function createNativeChatController({
     ctx.loadingInitial = true;
     renderTimeline();
     void loadToolsCatalog();
+    const revision = ctx.runtimeRevision;
 
     try {
       const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/snapshot?limit=${PAGE_LIMIT}`, {
@@ -3014,7 +2947,7 @@ export function createNativeChatController({
       const data = await res.json();
       if (gen !== ctx.openGeneration) return;
       ctx.loadingInitial = false;
-      applySnapshot(data);
+      applySnapshot(data, revision);
       scrollToBottom(false);
       if (ctx.deltaQueued) void fetchDelta();
     } catch (err) {
@@ -3110,6 +3043,28 @@ export function createNativeChatController({
     ].join('|');
   }
 
+  async function refreshRuntimeMeta() {
+    const transport = getTransport?.();
+    const { sessionId, openGeneration, runtimeRevision } = ctx;
+    if (!sessionId || !transport?.isRealtimeConnected?.()) return;
+    const previous = ctx.sessionMeta;
+    ctx.lastMetaReadAt = Date.now();
+    try {
+      const detail = await transport.fetch('/api/sessions/' + encodeURIComponent(sessionId), { method: 'GET', lane: 'bg' });
+      if (!detail.ok) return;
+      const { session } = await detail.json();
+      if (!session || ctx.openGeneration !== openGeneration || ctx.sessionId !== sessionId) return;
+      if (previous !== ctx.sessionMeta && updatedMillis(session.updatedAt) === null) return;
+      syncSessionMeta(session, runtimeRevision, { preferencesOnly: true });
+      syncInteractionMode();
+      notifyOuterState();
+      renderComposerControls();
+    } catch {
+      // Metadata is independent of the timeline. A failed background read
+      // must not discard a delta or turn an unsaved change into a saved one.
+    }
+  }
+
   async function fetchDelta() {
     const transport = getTransport?.();
     const sessionId = ctx.sessionId;
@@ -3123,6 +3078,9 @@ export function createNativeChatController({
     }
     ctx.deltaQueued = false;
     ctx.deltaInFlight = true;
+    const revision = ctx.runtimeRevision;
+    const refreshMeta = ctx.refreshSessionMeta;
+    ctx.refreshSessionMeta = false;
     const afterSeq = ctx.latestSeq;
     const beforeSig = computeTimelineRenderSignature();
     try {
@@ -3134,7 +3092,7 @@ export function createNativeChatController({
       const data = await res.json();
       if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
       if (data?.snapshot) {
-        applySnapshot(data.snapshot);
+        applySnapshot(data.snapshot, revision);
         return;
       }
       const incoming = Array.isArray(data?.events) ? data.events : [];
@@ -3161,6 +3119,7 @@ export function createNativeChatController({
           || approvalStateChanged
           || activeToTerminal;
         if (needsSnapshotReload) {
+          const snapshotRevision = ctx.runtimeRevision;
           const snapRes = await transport.fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${PAGE_LIMIT}`,
             { method: 'GET' },
@@ -3168,7 +3127,7 @@ export function createNativeChatController({
           if (snapRes.ok && gen === ctx.openGeneration && ctx.sessionId === sessionId) {
             const snapData = await snapRes.json();
             if (gen === ctx.openGeneration && ctx.sessionId === sessionId) {
-              applySnapshot(snapData);
+              applySnapshot(snapData, snapshotRevision);
             }
           }
           return;
@@ -3187,8 +3146,11 @@ export function createNativeChatController({
         ctx.streamingText = '';
       }
       if (data?.session) {
-        ctx.sessionMeta = data.session;
+        syncSessionMeta(data.session, revision, { partial: true, preferencesOnly: !incoming.length });
         if (!incoming.length) syncInteractionMode();
+      } else if (refreshMeta) {
+        await refreshRuntimeMeta();
+        if (gen !== ctx.openGeneration || ctx.sessionId !== sessionId) return;
       }
       const activeRun = data?.activeRun || data?.run || null;
       if (activeRun) {
@@ -3292,8 +3254,12 @@ export function createNativeChatController({
         // An older host may only support the visible delta endpoint.
         ctx.idleTimer = setTimeout(() => { ctx.idleTimer = null; void fetchDelta(); }, 3000);
       } else if (changed && afterSeq === ctx.latestSeq) {
+        ctx.refreshSessionMeta = true;
         await fetchDelta();
       } else {
+        // Remote peers may receive neither a push nor a new event when only
+        // preferences changed. Bound this read even when the wait ends early.
+        if (Date.now() - ctx.lastMetaReadAt > 30000) void refreshRuntimeMeta();
         // A saturated host may end a wait early. Avoid resubmitting in a tight loop.
         scheduleIdleWait(1000);
       }
@@ -3302,7 +3268,10 @@ export function createNativeChatController({
 
   function onVisibilityChange() {
     stopIdleWait();
-    if (ctx.paneVisible && !document.hidden && !ctx.loadingInitial) void fetchDelta();
+    if (ctx.paneVisible && !document.hidden && !ctx.loadingInitial) {
+      ctx.refreshSessionMeta = true;
+      void fetchDelta();
+    }
   }
 
   function updatePolling() {
@@ -3458,6 +3427,7 @@ export function createNativeChatController({
     ctx.submittingAsyncQuestionKeys.add(groupKey);
     renderTimeline();
     try {
+      if (!await runtimeReadyForSend(gen)) return;
       const fingerprint = JSON.stringify([replies, text]);
       const previous = ctx.asyncQuestionAttempts.get(groupKey);
       const requestId = previous?.fingerprint === fingerprint
@@ -3471,11 +3441,7 @@ export function createNativeChatController({
           ...(replies.length ? { asyncQuestionReplies: replies } : {}),
           steerIfRunning: true,
           requestId,
-          ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
-          ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
-          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
-          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          ...(ctx.sessionMeta?.effort ? { effort: ctx.sessionMeta.effort } : {}),
           uiLanguage: getLocale(),
         }),
       });
@@ -3558,10 +3524,7 @@ export function createNativeChatController({
     renderComposerControls();
 
     try {
-      if (ctx.pendingRuntimePersist) {
-        await Promise.resolve(ctx.pendingRuntimePersist).catch(() => {});
-        if (sendGen !== ctx.openGeneration) return;
-      }
+      if (!await runtimeReadyForSend(sendGen)) return;
       if (!targetSessionId) {
         const projectId = ctx.draftProjectId;
         const createRes = await transport.fetch('/api/sessions', {
@@ -3588,15 +3551,31 @@ export function createNativeChatController({
         if (sendGen !== ctx.openGeneration) return;
         targetSessionId = createdId;
         ctx.pendingCreation = { ...createdMeta, id: createdId };
+        // Creation accepts tool, profile and model, but not effort or tier.
+        if (Object.keys(ctx.runtimeEdits).length) {
+          await persistSessionRuntime({});
+          if (!await runtimeReadyForSend(sendGen)) return;
+        }
       }
 
       const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const uploadedAttachments = hadAttachments ? await uploadAttachments(targetSessionId, requestId) : [];
-      if (sendGen !== ctx.openGeneration) return;
+      if (!await runtimeReadyForSend(sendGen)) return;
       const editTarget = overrideEditTarget || (savedDraft ? savedDraft.editingRequestId : ctx.editingRequestId);
       const sendText = text || (uploadedAttachments.length ? uploadedAttachments.map((a) => a.originalName).join(', ') : '');
       const activePlanMode = ctx.planMode;
       const modeAtSend = ctx.modeOverride;
+      const revision = ctx.runtimeRevision;
+      // Ordinary messages inherit the host's current tool, profile and model.
+      // A resend instead inherits the original run, so it needs the explicit
+      // session selection. Effort is a per-turn argument on both paths.
+      const runtime = creating || editTarget ? {
+        ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+        ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
+        ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
+        ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
+        ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+      } : ctx.sessionMeta?.effort ? { effort: ctx.sessionMeta.effort } : {};
 
       const endpoint = editTarget
         ? `/api/sessions/${encodeURIComponent(targetSessionId)}/resend-edited`
@@ -3607,23 +3586,16 @@ export function createNativeChatController({
           requestId: editTarget,
           prompt: sendText,
           newRequestId: requestId,
+          interactionMode: activePlanMode ? 'plan' : 'agent',
           ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
-          ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
-          ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
-          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
-          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          ...runtime,
           uiLanguage: getLocale(),
         }
         : {
           text: sendText,
           requestId,
           ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
-          ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
-          ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
-          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
-          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          ...runtime,
           interactionMode: activePlanMode ? 'plan' : 'agent',
           ...(activePlanMode && ['claude', 'claude-bidi'].includes(ctx.selectedTool) ? { permissionMode: 'plan' } : {}),
           uiLanguage: getLocale(),
@@ -3649,7 +3621,7 @@ export function createNativeChatController({
         ctx.sessionMeta = ctx.pendingCreation;
         ctx.pendingCreation = null;
       }
-      if (respData?.session) ctx.sessionMeta = respData.session;
+      syncSessionMeta(respData?.session, revision);
       if (!editTarget && ctx.modeOverride === modeAtSend) ctx.modeOverride = null;
       if (savedDraft) {
         if (ctx.draftText === savedDraft.draftText) ctx.draftText = textarea.value = '';
@@ -4007,6 +3979,7 @@ export function createNativeChatController({
     const transport = getTransport?.();
     if (!transport?.isRealtimeConnected?.() || !ctx.sessionId || ctx.queueBusy.has(requestId)) return;
     const gen = ctx.openGeneration;
+    const revision = ctx.runtimeRevision;
     ctx.queueBusy.add(requestId);
     renderInboxPanel();
     try {
@@ -4017,7 +3990,7 @@ export function createNativeChatController({
       const data = await res.json();
       if (gen !== ctx.openGeneration) return;
       if (!res.ok) throw new Error(data?.error || 'HTTP ' + res.status);
-      if (data?.session) ctx.sessionMeta = data.session;
+      syncSessionMeta(data?.session, revision);
       onCatalogDirty?.();
       void fetchDelta();
     } catch (err) {
@@ -4731,6 +4704,7 @@ export function createNativeChatController({
   const runRows = new Map();
   const pendingRuns = new Set();
   let latestTurnRun = '';
+  let latestUserSeq = 0;
   let latestEventMode = '';
   let runRead = null;
   const runObserver = new IntersectionObserver(entries => {
@@ -4747,6 +4721,7 @@ export function createNativeChatController({
     runRows.clear();
     runInfo.clear();
     latestTurnRun = '';
+    latestUserSeq = 0;
     latestEventMode = '';
     runRead?.abort();
     runRead = null;
@@ -4757,7 +4732,9 @@ export function createNativeChatController({
     if (ctx.modeOverride?.untilRun && latestTurnRun && ctx.modeOverride.untilRun !== latestTurnRun) {
       ctx.modeOverride = null;
     }
-    const mode = ctx.modeOverride?.value || runInfo.get(latestTurnRun)?.mode || latestEventMode || ctx.sessionMeta?.interactionMode;
+    const selectedAfterTurn = latestUserSeq > 0 && ctx.sessionMeta?.interactionModeAfterSeq >= latestUserSeq;
+    const mode = ctx.modeOverride?.value || (selectedAfterTurn && ctx.sessionMeta?.interactionMode)
+      || runInfo.get(latestTurnRun)?.mode || latestEventMode || ctx.sessionMeta?.interactionMode;
     if (mode !== 'agent' && mode !== 'plan') return;
     if (ctx.planMode === (mode === 'plan')) return;
     ctx.planMode = mode === 'plan';
@@ -4830,6 +4807,7 @@ export function createNativeChatController({
     runRows.clear();
     pendingRuns.clear();
     latestTurnRun = '';
+    latestUserSeq = 0;
     latestEventMode = '';
     renderInbox();
     updateTeamBar();
@@ -4912,6 +4890,7 @@ export function createNativeChatController({
       const runId = turnRunId(turn);
       if (turn.isLastTurn) {
         latestTurnRun = runId || '';
+        latestUserSeq = turn.userEvent ? eventSeq(turn.userEvent) : 0;
         const mode = turn.userEvent?.interactionMode;
         if (mode === 'agent' || mode === 'plan') latestEventMode = mode;
       }
@@ -5399,6 +5378,7 @@ export function createNativeChatController({
 
   async function submitPlanCardAction(planEv, action, text = '') {
     const transport = getTransport?.();
+    const gen = ctx.openGeneration;
     const planId = String(planEv?.planId || planEv?.artifactId || planEv?.id || '').trim();
     if (!ctx.sessionId || !planId || !transport?.isRealtimeConnected?.()) {
       onToast?.(t('chat.connect_first'));
@@ -5409,6 +5389,7 @@ export function createNativeChatController({
     renderTimeline();
     const requestId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     try {
+      if (!await runtimeReadyForSend(gen)) return;
       const res = await transport.fetch(`/api/sessions/${encodeURIComponent(ctx.sessionId)}/plans/${encodeURIComponent(planId)}/actions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestId },
@@ -5416,9 +5397,8 @@ export function createNativeChatController({
           action,
           requestId,
           ...(text ? { text } : {}),
-          ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
-          ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
-          ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
+          ...(ctx.sessionMeta?.model ? { model: ctx.sessionMeta.model } : {}),
+          ...(ctx.sessionMeta?.effort ? { effort: ctx.sessionMeta.effort } : {}),
           uiLanguage: getLocale(),
         }),
       });
@@ -5427,6 +5407,7 @@ export function createNativeChatController({
         throw new Error(err?.error || `${t('chat.plan.action_failed')} (${res.status})`);
       }
       const data = await res.json().catch(() => ({}));
+      if (gen !== ctx.openGeneration) return;
       if (action === 'execute') {
         ctx.planMode = false;
         // The originating proposal stays visible after Execute. Its completed
@@ -5447,10 +5428,12 @@ export function createNativeChatController({
       await fetchDelta();
       onCatalogDirty?.();
     } catch (err) {
-      onToast?.(err?.message || t('chat.plan.action_failed'));
+      if (gen === ctx.openGeneration) onToast?.(err?.message || t('chat.plan.action_failed'));
     } finally {
-      ctx.submittingPlanIds.delete(planId);
-      renderTimeline();
+      if (gen === ctx.openGeneration) {
+        ctx.submittingPlanIds.delete(planId);
+        renderTimeline();
+      }
     }
   }
 
@@ -5852,38 +5835,71 @@ export function createNativeChatController({
   }
 
   function persistSessionRuntime(patch) {
-    const session = ctx.sessionMeta || ctx.pendingCreation;
-    // A local choice belongs to the next message, including while the PATCH
-    // is in flight. Other devices must not overwrite that unsent choice.
     if (patch?.interactionMode) ctx.modeOverride = { value: patch.interactionMode };
-    if (patch && typeof patch === 'object') {
-      if (session) {
-        for (const key of ['tool', 'providerProfile', 'model', 'effort', 'riskMode', 'interactionMode']) {
-          if (typeof patch[key] === 'string') session[key] = patch[key];
-        }
-      }
-      notifyOuterState();
-    }
+    notifyOuterState();
     const transport = getTransport?.();
     const sessionId = ctx.sessionId || ctx.pendingCreation?.id;
-    if (!sessionId || !transport?.isRealtimeConnected?.()) return Promise.resolve();
-    const nextPersist = Promise.resolve(ctx.pendingRuntimePersist)
-      .catch(() => {})
-      .then(async () => {
-        await transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    if (!sessionId) {
+      for (const key of ['effort', 'serviceTier', 'goal']) {
+        if (key in patch) ctx.runtimeEdits[key] = patch[key];
+      }
+      return Promise.resolve();
+    }
+    const gen = ctx.openGeneration;
+    // Keep dirty values separate from the host's last accepted preferences.
+    // Only the fields actually acknowledged by a PATCH can become clean.
+    Object.assign(ctx.runtimeEdits, patch);
+    if (ctx.pendingRuntimePersist) return ctx.pendingRuntimePersist;
+    if (ctx.runtimeSaveError) {
+      onToast?.(ctx.runtimeSaveError);
+      return Promise.resolve();
+    }
+    const current = () => gen === ctx.openGeneration && sessionId === (ctx.sessionId || ctx.pendingCreation?.id);
+    const nextPersist = Promise.resolve().then(async () => {
+      while (current() && Object.keys(ctx.runtimeEdits).length) {
+        const changes = { ...ctx.runtimeEdits };
+        if (!transport?.isRealtimeConnected?.()) throw new Error(t('chat.connect_first'));
+        const res = await transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(patch),
+          body: JSON.stringify(changes),
         });
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (ctx.pendingRuntimePersist === nextPersist) {
-          ctx.pendingRuntimePersist = null;
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = res.status === 204 ? {} : await res.json();
+        if (!current()) return;
+        if (data?.error || data?.ok === false || (data?.session?.id && data.session.id !== sessionId)) {
+          throw new Error(t('chat.send_failed'));
         }
-      });
+        for (const [field, value] of Object.entries(changes)) {
+          if (ctx.runtimeEdits[field] === value) delete ctx.runtimeEdits[field];
+        }
+        ctx.runtimeRevision++;
+        const session = data?.session || mergeSessionDelta(ctx.sessionMeta || ctx.pendingCreation, changes);
+        if (ctx.sessionId) syncSessionMeta(session, ctx.runtimeRevision);
+        else ctx.pendingCreation = session;
+      }
+    }).catch((error) => {
+      if (!current()) return;
+      ctx.runtimeSaveError = [t('chat.runtime_settings'), t('chat.member_failed'), error?.message].filter(Boolean).join(' · ');
+      onToast?.(ctx.runtimeSaveError);
+      if (['runtime', 'inference'].includes(ctx.popoverMode)) renderPopover();
+    }).finally(() => {
+      if (ctx.pendingRuntimePersist !== nextPersist) return;
+      ctx.pendingRuntimePersist = null;
+      notifyOuterState();
+      renderComposerControls();
+    });
     ctx.pendingRuntimePersist = nextPersist;
     return nextPersist;
+  }
+
+  async function runtimeReadyForSend(gen) {
+    while (gen === ctx.openGeneration && ctx.pendingRuntimePersist) await ctx.pendingRuntimePersist;
+    if (gen !== ctx.openGeneration) return false;
+    if (!ctx.runtimeSaveError) return true;
+    onToast?.(ctx.runtimeSaveError);
+    if (ctx.popoverMode !== 'runtime') openPopover('runtime');
+    return false;
   }
 
   async function compactCurrentSession() {
@@ -5903,6 +5919,7 @@ export function createNativeChatController({
     const evSessId = String(payload.sessionId || payload.session_id || '');
     if (evSessId && evSessId !== ctx.sessionId) return;
     const type = String(payload.type || '').toLowerCase();
+    if (type === 'session_invalidated' && !payload.eventsPushed && !payload.latestSeq) ctx.refreshSessionMeta = true;
     if (type === 'organization_invalidated') {
       if (ctx.organizationId && payload.organizationId && payload.organizationId !== ctx.organizationId) return;
       if (ctx.teamRefreshTimer) return;
@@ -6050,6 +6067,7 @@ export function createNativeChatController({
       const persistPatch = {};
       if (typeof patch.tool === 'string' && patch.tool.trim()) {
         if (ctx.selectedTool !== patch.tool.trim()) {
+          delete ctx.runtimeEdits.providerProfile;
           ctx.selectedProvider = '';
           ctx.providers = [];
         }
@@ -6058,15 +6076,9 @@ export function createNativeChatController({
         const cached = getModelsEntryForTool(ctx.selectedTool);
         if (!patch.model) {
           ctx.selectedModel = cached?.defaultModel || cached?.models?.[0]?.id || '';
-          if (ctx.selectedModel) persistPatch.model = ctx.selectedModel;
+          persistPatch.model = ctx.selectedModel;
         }
-        void loadModelsForTool(ctx.selectedTool).then((loadedModels) => {
-          if (ctx.selectedTool === patch.tool.trim() && !ctx.selectedModel && loadedModels.length > 0) {
-            ctx.selectedModel = getModelsEntryForTool(ctx.selectedTool)?.defaultModel || loadedModels[0].id;
-            void persistSessionRuntime({ tool: ctx.selectedTool, model: ctx.selectedModel });
-            renderComposerControls();
-          }
-        });
+        void loadModelsForTool(ctx.selectedTool);
       }
       if (typeof patch.model === 'string') {
         ctx.selectedModel = patch.model.trim();
@@ -6117,7 +6129,10 @@ export function createNativeChatController({
       if (ctx.popoverMode) renderPopover();
       renderTimeline();
     },
-    refresh() { return fetchDelta(); },
+    refresh() {
+      ctx.refreshSessionMeta = true;
+      return fetchDelta();
+    },
     refreshLinkPreviews() { renderTimeline(); },
     async useConfiguredProvider({ agentType, providerId }) {
       const generation = ctx.openGeneration;

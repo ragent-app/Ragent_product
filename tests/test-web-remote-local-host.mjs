@@ -947,7 +947,7 @@ try {
       const runtimeRow = label => zhPage.locator('.chat-picker-row', { hasText: label });
       await runtimeRow('模型与推理').click();
       assert.equal(await runtimeRow('模型').filter({ hasNotText: '提供商' }).count(), 1);
-      assert.equal(await runtimeRow('思考强度').count(), 1);
+      assert.equal(await runtimeRow('推理强度').count(), 1);
       await zhPage.locator('.chat-picker-back').click();
       assert.equal(await runtimeRow('权限模式').count(), 1);
       await runtimeRow('权限模式').click();

@@ -33,8 +33,8 @@ dialog.ob-host::backdrop {background:#10141d50}
 .ob-host[data-page=welcome] .ob-content {
   padding-top:calc(env(safe-area-inset-top,0px) + 9px);
 }
-.ob-host[data-page=welcome]:lang(zh) .ob-copy h2 {font-size:clamp(25px,7.94vw,32px);line-height:1.39;letter-spacing:-.046em}
-.ob-host[data-page=welcome]:lang(zh) .ob-copy p {font-size:clamp(13px,3.85vw,16px);line-height:1.77;color:color-mix(in srgb,var(--rg-ink) 16%,var(--rg-muted))}
+.ob-host[data-page=welcome]:lang(zh) .ob-copy h2 {letter-spacing:-1.6px}
+.ob-host[data-page=welcome]:lang(zh) .ob-copy p {color:color-mix(in srgb,var(--rg-ink) 16%,var(--rg-muted))}
 .ob-wordmark {display:flex;align-items:center;justify-content:center;font-size:21px;line-height:1;gap:5px;letter-spacing:-1px;margin-top:clamp(14px,3.6dvh,38px);font-weight:670}
 .ob-wordmark svg {width:25px}
 .ob-hero {flex:1 0 auto;display:flex;flex-direction:column;justify-content:center;gap:clamp(26px,6dvh,60px);padding:24px 0 clamp(32px,7dvh,70px)}
@@ -123,7 +123,7 @@ dialog.ob-host::backdrop {background:#10141d50}
   background:linear-gradient(170deg,color-mix(in srgb,var(--rg-bg) 52%,#879fe914),var(--rg-paper) 48%,var(--rg-bg));
   padding-top:calc(9px + env(safe-area-inset-top))
 }
-.ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-content>.ob-nav .ob-circle {width:48px;min-height:48px;background:var(--rg-card);box-shadow:0 4px 20px #14223a0d;border:.5px solid var(--rg-hair)}
+.ob-host .ob-nav .ob-circle {width:48px;min-height:48px;background:var(--rg-card);box-shadow:0 4px 20px #14223a0d;border:.5px solid var(--rg-hair)}
 .ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-copy p {margin-top:12px;line-height:1.6}
 .ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-dock {padding-top:16px}
 .ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-main {background:var(--rg-ink);color:var(--rg-paper);box-shadow:0 2px 4px #1518250b}

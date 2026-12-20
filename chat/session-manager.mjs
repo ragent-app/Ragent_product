@@ -13265,6 +13265,9 @@ export async function updateSessionRuntimePreferences(id, patch = {}) {
   }
   let toolChanged = false;
 
+  // Only an explicit mode preference supersedes the previous turn. Other
+  // metadata writes also change updatedAt and must not change the mode.
+  const modeAfterSeq = hasInteractionModePatch ? (await loadMeta(id)).latestSeq || 0 : null;
   const result = await mutateSessionMeta(id, (session) => {
     let changed = false;
 
@@ -13444,8 +13447,10 @@ export async function updateSessionRuntimePreferences(id, patch = {}) {
       const nextInteractionMode = typeof patch.interactionMode === 'string'
         ? patch.interactionMode.trim().toLowerCase()
         : '';
-      if (['agent', 'plan'].includes(nextInteractionMode) && session.interactionMode !== nextInteractionMode) {
+      if (['agent', 'plan'].includes(nextInteractionMode)
+          && (session.interactionMode !== nextInteractionMode || session.interactionModeAfterSeq !== modeAfterSeq)) {
         session.interactionMode = nextInteractionMode;
+        session.interactionModeAfterSeq = modeAfterSeq;
         changed = true;
       }
     }
@@ -16117,17 +16122,24 @@ async function resendEditedMessageUnlocked(sessionId, parentRequestId, options =
       || parentManifest.providerCapabilities
       || parentOptions.providerCapabilities,
   });
+  const requestedMode = trimString(options.interactionMode).toLowerCase();
+  if (requestedMode && !['agent', 'plan'].includes(requestedMode)) {
+    throw new Error('interactionMode must be "agent" or "plan"');
+  }
+  const interactionMode = requestedMode || parentOptions.interactionMode || session.interactionMode || 'agent';
+  // A prior provider's default execution mode must not override a new plan.
+  // Preserve any explicit read-only restriction when changing the intent.
+  const priorPermission = parentOptions.permissionMode || parentRun.permissionMode;
+  const retainPermission = !requestedMode || (requestedMode === 'agent' && priorPermission !== 'plan')
+    || /(?:^|-)read-only$/.test(priorPermission || '');
   const permissionContract = resolveSessionProviderPermissionContract({
     sessionId,
     tool: effectiveTool,
     runtimeFamily,
     providerContract,
     session,
-    requestedPermissionMode: normalizeProviderPermissionMode(
-      runtimeFamily,
-      parentOptions.permissionMode || parentRun.permissionMode,
-    ),
-    interactionMode: parentOptions.interactionMode || session.interactionMode || 'agent',
+    requestedPermissionMode: normalizeProviderPermissionMode(runtimeFamily, retainPermission ? priorPermission : ''),
+    interactionMode,
   });
   const hasRequestedModel = typeof options.model === 'string' && options.model.trim() !== '';
   const effectiveModel = hasRequestedModel
@@ -16151,13 +16163,18 @@ async function resendEditedMessageUnlocked(sessionId, parentRequestId, options =
   const runtimeOptions = {
     ...parentOptions,
     freshThread: true,
-    interactionMode: parentOptions.interactionMode || 'agent',
+    interactionMode,
     permissionMode: permissionContract.effectivePermissionMode || null,
     serviceTier: effectiveServiceTier,
     ...(effectiveModel ? { model: effectiveModel } : {}),
     ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     ...(typeof effectiveThinking === 'boolean' ? { thinking: effectiveThinking } : {}),
   };
+  if (requestedMode) {
+    // An edit is a new turn, never a replay of an earlier plan acceptance.
+    delete runtimeOptions.planAction;
+    delete runtimeOptions.planId;
+  }
   delete runtimeOptions.sessionControlChannel;
   delete runtimeOptions.codexHistoryRequest;
   delete runtimeOptions.authenticatedPrincipalKind;
@@ -16227,6 +16244,7 @@ async function resendEditedMessageUnlocked(sessionId, parentRequestId, options =
     runtimeFamily: runtimeFamily || parentRun.runtimeFamily || null,
     providerCapabilities: providerContract.providerCapabilities || parentRun.providerCapabilities || null,
     permissionMode: permissionContract.effectivePermissionMode || null,
+    interactionMode,
     internalOperation: 'editResend',
     regenerate: true,
     regenerateParentRequestId: rootParentRequestId,

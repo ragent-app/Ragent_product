@@ -1689,6 +1689,9 @@ export async function handleSessionMainRoutes({
           ...authenticatedTurnOptions(authSession),
           prompt: editedPrompt,
           requestId: typeof payload?.newRequestId === 'string' ? payload.newRequestId.trim() : '',
+          // Only the interaction intent is a client choice here. Resolve the
+          // permission policy for the effective runtime on the host.
+          ...(typeof payload?.interactionMode === 'string' ? { interactionMode: payload.interactionMode } : {}),
           ...(preSavedAttachments.length > 0 ? { preSavedAttachments } : {}),
           // Cross-agent resend: the client may override the agent (tool),
           // model, and reasoning (effort levels or thinking toggle) for this

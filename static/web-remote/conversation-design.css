@@ -428,6 +428,56 @@
 .chat-picker-row > .chat-row-value { margin-inline-end: -7px; font-weight: 400; }
 .chat-picker-row[aria-pressed=true] > svg { color: var(--rg-accent); }
 .chat-picker-row:active { opacity: .65; }
+.native-chat-root .composer-popover:is([data-mode=inference],[data-mode=effort]) {
+  scrollbar-width: none;
+  border-radius: 25px;
+}
+.composer-popover:is([data-mode=inference],[data-mode=effort]) > .popover-head:first-child {
+  font-size: clamp(17px, 5vw, 20px);
+  font-weight: 650;
+}
+.composer-popover:is([data-mode=inference],[data-mode=effort]) .chat-picker-row {
+  padding-block: 10px;
+  gap: 11px;
+  font-size: 16px;
+  font-weight: 450;
+  line-height: 1.4375;
+}
+.composer-popover:is([data-mode=inference],[data-mode=effort]) :not(.chat-picker-row) + .chat-picker-row {
+  border-start-start-radius: 17px;
+  border-start-end-radius: 17px;
+}
+.composer-popover:is([data-mode=inference],[data-mode=effort]) .chat-picker-row:not(:has(+ .chat-picker-row)) {
+  border-end-start-radius: 17px;
+  border-end-end-radius: 17px;
+}
+.composer-popover[data-mode=inference] .chat-picker-row > svg:first-child {
+  width: 23px;
+  height: 21px;
+  color: color-mix(in srgb, var(--rg-ink) 84%, var(--rg-card));
+}
+.composer-popover[data-mode=inference] .chat-row-value { max-width: 46%; margin-inline-end: -6px; }
+.composer-popover[data-mode=effort] .chat-picker-row { min-height: 64px; }
+.composer-popover[data-mode=effort] .chat-picker-row > span { min-width: 0; }
+.composer-popover[data-mode=effort] .chat-picker-row small {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--rg-muted);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.46;
+}
+.composer-popover[data-mode=effort] .chat-picker-row > svg { width: 21px; height: 21px; }
+.composer-popover[data-mode=effort] .popover-row {
+  margin-top: 12px;
+  padding: 10px 16px;
+  min-height: 52px;
+  border-radius: 17px;
+  background: var(--rg-card);
+  color: var(--rg-ink);
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
 .chat-inbox { display: flex; max-width: 94%; align-items: center; justify-content: center; padding: 6px 0 4px; gap: 6px; pointer-events: auto; }
 .chat-inbox-pill {
   display: flex;
