@@ -848,6 +848,8 @@ class AndroidRuntimeGraph internal constructor(
     // Return only the target-owned transport, never the mutable foreground facade.
     internal fun existingTargetTransport(instanceId: String): com.andysagent.ragent.core.network.RagentTransport? =
         targetRuntimes[instanceId]?.takeIf { it.instanceId == instanceId }?.transport
+    internal fun existingTargetSessions(instanceId: String, transport: com.andysagent.ragent.core.network.RagentTransport?) =
+        targetRuntimes[instanceId]?.takeIf { it.instanceId == instanceId && it.transport === transport }?.sessions
     internal fun existingTargetEndpoint(instanceId: String): String? = targetRuntimes[instanceId]?.baseEndpoint
     @Volatile private var tabletChatTargetId: String? = null
     private val connectionUses = TargetConnectionLeases<TargetRuntime> { instanceId ->

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.designsystem.*
@@ -28,7 +29,7 @@ import com.andysagent.ragent.core.designsystem.*
 internal fun OnboardingPageContent(
     modifier: Modifier = Modifier,
     header: @Composable () -> Unit = { OnboardingWordmark() },
-    footer: @Composable () -> Unit = {},
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.(compact: Boolean) -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -45,9 +46,14 @@ internal fun OnboardingPageContent(
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Spacer(Modifier.height(0.dp))
-                    Column(Modifier.fillMaxWidth().padding(vertical = if (compact) 24.dp else 40.dp),
+                    val contentPadding = when {
+                        footer != null -> 16.dp
+                        compact -> 24.dp
+                        else -> 40.dp
+                    }
+                    Column(Modifier.fillMaxWidth().padding(vertical = contentPadding),
                         horizontalAlignment = Alignment.CenterHorizontally) { content(compact) }
-                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) { footer() }
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) { footer?.invoke() }
                 }
             }
         }
@@ -56,10 +62,22 @@ internal fun OnboardingPageContent(
 
 @Composable
 internal fun OnboardingWordmark() {
-    Text("Ragent", style = RagentTextStyles.brandDisplay.copy(
-        fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.5).sp,
-    ), color = LocalRagentColors.current.primaryContent)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        AgentoWebIcon(AgentoWebGlyph.RagentBrand, null, Modifier.size(24.dp))
+        Text("Ragent", style = RagentTextStyles.brandDisplay.copy(
+            fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.5).sp,
+        ), color = LocalRagentColors.current.primaryContent)
+    }
+}
+
+@Composable
+internal fun OnboardingActionDock(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(
+        modifier = modifier.fillMaxWidth().padding(bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
 }
 
 @Composable
@@ -69,6 +87,8 @@ internal fun OnboardingTextAction(
     modifier: Modifier = Modifier,
     leadingIcon: AgentoWebGlyph? = null,
     quiet: Boolean = false,
+    trailingIcon: AgentoWebGlyph? = null,
+    fontSize: TextUnit = if (quiet) 13.sp else 14.sp,
 ) {
     val colors = LocalRagentColors.current
     val tint = if (quiet) colors.secondaryContent else colors.accentPrimary
@@ -83,9 +103,13 @@ internal fun OnboardingTextAction(
             Spacer(Modifier.width(6.dp))
         }
         Text(text, style = MaterialTheme.typography.bodyMedium.copy(
-            fontSize = if (quiet) 13.sp else 14.sp, lineHeight = 20.sp,
+            fontSize = fontSize, lineHeight = 20.sp,
             fontWeight = if (quiet) FontWeight.Normal else FontWeight.Medium,
         ), textAlign = TextAlign.Center)
+        trailingIcon?.let {
+            Spacer(Modifier.width(3.dp))
+            AgentoWebIcon(it, null, Modifier.size(14.dp), tint = tint)
+        }
     }
 }
 

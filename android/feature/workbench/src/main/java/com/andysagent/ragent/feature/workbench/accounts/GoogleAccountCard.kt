@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.CircleShape
 import com.andysagent.ragent.core.designsystem.AgentoButton
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoDialog
 import com.andysagent.ragent.core.designsystem.AgentoErrorText
 import com.andysagent.ragent.core.designsystem.AgentoProgress
@@ -222,7 +223,7 @@ private fun AccountAction(
         AgentoButton(
             text,
             onClick,
-            modifier = Modifier.fillMaxWidth(),
+            actionWidth = AgentoActionWidth.Primary,
             secondary = secondary,
             leadingIcon = leadingIcon,
         )

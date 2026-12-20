@@ -33,6 +33,7 @@ function normalizeSearchText(value) {
 function activeThreadsForProject(projectId, sessions) {
   const matching = sessions
     .filter((session) => session?.projectId === projectId
+      && session.awaitFirstMessage !== true && session.libraryArchived !== true
       && session.archived !== true && !session.internalRole && !session.visitorId)
     .sort((a, b) => text(b.updatedAt).localeCompare(text(a.updatedAt)));
   return {

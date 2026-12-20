@@ -2,6 +2,8 @@
 // Exposes the exact window.RagentTransport contract used by chat-view.js, usage-view.js,
 // runtime-settings-view.js, and workspace-tools-view.js over HTTP + WebSocket (/ws).
 
+import { t } from './i18n.js';
+
 function sanitizePath(rawUrl) {
   const str = String(rawUrl || '').trim();
   if (!str) return '/';
@@ -69,7 +71,7 @@ export class LocalHostAuthClient {
       devices: [
         {
           instanceId: bootstrap?.instanceId || 'local',
-          alias: hostAlias === '127.0.0.1' || hostAlias === 'localhost' ? `This Computer (${hostAlias})` : hostAlias,
+          alias: hostAlias === '127.0.0.1' || hostAlias === 'localhost' ? t('assistant.local') : hostAlias,
           deviceKind: 'computer',
           online: true,
           local: true,

@@ -58,7 +58,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
+import com.andysagent.ragent.core.designsystem.AgentoShapes
 import com.andysagent.ragent.core.designsystem.AgentoWebIcon
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
+import com.andysagent.ragent.core.designsystem.agentoActionWidth
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
 import com.andysagent.ragent.core.designsystem.motionPolicy
 import com.andysagent.ragent.core.model.ApprovalOption
@@ -125,9 +128,8 @@ fun DecisionQuestionCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceLow,
-        border = BorderStroke(0.75.dp, colors.secondaryContent.copy(alpha = 0.12f)),
+        shape = AgentoShapes.AssistantBubble,
+        color = colors.quietSurface,
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -196,7 +198,7 @@ fun DecisionQuestionCard(
                 Button(
                     onClick = onSubmit,
                     enabled = editable && (state.selectedIndices.isNotEmpty() || state.writeInText.isNotBlank()),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("decision-submit"),
+                    modifier = Modifier.agentoActionWidth().testTag("decision-submit"),
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.actionPrimary, contentColor = colors.actionPrimaryContent),
                 ) {
@@ -220,7 +222,8 @@ fun DecisionQuestionCard(
                     TextButton(
                         onClick = onDeny,
                         enabled = editable,
-                        modifier = Modifier.weight(1f),
+                        modifier = if (state.isBlocking) Modifier.agentoActionWidth(AgentoActionWidth.Short)
+                            else Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.attention_deny))
                     }
@@ -258,8 +261,7 @@ private fun MultiDecisionQuestionCard(
         state.multiSelectedByQuestion[index].orEmpty().isNotEmpty() || state.selectedByQuestion[index] in state.questionGroups[index].options.indices ||
             state.customByQuestion[index].orEmpty().isNotBlank()
     }
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = colors.surfaceLow,
-        border = BorderStroke(0.75.dp, colors.secondaryContent.copy(alpha = 0.12f))) {
+    Surface(modifier.fillMaxWidth(), shape = AgentoShapes.AssistantBubble, color = colors.quietSurface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!state.isBlocking) {
                 DecisionHeaderPill(stringResource(R.string.decision_optional_nonblocking), isAccent = false)
@@ -342,7 +344,7 @@ private fun MultiDecisionQuestionCard(
 private fun DecisionHeaderPill(text: String, isAccent: Boolean) {
     val colors = LocalRagentColors.current
     Surface(
-        shape = RoundedCornerShape(50),
+        shape = AgentoShapes.PillShape,
         color = if (isAccent) colors.accentPrimary.copy(alpha = 0.12f) else colors.secondaryContent.copy(alpha = 0.12f),
     ) {
         Text(
@@ -372,8 +374,8 @@ private fun DecisionWriteInField(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.surfaceHigh),
+                .clip(AgentoShapes.SurfaceMediumShape)
+                .background(colors.paper),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicTextField(
@@ -424,14 +426,13 @@ private fun DecisionOptionRow(
     val colors = LocalRagentColors.current
     val motion = motionPolicy()
     val background by animateColorAsState(
-        if (isSelected) colors.actionPrimary.copy(alpha = 0.10f) else Color.Transparent,
+        if (isSelected) colors.accentPrimary.copy(alpha = 0.10f) else colors.paper,
         animationSpec = tween(motion.duration(120)), label = "decision-option-color",
     )
-    val shape = RoundedCornerShape(12.dp)
+    val shape = AgentoShapes.SurfaceMediumShape
     Row(
         modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).clip(shape)
             .background(background)
-            .border(0.75.dp, if (isSelected) colors.accentPrimary else colors.secondaryContent.copy(alpha = 0.16f), shape)
             .then(if (isMultiSelect) Modifier.toggleable(value = isSelected, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
                 else Modifier.selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton, onClick = onClick))
             .padding(12.dp),

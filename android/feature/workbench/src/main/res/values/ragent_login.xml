@@ -35,4 +35,9 @@
     <string name="ragent_auth_use_saved_password">Use a saved password</string>
     <string name="ragent_auth_no_saved_password">No saved password found. Enter your account and password manually.</string>
     <string name="ragent_auth_password_manager_unavailable">Couldn’t open the password manager. Enter your account and password manually.</string>
+    <string name="account_password_heading">Sign in to Ragent</string>
+    <string name="account_password_subtitle">Use the same Ragent account as on your computer.</string>
+    <string name="account_password_rate_error">Too many sign-in attempts. Wait one minute and try again.</string>
+    <string name="account_password_network_error">Could not reach the sign-in service. Check your connection and try again.</string>
+    <string name="account_password_dns_error">Your device could not find the sign-in server. Check your network or DNS settings and try again.</string>
 </resources>

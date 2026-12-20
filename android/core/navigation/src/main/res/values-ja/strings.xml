@@ -2,7 +2,7 @@
 <resources>
     <string name="navigation_projects">プロジェクト</string>
     <string name="navigation_chat">チャット</string>
-    <string name="navigation_home">ホーム</string>
+    <string name="navigation_home">Ragent</string>
     <string name="navigation_settings">設定</string>
     <string name="navigation_new_session">新しい会話</string>
     <string name="navigation_new_project">新しいプロジェクト</string>

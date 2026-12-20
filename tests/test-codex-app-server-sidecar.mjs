@@ -208,11 +208,11 @@ function threadStartResult(params, id) {
     },
   };
 }
-function finishTurn(turnId, { keepAliveMs = 0 } = {}) {
+function finishTurn(turnId, { keepAliveMs = 0, omitTerminalThreadId = false } = {}) {
   send({ method: 'turn/plan/updated', params: { threadId, turnId, explanation: 'Fake plan', plan: [{ step: 'Inspect', status: 'completed' }, { step: 'Patch', status: 'pending' }] } });
   send({ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId: 'msg-fake', delta: 'fake reply' } });
   send({ method: 'item/completed', params: { threadId, turnId, completedAtMs: Date.now(), item: { type: 'agentMessage', id: 'msg-fake', text: 'fake reply', phase: null, memoryCitation: null } } });
-  send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, items: [], itemsView: 'complete', status: 'completed', error: null, startedAt: 1, completedAt: 2, durationMs: 1 } } });
+  send({ method: 'turn/completed', params: { ...(omitTerminalThreadId ? {} : { threadId }), turn: { id: turnId, items: [], itemsView: 'complete', status: 'completed', error: null, startedAt: 1, completedAt: 2, durationMs: 1 } } });
   if (keepAliveMs > 0) {
     setTimeout(() => process.exit(0), keepAliveMs);
     return;
@@ -485,8 +485,9 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     if (message.params.clientUserMessageId === 'req-app-server-threadless-terminal') {
       // Some app-server versions omit params.threadId on turn notifications.
       // Correlating by the active turn id must still terminalize the Run.
-      send({ method: 'turn/completed', params: { turn: { id: turnId, status: 'completed', items: [] } } });
-      process.exit(0);
+      // Keep the usual assistant reply. An empty turn independently fails
+      // the deliverable check before this correlation can be verified.
+      finishTurn(turnId, { omitTerminalThreadId: true });
       return;
     }
     if (message.params.clientUserMessageId === 'req-app-server-terminal-holds-open') {
@@ -2123,22 +2124,23 @@ try {
     method: 'item/tool/requestUserInput',
     params: { threadId: 'thread-res', turnId: 'turn-res', itemId: 'item-nonblocking', isBlocking: false, questions: [{ id: 'q1', question: 'Opt?' }] },
   }, autoProc);
-  assert.deepEqual(autoSent[0], { id: 801, result: { answers: {} } }, 'full-auto auto-resolves non-blocking user input empty');
+  assert.equal(autoSent.length, 0, 'interactive full-auto keeps optional input answerable while work continues');
+  assert.equal((await getRun(nonBlockingAutoRun.id)).appServerPendingApprovals?.[0]?.isBlocking, false);
 
   await trackCodexAppServerApprovalRequest(nonBlockingAutoRun.id, autoState, {
     id: 802,
     method: 'item/tool/requestUserInput',
     params: { threadId: 'thread-res', turnId: 'turn-res', itemId: 'item-blocking', isBlocking: true, questions: [{ id: 'q2', question: 'Required?' }] },
   }, autoProc);
-  assert.equal(autoSent.length, 1, 'full-auto interactive session parks isBlocking:true for owner instead of auto-resolving');
-  assert.equal((await getRun(nonBlockingAutoRun.id)).appServerPendingApprovals?.length, 1);
+  assert.equal(autoSent.length, 0, 'full-auto interactive session parks isBlocking:true for owner instead of auto-resolving');
+  assert.equal((await getRun(nonBlockingAutoRun.id)).appServerPendingApprovals?.length, 2);
 
   await trackCodexAppServerApprovalRequest(nonBlockingAutoRun.id, autoState, {
     id: 803,
     method: 'item/tool/requestUserInput',
     params: { threadId: 'thread-res', turnId: 'turn-res', itemId: 'item-res', isBlocking: true, questions: [{ id: 'q3', question: 'Prior?' }] },
   }, autoProc);
-  assert.deepEqual(autoSent[1], { id: 803, result: { answers: {} } }, 'priorResolvedUserInputKeys suppresses replayed user input across resume');
+  assert.deepEqual(autoSent[0], { id: 803, result: { answers: {} } }, 'priorResolvedUserInputKeys suppresses replayed user input across resume');
 
   const headlessState = await createCodexAppServerRunState({
     manifest: { folder: workDir, protectedDelegatedRun: true, options: { riskMode: 'full-auto' } },
@@ -2151,7 +2153,7 @@ try {
     method: 'item/tool/requestUserInput',
     params: { threadId: 't-head', turnId: 'turn-head', itemId: 'item-head', isBlocking: true, questions: [{ id: 'q4', question: 'Headless?' }] },
   }, autoProc);
-  assert.deepEqual(autoSent[2], { id: 804, result: { answers: {} } }, 'headless unattended resolves blocking user input empty');
+  assert.deepEqual(autoSent[1], { id: 804, result: { answers: {} } }, 'headless unattended resolves blocking user input empty');
 
   console.log('test-codex-app-server-sidecar: ok');
 } finally {

@@ -86,7 +86,7 @@ import {
 } from './session-starter-preset.mjs';
 import { listTriggers } from './triggers.mjs';
 import { buildHomeProjection } from './home-projection.mjs';
-import { getRun } from './runs.mjs';
+import { getRun, getRunInteractionMode } from './runs.mjs';
 import {
   MANAGED_SESSION_INPUT_BYPASS,
   assertManagedInputAllowed,
@@ -665,7 +665,7 @@ export async function handleSessionMainRoutes({
       return true;
     }
     const [sessions, triggers] = await Promise.all([
-      listSessions({ includeVisitor: false, includeArchived: false, rootOnly: true, listSummary: true }),
+      listSessions({ includeVisitor: false, archived: false, rootOnly: true, listSummary: true }),
       listTriggers(),
     ]);
     writeJsonCached(req, res, buildHomeProjection({ sessions, triggers }));
@@ -682,7 +682,16 @@ export async function handleSessionMainRoutes({
     const view = typeof parsedUrl.query.view === 'string'
       ? String(parsedUrl.query.view || '').trim().toLowerCase()
       : '';
+    const archived = view === 'archived';
+    const canViewArchive = authSession?.role === 'owner' && !isAgentScopedAuthSession(authSession) && !authSession.workspaceAccess;
+    if (archived && !canViewArchive) {
+      writeJson(res, 403, { error: 'Access denied' });
+      return true;
+    }
+    const libraryStats = canViewArchive && !view && !parsedUrl.query.folder ? { hasArchived: false } : null;
     const sessionList = await listSessionListItemsForClient({
+      archived,
+      libraryStats,
       includeVisitor: includeVisitor || isAgentScopedAuthSession(authSession),
       rootOnly: true,
       templateId: typeof parsedUrl.query.templateId === 'string' ? parsedUrl.query.templateId : '',
@@ -705,7 +714,10 @@ export async function handleSessionMainRoutes({
       writeJsonCached(req, res, { sessions: filtered.map(createCompactSessionListItem) });
       return true;
     }
-    writeJsonCached(req, res, { sessions: filtered });
+    writeJsonCached(req, res, {
+      sessions: archived ? filtered.map(item => ({ ...item, archived: true })) : filtered,
+      ...(libraryStats && filtered.length === 0 ? libraryStats : {}),
+    });
     return true;
   }
 
@@ -718,7 +730,9 @@ export async function handleSessionMainRoutes({
     const session = view === 'summary' || view === 'sidebar'
       ? await getSessionListItemForClient(sessionId)
       : await getSessionForClient(sessionId, { includeQueuedMessages: true });
-    if (!session) {
+    // A realtime sidebar refresh must not reinsert a hidden reservation or
+    // an archived session after the collection was filtered.
+    if (!session || (view === 'sidebar' && (session.awaitFirstMessage || session.libraryArchived))) {
       writeJson(res, 404, { error: 'Session not found' });
       return true;
     }
@@ -2003,6 +2017,15 @@ export async function handleSessionMainRoutes({
       if (effectiveProject) {
         createOptions.projectId = effectiveProject.id;
       }
+      // A composer may need a session ID to stage attachments before the first send.
+      // A template's welcome event is not a user turn. Keep assistant drafts
+      // private as well, until the first message is actually admitted.
+      if (payload.awaitFirstMessage === true && authSession?.role === 'owner' && !agentScoped &&
+          !requestedFolder && !requestedStarterPreset && !createOptions.externalTriggerId &&
+          !internalRole && !explicitWelcomeMessage) {
+        createOptions.awaitFirstMessage = true;
+        createOptions.projectDetached = !effectiveProject;
+      }
       if (typeof payload.riskMode === 'string') {
         createOptions.riskMode = payload.riskMode;
       }
@@ -2089,13 +2112,19 @@ export async function handleSessionMainRoutes({
       writeJson(res, 400, { error: 'Invalid run path' });
       return true;
     }
-    const run = await getRunState(runId);
-    if (!run) {
+    const status = await getRun(runId);
+    if (!status) {
       writeJson(res, 404, { error: 'Run not found' });
       return true;
     }
-    if (!await requireSessionAccess(res, authSession, run.sessionId)) return true;
-    writeJsonCached(req, res, { run });
+    if (!await requireSessionAccess(res, authSession, status.sessionId)) return true;
+    const run = await getRunState(runId);
+    if (!run || run.sessionId !== status.sessionId) {
+      writeJson(res, 404, { error: 'Run not found' });
+      return true;
+    }
+    const interactionMode = await getRunInteractionMode(runId, run.sessionId);
+    writeJsonCached(req, res, { run: { ...run, interactionMode: interactionMode ?? undefined } });
     return true;
   }
 

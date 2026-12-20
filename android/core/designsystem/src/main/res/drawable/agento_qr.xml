@@ -1,3 +1,9 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="#00000000" android:strokeColor="#FF000000" android:strokeWidth="1.85" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M4,4h6v6H4zM14,4h6v6h-6zM4,14h6v6H4zM14,14h2M18,14h2M14,18h2M18,18h2" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <path
+        android:fillColor="#000000"
+        android:pathData="M120 56v48a16 16 0 0 1 -16 16H56a16 16 0 0 1 -16 -16V56A16 16 0 0 1 56 40h48A16 16 0 0 1 120 56Zm-16 80H56a16 16 0 0 0 -16 16v48a16 16 0 0 0 16 16h48a16 16 0 0 0 16 -16V152A16 16 0 0 0 104 136Zm96 -96H152a16 16 0 0 0 -16 16v48a16 16 0 0 0 16 16h48a16 16 0 0 0 16 -16V56A16 16 0 0 0 200 40ZM144 184a8 8 0 0 0 8 -8V144a8 8 0 0 0 -16 0v32A8 8 0 0 0 144 184Zm64 -32H184v-8a8 8 0 0 0 -16 0v56H144a8 8 0 0 0 0 16h32a8 8 0 0 0 8 -8V168h24a8 8 0 0 0 0 -16Zm0 32a8 8 0 0 0 -8 8v16a8 8 0 0 0 16 0V192A8 8 0 0 0 208 184Z" />
 </vector>

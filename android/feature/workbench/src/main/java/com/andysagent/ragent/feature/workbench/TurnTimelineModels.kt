@@ -208,6 +208,14 @@ internal fun splitTurnEntries(
     entries: List<TimelineItem>,
     allowTerminalFallback: Boolean = false,
 ): Pair<List<TimelineItem>, List<TimelineItem>> {
+    // A plain transcript can contain several independent replies between
+    // prompts. Their order alone does not identify a run's internal progress.
+    if (entries.size > 1 && entries.all {
+            it is TimelineItem.Message && it.role == TimelineRole.Agent && it.completed &&
+                it.runId.isNullOrBlank() && it.requestId.isNullOrBlank() && it.messagePhase.isNullOrBlank()
+        }) {
+        return emptyList<TimelineItem>() to entries
+    }
     val explicitIndex = entries.indexOfLast {
         it is TimelineItem.Message && it.completed && it.messagePhase == "final_answer" &&
             it.hasVisibleReplyText() && !it.isProtectedAsyncEntry()

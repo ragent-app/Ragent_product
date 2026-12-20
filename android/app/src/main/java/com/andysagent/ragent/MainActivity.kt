@@ -38,7 +38,6 @@ import com.andysagent.ragent.core.designsystem.recordToLayer
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -55,6 +54,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +81,6 @@ import kotlinx.serialization.decodeFromString
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.painterResource
 import androidx.core.content.ContextCompat
 import com.andysagent.ragent.core.auth.BrowserSignInRecovery
 import com.andysagent.ragent.core.auth.encodeBrowserSignInRecovery
@@ -94,6 +93,8 @@ import com.andysagent.ragent.core.protocol.parsePairingUri
 import com.andysagent.ragent.core.designsystem.RagentTheme
 import com.andysagent.ragent.core.designsystem.AgentoDialog
 import com.andysagent.ragent.core.designsystem.AgentoButton
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
+import com.andysagent.ragent.core.designsystem.AgentoAccountMark
 import com.andysagent.ragent.core.designsystem.AgentoDialogActionLayout
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
 import com.andysagent.ragent.core.agentui.AgentConnectionStatus
@@ -130,6 +131,7 @@ import com.andysagent.ragent.feature.workbench.ProjectsEvent
 import com.andysagent.ragent.feature.workbench.ProjectsViewModel
 import com.andysagent.ragent.feature.workbench.ProjectsViewModelFactory
 import com.andysagent.ragent.feature.workbench.PairingOnboardingEvent
+import com.andysagent.ragent.feature.workbench.PairingOnboardingMode
 import com.andysagent.ragent.feature.workbench.PairingOnboardingViewModel
 import com.andysagent.ragent.feature.workbench.PairingOnboardingViewModelFactory
 import com.andysagent.ragent.feature.workbench.TemporaryClaimReplacementOutcome
@@ -314,6 +316,7 @@ class MainActivity : ComponentActivity() {
     private var pendingComputerConnectionId by mutableStateOf<String?>(null)
     private var pendingComputerConnectionIsPrimary by mutableStateOf(true)
     private var welcomeSuppressedBySignIn by mutableStateOf(false)
+    private var showingWelcomeGuide by mutableStateOf(false)
     private var subscriptionInfoOpen by mutableStateOf(false)
     private var requestError by mutableStateOf<String?>(null)
     private var pendingPairingScanFromWelcome by mutableStateOf<Boolean?>(null)
@@ -1176,6 +1179,10 @@ class MainActivity : ComponentActivity() {
                 val projectState by projects.state.collectAsStateWithLifecycle()
                 val computerState by computers.state.collectAsStateWithLifecycle()
                 val pairingOnboardingState by pairingOnboarding.state.collectAsStateWithLifecycle()
+                var loginFromSetup by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(pairingOnboardingState.open) {
+                    if (!pairingOnboardingState.open) showingWelcomeGuide = false
+                }
                 LaunchedEffect(addRemoteRequested) {
                     if (addRemoteRequested) {
                         if (addComputerFromPairing) pairingOnboarding.onEvent(pairingEntryEvent(accounts.state.value.hasVerifiedAccountSession))
@@ -1362,8 +1369,10 @@ class MainActivity : ComponentActivity() {
                 val foregroundChatRepository by app.runtime.sessions.delegate.collectAsStateWithLifecycle()
                 val foregroundChatTransport by app.runtime.transport.delegate.collectAsStateWithLifecycle()
                 val detailTargetId by tabletChatBinding.targetId.collectAsStateWithLifecycle()
-                LaunchedEffect(shellState.chatOpen) {
-                    if (!shellState.chatOpen) chat.onEvent(ChatEvent.DiscardUnsentNewSession)
+                LaunchedEffect(shellState.chatOpen, shellState.resumeChatAfterSettings) {
+                    if (!shellState.chatOpen && !shellState.resumeChatAfterSettings) {
+                        chat.onEvent(ChatEvent.DiscardUnsentNewSession)
+                    }
                 }
                 LaunchedEffect(foregroundChatRepository, foregroundChatTransport, currentWorkbenchTargetId, tabletDualPane, shellState.chatOpen) {
                     chat.preserveSelectedSessionOnRefresh = tabletDualPane && shellState.chatOpen
@@ -1562,7 +1571,18 @@ class MainActivity : ComponentActivity() {
                     val localIds = computerDirectory.computers.filter { it.localRuntime }.mapTo(hashSetOf()) { it.instanceId }
                     localRemoteTargets.filter { it.instanceId in localIds } + targets.filterNot { it.instanceId in localIds }
                 }
+                val activeArchive = listActionState.archive.takeIf { it.targetId == currentWorkbenchTargetId }
+                    ?: com.andysagent.ragent.feature.workbench.ArchiveUiState()
+                LaunchedEffect(activeArchive.archivedId, activeArchive.targetId) {
+                    val archivedId = activeArchive.archivedId ?: return@LaunchedEffect
+                    if (chatState.sessionId == archivedId && shellState.chatOpen &&
+                        (!tabletDualPane || detailTargetId == activeArchive.targetId)) {
+                        shell.onEvent(AppShellEvent.CloseChat)
+                    }
+                    listActions.onEvent(ChatEvent.ArchiveHandled)
+                }
                 val state = WorkbenchUiState(
+                    archive = activeArchive.copy(enabled = !temporaryControlActive),
                     destination = shellState.destination,
                     settingsPage = shellState.settingsPage,
                     settingsParentPage = shellState.settingsBackStack.lastOrNull() ?: SettingsPage.Overview,
@@ -1643,7 +1663,10 @@ class MainActivity : ComponentActivity() {
                     pendingProjectActionId = listActionState.pendingProjectActionId,
                     computers = computerState.computers,
                     projects = projectState.projects,
-                    sessions = projectState.sessions,
+                    sessions = if (chatState.provisionalSessionIds.isEmpty() || currentWorkbenchTargetId != detailTargetId) {
+                        projectState.sessions
+                    } else projectState.sessions.filterNot { it.id in chatState.provisionalSessionIds },
+                    draftProjectId = chatState.draftProjectId,
                     projectCatalogLoading = !projectState.hydrated,
                     projectCatalogRefreshing = projectState.refreshing,
                     selectedProjectId = projectState.selectedProjectId,
@@ -1736,10 +1759,18 @@ class MainActivity : ComponentActivity() {
                         signInBackdropReady = true
                     }
                 }
+                val welcomeLookup = accountComputerLookup.takeUnless { welcomeSuppressedBySignIn || showingWelcomeGuide }
+                val lookupInProgress = googleSignInSuccess == GoogleSignInRequest.Account ||
+                    googleSignInSuccess == GoogleSignInRequest.PairComputerFromWelcome ||
+                    (cachedAccountStatus == GoogleAccountStatus.SignedIn &&
+                        welcomeLookup == AccountComputerLookup.Loading &&
+                        (!heroDemo && showWelcomeAtLaunch ||
+                            pairingOnboardingState.open && pairingOnboardingState.step == PairingOnboardingStep.Welcome))
                 com.andysagent.ragent.feature.workbench.DemoEnvironmentSurface(
                     restricted = accountsState.isRestrictedDemoAccount,
                     testAccount = accountsState.isDemoAccount && !usingLocalRuntime,
                     connection = demoConnectionState,
+                    lookupInProgress = lookupInProgress,
                     onRetryConnection = demoConnection::retry,
                     computerRecovery = computerRecovery,
                     onRetryComputerRecovery = {
@@ -1764,8 +1795,13 @@ class MainActivity : ComponentActivity() {
                 }?.let(app.runtime::existingTargetTransport)
                 TimelineAttachmentHost(organizationTargetId, state.sessionId.takeIf { state.chatOpen }, organizationTargetId?.let(app.runtime::existingTargetTransport), organizationTargetId?.let(app.runtime::existingTargetEndpoint),
                     cacheScope = listOf(organizationProfileAccount, state.connection, state.chatOpen), linkPreviewEnabled = storedLinkPreviewEnabled) {
+                val assistantHost = currentWorkbenchTargetId?.let(app.runtime::existingTargetTransport)
+                    ?: if (currentWorkbenchTargetId == null) app.runtime.transport else null
                 WorkbenchScreen(
                     organizationTransport = organizationTargetTransport ?: if (tabletDualPane) tabletChatBinding.transport else app.runtime.transport,
+                    // The assistant always belongs to the primary computer, including in split view.
+                    assistantTransport = assistantHost,
+                    assistantSessions = currentWorkbenchTargetId?.let { app.runtime.existingTargetSessions(it, assistantHost) },
                     verifiedOrganizationTargetId = organizationTargetId.takeIf { organizationTargetTransport != null },
                     verifiedOrganizationAccountId = organizationProfileAccount.takeIf { organizationTargetTransport != null },
                     pendingResponsibilityNavigation = pendingResponsibilityNavigation,
@@ -1783,7 +1819,19 @@ class MainActivity : ComponentActivity() {
                     chatWebParityViewModel = if (tabletDualPane) chatWebParity else webParity,
                     brokerEnrollmentController = windowsBrokerController,
                     pairingOnboardingState = pairingOnboardingState.takeIf { it.open },
-                    onPairingOnboardingEvent = pairingOnboarding::onEvent,
+                    onPairingOnboardingEvent = { event ->
+                        val returnToSetup = event == PairingOnboardingEvent.BackToWelcome &&
+                            (pairingOnboardingState.step == PairingOnboardingStep.ConnectionMethods ||
+                                (loginFromSetup && pairingOnboardingState.step == PairingOnboardingStep.GoogleRequired &&
+                                    pairingOnboardingState.mode == PairingOnboardingMode.ConnectComputerFromWelcome))
+                        if (event == PairingOnboardingEvent.ContinueFromWelcome || event == PairingOnboardingEvent.BackToWelcome) {
+                            loginFromSetup = false
+                        }
+                        pairingOnboarding.onEvent(event)
+                        if (returnToSetup && pairingOnboarding.state.value.step == PairingOnboardingStep.Welcome) {
+                            pendingPairingScanFromWelcome = true
+                        }
+                    },
                     subscriptionInfoOpen = subscriptionInfoOpen,
                     onCloseSubscriptionInfo = { subscriptionInfoOpen = false },
                     onRequestGoogleSignIn = { request ->
@@ -1870,7 +1918,8 @@ class MainActivity : ComponentActivity() {
                     startupOnboardingLoading = startupOnboardingLoading,
                     showWelcomeAtLaunch = !heroDemo && showWelcomeAtLaunch,
                     welcomeSignedIn = cachedAccountStatus == GoogleAccountStatus.SignedIn,
-                    welcomeComputerLookup = accountComputerLookup.takeUnless { welcomeSuppressedBySignIn },
+                    welcomeComputerLookup = welcomeLookup,
+                    showingWelcomeGuide = showingWelcomeGuide,
                     connectingTargetId = pendingComputerConnectionId,
                     onSkipWelcome = {
                         welcomeSuppressedBySignIn = true
@@ -1927,6 +1976,11 @@ class MainActivity : ComponentActivity() {
                     onEvent = eventHandler@{ event ->
                         when (event) {
                             WorkbenchEvent.RefreshSessionDeliverables -> chat.onEvent(ChatEvent.RefreshSessionDeliverables)
+                            WorkbenchEvent.OpenWelcomeGuide -> {
+                                showingWelcomeGuide = true
+                                pairingOnboarding.onEvent(PairingOnboardingEvent.OpenWelcome)
+                            }
+                            WorkbenchEvent.OpenSubscriptionInfo -> subscriptionInfoOpen = true
                             WorkbenchEvent.OpenComputerSetup -> { addComputerFromPairing = false; addComputerChoiceOpen = true }
                             is WorkbenchEvent.SelectDestination -> shell.onEvent(AppShellEvent.SelectDestination(event.destination, keepChat = tabletDualPane))
                             is WorkbenchEvent.OpenSettingsPage -> {
@@ -1946,6 +2000,7 @@ class MainActivity : ComponentActivity() {
                             }
                             WorkbenchEvent.CloseSettingsPage -> shell.onEvent(AppShellEvent.CloseSettingsPage)
                             WorkbenchEvent.OpenAppApiSettings -> startActivity(Intent(this@MainActivity, AppApiSettingsActivity::class.java))
+                            WorkbenchEvent.OpenDraftInbox -> startActivity(Intent(this@MainActivity, DraftInboxActivity::class.java))
                             WorkbenchEvent.OpenPushDiagnostics -> showPushDiagnostics = true
                             WorkbenchEvent.ToggleVoiceInput -> {
                                 if (voiceState.recording || voiceState.processing) {
@@ -2104,6 +2159,7 @@ class MainActivity : ComponentActivity() {
                             }
                             WorkbenchEvent.OpenAgents -> shell.onEvent(AppShellEvent.OpenAgents(keepChat = tabletDualPane))
                             WorkbenchEvent.CloseAgents -> shell.onEvent(AppShellEvent.CloseAgents)
+                            is WorkbenchEvent.ChooseDraftProject -> chat.onEvent(ChatEvent.ChooseDraftProject(event.projectId))
                             is WorkbenchEvent.OpenNewSession -> {
                                 runtimeScope.launch {
                                     val foreground = app.runtime.sessions.delegate.value
@@ -2167,6 +2223,22 @@ class MainActivity : ComponentActivity() {
                             WorkbenchEvent.CloseSessionMenu -> chat.onEvent(ChatEvent.CloseSessionMenu)
                             is WorkbenchEvent.RenameSession -> chat.onEvent(ChatEvent.RenameSession(event.name))
                             WorkbenchEvent.DeleteSession -> chat.onEvent(ChatEvent.DeleteSession)
+                            is WorkbenchEvent.LoadArchive -> if (!temporaryControlActive) listActions.dispatchListedActionForTarget(
+                                eventTargetId = event.targetId,
+                                currentTargetId = currentWorkbenchTargetId,
+                                actionName = "load_archive",
+                                entityId = "archive",
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_session_target_changed),
+                                event = ChatEvent.LoadArchive(event.targetId),
+                            )
+                            is WorkbenchEvent.ArchiveListedSession -> if (!temporaryControlActive) listActions.dispatchListedActionForTarget(
+                                eventTargetId = event.targetId,
+                                currentTargetId = currentWorkbenchTargetId,
+                                actionName = if (event.archived) "archive_session" else "restore_session",
+                                entityId = event.sessionId,
+                                mismatchMessage = localizedContext.getString(WorkbenchR.string.list_action_session_target_changed),
+                                event = ChatEvent.SetArchived(event.targetId, event.sessionId, event.archived),
+                            )
                             is WorkbenchEvent.PrepareListedSessionAction -> listActions.dispatchListedActionForTarget(
                                 eventTargetId = event.targetId,
                                 currentTargetId = currentWorkbenchTargetId,
@@ -2326,7 +2398,11 @@ class MainActivity : ComponentActivity() {
                             WorkbenchEvent.ToggleProjectFolderCreate -> projects.onEvent(ProjectsEvent.ToggleProjectFolderCreate)
                             is WorkbenchEvent.ProjectFolderNameChanged -> projects.onEvent(ProjectsEvent.ProjectFolderNameChanged(event.value))
                             WorkbenchEvent.CreateProjectFolder -> projects.onEvent(ProjectsEvent.CreateProjectFolder)
-                            WorkbenchEvent.CreateProject -> projects.onEvent(ProjectsEvent.CreateProject)
+                            WorkbenchEvent.CreateProject -> {
+                                if (state.chatOpen && state.sessionId == null && detailTargetId == currentWorkbenchTargetId) {
+                                    projects.createProject(chat.projectSelectionForDraft())
+                                } else projects.onEvent(ProjectsEvent.CreateProject)
+                            }
                             is WorkbenchEvent.SelectProject -> projects.onEvent(ProjectsEvent.SelectProject(event.projectId))
                         }
                     },
@@ -2345,12 +2421,22 @@ class MainActivity : ComponentActivity() {
                 }
 
                 pendingPairingScanFromWelcome?.let { fromWelcome ->
+                    val offerAccountOptions = fromWelcome && !startupOnboardingLoading &&
+                        cachedAccountStatus != GoogleAccountStatus.SignedIn
                     com.andysagent.ragent.feature.workbench.PairingScanGuideDialog(
                         onScan = {
                             pendingPairingScanFromWelcome = null
                             startPairingScan(pairingOnboarding, returnToWelcomeOnFailure = fromWelcome)
                         },
                         onDismiss = { pendingPairingScanFromWelcome = null },
+                        onLogin = if (offerAccountOptions) ({
+                            loginFromSetup = true
+                            pairingOnboarding.onEvent(PairingOnboardingEvent.ContinueFromWelcome)
+                        }) else null,
+                        onTemporaryAccess = if (offerAccountOptions) ({
+                            pairingOnboarding.onEvent(PairingOnboardingEvent.LearnConnectionMethods)
+                        }) else null,
+                        onLocalRuntime = if (fromWelcome && showLocalRuntime) ({ localSetupOpen = true }) else null,
                     )
                 }
                 com.andysagent.ragent.feature.workbench.ContentReportHost(contentReports)
@@ -2604,12 +2690,14 @@ internal fun GoogleSignInConfirmationDialog(
         title = stringResource(WorkbenchR.string.sign_in_agreement_title),
         confirmLabel = stringResource(WorkbenchR.string.voice_cloud_consent_accept),
         dismissLabel = stringResource(WorkbenchR.string.settings_cancel),
+        opaqueFallback = true,
+        textureAlpha = 0f,
         onConfirm = onConfirm,
         onDismiss = onDismiss,
         modifier = modifier,
         backdropLayer = backdropLayer,
     ) {
-        Column {
+        Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
             Text(
                 text = stringResource(WorkbenchR.string.sign_in_agreement_summary),
                 style = androidx.compose.material3.MaterialTheme.typography.bodyLarge,
@@ -2631,15 +2719,15 @@ internal fun GoogleSignInConfirmationDialog(
                 color = LocalRagentColors.current.secondaryContent,
             )
             TextButton(onClick = { uriHandler.openUri("https://support.agentoncloud.com/privacy/") }) {
-                Text(stringResource(WorkbenchR.string.account_privacy_open))
+                Text(stringResource(WorkbenchR.string.first_privacy))
             }
             onDemoSignIn?.takeIf { ragentMode == null }?.let { onDemo ->
                 AgentoButton(
                     text = stringResource(WorkbenchR.string.ragent_login_title),
                     onClick = onDemo,
-                    modifier = Modifier.fillMaxWidth(),
+                    actionWidth = AgentoActionWidth.Primary,
                     secondary = true,
-                    leadingIcon = { Image(painterResource(WorkbenchR.drawable.ic_ragent_sign_in), null, Modifier.size(24.dp)) },
+                    leadingIcon = { AgentoAccountMark(24.dp) },
                 )
             }
         }

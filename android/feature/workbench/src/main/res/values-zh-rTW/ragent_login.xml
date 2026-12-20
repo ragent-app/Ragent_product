@@ -31,4 +31,9 @@
     <string name="ragent_auth_use_saved_password">使用已儲存的密碼</string>
     <string name="ragent_auth_no_saved_password">找不到已儲存的密碼。請手動輸入帳號和密碼。</string>
     <string name="ragent_auth_password_manager_unavailable">無法開啟密碼管理工具。請手動輸入帳號和密碼。</string>
+    <string name="account_password_heading">登入 Ragent</string>
+    <string name="account_password_subtitle">使用與電腦相同的 Ragent 帳號</string>
+    <string name="account_password_rate_error">登入嘗試次數過多，請稍候一分鐘再試。</string>
+    <string name="account_password_network_error">無法連線至登入服務，請檢查網路後再試。</string>
+    <string name="account_password_dns_error">手機無法解析登入服務的網域名稱。請檢查網路或 DNS 設定後再試。</string>
 </resources>

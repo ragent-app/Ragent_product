@@ -44,28 +44,31 @@ internal fun ComposerMorphLayout(
         val loose = Constraints(maxWidth = width, maxHeight = constraints.maxHeight)
         val headerPlaceable = children[0].measure(loose)
         val railPlaceable = children[2].measure(loose)
-        val available = (constraints.maxHeight - headerPlaceable.height - railPlaceable.height).coerceAtLeast(0)
+        // Only the fullscreen toolbar consumes a line of its own. The inline
+        // expand affordance lives in the editor's reserved trailing inset.
+        val headerHeight = if (fullscreen) headerPlaceable.height else 0
+        val available = (constraints.maxHeight - headerHeight - railPlaceable.height).coerceAtLeast(0)
         val editorPlaceable = children[1].measure(if (fullscreen) loose.copy(minHeight = available, maxHeight = available) else loose)
         val p = progress.coerceIn(0f, 1f)
         val fullEditorHeight = if (fullscreen) available else inlineEditorHeight.roundToPx()
         val editorSpace = (fullEditorHeight * p).roundToInt()
-        val height = constraints.constrainHeight(headerPlaceable.height + editorSpace + railPlaceable.height)
+        val height = constraints.constrainHeight(headerHeight + editorSpace + railPlaceable.height)
         // At the first opening frame progress is still zero, but the editor
         // already allows wrapping. Its whole measured height is no longer a
         // single line: using it here briefly exposes line two in the capsule.
         val firstLine = if (compactEditor) editorPlaceable.height else
             firstLineHeight.roundToPx().coerceAtMost(editorPlaceable.height)
         val compactTop = (railPlaceable.height - firstLine) / 2f - editorTopPadding.toPx()
-        val editorY = (compactTop * (1f - p) + headerPlaceable.height * p).roundToInt()
+        val editorY = (compactTop * (1f - p) + headerHeight * p).roundToInt()
         // Reveal later lines without slicing the first line across the glass edge.
         val visibleHeight = (firstLine + (fullEditorHeight - firstLine) * p).roundToInt()
         layout(width, height) {
-            headerPlaceable.placeRelative(0, 0)
             editorPlaceable.placeRelativeWithLayer(0, editorY) {
                 clip = true
                 shape = EditorViewportShape(visibleHeight)
             }
             railPlaceable.placeRelative(0, height - railPlaceable.height)
+            headerPlaceable.placeRelative(0, 0)
         }
     }
 }

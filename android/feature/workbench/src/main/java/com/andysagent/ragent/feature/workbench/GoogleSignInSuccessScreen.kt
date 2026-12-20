@@ -53,7 +53,8 @@ fun GoogleSignInSuccessScreen(
             AgentoButton(
                 stringResource(if (action == GoogleSignInSuccessAction.EnterApp) R.string.onboarding_enter_workspace
                     else R.string.journey_setup_computer),
-                { onAction(action) }, Modifier.widthIn(min = 200.dp, max = 280.dp).testTag("sign-in-success-action"),
+                { onAction(action) }, Modifier.testTag("sign-in-success-action"),
+                actionWidth = AgentoActionWidth.Primary,
                 decision = true, labelMaxLines = 3,
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
                 labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, lineHeight = 22.sp),

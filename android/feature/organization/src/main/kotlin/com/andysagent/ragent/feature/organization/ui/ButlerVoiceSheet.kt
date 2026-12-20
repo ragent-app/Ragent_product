@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.andysagent.ragent.core.designsystem.AgentoAuraPhase
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.AgentoFilterPill
 import com.andysagent.ragent.core.designsystem.AgentoFrostedModalBottomSheet
@@ -369,7 +370,8 @@ fun ButlerVoiceSheet(
                                         showHandoffPanel = false
                                     },
                                     enabled = handoffDeviceId.isNotBlank(),
-                                    modifier = Modifier.fillMaxWidth().testTag("butler-handoff-submit"),
+                                    actionWidth = AgentoActionWidth.Primary,
+                                    modifier = Modifier.testTag("butler-handoff-submit"),
                                 )
                             }
                         }
@@ -649,6 +651,7 @@ fun ButlerVoiceSheet(
                     AgentoButton(
                         text = micLabel,
                         onClick = { triggerVoiceCaptureOrBargeIn() },
+                        actionWidth = if (isSpeaking) null else AgentoActionWidth.Primary,
                         enabled = uiState.voicePhase != ButlerVoicePhase.THINKING &&
                             uiState.voicePhase != ButlerVoicePhase.CREATING_SESSION &&
                             uiState.pendingApprovalCard == null,

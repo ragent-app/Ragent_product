@@ -1,0 +1,24 @@
+<resources>
+    <string name="ragent_home_title">무엇부터 알아볼까요?</string>
+    <string name="ragent_home_ask">Ragent에게 물어보기</string>
+    <string name="ragent_home_send">보내기</string>
+    <string name="ragent_home_voice">음성 대화 시작</string>
+    <string name="ragent_home_pause">음성 대화 일시 중지</string>
+    <string name="ragent_home_resume">음성 대화 다시 시작</string>
+    <string name="ragent_home_keyboard">텍스트 입력으로 전환</string>
+    <string name="ragent_home_expand">전체 화면으로 편집</string>
+    <string name="ragent_home_shrink">편집기 접기</string>
+    <string name="ragent_home_running">생각 중…</string>
+    <string name="ragent_home_listen">말씀하세요…</string>
+    <string name="ragent_home_setup">AI 연결</string>
+    <string name="ragent_home_guide">실행 도구를 선택하고 로그인하거나 API 키를 추가하세요.</string>
+    <string name="ragent_home_unavailable">어시스턴트를 사용하려면 이 컴퓨터의 소유자를 확인해야 합니다. 일반 대화는 계속 이용할 수 있습니다.</string>
+    <string name="ragent_home_host">실행할 컴퓨터</string>
+    <string name="ragent_home_connect">컴퓨터 연결</string>
+    <string name="ragent_home_host_note">대화는 이 컴퓨터에 저장됩니다. 다른 컴퓨터로 전환하면 해당 컴퓨터에 저장된 대화가 열립니다.</string>
+    <string name="ragent_home_read_aloud">음성 대화의 답변 읽어 주기</string>
+    <string name="ragent_home_prompt1">제가 결정할 일은 무엇인가요?</string>
+    <string name="ragent_home_prompt2">작업이 얼마나 진행됐나요?</string>
+    <string name="ragent_home_prompt3">어떤 파일을 확인할 수 있나요?</string>
+    <string name="ragent_home_retry">다시 시도</string>
+</resources>

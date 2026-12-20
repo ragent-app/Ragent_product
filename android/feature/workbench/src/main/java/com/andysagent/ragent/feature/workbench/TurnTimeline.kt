@@ -342,7 +342,7 @@ fun TurnTimelineView(
 }
 
 /**
- * UserPromptBlock: Right-aligned, max width ~82%, 18dp corner radius.
+ * UserPromptBlock: Right-aligned, capped at 85% of the available width or 520dp.
  * Actions (Copy, Edit, Branch) accessible via long-press menu.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -465,6 +465,7 @@ fun UserPromptBlock(
                                 AgentMarkdown(
                                     markdown = markdownBody,
                                     isStreaming = false,
+                                    fillWidth = false,
                                     linkMetadata = linkMetadata,
                                     modifier = Modifier.onSizeChanged { size ->
                                         if (!isExpanded) isClipped = size.height >= collapsedHeightPx
@@ -541,6 +542,9 @@ fun UserPromptBlock(
                 ) {
                     Text(
                         text = prompt.pendingError ?: stringResource(R.string.timeline_send_failed),
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.error,
                         textAlign = TextAlign.End,

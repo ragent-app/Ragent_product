@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.andysagent.ragent.core.designsystem.*
+import com.andysagent.ragent.core.model.isCodexTextModel
 import com.andysagent.ragent.feature.organization.R
 import com.andysagent.ragent.feature.organization.data.FactoryWorkflowRepository
 import kotlinx.coroutines.CancellationException
@@ -111,7 +112,7 @@ fun OwnerReportNodeScreen(repo: FactoryWorkflowRepository, organizationId: Strin
     val agents = catalog?.objects("agents").orEmpty().filter { it.text("agentId").isNotBlank() && it.strings("capabilities").containsAll(listOf("read", "run")) }
     val available = models?.objects("catalogs").orEmpty().filter { it.text("status") == "fresh" && it.text("providerProfileId").isNotBlank() }
     val selectedCatalog = available.firstOrNull { it.text("providerProfileId") == provider }
-    val availableModels = selectedCatalog?.objects("models").orEmpty().filter { it.text("model").isNotBlank() }
+    val availableModels = selectedCatalog?.objects("models").orEmpty().filter { isCodexTextModel(it.text("model")) }
     val selectedModel = availableModels.firstOrNull { it.text("model") == model }
     val capabilities = selectedModel?.get("capabilities") as? JsonObject
     val modelEffort = capabilities?.get("effort") as? JsonObject

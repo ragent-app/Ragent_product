@@ -322,7 +322,7 @@
     <string name="sign_in_guide_continue_with_browser">Sign in with a browser</string>
     <string name="sign_in_guide_continue_with_browser_hint">For devices without Google Play services. Finish sign-in in your browser, then return here.</string>
     <string name="sign_in_guide_google_account">Google\naccount</string>
-    <string name="sign_in_guide_connection_path_description">Connect this phone and your work computer through your Google account.</string>
+    <string name="sign_in_guide_connection_path_description">A phone paired with a computer.</string>
     <string name="welcome_connection_methods_title">Set up a link\non your computer.</string>
     <string name="welcome_connection_methods_detail">Sign in to the same Google account on both devices, then tap Try direct connection. To connect without signing in, scan a temporary code from Ragent on your computer.</string>
     <string name="welcome_try_direct_connection">Try direct connection</string>

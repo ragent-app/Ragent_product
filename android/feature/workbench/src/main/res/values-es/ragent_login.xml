@@ -31,4 +31,9 @@
     <string name="ragent_auth_use_saved_password">Usar una contraseña guardada</string>
     <string name="ragent_auth_no_saved_password">No se ha encontrado ninguna contraseña guardada. Introduce tu cuenta y contraseña manualmente.</string>
     <string name="ragent_auth_password_manager_unavailable">No se ha podido abrir el gestor de contraseñas. Introduce tu cuenta y contraseña manualmente.</string>
+    <string name="account_password_heading">Iniciar sesión en Ragent</string>
+    <string name="account_password_subtitle">Usa la misma cuenta de Ragent que en tu ordenador.</string>
+    <string name="account_password_rate_error">Demasiados intentos de inicio de sesión. Espera un minuto y vuelve a intentarlo.</string>
+    <string name="account_password_network_error">No se pudo acceder al servicio de inicio de sesión. Comprueba tu conexión e inténtalo de nuevo.</string>
+    <string name="account_password_dns_error">No se pudo resolver la dirección del servidor de inicio de sesión. Comprueba la configuración de red o DNS e inténtalo de nuevo.</string>
 </resources>

@@ -1,0 +1,24 @@
+<resources>
+    <string name="ragent_home_title">What would you like to know?</string>
+    <string name="ragent_home_ask">Ask Ragent</string>
+    <string name="ragent_home_send">Send</string>
+    <string name="ragent_home_voice">Start voice</string>
+    <string name="ragent_home_pause">Pause voice</string>
+    <string name="ragent_home_resume">Restart voice</string>
+    <string name="ragent_home_keyboard">Switch to text</string>
+    <string name="ragent_home_expand">Expand editor</string>
+    <string name="ragent_home_shrink">Collapse editor</string>
+    <string name="ragent_home_running">Thinking…</string>
+    <string name="ragent_home_listen">Listening…</string>
+    <string name="ragent_home_setup">Connect AI</string>
+    <string name="ragent_home_guide">Choose a tool and sign in or add an API key.</string>
+    <string name="ragent_home_unavailable">The assistant needs a verified owner on this computer. You can still start a chat.</string>
+    <string name="ragent_home_host">Computer</string>
+    <string name="ragent_home_connect">Connect computer</string>
+    <string name="ragent_home_host_note">Your conversation stays on this computer. Switching computers opens the conversation stored there.</string>
+    <string name="ragent_home_read_aloud">Read voice replies aloud</string>
+    <string name="ragent_home_prompt1">What needs my attention?</string>
+    <string name="ragent_home_prompt2">How is work progressing?</string>
+    <string name="ragent_home_prompt3">Which files are ready?</string>
+    <string name="ragent_home_retry">Try again</string>
+</resources>

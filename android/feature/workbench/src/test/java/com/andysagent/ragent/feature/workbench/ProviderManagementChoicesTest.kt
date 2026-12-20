@@ -1,12 +1,16 @@
 package com.andysagent.ragent.feature.workbench
 
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import com.andysagent.ragent.core.designsystem.RagentTheme
 import org.junit.Rule
 import org.junit.Test
@@ -29,8 +33,13 @@ class ProviderManagementChoicesTest {
         rule.setContent { RagentTheme { WebParitySurface(WebParityPage.ModelProviders, state, {}, {}) } }
         rule.onNodeWithText("Add provider").performClick()
         rule.onNodeWithText("Only installed Harnesses that support provider setup are listed. Install a Harness on this computer to add its provider.").assertIsDisplayed()
-        rule.onNodeWithTag("provider-harness-codex").assertExists()
-        rule.onNodeWithTag("provider-harness-qwen-code").assertExists()
+        rule.onNodeWithTag("provider-harness-codex").assertIsDisplayed().assertIsEnabled()
+        rule.onNodeWithTag("provider-harness-claude").assertDoesNotExist()
+        rule.onNodeWithTag("provider-harness-unsupported").assertDoesNotExist()
+        rule.onNodeWithTag("provider-harness-more-tools").performScrollTo().assertIsDisplayed().assertIsEnabled()
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        rule.onNodeWithTag("provider-harness-qwen-code").assertExists().performScrollTo()
+            .assertIsDisplayed().assertIsEnabled().assertHasClickAction()
         rule.onNodeWithTag("provider-harness-claude").assertDoesNotExist()
         rule.onNodeWithTag("provider-harness-unsupported").assertDoesNotExist()
     }

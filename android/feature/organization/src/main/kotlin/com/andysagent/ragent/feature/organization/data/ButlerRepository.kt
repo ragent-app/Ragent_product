@@ -14,7 +14,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+data class AssistantConnection(
+    val available: Boolean,
+    val needsProvider: Boolean,
+    val sessionId: String?,
+    val supportsRuntime: Boolean = false,
+)
+
 interface ButlerRepository {
+    suspend fun assistantConnection(): Result<AssistantConnection> =
+        Result.failure(UnsupportedOperationException("Assistant home is unavailable"))
+
     suspend fun getButlerOverview(
         organizationId: String? = null,
         projectId: String? = null,
@@ -64,7 +74,22 @@ class RealButlerRepository(
         coerceInputValues = true
         encodeDefaults = true
     },
+    private val assistantHome: Boolean = false,
 ) : ButlerRepository {
+
+    override suspend fun assistantConnection(): Result<AssistantConnection> = runCatching {
+        val capabilities = executeGet("/api/capabilities", JsonObject.serializer())
+        val available = capabilities["assistantHome"]?.jsonPrimitive?.contentOrNull == "true"
+        val providers = transport.execute(ApiRequest(method = "GET", path = "/api/native-providers"))
+        val needsProvider = providers.isSuccessful &&
+            (json.parseToJsonElement(providers.body).jsonObject["providers"] as? kotlinx.serialization.json.JsonArray)?.isEmpty() == true
+        val existing = if (available) {
+            executeGet("/api/responsibilities/voice/sessions?assistantHome=1", VoiceSessionListResponseDto.serializer())
+                .sessions.firstOrNull { it.contextSummary?.get("assistantHome")?.jsonPrimitive?.contentOrNull == "true" }
+        } else null
+        AssistantConnection(available, needsProvider, existing?.id,
+            supportsRuntime = available && capabilities["assistantRuntime"] == JsonPrimitive(true))
+    }
 
     override suspend fun getButlerOverview(
         organizationId: String?,
@@ -134,6 +159,8 @@ class RealButlerRepository(
             body = json.encodeToString(VoiceTurnRequestDto.serializer(), request),
             idempotencyKey = request.idempotencyKey,
             serializer = VoiceTurnResponseDto.serializer(),
+            // The home reasoner can take 90s, plus catalog lookup and transport.
+            timeoutMs = if (assistantHome) 120_000L else null,
         )
     }
 
@@ -225,12 +252,14 @@ class RealButlerRepository(
         body: String,
         idempotencyKey: String?,
         serializer: KSerializer<T>,
+        timeoutMs: Long? = null,
     ): T {
         val response = transport.execute(
             ApiRequest(
                 method = "POST",
                 path = path,
                 body = body,
+                timeoutMs = timeoutMs,
                 idempotencyKey = idempotencyKey,
                 contentType = "application/json",
             ),

@@ -272,7 +272,7 @@
     <string name="sign_in_guide_title">使用同一帳號\n找到工作電腦</string>
     <string name="sign_in_guide_continue_with_google">Google 登入</string>
     <string name="sign_in_guide_google_account">Google\n帳號</string>
-    <string name="sign_in_guide_connection_path_description">透過 Google 帳號連接本機與工作電腦</string>
+    <string name="sign_in_guide_connection_path_description">手機與電腦配對示意圖</string>
     <string name="welcome_connection_methods_title">在電腦上建立連接。</string>
     <string name="welcome_connection_methods_detail">在手機和電腦上登入同一個 Google 帳號，然後點選「嘗試直接連線」。如需免登入，請掃描電腦端 Ragent 產生的臨時配對碼。</string>
     <string name="welcome_try_direct_connection">嘗試直接連線</string>

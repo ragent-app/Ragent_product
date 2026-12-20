@@ -1,59 +1,41 @@
 package com.andysagent.ragent.feature.workbench
 
-import androidx.compose.material.ExperimentalMaterialApi
-import androidx.compose.material.pullrefresh.PullRefreshIndicator
-import androidx.compose.material.pullrefresh.pullRefresh
-import androidx.compose.material.pullrefresh.rememberPullRefreshState
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import com.andysagent.ragent.core.designsystem.AgentoAlertDialog as AlertDialog
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,51 +43,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.agentui.AgentConnectionStatus
-import com.andysagent.ragent.core.designsystem.AgentoBreathingDot
+import com.andysagent.ragent.core.designsystem.AgentoAlertDialog as AlertDialog
 import com.andysagent.ragent.core.designsystem.AgentoButton
-import com.andysagent.ragent.core.designsystem.Ragentolors
 import com.andysagent.ragent.core.designsystem.AgentoDialog
-import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
-import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
-import com.andysagent.ragent.core.designsystem.AgentoGlassMaterial
-import com.andysagent.ragent.core.designsystem.AgentoShapes
-import com.andysagent.ragent.core.designsystem.AgentoSprings
-import com.andysagent.ragent.core.designsystem.AgentoStatusDot
-import com.andysagent.ragent.core.designsystem.AgentoStatusTone
-import com.andysagent.ragent.core.designsystem.AgentoSurface
+import com.andysagent.ragent.core.designsystem.AgentoFrostedModalBottomSheet
 import com.andysagent.ragent.core.designsystem.AgentoTextField
-import com.andysagent.ragent.core.designsystem.AgentoToolbarIconButton
 import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
 import com.andysagent.ragent.core.designsystem.AgentoWebIcon
-import com.andysagent.ragent.core.designsystem.RagentSizes
-import com.andysagent.ragent.core.designsystem.RagentSpacing
-import com.andysagent.ragent.core.designsystem.RagentTextStyles
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
-import com.andysagent.ragent.core.designsystem.agentoAmbientShadow
+import com.andysagent.ragent.core.designsystem.MobileList
 import com.andysagent.ragent.core.designsystem.agentoPressScale
-import com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens
+import com.andysagent.ragent.core.designsystem.mobileListEdges
+import com.andysagent.ragent.core.designsystem.remainingAppSystemBars
 import com.andysagent.ragent.core.model.Project
 import com.andysagent.ragent.core.model.Session
-import com.andysagent.ragent.core.network.ActiveCarrier
 import com.andysagent.ragent.core.navigation.AgentoWindowSizeClass
 import com.andysagent.ragent.core.navigation.R as NavigationR
 import java.time.Instant
@@ -116,17 +77,22 @@ import java.time.format.DateTimeFormatter
 internal fun rememberProjectSessionsPresentation(state: WorkbenchUiState): ProjectSessionsPresentation =
     remember(state.projects, state.sessions, state.sessionSearchQuery, state.browsingProjectId) {
         val catalog = ProjectsReferenceSpec.filterCatalog(state.projects, state.sessions, state.sessionSearchQuery)
-        val groups = ProjectsReferenceSpec.projectGroups(catalog.projects, catalog.sessions, ProjectsReferenceSpec.MobilePreviewLimit)
+        val groups = ProjectsReferenceSpec.projectGroups(catalog.projects,
+            catalog.sessions.filterNot { it.projectId.isNullOrBlank() }, ProjectsReferenceSpec.MobilePreviewLimit)
         // Search filters the rows, not the identity of an already open project.
         // An empty result must not eject the user from the detail screen.
         val allGroups = ProjectsReferenceSpec.projectGroups(state.projects, state.sessions, ProjectsReferenceSpec.MobilePreviewLimit)
         val detail = allGroups.firstOrNull { it.project.id == state.browsingProjectId }?.let {
             it.copy(sessions = ProjectsReferenceSpec.sessionsOfProject(catalog.sessions, it.project.id))
         }
-        ProjectSessionsPresentation(groups, detail)
+        ProjectSessionsPresentation(groups, detail, ProjectsReferenceSpec.unassignedSessions(catalog.sessions))
     }
 
-internal data class ProjectSessionsPresentation(val groups: List<ProjectGroupUi>, val detail: ProjectGroupUi?)
+internal data class ProjectSessionsPresentation(
+    val groups: List<ProjectGroupUi>,
+    val detail: ProjectGroupUi?,
+    val standalone: List<SessionRowUi> = emptyList(),
+)
 
 @Composable
 internal fun SessionsSurface(
@@ -137,15 +103,25 @@ internal fun SessionsSurface(
     backProgress: Float = 0f,
     modifier: Modifier = Modifier,
     showProjectCreateAction: Boolean = false,
+    onUtilityChanged: (Boolean) -> Unit = {},
+    acceptsBack: Boolean = true,
     presentation: ProjectSessionsPresentation = rememberProjectSessionsPresentation(state),
     motion: WorkbenchBackStackMotion = rememberWorkbenchBackStackMotion(state.projectSessionsOpen && presentation.detail != null, backProgress),
 ) {
     val groups = presentation.groups
+    var showAll by rememberSaveable(state.activeRemoteTargetId) { mutableStateOf(false) }
+    var showArchive by rememberSaveable(state.activeRemoteTargetId) { mutableStateOf(false) }
+    var pickerOpen by remember(state.activeRemoteTargetId) { mutableStateOf(false) }
+    BackHandler(enabled = acceptsBack && (showAll || showArchive) && !state.chatOpen && !state.agentOpen &&
+        !state.pairingOpen && !state.projectDialogOpen) {
+        if (showArchive) showArchive = false else showAll = false
+    }
     val fullBrowsingGroup = presentation.detail
     var menuSession by remember(state.activeRemoteTargetId) { mutableStateOf<Session?>(null) }
     var menuProject by remember(state.activeRemoteTargetId) { mutableStateOf<Project?>(null) }
     var dialogMode by remember(state.activeRemoteTargetId) { mutableStateOf<String?>(null) }
     var renameText by remember(state.activeRemoteTargetId) { mutableStateOf("") }
+    SideEffect { onUtilityChanged(showAll || showArchive || pickerOpen || dialogMode != null) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val openListMenu: (String) -> Unit = { id ->
         state.sessions.firstOrNull { it.id == id }?.let { session ->
@@ -171,62 +147,81 @@ internal fun SessionsSurface(
     var outgoingGroup by remember { mutableStateOf<ProjectGroupUi?>(null) }
     SideEffect { if (fullBrowsingGroup != null) outgoingGroup = fullBrowsingGroup }
     val displayedChildGroup = fullBrowsingGroup ?: outgoingGroup
-    
+
     WorkbenchBackStackTransition(
-        isOpen = state.projectSessionsOpen && fullBrowsingGroup != null,
+        isOpen = showArchive,
         backProgress = backProgress,
-        motion = motion,
         modifier = modifier.fillMaxSize(),
+        childContent = { ConversationBrowser(state, onEvent, archive = true, onBack = { showArchive = false }) },
         parentContent = {
-            CompactProjectsSurface(
-                state = state.copy(projectSessionsOpen = false, browsingProjectId = null, projectDialogOpen = false),
-                groups = groups,
-                onEvent = onEvent,
-                onSessionLongClick = openListMenu,
-                onProjectLongClick = openProjectMenu,
+            WorkbenchBackStackTransition(
+                isOpen = showAll,
+                backProgress = if (showArchive) 0f else backProgress,
                 modifier = Modifier.fillMaxSize(),
+                childContent = {
+                    ConversationBrowser(state, onEvent, archive = false, onBack = { showAll = false },
+                        onLongClick = openListMenu, onArchive = { showArchive = true })
+                },
+                parentContent = {
+                    WorkbenchBackStackTransition(
+                        isOpen = state.projectSessionsOpen && fullBrowsingGroup != null,
+                        backProgress = backProgress,
+                        motion = motion,
+                        modifier = Modifier.fillMaxSize(),
+                        parentContent = {
+                            CompactProjectsSurface(
+                                state = state.copy(projectSessionsOpen = false, browsingProjectId = null, projectDialogOpen = false),
+                                groups = groups,
+                                onEvent = onEvent,
+                                standalone = presentation.standalone,
+                                onSessionLongClick = openListMenu,
+                                onProjectLongClick = openProjectMenu,
+                                onAll = { showAll = true },
+                                onPickerChanged = { pickerOpen = it },
+                                onArchive = { showArchive = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        },
+                        childContent = {
+                            if (displayedChildGroup != null) {
+                                CompactProjectSessionsSurface(
+                                    state = state,
+                                    group = displayedChildGroup,
+                                    onEvent = onEvent,
+                                    onSessionLongClick = openListMenu,
+                                    showCreateSession = showProjectCreateAction,
+                                    onProjectActions = openProjectMenu,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        },
+                    )
+                },
             )
-        },
-        childContent = {
-            if (displayedChildGroup != null) {
-                CompactProjectSessionsSurface(
-                    state = state,
-                    group = displayedChildGroup,
-                    onEvent = onEvent,
-                    onSessionLongClick = openListMenu,
-                    showCreateSession = showProjectCreateAction,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
         },
     )
     if (state.projectDialogOpen) ProjectDialog(state, onEvent, folderBrowser)
     menuSession?.let { session ->
         when (dialogMode) {
-            "menu" -> AlertDialog(
-                onDismissRequest = { dialogMode = null; menuSession = null },
-                title = { Text(session.title) },
-                text = {
-                    Column(Modifier.fillMaxWidth().testTag("session-list-menu")) {
-                        Text(stringResource(if (session.pinned) R.string.list_unpin else R.string.list_pin), Modifier.fillMaxWidth().testTag("session-list-pin")
-                            .clickable {
-                                onEvent(WorkbenchEvent.PinListedSession(state.activeRemoteTargetId, session.id, !session.pinned))
-                                dialogMode = null; menuSession = null
-                            }.padding(vertical = 14.dp))
-                        Text(stringResource(R.string.workbench_session_rename), Modifier.fillMaxWidth().testTag("session-list-rename")
-                            .clickable { dialogMode = "rename" }.padding(vertical = 14.dp))
-                        Text(stringResource(R.string.workbench_session_copy_id), Modifier.fillMaxWidth()
-                            .clickable {
-                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id))
-                                dialogMode = null; menuSession = null
-                            }.padding(vertical = 14.dp))
-                        Text(stringResource(R.string.workbench_session_delete), Modifier.fillMaxWidth().testTag("session-list-delete")
-                            .clickable { dialogMode = "delete" }.padding(vertical = 14.dp),
-                            color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                confirmButton = { TextButton(onClick = { dialogMode = null; menuSession = null }, modifier = Modifier.testTag("session-list-dismiss"), colors = ButtonDefaults.textButtonColors(contentColor = LocalRagentColors.current.accentPrimary)) { Text(stringResource(R.string.settings_cancel)) } },
-            )
+            "menu" -> CatalogSheet(session.title, "session-list", onClose = { dialogMode = null; menuSession = null },
+                actions = listOfNotNull(
+                    CatalogAction(AgentoWebGlyph.Pin, if (session.pinned) R.string.list_unpin else R.string.list_pin,
+                        "session-list-pin") {
+                        onEvent(WorkbenchEvent.PinListedSession(state.activeRemoteTargetId, session.id, !session.pinned))
+                    },
+                    CatalogAction(AgentoWebGlyph.Edit, R.string.workbench_session_rename, "session-list-rename") {
+                        menuSession = session; dialogMode = "rename"
+                    },
+                    CatalogAction(AgentoWebGlyph.Copy, R.string.workbench_session_copy_id, "session-list-copy-id") {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(session.id))
+                    },
+                    if (state.archive.enabled) CatalogAction(AgentoWebGlyph.Archive, R.string.archive_chat,
+                        "session-list-archive", enabled = state.archive.pendingId == null) {
+                        onEvent(WorkbenchEvent.ArchiveListedSession(state.activeRemoteTargetId, session.id, true))
+                    } else null,
+                    CatalogAction(AgentoWebGlyph.Trash, R.string.workbench_session_delete, "session-list-delete",
+                        destructive = true) { menuSession = session; dialogMode = "delete" },
+                ))
             "rename" -> AgentoDialog(
                 title = stringResource(R.string.workbench_session_rename), confirmLabel = stringResource(R.string.settings_save),
                 onConfirm = {
@@ -251,18 +246,27 @@ internal fun SessionsSurface(
     menuProject?.let { project ->
         val projectActionPending = state.pendingProjectActionId == project.id
         when (dialogMode) {
-            "project-menu" -> AlertDialog(
-                onDismissRequest = { dialogMode = null; menuProject = null },
-                title = { Text(project.name) },
-                text = { Column(Modifier.fillMaxWidth().testTag("project-list-menu")) {
-                    Text(stringResource(if (project.pinned) R.string.list_unpin else R.string.list_pin), Modifier.fillMaxWidth().testTag("project-list-pin").clickable(enabled = !projectActionPending) {
-                        onEvent(WorkbenchEvent.PinListedProject(state.activeRemoteTargetId, project.id, !project.pinned)); dialogMode = null; menuProject = null
-                    }.padding(vertical = 14.dp))
-                    Text(stringResource(R.string.project_list_rename), Modifier.fillMaxWidth().testTag("project-list-rename").clickable(enabled = !projectActionPending) { dialogMode = "project-rename" }.padding(vertical = 14.dp))
-                    Text(stringResource(R.string.project_list_delete), Modifier.fillMaxWidth().testTag("project-list-delete").clickable(enabled = !projectActionPending) { dialogMode = "project-delete" }.padding(vertical = 14.dp), color = MaterialTheme.colorScheme.error)
-                } },
-                confirmButton = { TextButton(onClick = { dialogMode = null; menuProject = null }, colors = ButtonDefaults.textButtonColors(contentColor = LocalRagentColors.current.accentPrimary)) { Text(stringResource(R.string.settings_cancel)) } },
-            )
+            "project-menu" -> CatalogSheet(project.name, "project-list",
+                onClose = { dialogMode = null; menuProject = null }, actions = listOfNotNull(
+                    CatalogAction(AgentoWebGlyph.Pin, if (project.pinned) R.string.list_unpin else R.string.list_pin,
+                        "project-list-pin", enabled = !projectActionPending) {
+                        onEvent(WorkbenchEvent.PinListedProject(state.activeRemoteTargetId, project.id, !project.pinned))
+                    },
+                    CatalogAction(AgentoWebGlyph.Edit, R.string.project_list_rename, "project-list-rename",
+                        enabled = !projectActionPending) { menuProject = project; dialogMode = "project-rename" },
+                    CatalogAction(AgentoWebGlyph.File, R.string.settings_workspace_files, "project-list-files") {
+                        onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files, returnToOrigin = true))
+                    },
+                    CatalogAction(AgentoWebGlyph.Monitor, R.string.settings_workspace_tools, "project-list-computer") {
+                        onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerConfiguration, returnToOrigin = true))
+                    },
+                    if (state.archive.enabled) CatalogAction(AgentoWebGlyph.Archive, R.string.ml_archive,
+                        "project-list-archive") { showArchive = true } else null,
+                    CatalogAction(AgentoWebGlyph.Trash, R.string.project_list_delete, "project-list-delete",
+                        enabled = !projectActionPending, destructive = true) {
+                        menuProject = project; dialogMode = "project-delete"
+                    },
+                ))
             "project-rename" -> AgentoDialog(
                 title = stringResource(R.string.project_list_rename), confirmLabel = stringResource(R.string.settings_save),
                 onConfirm = {
@@ -339,185 +343,234 @@ internal fun SessionsSurface(
 private fun CompactProjectsSurface(
     state: WorkbenchUiState,
     groups: List<ProjectGroupUi>,
+    standalone: List<SessionRowUi>,
     onEvent: (WorkbenchEvent) -> Unit,
     onSessionLongClick: (String) -> Unit,
     onProjectLongClick: (String) -> Unit,
+    onAll: () -> Unit,
+    onPickerChanged: (Boolean) -> Unit,
+    onArchive: () -> Unit,
     modifier: Modifier,
 ) {
     val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
     val listState = rememberDestinationListState("projects-index-scroll")
-    val pullRefreshState = rememberPullRefreshState(
-        refreshing = state.projectCatalogRefreshing,
-        onRefresh = { onEvent(WorkbenchEvent.RefreshCatalog) },
-    )
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                brush = if (isDark) AgentoFrostedTokens.AtmosphericCanvasDark else AgentoFrostedTokens.AtmosphericCanvasLight,
-            )
-            .pullRefresh(pullRefreshState),
-    ) {
-        Column(Modifier.fillMaxSize().imePadding()) {
-            // Searching an empty chat collection has no value. Keeping the
-            // upper edge clear gives a first conversation the same calm entry
-            // point as a new chat instead of a management-screen toolbar.
-            if (state.projectCatalogLoading || groups.isNotEmpty() || state.remoteTargets.isNotEmpty() ||
-                state.sessionSearchQuery.isNotBlank() || state.activeRemoteTargetId != null ||
-                state.connection != AgentConnectionStatus.Disconnected
-            ) {
-                SessionsHeader(
-                    state = state,
-                    onEvent = onEvent,
-                    searchQuery = state.sessionSearchQuery,
-                    onSearchQueryChanged = { onEvent(WorkbenchEvent.SessionSearchChanged(it)) },
-                )
-            }
-            if (state.connection != AgentConnectionStatus.Connected && state.activeRemoteTargetId != null) {
-                ConnectionStatusBanner(
-                    connection = state.connection,
-                    onReconnect = { onEvent(WorkbenchEvent.Retry) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
+    val refresh = rememberPullRefreshState(state.projectCatalogRefreshing, { onEvent(WorkbenchEvent.RefreshCatalog) })
+    val bars = remainingAppSystemBars().asPaddingValues()
+    val gutter = MobileList.gutter
+    var searchOpen by rememberDestinationFlag("projects-index-search-open", state.sessionSearchQuery.isNotBlank())
+    var menu by remember(state.activeRemoteTargetId) { mutableStateOf("") }
+    SideEffect { onPickerChanged(menu.isNotEmpty()) }
+    val searching = state.sessionSearchQuery.isNotBlank()
+    val connected = state.activeRemoteTargetId != null || state.connection == AgentConnectionStatus.Connected
+    val projects = remember(state.projects) { state.projects.associateBy { it.id } }
+    val recent = remember(state.sessions, state.projects, state.sessionSearchQuery) {
+        val linked = ProjectsReferenceSpec.filterCatalog(state.projects, state.sessions, state.sessionSearchQuery)
+            .sessions.filter { !it.projectId.isNullOrBlank() }
+            .sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
+        (if (searching) linked else linked.take(3)).map { SessionRowUi(it, sessionIndicator(it.status)) }
+    }
+    val select: (String) -> Unit = { onEvent(WorkbenchEvent.SelectSession(it)) }
+    val addProject = { onEvent(WorkbenchEvent.OpenProjectDialog) }
+    val computer = activeComputerDisplayName(state.activeRemoteTargetId, state.remoteTargets,
+        state.computers, stringResource(R.string.projects_this_device))
+    Box(modifier.fillMaxSize().background(colors.canvas).pullRefresh(refresh)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().imePadding().mobileListEdges(root = true).testTag("projects-index-list"),
+            contentPadding = PaddingValues(start = gutter, end = gutter,
+                top = bars.calculateTopPadding() + 12.dp, bottom = bars.calculateBottomPadding() + 94.dp),
+        ) {
+            item(key = "projects-header") {
+                val deviceDescription = stringResource(R.string.projects_device_selector, computer)
+                val status = stringResource(connectionStatusLabelRes(state.connection, state.activeCarrier))
+                MobileList.Header(stringResource(NavigationR.string.navigation_chat), accessory = {
+                    Row(Modifier.weight(1f, fill = false).heightIn(min = 48.dp)
+                        .agentoPressScale(onClick = { menu = "computer" })
+                        .semantics {
+                            contentDescription = deviceDescription
+                            if (connected) stateDescription = status
+                        },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(computer, Modifier.weight(1f, fill = false), color = colors.secondaryContent, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.35).sp))
+                        AgentoWebIcon(AgentoWebGlyph.ChevronDown, null, Modifier.size(13.dp), colors.secondaryContent)
+                    }
+                }) {
+                    if (connected) {
+                        MobileList.Action(AgentoWebGlyph.Search, stringResource(R.string.projects_search_sessions), {
+                            if (searchOpen) onEvent(WorkbenchEvent.SessionSearchChanged(""))
+                            searchOpen = !searchOpen
+                        })
+                        MobileList.Action(AgentoWebGlyph.Plus, stringResource(R.string.ml_new), { menu = "new" })
+                    }
+                }
+                ProjectSearchDisclosure(searchOpen, state.sessionSearchQuery,
+                    { onEvent(WorkbenchEvent.SessionSearchChanged(it)) },
+                    stringResource(R.string.projects_search_sessions), "projects-index-search")
+                if (state.connection != AgentConnectionStatus.Connected && state.activeRemoteTargetId != null)
+                    ConnectionStatusBanner(state.connection, onReconnect = { onEvent(WorkbenchEvent.Retry) },
+                        modifier = Modifier.padding(vertical = 6.dp))
             }
             if (state.projectCatalogLoading) {
-                ProjectsCatalogLoadingSkeleton(modifier = Modifier.weight(1f))
-            } else if (groups.isEmpty()) {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) {
-                    item(key = "l1-empty") {
-                        Box(modifier = Modifier.fillParentMaxSize()) {
-                            if (state.sessionSearchQuery.isNotBlank()) {
-                                EmptyProjects(
-                                    modifier = Modifier.fillMaxSize(),
-                                    isSearch = true,
-                                )
-                            } else {
-                                EmptyChatList(
-                                    modifier = Modifier.fillMaxSize(),
-                                    onCreateProject = { onEvent(WorkbenchEvent.OpenProjectDialog) },
-                                )
-                            }
-                        }
-                    }
-                }
+                item { Box(Modifier.fillParentMaxHeight(.55f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    com.andysagent.ragent.core.designsystem.AgentoProgress(modifier = Modifier.size(24.dp))
+                } }
             } else {
-                val recentSessions = remember(state.sessions, state.sessionSearchQuery) {
-                    if (state.sessionSearchQuery.isNotBlank()) emptyList()
-                    else state.sessions
-                        .filter { it.latestSeq > 0 }
-                        .sortedWith(compareByDescending<Session> { it.updatedAt }.thenByDescending { it.latestSeq })
-                        .take(4)
-                }
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("projects-index-list"),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 14.dp,
-                        bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + 120.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    if (recentSessions.isNotEmpty()) {
-                        item(key = "recent-chats-section") {
-                            RecentSessionsQuickSection(
-                                sessions = recentSessions,
-                                selectedSessionId = state.sessionId,
-                                onSelectSession = { sessionId ->
-                                    onEvent(WorkbenchEvent.SelectSession(sessionId))
-                                },
-                            )
+                if (groups.isEmpty() && standalone.isEmpty() && recent.isEmpty()) {
+                    item(key = "l1-empty") {
+                        val prompt = if (connected) R.string.ml_no_chats else R.string.ragent_home_connect
+                        if (searching) EmptyCatalog(AgentoWebGlyph.Search, R.string.projects_no_sessions_found, R.string.projects_search_empty_detail)
+                        else EmptyCatalog(if (connected) AgentoWebGlyph.ChatBubble else AgentoWebGlyph.Monitor, prompt,
+                            if (connected) R.string.ml_chat_hint else R.string.ml_pair_hint) {
+                            AgentoButton(stringResource(if (connected) R.string.ml_new_chat else R.string.ragent_home_connect),
+                                { onEvent(if (connected) WorkbenchEvent.OpenNewSession() else WorkbenchEvent.OpenPairing) })
                         }
                     }
-                    items(groups, key = { it.project.id }) { group ->
-                        val isActionPending = state.pendingProjectActionId == group.project.id
-                        ProjectIndexSection(
-                            group = group,
-                            selectedSessionId = state.sessionId,
-                            actionPending = isActionPending,
-                            onOpenProject = if (isActionPending) null else ({
-                                onEvent(WorkbenchEvent.OpenProjectSessions(group.project.id))
-                            }),
-                            onSelectSession = { sessionId ->
-                                onEvent(WorkbenchEvent.SelectSession(sessionId))
-                            },
-                            onLongClickSession = onSessionLongClick,
-                            onLongClickProject = if (!isActionPending && state.projects.any { it.id == group.project.id }) ({ onProjectLongClick(group.project.id) }) else null,
-                        )
+                }
+                if (standalone.isNotEmpty()) {
+                    item(key = "standalone-heading") {
+                        MobileList.Heading(stringResource(R.string.chat_conversations),
+                            Modifier.padding(top = 10.dp, bottom = 4.dp), stringResource(R.string.ml_all), onAll)
+                    }
+                    itemsIndexed(standalone, key = { _, row -> "standalone-" + row.session.id }) { i, row ->
+                        CatalogChat(row, i, standalone.size, null, select, onSessionLongClick, "project-preview-")
+                    }
+                }
+                if (recent.isNotEmpty()) {
+                    item(key = "recent-heading") {
+                        MobileList.Heading(stringResource(if (standalone.isEmpty()) R.string.ml_recent else R.string.ml_project_recent),
+                            Modifier.padding(top = if (standalone.isEmpty()) 10.dp else 16.dp, bottom = 4.dp),
+                            if (standalone.isEmpty()) stringResource(R.string.ml_all) else null, onAll)
+                    }
+                    itemsIndexed(recent, key = { _, row -> "recent-" + row.session.id }) { i, row ->
+                        CatalogChat(row, i, recent.size, projects[row.session.projectId]?.name,
+                            select, onSessionLongClick, "recent-chat-row-")
+                    }
+                }
+                if (groups.isNotEmpty()) {
+                    item(key = "projects-heading") {
+                        MobileList.Heading(stringResource(R.string.projects_title),
+                            Modifier.padding(top = if (recent.isEmpty() && standalone.isEmpty()) 10.dp else 16.dp,
+                                bottom = 4.dp), stringResource(R.string.ml_add), addProject, add = true)
+                    }
+                    itemsIndexed(groups, key = { _, group -> "project-" + group.project.id }) { i, group ->
+                        val project = group.project
+                        val pending = state.pendingProjectActionId == project.id
+                        MobileList.Item(AgentoWebGlyph.Folder, project.name,
+                            modifier = Modifier.testTag("project-header-" + project.id),
+                            subtitle = project.folder?.takeIf { it.isNotBlank() } ?:
+                                androidx.compose.ui.res.pluralStringResource(R.plurals.projects_session_count,
+                                    group.sessionCount, group.sessionCount),
+                            index = i, count = groups.size, catalog = true, enabled = !pending, chevron = !pending,
+                            onClick = { onEvent(WorkbenchEvent.OpenProjectSessions(project.id)) },
+                            onLongClick = { onProjectLongClick(project.id) }) {
+                            if (pending) CircularProgressIndicator(Modifier.size(18.dp)
+                                .testTag("project-action-progress-" + project.id), strokeWidth = 2.dp)
+                            else if (project.pinned) AgentoWebIcon(AgentoWebGlyph.Pin, stringResource(R.string.list_pin),
+                                Modifier.size(14.dp).testTag("project-pinned"), colors.secondaryContent)
+                        }
+                    }
+                } else if (!searching && connected) {
+                    item { MobileList.Item(AgentoWebGlyph.FolderPlus, stringResource(R.string.chat_new_project),
+                        modifier = Modifier.padding(top = 11.dp), onClick = addProject) }
+                }
+                if (!searching && connected) {
+                    item(key = "catalog-utilities") {
+                        val count = if (state.archive.enabled) 3 else 2
+                        Column(Modifier.padding(top = 11.dp)) {
+                            MobileList.Item(AgentoWebGlyph.Inbox, stringResource(R.string.ml_drafts), count = count,
+                                onClick = { onEvent(WorkbenchEvent.OpenDraftInbox) })
+                            if (state.archive.enabled) MobileList.Item(AgentoWebGlyph.Archive, stringResource(R.string.ml_archive),
+                                index = 1, count = count, onClick = onArchive)
+                            MobileList.Item(AgentoWebGlyph.Bot, stringResource(R.string.ml_apps),
+                                index = count - 1, count = count, onClick = { onEvent(WorkbenchEvent.OpenAgents) })
+                        }
                     }
                 }
             }
         }
-
-        PullRefreshIndicator(
-            refreshing = state.projectCatalogRefreshing,
-            state = pullRefreshState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 12.dp)
-                .testTag("l1-pull-refresh-indicator"),
-            backgroundColor = colors.quietSurface,
-            contentColor = colors.accentPrimary,
-            scale = true,
-        )
+        PullRefreshIndicator(state.projectCatalogRefreshing, refresh,
+            Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 12.dp).testTag("l1-pull-refresh-indicator"),
+            backgroundColor = colors.quietSurface, contentColor = colors.accentPrimary, scale = true)
+    }
+    if (menu.isNotEmpty()) {
+        var queued by remember { mutableStateOf<(() -> Unit)?>(null) }
+        AgentoFrostedModalBottomSheet(onDismissRequest = { menu = ""; queued?.invoke() }, backdropLayer = null) {
+            val dismiss = com.andysagent.ragent.core.designsystem.LocalModalBottomSheetDismiss.current ?: { menu = "" }
+            fun choose(action: () -> Unit) {
+                if (queued == null) { queued = action; dismiss() }
+            }
+            val choices = remember(state.remoteTargets) { projectComputerChoices(state.remoteTargets) }
+            val picking = menu == "computer"
+            LazyColumn(Modifier.fillMaxWidth().background(colors.canvas),
+                contentPadding = PaddingValues(horizontal = gutter, vertical = 16.dp)) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(if (picking) R.string.sp_computers else R.string.ml_new),
+                            Modifier.weight(1f), color = colors.primaryContent,
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight(630)))
+                        MobileList.Action(AgentoWebGlyph.Close, stringResource(R.string.settings_cancel), dismiss)
+                    }
+                }
+                if (picking) {
+                    itemsIndexed(choices, key = { _, choice -> choice.instanceId }) { i, choice ->
+                        val active = choice.instanceId == state.activeRemoteTargetId
+                        MobileList.Item(AgentoWebGlyph.Monitor, choice.label.ifBlank { choice.instanceId },
+                            index = i, count = choices.size + 1, selected = active, chevron = false, onClick = {
+                                choose { if (!active) onEvent(WorkbenchEvent.SelectRemoteTarget(choice.instanceId)) }
+                            })
+                    }
+                } else {
+                    item {
+                        MobileList.Item(AgentoWebGlyph.Chat, stringResource(R.string.ml_new_chat),
+                            count = 3, onClick = { choose { onEvent(WorkbenchEvent.OpenNewSession()) } })
+                        MobileList.Item(AgentoWebGlyph.FolderPlus, stringResource(R.string.projects_title),
+                            index = 1, count = 3, onClick = { choose(addProject) })
+                    }
+                }
+                item {
+                    val last = if (picking) choices.size else 2
+                    MobileList.Item(AgentoWebGlyph.ScanLine, stringResource(R.string.ragent_home_connect),
+                        index = last, count = last + 1, onClick = { choose { onEvent(WorkbenchEvent.OpenPairing) } })
+                }
+            }
+        }
     }
 }
 
-@Composable
-private fun ProjectsCatalogLoadingSkeleton(modifier: Modifier = Modifier) {
-    val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    val placeholder = if (isDark) Color(0xFF45454A) else Color(0xFFE4E5EA)
-    val card = if (isDark) Color(0xFF2C2C2E) else Color.White
+private data class CatalogAction(val glyph: AgentoWebGlyph, val title: Int, val tag: String,
+    val enabled: Boolean = true, val destructive: Boolean = false, val action: () -> Unit)
 
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 14.dp,
-            bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + 120.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        items(3) { index ->
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(placeholder),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(if (index == 1) 148.dp else 180.dp)
-                            .height(18.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(placeholder),
-                    )
+@Composable
+private fun CatalogSheet(
+    title: String,
+    tag: String,
+    onClose: () -> Unit,
+    actions: List<CatalogAction>,
+) {
+    var queued by remember { mutableStateOf<(() -> Unit)?>(null) }
+    AgentoFrostedModalBottomSheet(onDismissRequest = { onClose(); queued?.invoke() }, backdropLayer = null) {
+        val colors = LocalRagentColors.current
+        val dismiss = com.andysagent.ragent.core.designsystem.LocalModalBottomSheetDismiss.current ?: onClose
+        LazyColumn(Modifier.fillMaxWidth().testTag(tag + "-menu"),
+            contentPadding = PaddingValues(horizontal = MobileList.gutter, vertical = 14.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), color = colors.primaryContent,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight(630)))
+                    MobileList.Action(AgentoWebGlyph.Close, stringResource(R.string.settings_cancel), dismiss,
+                        Modifier.testTag(tag + "-dismiss"))
                 }
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(card)) {
-                    repeat(2) { preview ->
-                        Column(Modifier.fillMaxWidth().height(72.dp).padding(start = 44.dp, end = 12.dp), verticalArrangement = Arrangement.Center) {
-                            Box(Modifier.width(if (preview == 1) 172.dp else 210.dp).height(16.dp).clip(RoundedCornerShape(6.dp)).background(placeholder))
-                            Spacer(Modifier.height(6.dp))
-                            Box(Modifier.width(56.dp).height(12.dp).clip(RoundedCornerShape(6.dp)).background(placeholder))
-                        }
-                    }
-                }
+            }
+            val primary = actions.count { !it.destructive }
+            itemsIndexed(actions, key = { _, action -> action.tag }) { i, action ->
+                MobileList.Item(action.glyph, stringResource(action.title),
+                    modifier = Modifier.padding(top = if (action.destructive) 12.dp else 0.dp).testTag(action.tag),
+                    index = if (action.destructive) 0 else i, count = if (action.destructive) 1 else primary,
+                    chevron = false, enabled = action.enabled, destructive = action.destructive,
+                    onClick = { if (queued == null) { queued = action.action; dismiss() } })
             }
         }
     }
@@ -533,752 +586,188 @@ private fun CompactProjectSessionsSurface(
     group: ProjectGroupUi,
     onEvent: (WorkbenchEvent) -> Unit,
     onSessionLongClick: (String) -> Unit,
+    onProjectActions: (String) -> Unit,
     showCreateSession: Boolean = false,
     modifier: Modifier,
 ) {
     val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    val listState = rememberDestinationListState("project-${group.project.id}-scroll")
-    val pullRefreshState = rememberPullRefreshState(
-        refreshing = state.projectCatalogRefreshing,
-        onRefresh = { onEvent(WorkbenchEvent.RefreshCatalog) },
-    )
-
-    // One chronological list keeps the project view about conversations.
-    // Running work is already visible through its animated status dot, so it
-    // does not need a second labelled section or duplicated count badge.
-    val orderedSessions = group.sessions.sortedByDescending { it.session.updatedAt }
-    val titleProgress = remember(listState) {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else {
-                val title = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-                if (title == null || title.size == 0) 0f
-                else (listState.firstVisibleItemScrollOffset.toFloat() / title.size).coerceIn(0f, 1f)
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                brush = if (isDark) AgentoFrostedTokens.AtmosphericCanvasDark else AgentoFrostedTokens.AtmosphericCanvasLight,
-            )
-            .pullRefresh(pullRefreshState),
-    ) {
+    val project = group.project
+    val listState = rememberDestinationListState("project-" + project.id + "-scroll")
+    val refresh = rememberPullRefreshState(state.projectCatalogRefreshing, { onEvent(WorkbenchEvent.RefreshCatalog) })
+    val gutter = MobileList.gutter
+    var searchOpen by rememberDestinationFlag("project-" + project.id + "-search-open", state.sessionSearchQuery.isNotBlank())
+    val computer = activeComputerDisplayName(state.activeRemoteTargetId, state.remoteTargets, state.computers,
+        stringResource(R.string.projects_this_device))
+    val newSession = { onEvent(WorkbenchEvent.OpenNewSession(project.id)) }
+    val fileBrowser = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files, returnToOrigin = true)) }
+    val compact by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+    Box(modifier.fillMaxSize().background(colors.canvas).pullRefresh(refresh)) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            // The toolbar keeps context after the large title leaves the reader.
-            // Both renditions follow the actual list, never an independent tween.
-            L2SessionsHeader(
-                state = state,
-                project = group.project,
-                titleProgress = if (group.sessions.isEmpty()) null else titleProgress,
-                searchQuery = state.sessionSearchQuery,
-                onSearchQueryChanged = { onEvent(WorkbenchEvent.SessionSearchChanged(it)) },
+            SettingsWebHeader(
+                title = if (compact) project.name else stringResource(R.string.projects_title),
                 onBack = { onEvent(WorkbenchEvent.CloseProjectSessions) },
-                onOpenAgents = { onEvent(WorkbenchEvent.OpenAgents) },
-                onReconnect = { onEvent(WorkbenchEvent.Retry) },
+                backDescription = stringResource(R.string.projects_back_to_projects),
+                backTag = "project-back", refreshGlyph = AgentoWebGlyph.More,
+                onRefresh = { onProjectActions(project.id) }, refreshDescription = project.name,
             )
-
             if (state.connection != AgentConnectionStatus.Connected && state.activeRemoteTargetId != null) {
-                ConnectionStatusBanner(
-                    connection = state.connection,
-                    onReconnect = { onEvent(WorkbenchEvent.Retry) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                )
+                ConnectionStatusBanner(connection = state.connection, onReconnect = { onEvent(WorkbenchEvent.Retry) },
+                    modifier = Modifier.padding(horizontal = gutter, vertical = 6.dp))
             }
-
-            if (showCreateSession) {
-                AgentoButton(
-                    text = stringResource(NavigationR.string.navigation_new_session),
-                    onClick = { onEvent(WorkbenchEvent.OpenNewSession(group.project.id)) },
-                    modifier = Modifier.padding(start = 28.dp, top = 8.dp, bottom = 4.dp)
-                        .testTag("tablet-project-new-session"),
-                )
-            }
-
-            // Conversations are content, not a settings group. Keeping them
-            // directly on the canvas prevents the project view from becoming
-            // a stack of Material-style containers.
-            if (group.sessions.isEmpty()) {
-                ProjectReadingTitle(group.project, Modifier.padding(horizontal = 28.dp, vertical = 12.dp))
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) {
-                    item(key = "l2-empty") {
-                        Box(modifier = Modifier.fillParentMaxSize()) {
-                            EmptyProjects(
-                                modifier = Modifier.fillMaxSize(),
-                                isSearch = state.sessionSearchQuery.isNotBlank(),
-                                isProjectSessionList = true,
-                            )
-                        }
+            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()
+                .mobileListEdges().testTag("project-conversations-list"),
+                contentPadding = PaddingValues(start = gutter, end = gutter, top = 12.dp,
+                    bottom = remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + 30.dp)) {
+                item(key = "project-context") {
+                    val status = stringResource(connectionStatusLabelRes(state.connection, state.activeCarrier))
+                    Column(Modifier.fillMaxWidth().padding(top = 30.dp, bottom = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        AgentoWebIcon(AgentoWebGlyph.Folder, null, Modifier.size(52.dp))
+                        Spacer(Modifier.height(16.dp))
+                        Text(project.name, Modifier.testTag("project-detail-title"),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = colors.primaryContent,
+                            style = MaterialTheme.typography.headlineLarge.copy(fontSize = 27.sp, lineHeight = 34.sp,
+                                fontWeight = FontWeight(630), letterSpacing = (-.8).sp))
+                        Text(listOfNotNull(computer, project.folder?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            Modifier.padding(top = 10.dp).semantics { stateDescription = status },
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            color = colors.secondaryContent,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 24.sp))
                     }
                 }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .projectReadingEntrance { listState.canScrollBackward }
-                        .testTag("project-conversations-list"),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 12.dp,
-                        bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + 120.dp,
-                    ),
-                ) {
-                    item(key = "project-context-${group.project.id}", contentType = "project-context") {
-                        ProjectReadingTitle(
-                            group.project,
-                            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 20.dp)
-                                .graphicsLayer { alpha = 1f - titleProgress.value },
-                        )
+                item(key = "project-buttons") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AgentoButton(stringResource(R.string.ml_new_chat), newSession,
+                            modifier = Modifier.weight(1f).then(if (showCreateSession)
+                                Modifier.testTag("tablet-project-new-session") else Modifier),
+                            secondary = true, secondaryContainerColor = colors.quietSurface,
+                            leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Chat, null, Modifier.size(20.dp)) })
+                        AgentoButton(stringResource(R.string.composer_action_files), fileBrowser,
+                            modifier = Modifier.weight(1f), secondary = true, secondaryContainerColor = colors.quietSurface,
+                            leadingIcon = { AgentoWebIcon(AgentoWebGlyph.File, null, Modifier.size(20.dp)) })
                     }
-                    items(orderedSessions, key = { it.session.id }, contentType = { "conversation" }) { row ->
-                        L2SessionMetricRow(
-                            row = row,
-                            selected = row.session.id == state.sessionId,
-                            onClick = { onEvent(WorkbenchEvent.SelectSession(row.session.id)) },
-                            onLongClick = { onSessionLongClick(row.session.id) },
-                        )
+                    MobileList.Heading(stringResource(R.string.chat_conversations), Modifier.padding(top = 16.dp, bottom = 4.dp),
+                        stringResource(R.string.ml_search), {
+                            if (searchOpen) onEvent(WorkbenchEvent.SessionSearchChanged(""))
+                            searchOpen = !searchOpen
+                        })
+                    ProjectSearchDisclosure(searchOpen, state.sessionSearchQuery,
+                        { onEvent(WorkbenchEvent.SessionSearchChanged(it)) },
+                        stringResource(R.string.projects_search_sessions), "project-detail-search")
+                }
+                if (group.sessions.isEmpty()) item {
+                    if (state.sessionSearchQuery.isNotBlank()) EmptyCatalog(AgentoWebGlyph.Search,
+                        R.string.projects_no_sessions_found, R.string.projects_search_empty_detail)
+                    else EmptyCatalog(AgentoWebGlyph.ChatBubble, R.string.projects_no_sessions, R.string.ml_project_hint) {
+                        AgentoButton(stringResource(R.string.ml_new_chat), newSession)
                     }
+                }
+                itemsIndexed(group.sessions, key = { _, row -> "session-" + row.session.id }) { i, row ->
+                    CatalogChat(row, i, group.sessions.size, null,
+                        { onEvent(WorkbenchEvent.SelectSession(it)) }, onSessionLongClick, "project-conversation-")
                 }
             }
         }
-
-        PullRefreshIndicator(
-            refreshing = state.projectCatalogRefreshing,
-            state = pullRefreshState,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 12.dp)
-                .testTag("l2-pull-refresh-indicator"),
-            backgroundColor = colors.quietSurface,
-            contentColor = colors.accentPrimary,
-            scale = true,
-        )
+        PullRefreshIndicator(state.projectCatalogRefreshing, refresh, Modifier.align(Alignment.TopCenter)
+            .statusBarsPadding().padding(top = 12.dp).testTag("l2-pull-refresh-indicator"),
+            backgroundColor = colors.quietSurface, contentColor = colors.accentPrimary, scale = true)
     }
 }
 
 @Composable
-private fun ProjectReadingTitle(project: Project, modifier: Modifier) {
-    Text(
-        text = project.name,
-        modifier = modifier.testTag("project-detail-title"),
-        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        color = LocalRagentColors.current.primaryContent,
-    )
-}
-
-/** Fade only the entering reader pixels; this is not an opaque toolbar cover. */
-private fun Modifier.projectReadingEntrance(scrolled: () -> Boolean): Modifier =
-    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-        val mask = Brush.verticalGradient(
-            colors = listOf(Color.Transparent, Color.White),
-            startY = 0f, endY = minOf(16.dp.toPx(), size.height.coerceAtLeast(1f)),
-        )
-        onDrawWithContent {
-            drawContent()
-            if (scrolled()) drawRect(mask, blendMode = BlendMode.DstIn)
-        }
-    }
-
-/**
- * Conversations share one content plane, not a settings card. Titles get
- * their own width; time and attention signals remain secondary information.
- */
-@Composable
-private fun L2SessionMetricRow(
-    row: SessionRowUi,
-    selected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {},
+private fun CatalogChat(
+    row: SessionRowUi, index: Int, count: Int, project: String?,
+    onSelect: (String) -> Unit, onLongClick: (String) -> Unit, tag: String,
 ) {
-    val colors = LocalRagentColors.current
     val session = row.session
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) colors.primaryContent.copy(alpha = 0.045f) else Color.Transparent)
-            .agentoPressScale(
-                pressedScale = 0.985f,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-            .testTag("project-conversation-${session.id}")
-            .semantics(mergeDescendants = true) { this.selected = selected }
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = session.title,
-            modifier = Modifier.fillMaxWidth().testTag("project-conversation-title-${session.id}"),
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (selected || row.unread) FontWeight.SemiBold else FontWeight.Normal,
-                fontSize = 16.sp,
-            ),
-            color = colors.primaryContent,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Box(Modifier.testTag("project-conversation-meta-${session.id}")) { SessionMetaRail(row, compact = true) }
+    val colors = LocalRagentColors.current
+    val (icon, status) = when {
+        row.action == SessionActionUi.Approval -> AgentoWebGlyph.ShieldSolid to stringResource(R.string.ml_waiting_approval)
+        row.action == SessionActionUi.Reply -> AgentoWebGlyph.Question to stringResource(R.string.ml_waiting_reply)
+        row.indicator == SessionIndicatorUi.Running -> AgentoWebGlyph.Loader to stringResource(R.string.ml_running)
+        row.indicator == SessionIndicatorUi.Failed -> AgentoWebGlyph.Info to formatSessionTime(session.updatedAt)
+        else -> AgentoWebGlyph.ChatBubble to formatSessionTime(session.updatedAt)
+    }
+    MobileList.Item(icon, session.title, modifier = Modifier.testTag(tag + session.id),
+        subtitle = listOfNotNull(project, status).filter(String::isNotBlank).joinToString(" · "),
+        index = index, count = count, catalog = true, chevron = false,
+        onClick = { onSelect(session.id) }, onLongClick = { onLongClick(session.id) }) {
+        if (session.pinned) AgentoWebIcon(AgentoWebGlyph.Pin, stringResource(R.string.list_pin),
+            Modifier.size(14.dp).testTag("session-pinned"), colors.secondaryContent)
+        if (row.unread) {
+            val description = stringResource(R.string.projects_unread)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.size(7.dp).background(colors.accentPrimary, CircleShape)
+                .semantics { contentDescription = description })
+        }
     }
 }
 
-/** Project context remains visible; search is revealed only when requested. */
 @Composable
-private fun L2SessionsHeader(
-    state: WorkbenchUiState,
-    project: Project,
-    titleProgress: State<Float>?,
-    searchQuery: String,
-    onSearchQueryChanged: (String) -> Unit,
-    onBack: () -> Unit,
-    onOpenAgents: () -> Unit,
-    onReconnect: () -> Unit,
+private fun ConversationBrowser(
+    state: WorkbenchUiState, onEvent: (WorkbenchEvent) -> Unit, archive: Boolean,
+    onBack: () -> Unit, onLongClick: (String) -> Unit = {}, onArchive: () -> Unit = {},
 ) {
     val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    var searchOpen by rememberDestinationFlag("project-${project.id}-search-open", searchQuery.isNotBlank())
-    val compactTitleVisible by remember(titleProgress) {
-        derivedStateOf { (titleProgress?.value ?: 0f) > .45f }
+    val gutter = MobileList.gutter
+    val archiveState = state.archive
+    val target = state.activeRemoteTargetId
+    val reload = { onEvent(WorkbenchEvent.LoadArchive(target)) }
+    LaunchedEffect(target, archive, archiveState.enabled) {
+        if (archive && archiveState.enabled) reload()
     }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AgentoToolbarIconButton(
-                onClick = onBack,
-                contentDescription = stringResource(R.string.projects_back_to_projects),
-                hasGlassBackdrop = false,
-            ) {
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.Back,
-                    contentDescription = null,
-                    tint = colors.accentPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            Text(
-                text = project.name,
-                modifier = Modifier.weight(1f)
-                    .padding(start = 4.dp, end = 8.dp)
-                    .testTag("project-detail-compact-title")
-                    .then(if (compactTitleVisible) Modifier else Modifier.clearAndSetSemantics { })
-                    .graphicsLayer {
-                        alpha = (((titleProgress?.value ?: 0f) - .45f) / .55f).coerceIn(0f, 1f)
-                    },
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = colors.primaryContent,
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (state.activeRemoteTargetId != null ||
-                    state.activeCarrier != ActiveCarrier.None ||
-                    state.connection != AgentConnectionStatus.Disconnected
-                ) {
-                    ConnectionStatusPill(
-                        connection = state.connection,
-                        activeCarrier = state.activeCarrier,
-                        onClick = onReconnect,
-                    )
-                }
-
-                AgentoToolbarIconButton(
-                    onClick = { searchOpen = !searchOpen },
-                    contentDescription = stringResource(R.string.projects_search_sessions),
-                    hasGlassBackdrop = true,
-                ) {
-                    AgentoWebIcon(
-                        glyph = AgentoWebGlyph.Search,
-                        contentDescription = null,
-                        tint = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent,
-                    )
-                }
-
-                AgentoToolbarIconButton(
-                    onClick = onOpenAgents,
-                    contentDescription = stringResource(R.string.projects_open_agents),
-                    hasGlassBackdrop = true,
-                ) {
-                    AgentoWebIcon(
-                        glyph = AgentoWebGlyph.Agent,
-                        contentDescription = null,
-                        tint = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent,
-                    )
-                }
-            }
-        }
-
-        ProjectSearchDisclosure(
-            visible = searchOpen, query = searchQuery, onQueryChanged = onSearchQueryChanged,
-            placeholder = stringResource(R.string.projects_search_placeholder), tag = "project-detail-search",
-        )
+    var query by rememberSaveable(target, archive) { mutableStateOf("") }
+    var searching by rememberSaveable(target, archive) { mutableStateOf(false) }
+    val sessions = if (archive) archiveState.sessions else state.sessions
+    val rows = remember(sessions, state.projects, query) {
+        ProjectsReferenceSpec.filterCatalog(state.projects, sessions, query).sessions
+            .sortedWith(compareByDescending<Session> { it.pinned }.thenByDescending { it.updatedAt })
     }
-}
-
-/** The dock names this destination, so the header only exposes search. */
-@Composable
-private fun SessionsHeader(
-    state: WorkbenchUiState,
-    onEvent: (WorkbenchEvent) -> Unit,
-    searchQuery: String,
-    onSearchQueryChanged: (String) -> Unit,
-) {
-    var searchOpen by rememberDestinationFlag("projects-index-search-open", searchQuery.isNotBlank())
-    var computerPickerOpen by rememberDestinationFlag("projects-computer-picker-open", false)
-    val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(start = 28.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = stringResource(NavigationR.string.navigation_chat),
-                style = MaterialTheme.typography.headlineLarge.copy(fontSize = 30.sp, fontWeight = FontWeight.SemiBold),
-                color = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent,
-            )
-            Spacer(Modifier.weight(1f))
-            if (state.activeRemoteTargetId != null ||
-                state.activeCarrier != ActiveCarrier.None ||
-                state.connection != AgentConnectionStatus.Disconnected
-            ) {
-                ConnectionStatusPill(
-                    connection = state.connection,
-                    activeCarrier = state.activeCarrier,
-                    onClick = { onEvent(WorkbenchEvent.Retry) },
-                )
+    val projects = remember(state.projects) { state.projects.associateBy { it.id } }
+    Column(Modifier.fillMaxSize().background(colors.canvas).imePadding()) {
+        SettingsWebHeader(title = stringResource(if (archive) R.string.ml_archive else R.string.ml_all_chats),
+            onBack = onBack, backDescription = stringResource(R.string.projects_back_to_projects),
+            refreshGlyph = AgentoWebGlyph.Search, refreshDescription = stringResource(R.string.ml_search),
+            onRefresh = { if (searching) query = ""; searching = !searching })
+        LazyColumn(Modifier.fillMaxSize().mobileListEdges(),
+            contentPadding = PaddingValues(start = gutter, end = gutter, top = 12.dp,
+                bottom = remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + 30.dp)) {
+            item { ProjectSearchDisclosure(searching, query, { query = it },
+                stringResource(R.string.projects_search_sessions), "all-conversations-search") }
+            if (archive && (archiveState.failed || !archiveState.enabled)) item {
+                MobileList.Item(AgentoWebGlyph.Info, stringResource(R.string.ml_archive_error),
+                    modifier = Modifier.padding(bottom = 12.dp), value = stringResource(R.string.ragent_home_retry),
+                    enabled = archiveState.enabled, onClick = reload)
             }
-            AgentoToolbarIconButton(
-                onClick = { searchOpen = !searchOpen },
-                contentDescription = stringResource(R.string.projects_search_sessions),
-                hasGlassBackdrop = true,
-            ) {
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.Search,
-                    contentDescription = null,
-                    tint = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent,
-                )
-            }
-        }
-
-        if (state.remoteTargets.isNotEmpty()) {
-            val choices = remember(state.remoteTargets) { projectComputerChoices(state.remoteTargets) }
-            val computerName = activeComputerDisplayName(
-                state.activeRemoteTargetId, state.remoteTargets, state.computers, "This computer",
-            )
-            Box(Modifier.fillMaxWidth()) {
-                Surface(
-                    onClick = { computerPickerOpen = true },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
-                        .semantics { contentDescription = "Device selector $computerName" },
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.quietSurface,
-                    contentColor = colors.primaryContent,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AgentoWebIcon(AgentoWebGlyph.Monitor, null, Modifier.size(18.dp))
-                        Text(computerName, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        AgentoWebIcon(AgentoWebGlyph.ChevronDown, null, Modifier.size(14.dp))
+            if (archive && archiveState.loading) {
+                item { Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = colors.accentPrimary, strokeWidth = 2.dp)
+                } }
+            } else if (rows.isEmpty() && (!archive || (!archiveState.failed && archiveState.enabled))) {
+                item {
+                    if (!archive || query.isNotBlank()) EmptyCatalog(AgentoWebGlyph.Search,
+                        R.string.projects_no_sessions_found, R.string.projects_search_empty_detail)
+                    else EmptyCatalog(AgentoWebGlyph.Archive, R.string.ml_archive_empty, R.string.ml_archive_hint)
+                }
+            } else itemsIndexed(rows, key = { _, session -> "conversation-" + session.id }) { i, session ->
+                val project = projects[session.projectId]?.name
+                if (archive) {
+                    MobileList.Item(AgentoWebGlyph.Archive, session.title, index = i, count = rows.size, catalog = true,
+                        subtitle = project ?: formatSessionTime(session.updatedAt), chevron = false,
+                        enabled = archiveState.pendingId == null && archiveState.enabled,
+                        onClick = { onEvent(WorkbenchEvent.ArchiveListedSession(target, session.id, false)) }) {
+                        if (archiveState.pendingId == session.id) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text(stringResource(R.string.ml_restore), color = colors.accentPrimary,
+                            style = MaterialTheme.typography.bodyMedium)
                     }
-                }
-                DropdownMenu(
-                    expanded = computerPickerOpen,
-                    onDismissRequest = { computerPickerOpen = false },
-                ) {
-                    choices.forEach { computer ->
-                        DropdownMenuItem(
-                            text = { Text(computer.label.ifBlank { computer.instanceId }) },
-                            leadingIcon = {
-                                if (computer.instanceId == state.activeRemoteTargetId) {
-                                    AgentoWebIcon(AgentoWebGlyph.Check, null)
-                                }
-                            },
-                            onClick = {
-                                computerPickerOpen = false
-                                if (computer.instanceId != state.activeRemoteTargetId) {
-                                    onEvent(WorkbenchEvent.SelectRemoteTarget(computer.instanceId))
-                                }
-                            },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.settings_add_computer)) },
-                        onClick = { computerPickerOpen = false; onEvent(WorkbenchEvent.OpenPairing) },
-                    )
-                }
+                } else CatalogChat(SessionRowUi(session, sessionIndicator(session.status)), i, rows.size,
+                    project, { onEvent(WorkbenchEvent.SelectSession(it)) }, onLongClick, "all-chat-")
+            }
+            if (!archive && archiveState.enabled) item {
+                MobileList.Item(AgentoWebGlyph.Archive, stringResource(R.string.ml_archive),
+                    modifier = Modifier.padding(top = 12.dp), onClick = onArchive)
             }
         }
-
-        ProjectSearchDisclosure(
-            visible = searchOpen, query = searchQuery, onQueryChanged = onSearchQueryChanged,
-            placeholder = stringResource(R.string.projects_search_sessions), tag = "projects-index-search",
-        )
-
-    }
-}
-
-@Composable
-private fun RecentSessionsQuickSection(
-    sessions: List<Session>,
-    selectedSessionId: String?,
-    onSelectSession: (String) -> Unit,
-) {
-    val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    val cardShape = RoundedCornerShape(16.dp)
-    val cardBg = if (isDark) Color(0xFF2C2C2E) else Color.White
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 0f else -90f,
-        animationSpec = AgentoSprings.snappy(),
-        label = "recent_chevron",
-    )
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AgentoWebIcon(
-                glyph = AgentoWebGlyph.Clock,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = colors.accentPrimary,
-            )
-            Text(
-                text = stringResource(R.string.projects_recent),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = colors.secondaryContent,
-            )
-            AgentoWebIcon(
-                glyph = AgentoWebGlyph.ChevronDown,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(14.dp)
-                    .rotate(chevronRotation),
-                tint = colors.tertiaryContent,
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
-                    .clip(cardShape)
-                    .background(cardBg),
-            ) {
-                sessions.forEachIndexed { index, session ->
-                    val selected = session.id == selectedSessionId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .background(if (selected) colors.primaryContent.copy(alpha = 0.045f) else Color.Transparent)
-                            .agentoPressScale(pressedScale = 0.985f, onClick = { onSelectSession(session.id) })
-                            .testTag("recent-chat-row-${session.id}")
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        AgentoWebIcon(
-                            glyph = AgentoWebGlyph.ChatBubble,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = if (selected) colors.accentPrimary else colors.secondaryContent,
-                        )
-                        Text(
-                            text = session.title,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = colors.primaryContent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (index < sessions.lastIndex) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = if (isDark) Color(0xFF38383A) else Color(0xFFE5E5EA),
-                            modifier = Modifier.padding(start = 39.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * A project is a section, not another floating control. Its quiet header
- * opens the full list; the content surface below offers recent conversations.
- */
-@Composable
-private fun ProjectIndexSection(
-    group: ProjectGroupUi,
-    selectedSessionId: String?,
-    actionPending: Boolean,
-    onOpenProject: (() -> Unit)?,
-    onSelectSession: (String) -> Unit,
-    onLongClickSession: (String) -> Unit,
-    onLongClickProject: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    val cardShape = RoundedCornerShape(16.dp)
-    val cardBg = if (isDark) Color(0xFF2C2C2E) else Color.White
-    val openProjectDescription = stringResource(R.string.projects_open_project, group.project.name)
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-            // Project header row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .graphicsLayer { alpha = if (actionPending) 0.72f else 1f }
-                    .agentoPressScale(pressedScale = 0.98f, onClick = onOpenProject, onLongClick = onLongClickProject)
-                    .testTag("project-header-${group.project.id}")
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = openProjectDescription
-                    }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                // Settings-style bare glyph: the folder reads on its own; a
-                // tile behind it adds a box-in-box the surface does not need.
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.Folder,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = colors.accentPrimary,
-                )
-                Text(
-                    text = group.project.name,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent,
-                )
-                if (group.project.pinned) AgentoWebIcon(AgentoWebGlyph.Pin, stringResource(R.string.list_pin), Modifier.size(14.dp).testTag("project-pinned"), tint = colors.secondaryContent)
-                Text(
-                    text = androidx.compose.ui.res.pluralStringResource(
-                        R.plurals.projects_session_count, group.sessionCount, group.sessionCount,
-                    ),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                    color = if (isDark) AgentoFrostedTokens.TextSecondary else colors.secondaryContent,
-                    maxLines = 1,
-                )
-                if (actionPending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .testTag("project-action-progress-${group.project.id}"),
-                        strokeWidth = 2.dp,
-                        color = colors.accentPrimary,
-                    )
-                } else {
-                    AgentoWebIcon(
-                        glyph = AgentoWebGlyph.ChevronRight,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = if (isDark) AgentoFrostedTokens.TextTertiary else colors.tertiaryContent,
-                    )
-                }
-            }
-
-            // Attention/active work first, then recent activity. The full
-            // project count and chevron remain the one entry to all rows.
-            if (group.sessions.isNotEmpty()) {
-                Column(modifier = Modifier.fillMaxWidth().clip(cardShape).background(cardBg)) {
-                    group.sessions.forEachIndexed { index, row ->
-                        L1SessionPreviewRow(
-                            row = row,
-                            selected = row.session.id == selectedSessionId,
-                            onClick = { onSelectSession(row.session.id) },
-                            onLongClick = { onLongClickSession(row.session.id) },
-                        )
-                        if (index < group.sessions.lastIndex) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = if (isDark) Color(0xFF38383A) else Color(0xFFE5E5EA),
-                                modifier = Modifier.padding(start = 44.dp),
-                            )
-                        }
-                    }
-                }
-            }
-    }
-}
-
-@Composable
-private fun L1SessionPreviewRow(
-    row: SessionRowUi,
-    selected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-) {
-    val colors = LocalRagentColors.current
-    val session = row.session
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 72.dp)
-            .agentoPressScale(pressedScale = 0.985f, onClick = onClick, onLongClick = onLongClick)
-            .testTag("project-preview-${session.id}")
-            .semantics(mergeDescendants = true) { this.selected = selected }
-            .padding(start = 44.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text(
-            text = session.title,
-            modifier = Modifier.fillMaxWidth().testTag("project-preview-title-${session.id}"),
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontWeight = if (selected || row.unread) FontWeight.SemiBold else FontWeight.Normal,
-                fontSize = 15.sp,
-            ),
-            color = colors.primaryContent,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Box(Modifier.testTag("project-preview-meta-${session.id}")) { SessionMetaRail(row, compact = true) }
-    }
-}
-
-/** Shared secondary metadata: time and one action/running/unread signal. */
-@Composable
-private fun SessionMetaRail(
-    row: SessionRowUi,
-    compact: Boolean = false,
-) {
-    val runningDescription = stringResource(R.string.projects_running)
-    val unreadDescription = stringResource(R.string.projects_unread)
-    val time = formatSessionTime(row.session.updatedAt)
-    val textColor = if (LocalRagentColors.current.canvas.red < 0.5f) {
-        AgentoFrostedTokens.TextSecondary
-    } else {
-        LocalRagentColors.current.secondaryContent
-    }
-
-    Row(
-        modifier = Modifier.semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp),
-    ) {
-        if (row.session.pinned) AgentoWebIcon(AgentoWebGlyph.Pin, stringResource(R.string.list_pin), Modifier.size(14.dp).testTag("session-pinned"), tint = textColor)
-        if (time.isNotEmpty()) {
-            Text(
-                text = time,
-                style = MaterialTheme.typography.labelSmall,
-                color = textColor,
-                maxLines = 1,
-            )
-        }
-        when {
-            row.action != null -> ActionCapsule(row.action)
-            row.indicator == SessionIndicatorUi.Running -> {
-                Box(
-                    modifier = Modifier.semantics {
-                        contentDescription = runningDescription
-                    },
-                ) {
-                    AgentoBreathingDot(color = AgentoFrostedTokens.StatusActive, size = if (compact) 7.dp else 8.dp)
-                }
-            }
-            row.unread -> {
-                Box(
-                    modifier = Modifier
-                        .size(if (compact) 7.dp else 8.dp)
-                        .clip(CircleShape)
-                        .background(LocalRagentColors.current.accentPrimary)
-                        .semantics { contentDescription = unreadDescription },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActionCapsule(action: SessionActionUi) {
-    val label = when (action) {
-        SessionActionUi.Reply -> stringResource(R.string.projects_needs_reply)
-        SessionActionUi.Approval -> stringResource(R.string.projects_needs_approval)
-    }
-    val needsActionDescription = stringResource(R.string.projects_needs_action)
-    Surface(
-        modifier = Modifier.semantics { contentDescription = needsActionDescription },
-        shape = AgentoShapes.PillShape,
-        color = AgentoFrostedTokens.StatusAttention.copy(alpha = 0.14f),
-        contentColor = AgentoFrostedTokens.StatusAttention,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-            maxLines = 1,
-        )
     }
 }
 
@@ -1295,117 +784,26 @@ private fun formatSessionTime(timestamp: Long): String {
 }
 
 @Composable
-private fun EmptyProjects(
-    modifier: Modifier,
-    isSearch: Boolean = false,
-    isProjectSessionList: Boolean = false,
+private fun EmptyCatalog(
+    glyph: AgentoWebGlyph, title: Int, description: Int, action: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Surface(
-            modifier = Modifier.size(48.dp),
-            shape = CircleShape,
-            color = if (isDark) AgentoFrostedTokens.SurfaceLevel2 else colors.surfaceHigh,
-            contentColor = if (isDark) AgentoFrostedTokens.TextSecondary else colors.secondaryContent,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                AgentoWebIcon(
-                    glyph = when {
-                        isSearch -> AgentoWebGlyph.Search
-                        isProjectSessionList -> AgentoWebGlyph.ChatBubble
-                        else -> AgentoWebGlyph.ChatBubble
-                    },
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = if (isDark) AgentoFrostedTokens.TextSecondary else colors.secondaryContent,
-                )
-            }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 52.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(80.dp).background(colors.surfaceHigh, RoundedCornerShape(26.dp)),
+            contentAlignment = Alignment.Center) {
+            AgentoWebIcon(glyph, null, Modifier.size(40.dp), colors.accentPrimary)
         }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = when {
-                isSearch -> stringResource(R.string.projects_no_sessions_found)
-                isProjectSessionList -> stringResource(R.string.projects_no_sessions)
-                else -> stringResource(R.string.projects_no_projects)
-            },
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-        if (isSearch) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.projects_search_empty_detail),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isDark) AgentoFrostedTokens.TextSecondary else colors.secondaryContent,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-        }
-    }
-}
-
-/** The Chat tab is still the project index. Its first action creates a project,
- * rather than opening an unscoped chat session. */
-@Composable
-private fun EmptyChatList(
-    modifier: Modifier,
-    onCreateProject: () -> Unit,
-) {
-    val colors = LocalRagentColors.current
-    val createProjectLabel = stringResource(R.string.home_create_project)
-    val isDark = colors.canvas.red < 0.5f
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        AgentoFrostedGlassBox(
-            modifier = Modifier
-                .height(52.dp)
-                .widthIn(min = 176.dp)
-                .agentoPressScale(pressedScale = 0.97f, onClick = onCreateProject)
-                .semantics { contentDescription = createProjectLabel },
-            shape = AgentoShapes.PillShape,
-            // This is the one functional control in an otherwise quiet content
-            // layer. Keep the material neutral and let the icon and label carry
-            // the action tint, rather than using a large opaque-blue contained
-            // button that competes with the page content.
-            surface = AgentoGlassSurface.BrushOverlay(if (isDark) AgentoFrostedTokens.DarkDockGlassBrush else AgentoFrostedTokens.LightDockGlassBrush),
-            blurRadius = AgentoFrostedTokens.BlurNavigation,
-            showTopHairline = true,
-            material = AgentoGlassMaterial.LiquidClear,
-            hasShadow = true,
-            shadowElevation = 8.dp,
-            shadowAlpha = if (isDark) 0.17f else 0.08f,
-            shadowSpotAlpha = if (isDark) 0.20f else 0.12f,
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.FolderPlus,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp),
-                    tint = colors.accentPrimary,
-                )
-                Text(
-                    text = createProjectLabel,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.accentPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Text(stringResource(title), Modifier.padding(top = 20.dp), color = colors.primaryContent,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp, lineHeight = 29.sp,
+                fontWeight = FontWeight.SemiBold, letterSpacing = (-.8).sp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(stringResource(description), Modifier.widthIn(max = 320.dp).padding(top = 10.dp),
+            color = colors.secondaryContent, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 24.sp))
+        if (action != null) {
+            Spacer(Modifier.height(26.dp))
+            action()
         }
     }
 }

@@ -4,6 +4,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -285,6 +288,7 @@ data class VoiceSessionDetailResponseDto(
 
 @Serializable
 data class CreateVoiceSessionRequestDto(
+    val assistantHome: Boolean? = null,
     val responsibilityId: String? = null,
     val rootSessionId: String? = null,
     val deviceId: String? = null,
@@ -343,6 +347,29 @@ data class VoiceTtsStreamDto(
     val chunks: List<VoiceTtsChunkDto> = emptyList(),
 )
 
+// A pending choice belongs only to the current assistant and is never
+// persisted on the phone. An explicit null restores the built-in responder.
+data class AssistantRuntime(
+    val tool: String,
+    val providerProfile: String = "",
+    val model: String = "",
+    val effort: String = "",
+) {
+    fun payload(): JsonElement = if (tool == "builtin") JsonNull else buildJsonObject {
+        put("tool", tool)
+        put("providerProfile", providerProfile)
+        put("model", model)
+        put("effort", effort)
+    }
+}
+
+fun VoiceSessionDto.assistantRuntime(): AssistantRuntime? {
+    val selection = contextSummary?.get("runtime") as? JsonObject ?: return null
+    fun field(name: String) = (selection[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
+    return AssistantRuntime(field("tool"), field("providerProfile"), field("model"), field("effort"))
+        .takeIf { it.tool in setOf("codex", "claude") && it.providerProfile.isNotBlank() && it.model.isNotBlank() }
+}
+
 @Serializable
 data class VoiceTurnRequestDto(
     val asr: VoiceAsrInputDto,
@@ -358,6 +385,9 @@ data class VoiceTurnRequestDto(
     val reasonerEngineId: String? = null,
     val ttsEngineId: String? = null,
     val idempotencyKey: String? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val runtime: JsonElement? = null,
 )
 
 @Serializable

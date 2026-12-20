@@ -14,14 +14,14 @@ import androidx.compose.ui.unit.dp
  */
 object AgentoFrostedTokens {
     // 纯暗色背景 (Deep Canvas - Apple OLED True Black)
-    val Background = Color(0xFF000000)
-    val BackgroundLight = Color(0xFFF2F2F7)
+    val Background = Color(0xFF0D0E12)
+    val BackgroundLight = Color(0xFFF5F6FA)
 
     // Dark Mode One UI milky surfaces.
     val SurfaceLevel0 = Color(0xFF262626).copy(alpha = 0.72f)
-    val SurfaceLevel1 = Color(0xFF262626).copy(alpha = 0.82f)
-    val SurfaceLevel2 = Color(0xFF2B2B2B).copy(alpha = 0.86f)
-    val SurfaceLevel3 = Color(0xFF303030).copy(alpha = 0.90f)
+    val SurfaceLevel1 = Color(0xFF1B1D23)
+    val SurfaceLevel2 = Color(0xFF202126)
+    val SurfaceLevel3 = Color(0xFF25262B)
 
     // Light Mode One UI milky surfaces.
     // A pure-white fog disappears against the product's solid #F2F2F7
@@ -53,8 +53,8 @@ object AgentoFrostedTokens {
 
     // Navigation moving selection lens: frosted glass in light grey, clearly
     // distinct from the translucent white dock for tactile readability.
-    val LightLensGlassColor = Color(0xFFD6DAE2).copy(alpha = 0.88f)
-    val DarkLensGlassColor = Color(0xFF38383E).copy(alpha = 0.82f)
+    val LightLensGlassColor = Color(0xFF2E374E).copy(alpha = 0.095f)
+    val DarkLensGlassColor = Color(0xFFE1E3EE).copy(alpha = 0.15f)
 
     val LightDockGlassBrush: Brush = androidx.compose.ui.graphics.SolidColor(LightDockGlassColor)
     val DarkDockGlassBrush: Brush = androidx.compose.ui.graphics.SolidColor(DarkDockGlassColor)
@@ -75,17 +75,17 @@ object AgentoFrostedTokens {
     // The application canvas remains a single grouped-background colour. Glass
     // derives its cool-grey distinction from its own translucent substrate;
     // individual screens must opt in if they have a genuinely rich backdrop.
-    val AtmosphericCanvasDark: Brush = androidx.compose.ui.graphics.SolidColor(Color.Black)
+    val AtmosphericCanvasDark: Brush = androidx.compose.ui.graphics.SolidColor(Background)
     val AtmosphericCanvasLight: Brush = androidx.compose.ui.graphics.SolidColor(
-        Color(0xFFF2F2F7), // Apple systemGroupedBackground
+        BackgroundLight,
     )
 
     // A deeper shade of the launcher mark's blue-violet dot makes white
     // button labels readable in both themes. Foreground accents adapt separately.
-    val BrandPrimary = Color(0xFF566DD0)
+    val BrandPrimary = Color(0xFF315FDB)
     val OnBrandPrimary = Color.White
-    val BrandAccentLight = Color(0xFF536AC2)
-    val BrandAccentDark = Color(0xFF8EA8FF)
+    val BrandAccentLight = Color(0xFF275CC9)
+    val BrandAccentDark = Color(0xFF93B3FF)
     val OnBrandAccentDark = Color(0xFF0B0F17)
     val LinkLight = Color(0xFF445AB3)
     val LinkDark = BrandAccentDark
@@ -128,13 +128,13 @@ object AgentoFrostedTokens {
     val StatusError = Color(0xFFFF453A)     // 错误红
 
     // 文字阶梯 (Dark)
-    val TextPrimary = Color(0xFFF5F5F7)
-    val TextSecondary = Color(0xFF9E9EA7)
+    val TextPrimary = Color(0xFFF6F7FA)
+    val TextSecondary = Color(0xFFADB1BE)
     val TextTertiary = Color(0xFF636366)
 
     // 文字阶梯 (Light)
-    val LightTextPrimary = Color(0xFF000000)
-    val LightTextSecondary = Color(0xFF6C6C70)
+    val LightTextPrimary = Color(0xFF14161B)
+    val LightTextSecondary = Color(0xFF6C717D)
     val LightTextTertiary = Color(0xFFAEAEB2)
 
     // 磨砂模糊半径。浮层采用更强的局部散焦，避免背景正文在玻璃下仍可被辨读。

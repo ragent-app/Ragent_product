@@ -31,4 +31,9 @@
     <string name="ragent_auth_use_saved_password">保存済みのパスワードを使用</string>
     <string name="ragent_auth_no_saved_password">保存済みのパスワードが見つかりません。アカウントとパスワードを手動で入力してください。</string>
     <string name="ragent_auth_password_manager_unavailable">パスワード マネージャーを開けません。アカウントとパスワードを手動で入力してください。</string>
+    <string name="account_password_heading">Ragent にログイン</string>
+    <string name="account_password_subtitle">パソコンと同じ Ragent アカウントを使用してください。</string>
+    <string name="account_password_rate_error">ログインの試行回数が多すぎます。1 分後にもう一度お試しください。</string>
+    <string name="account_password_network_error">ログインサービスに接続できません。ネットワーク接続を確認し、もう一度お試しください。</string>
+    <string name="account_password_dns_error">ログインサーバーのアドレスが見つかりません。ネットワークまたは DNS の設定を確認し、もう一度お試しください。</string>
 </resources>

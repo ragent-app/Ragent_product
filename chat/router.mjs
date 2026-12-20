@@ -150,6 +150,7 @@ import { handleOrchestrationRoutes } from './router-orchestration-routes.mjs';
 import { handleOrganizationRoutes } from './router-organization-routes.mjs';
 import { handleFactoryRoutes } from './router-factory-routes.mjs';
 import { handleResponsibilityRoutes } from './router-responsibility-routes.mjs';
+import { inspectAssistantActor } from './responsibility-actor.mjs';
 import { handleRemoteFactoryRoutes } from './router-remote-factory-routes.mjs';
 import { handleRemoteFileRoutes } from './router-remote-file-routes.mjs';
 import { handleConsultationRoutes } from './router-consultation-routes.mjs';
@@ -752,9 +753,12 @@ function renderWebRemoteRootHtml(template, nonce, {
 
   let html = String(template || '');
   html = html.replace(/<script\s+id="ragent-gsi-script"[^>]*><\/script>\s*/i, '');
-  const webRemoteAssets = new Set(['shell.css', 'shell.js', 'android-workbench-parity.css']);
+  const webRemoteAssets = new Set([
+    'shell.css', 'shell.js', 'design.css', 'dock-design.css', 'conversation-design.css',
+    'runtime-design.css', 'onboarding.css', 'workspace-design.css', 'android-workbench-parity.css',
+  ]);
   html = html.replace(/(href|src)="\.\/([^"?#]+)"/g, (_, attr, assetPath) => {
-    const isVersionedAsset = assetPath === 'shell.css' || assetPath === 'shell.js';
+    const isVersionedAsset = webRemoteAssets.has(assetPath);
     const suffix = isVersionedAsset && versionTag ? `?v=${versionTag}` : '';
     const dirPrefix = webRemoteAssets.has(assetPath) ? `${basePrefix}web-remote/` : basePrefix;
     return `${attr}="${dirPrefix}${assetPath}${suffix}"`;
@@ -2448,7 +2452,10 @@ export async function handleRequest(req, res) {
     }
     const pageBuildInfo = await getPageBuildInfo();
     const isRemotePrincipal = authSession?.principalKind === 'trusted_device';
+    const assistantOwner = await inspectAssistantActor(req, authSession);
     writeJsonCached(req, res, {
+      assistantHome: Boolean(assistantOwner.actor),
+      assistantRuntime: Boolean(assistantOwner.actor),
       protocolVersion: 2,
       buildVersion: pageBuildInfo?.buildVersion || '',
       publicVersion: pageBuildInfo?.version || '',

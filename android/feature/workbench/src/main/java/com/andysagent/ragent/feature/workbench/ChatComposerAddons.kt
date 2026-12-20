@@ -82,6 +82,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -183,6 +184,10 @@ fun ComposerActionSheet(
     onOpenAgents: () -> Unit = {},
     onOpenConnectors: () -> Unit = {},
     onInsertSlashCommand: (String) -> Unit,
+    onCapture: (() -> Unit)? = null,
+    onRunSettings: (() -> Unit)? = null,
+    runtimeSummary: String? = null,
+    sessionActions: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
     backdropLayer: GraphicsLayer? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -191,6 +196,7 @@ fun ComposerActionSheet(
     val commandInk = if (isDark) Color.White else colors.primaryContent
     val largeType = LocalDensity.current.fontScale >= 1.6f
     val closeLabel = stringResource(R.string.composer_actions_close)
+    var more by remember { mutableStateOf(false) }
 
     AgentoFrostedModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -204,8 +210,8 @@ fun ComposerActionSheet(
                 .fillMaxWidth()
                 .testTag("composer-actions-content")
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = AgentoSpacing.ComposerMargin, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+                .padding(horizontal = AgentoSpacing.ConversationGutter, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -213,11 +219,11 @@ fun ComposerActionSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(R.string.composer_actions_title),
+                    text = stringResource(if (more) R.string.chat_tools_more else R.string.chat_add_title),
                     modifier = Modifier.weight(1f).testTag("composer-actions-title"),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 18.sp,
+                        fontSize = 20.sp,
                     ),
                     color = colors.primaryContent,
                 )
@@ -226,19 +232,19 @@ fun ComposerActionSheet(
                         .size(48.dp)
                         .testTag("composer-actions-close")
                         .clip(CircleShape)
-                        .clickable(onClick = dismissSheet)
+                        .clickable { if (more) more = false else dismissSheet() }
                         .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(colors.primaryContent.copy(alpha = if (isDark) 0.09f else 0.055f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         AgentoWebIcon(
-                            glyph = AgentoWebGlyph.Close,
+                            glyph = if (more) AgentoWebGlyph.Back else AgentoWebGlyph.Close,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp),
                             tint = colors.secondaryContent,
@@ -247,127 +253,154 @@ fun ComposerActionSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ComposerActionQuickTile(
-                    title = stringResource(R.string.composer_action_images),
-                    glyph = AgentoWebGlyph.Image,
-                    tint = colors.accentPrimary,
-                    onClick = {
-                        dismissSheet()
-                        onPickImage()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                ComposerActionQuickTile(
-                    title = stringResource(R.string.composer_action_files),
-                    glyph = AgentoWebGlyph.File,
-                    tint = Color(0xFF30D158),
-                    onClick = {
-                        dismissSheet()
-                        onPickDocument()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            ComposerActionGroup {
-                ComposerActionRow(
-                    title = stringResource(R.string.composer_action_plan),
-                    glyph = AgentoWebGlyph.Edit,
-                    checked = planMode,
-                    onCheckedChange = onTogglePlanMode,
-                    onClick = { onTogglePlanMode(!planMode) },
-                )
-                ComposerActionDivider()
-                ComposerActionRow(
-                    title = stringResource(R.string.composer_action_goal),
-                    subtitle = goalText.trim().takeIf { it.isNotEmpty() },
-                    glyph = AgentoWebGlyph.TargetArrow,
-                    checked = goalMode,
-                    onCheckedChange = onToggleGoalMode,
-                    onClick = {
-                        if (goalMode) {
-                            dismissSheet()
-                            onOpenGoalPanel()
-                        } else {
-                            onToggleGoalMode(true)
-                        }
-                    },
-                )
-            }
-
-            ComposerActionGroup {
-                ComposerActionRow(
-                    title = stringResource(R.string.composer_action_agents),
-                    glyph = AgentoWebGlyph.Agent,
-                    showChevron = true,
-                    onClick = {
-                        dismissSheet()
-                        onOpenAgents()
-                    },
-                )
-                ComposerActionDivider()
-                ComposerActionRow(
-                    title = stringResource(R.string.composer_action_connectors),
-                    glyph = AgentoWebGlyph.Share,
-                    showChevron = true,
-                    onClick = {
-                        dismissSheet()
-                        onOpenConnectors()
-                    },
-                )
-            }
-
-            val slashCommands = listOf("/schedule", "/grill-me", "/learn")
-            val commands: @Composable () -> Unit = {
-                slashCommands.forEach { cmd ->
-                    Surface(
+            if (!more) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ComposerActionQuickTile(
+                        title = stringResource(R.string.composer_action_images),
+                        glyph = AgentoWebGlyph.Image,
+                        tint = colors.accentPrimary,
                         onClick = {
                             dismissSheet()
-                            onInsertSlashCommand(cmd)
+                            onPickImage()
                         },
-                        shape = RoundedCornerShape(percent = 50),
-                        color = colors.primaryContent.copy(alpha = if (isDark) 0.09f else 0.055f),
-                        contentColor = commandInk,
-                        modifier = Modifier.testTag("composer-command-${cmd.drop(1)}"),
-                    ) {
-                        Row(
-                            modifier = Modifier.heightIn(min = 44.dp)
-                                .padding(horizontal = 13.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    ComposerActionQuickTile(
+                        title = stringResource(R.string.composer_action_files),
+                        glyph = AgentoWebGlyph.Paperclip,
+                        tint = colors.accentPrimary,
+                        onClick = {
+                            dismissSheet()
+                            onPickDocument()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onCapture != null) ComposerActionQuickTile(
+                        title = stringResource(R.string.chat_capture),
+                        glyph = AgentoWebGlyph.Camera,
+                        tint = colors.accentPrimary,
+                        onClick = { dismissSheet(); onCapture() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                com.andysagent.ragent.core.agentui.ConversationSheetGroup {
+                    if (onRunSettings != null) {
+                        com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                            label = stringResource(R.string.chat_runtime_options),
+                            detail = runtimeSummary,
+                            icon = AgentoWebGlyph.Sliders,
+                            first = true,
+                            onClick = { dismissSheet(); onRunSettings() },
+                        )
+                    }
+                    com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                        label = stringResource(R.string.chat_tools_more),
+                        icon = AgentoWebGlyph.Layer,
+                        first = onRunSettings == null,
+                        onClick = { more = true },
+                    )
+                }
+            } else {
+                androidx.activity.compose.BackHandler { more = false }
+                ComposerActionGroup {
+                    ComposerActionRow(
+                        title = stringResource(R.string.composer_action_plan),
+                        glyph = AgentoWebGlyph.Edit,
+                        checked = planMode,
+                        onCheckedChange = onTogglePlanMode,
+                        onClick = { onTogglePlanMode(!planMode) },
+                    )
+                    ComposerActionDivider()
+                    ComposerActionRow(
+                        title = stringResource(R.string.composer_action_goal),
+                        subtitle = goalText.trim().takeIf { it.isNotEmpty() },
+                        glyph = AgentoWebGlyph.TargetArrow,
+                        checked = goalMode,
+                        onCheckedChange = onToggleGoalMode,
+                        onClick = {
+                            if (goalMode) {
+                                dismissSheet()
+                                onOpenGoalPanel()
+                            } else {
+                                onToggleGoalMode(true)
+                            }
+                        },
+                    )
+                }
+
+                ComposerActionGroup {
+                    ComposerActionRow(
+                        title = stringResource(R.string.composer_action_agents),
+                        glyph = AgentoWebGlyph.Agent,
+                        showChevron = true,
+                        onClick = {
+                            dismissSheet()
+                            onOpenAgents()
+                        },
+                    )
+                    ComposerActionDivider()
+                    ComposerActionRow(
+                        title = stringResource(R.string.composer_action_connectors),
+                        glyph = AgentoWebGlyph.Share,
+                        showChevron = true,
+                        onClick = {
+                            dismissSheet()
+                            onOpenConnectors()
+                        },
+                    )
+                }
+
+                sessionActions?.invoke(dismissSheet)
+                val slashCommands = listOf("/schedule", "/grill-me", "/learn")
+                val commands: @Composable () -> Unit = {
+                    slashCommands.forEach { cmd ->
+                        Surface(
+                            onClick = {
+                                dismissSheet()
+                                onInsertSlashCommand(cmd)
+                            },
+                            shape = RoundedCornerShape(percent = 50),
+                            color = colors.primaryContent.copy(alpha = if (isDark) 0.09f else 0.055f),
+                            contentColor = commandInk,
+                            modifier = Modifier.testTag("composer-command-${cmd.drop(1)}"),
                         ) {
-                            Text(
-                                text = cmd,
-                                style = com.andysagent.ragent.core.designsystem.RagentonversationTypography.Code.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    color = commandInk,
-                                ),
-                            )
+                            Row(
+                                modifier = Modifier.heightIn(min = 44.dp)
+                                    .padding(horizontal = 13.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = cmd,
+                                    style = com.andysagent.ragent.core.designsystem.RagentonversationTypography.Code.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = commandInk,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
-            }
-            // Large type needs one predictable scrolling axis. Do not hide
-            // later commands inside a horizontal strip below the IME viewport.
-            if (largeType) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) { commands() }
+                // Large type needs one predictable scrolling axis. Do not hide
+                // later commands inside a horizontal strip below the IME viewport.
+                if (largeType) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { commands() }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) { commands() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { commands() }
+                }
             }
-
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -382,14 +415,13 @@ private fun ComposerActionQuickTile(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
-    val tileShape = RoundedCornerShape(18.dp)
+    val tileShape = AgentoShapes.AssistantBubble
     Surface(
         onClick = onClick,
         shape = tileShape,
         color = colors.primaryContent.copy(alpha = if (isDark) 0.055f else 0.032f),
-        border = BorderStroke(0.75.dp, colors.subtleOutline.copy(alpha = 0.45f)),
         modifier = modifier
-            .heightIn(min = 68.dp)
+            .heightIn(min = 88.dp)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = title
@@ -398,21 +430,19 @@ private fun ComposerActionQuickTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 8.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(tint.copy(alpha = if (isDark) 0.20f else 0.12f)),
+                    .size(24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 AgentoWebIcon(
                     glyph = glyph,
                     contentDescription = null,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(24.dp),
                     tint = tint,
                 )
             }
@@ -423,7 +453,8 @@ private fun ComposerActionQuickTile(
                     fontWeight = FontWeight.Medium,
                 ),
                 color = colors.primaryContent,
-                maxLines = 1,
+                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1260,7 +1291,10 @@ fun DocumentAttachmentThumbnailCard(
                     if (hasPreservedExt) {
                         val stem = attachment.name.substring(0, dotIndex)
                         val ext = attachment.name.substring(dotIndex)
-                        Row(modifier = Modifier.fillMaxWidth()) {
+                        // Keep the suffix legible on screen and announce one complete filename.
+                        Row(modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
+                            this[SemanticsProperties.Text] = listOf(AnnotatedString(attachment.name))
+                        }) {
                             Text(
                                 text = stem,
                                 style = titleStyle,

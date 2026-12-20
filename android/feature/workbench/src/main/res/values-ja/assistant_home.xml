@@ -1,0 +1,24 @@
+<resources>
+    <string name="ragent_home_title">何から知りたいですか？</string>
+    <string name="ragent_home_ask">Ragent に質問</string>
+    <string name="ragent_home_send">送信</string>
+    <string name="ragent_home_voice">音声チャットを開始</string>
+    <string name="ragent_home_pause">音声チャットを一時停止</string>
+    <string name="ragent_home_resume">音声チャットを再開</string>
+    <string name="ragent_home_keyboard">テキスト入力に切り替え</string>
+    <string name="ragent_home_expand">全画面で編集</string>
+    <string name="ragent_home_shrink">エディターを折りたたむ</string>
+    <string name="ragent_home_running">考え中…</string>
+    <string name="ragent_home_listen">お話しください…</string>
+    <string name="ragent_home_setup">AI に接続</string>
+    <string name="ragent_home_guide">ツールを選択し、ログインするか API キーを追加してください。</string>
+    <string name="ragent_home_unavailable">アシスタントを使うには、この PC の所有者の確認が必要です。通常のチャットは引き続き利用できます。</string>
+    <string name="ragent_home_host">実行する PC</string>
+    <string name="ragent_home_connect">PC を接続</string>
+    <string name="ragent_home_host_note">会話はこの PC に保存されます。別の PC に切り替えると、その PC に保存された会話が開きます。</string>
+    <string name="ragent_home_read_aloud">音声チャットの回答を読み上げる</string>
+    <string name="ragent_home_prompt1">私の判断が必要なことは？</string>
+    <string name="ragent_home_prompt2">作業はどこまで進んだ？</string>
+    <string name="ragent_home_prompt3">確認できるファイルは？</string>
+    <string name="ragent_home_retry">再試行</string>
+</resources>

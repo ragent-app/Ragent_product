@@ -1,0 +1,180 @@
+/* Welcome, connection guide and account screens share a single viewport. */
+#loginView.ob-host, dialog.ob-host {
+  --ob-side:clamp(20px,7.1vw,28px);
+  --ob-hero:radial-gradient(ellipse 83% 40% at 82% 26%,#ced8ff9c,transparent 95%),
+    radial-gradient(ellipse 74% 38% at 11% 29%,#d7f0ff,transparent 92%),linear-gradient(#f4f7ff,#fff 64%);
+  inset:0; position:fixed; margin:0; padding:0; border:0; width:100%; max-width:none;
+  height:100%; height:100dvh; max-height:none; color:var(--rg-ink); background:var(--rg-paper);
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:none; isolation:isolate;
+  font:inherit; line-height:1.45; letter-spacing:-.022em; text-align:center;
+  -webkit-tap-highlight-color:transparent;
+}
+:root:is([data-resolved-scheme="dark"],[data-theme="dark"]) :is(#loginView.ob-host, dialog.ob-host) {
+  --ob-hero:radial-gradient(ellipse 87% 40% at 87% 29%,#38358694,transparent 91%),
+    radial-gradient(ellipse 80% 39% at 12% 32%,#174874aa,transparent 86%),linear-gradient(#0d101b,#090a0d 65%);
+}
+#loginView.ob-host[data-page=welcome],dialog.ob-host[data-page=welcome] {background:var(--ob-hero)}
+dialog.ob-host::backdrop {background:#10141d50}
+.ob-host [hidden], .ob-host :is(#passwordDivider,#togglePasswordLoginBtn,#ragentAuthTabs) {display:none!important}
+.ob-host :is(h1,h2,p) {margin:0; overflow-wrap:anywhere}
+.ob-host :is(button,.ob-main) {
+  display:inline-flex; align-items:center; justify-content:center; gap:8px; font:inherit;
+  min-height:46px; letter-spacing:inherit; color:inherit; touch-action:manipulation; cursor:pointer;
+  user-select:none; border:0; padding:0; background:none; text-decoration:none;
+  transition:opacity .16s ease,transform .22s var(--rg-spring);
+}
+.ob-host button:disabled {opacity:.5;cursor:default}
+.ob-host button:active:not(:disabled) {opacity:.68;transform:scale(.984)}
+.ob-host svg {display:block; flex:none}
+.ob-host :is(.ob-content,.ob-auth) {
+  position:relative; margin:0 auto; min-height:100%; width:min(100%,460px); display:flex; flex-direction:column;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+}
+.ob-host[data-page=welcome] .ob-content {
+  padding-top:calc(env(safe-area-inset-top,0px) + 9px);
+}
+.ob-host[data-page=welcome]:lang(zh) .ob-copy h2 {font-size:clamp(25px,7.94vw,32px);line-height:1.39;letter-spacing:-.046em}
+.ob-host[data-page=welcome]:lang(zh) .ob-copy p {font-size:clamp(13px,3.85vw,16px);line-height:1.77;color:color-mix(in srgb,var(--rg-ink) 16%,var(--rg-muted))}
+.ob-wordmark {display:flex;align-items:center;justify-content:center;font-size:21px;line-height:1;gap:5px;letter-spacing:-1px;margin-top:clamp(14px,3.6dvh,38px);font-weight:670}
+.ob-wordmark svg {width:25px}
+.ob-hero {flex:1 0 auto;display:flex;flex-direction:column;justify-content:center;gap:clamp(26px,6dvh,60px);padding:24px 0 clamp(32px,7dvh,70px)}
+.ob-host[data-page=welcome] .ob-hero {gap:clamp(18px,5dvh,50px);padding-block:18px clamp(10px,2.5dvh,30px)}
+.ob-art {width:min(90%,45dvh,362px);margin:0 auto;filter:drop-shadow(0 18px 24px #2e42731e)}
+.ob-host .objectArt {width:100%;overflow:visible}
+.ob-host .ob-copy {padding-inline:13px}
+.ob-host h1,.ob-host h2 {font-size:clamp(26px,8.35vw,34px);font-weight:700;line-height:1.32;letter-spacing:-1.45px;text-wrap:balance}
+.ob-host .ob-copy p,.ob-auth-heading p,.ob-host[data-page=pair] .ob-content>p {
+  font-size:clamp(14px,4.1vw,17px);color:var(--rg-muted);line-height:1.66;letter-spacing:-.34px;
+  margin-top:14px;white-space:pre-line;text-wrap:balance
+}
+.ob-host .ob-dock {display:flex;flex:none;flex-direction:column;gap:8px;margin:auto var(--ob-side) 16px}
+.ob-host .ob-main,#loginView.ob-host .login-form .pill-btn-primary {
+  align-self:center;width:var(--rg-primary-width);max-width:100%;min-height:var(--rg-button-height);
+  height:auto;white-space:normal;text-wrap:balance;overflow-wrap:anywhere;text-align:center;
+  border-radius:99px;padding:10px 18px;background:#345fcf;color:#fff;font-size:17px;font-weight:600;
+  letter-spacing:-.4px;box-shadow:0 5px 14px #2544ac1f,inset 0 1px 0 #ffffff24
+}
+#loginView.ob-host .login-form #passwordLoginBtn {width:fit-content;max-width:min(100%,var(--rg-primary-width));padding-inline:min(12%,var(--rg-button-pad))}
+.ob-host .ob-dock > .ob-link {align-self:center;max-width:100%;min-height:48px;padding-inline:12px}
+.ob-host .ob-link,.ob-host .ob-privacy,.ob-host .code-send-btn {font-size:15px;color:var(--rg-accent);font-weight:500}
+.ob-host .ob-example {min-height:48px;gap:3px;padding-inline:12px}
+.ob-shortcuts {align-self:center;display:grid;grid-template-columns:1fr 1fr;position:relative;width:min(100%,248px)}
+.ob-shortcuts:not(:lang(zh)) {width:min(100%,322px)}
+.ob-host .ob-shortcuts .ob-link {min-height:48px;min-width:0;gap:6px;padding:5px;line-height:1.3;text-wrap:balance;overflow-wrap:anywhere}
+.ob-shortcuts::after {content:"";position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);height:14px;width:1px;background:var(--rg-hair)}
+.ob-host .ob-circle {width:42px;min-height:42px;border-radius:50%;background:color-mix(in srgb,var(--rg-ink) 5%,transparent)}
+.ob-host .ob-content>.ob-circle {position:absolute;right:14px;top:calc(12px + env(safe-area-inset-top))}
+.ob-host .ob-nav {
+  position:relative;flex:none;min-height:57px;display:flex;align-items:center;justify-content:center;
+  margin:2px 16px 0;font-size:17px;font-weight:600;letter-spacing:-.38px
+}
+.ob-host .ob-nav strong {font-weight:600;padding:0 66px}
+.ob-host .ob-nav button:first-child {position:absolute;left:0}
+.ob-host .ob-nav button:last-child:not(:first-child) {position:absolute;right:0}
+.ob-host .ob-nav .ob-link {font-size:14px;color:var(--rg-muted);max-width:28%}
+.ob-host[data-page=install] .ob-nav .ob-link {color:var(--rg-accent);text-wrap:balance}
+.ob-sample {margin:auto;display:grid;gap:24px;padding:32px 22px;justify-items:center;width:100%}
+.ob-sample>.ob-ring {width:66px;height:66px}
+.ob-sample>.ob-copy h2 {font-size:25px;letter-spacing:-.8px}
+.ob-sample>.ob-copy p {font-size:15px}
+.ob-examples {width:min(100%,354px)}
+.ob-examples details {border-top:.65px solid var(--rg-hair);text-align:start}
+.ob-examples summary {display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:52px;cursor:pointer;list-style:none}
+.ob-examples summary::-webkit-details-marker {display:none}
+.ob-examples p {font-size:14px;color:var(--rg-muted);line-height:1.65;padding:0 0 16px}
+.ob-host :is(.ob-wait,.ob-register,.ob-privacy,.ob-form-links):empty,
+.ob-host .google-btn-slot:empty,.ob-auth-heading p:empty,#loginError:empty {display:none}
+.ob-auth-heading {padding:0 20px}
+.ob-host[data-page=account] .ob-auth {padding-top:calc(9px + env(safe-area-inset-top,0px))}
+.ob-auth-heading h1 {font-size:clamp(26px,8.2vw,32px)}
+.ob-auth-heading p {font-size:15.5px;margin-top:9px}
+.ob-brand {margin:clamp(26px,8dvh,69px) auto 29px;width:86px;height:86px;padding:13px;border-radius:24px;
+  background:linear-gradient(140deg,var(--rg-card),var(--rg-fill));box-shadow:0 12px 25px -9px #23345c28,0 3px 7px #2e37500d,inset 0 0 0 1px var(--rg-hair)}
+.ob-brand svg {width:100%;height:100%}
+.ob-auth-choices,.ob-forms {display:flex;flex-direction:column;margin:clamp(30px,7.8dvh,65px) var(--ob-side) 0;gap:12px}
+.ob-auth-choices {width:var(--rg-primary-width);max-width:calc(100% - 2 * var(--ob-side));margin:clamp(20px,8dvh,78px) auto 0}
+.ob-auth-choices .ob-main {font-size:16px;padding-inline:16px;background:var(--rg-ink);color:var(--rg-paper)}
+.ob-auth-choices .ob-main svg {width:24px;height:24px}
+@media(max-width:359px) {
+  .ob-auth-choices .ob-main {font-size:15px;gap:6px;padding-inline:10px}
+}
+.ob-register,.ob-wait,.ob-privacy,.ob-form-links {font-size:14px;color:var(--rg-muted)}
+.ob-register {margin-top:22px}
+.ob-privacy {align-self:center;margin:auto 0 16px;padding:20px 8px;text-decoration:none}
+.ob-auth #loginError {margin:16px 22px;overflow-wrap:anywhere;text-align:center;line-height:1.5}
+.ob-auth .google-btn-slot {max-width:100%;min-height:var(--rg-button-height)}
+.ob-auth .google-btn-slot > div {zoom:var(--google-login-scale,1)}
+.ob-host:not([data-page=account]) .ob-brand {box-shadow:none;background:none;margin:28px auto 12px;padding:0;width:54px;height:54px}
+.ob-forms {margin:34px 20px 0}
+.ob-forms .login-form {gap:0;display:flex;flex-direction:column;border-radius:21px;overflow:hidden}
+.ob-forms .field-group {display:flex;flex-direction:row;align-items:center;gap:12px;min-height:58px;flex:1;min-width:0;padding:0 16px;background:var(--rg-fill)}
+.ob-forms .field-group>span {font-size:15px;color:var(--rg-ink);font-weight:480;letter-spacing:-.24px;max-width:42%;padding-block:12px}
+#loginView .ob-forms .login-form input {flex:1;width:0;min-width:0;font-size:16px;text-align:end;color:var(--rg-ink);padding:0;border:0;background:none;box-shadow:none}
+.ob-forms .login-form .field-group:focus-within>span {color:var(--rg-accent)}
+.ob-forms .code-input-row {display:flex;align-items:center;gap:4px;background:var(--rg-fill);padding-right:12px}
+.ob-forms .code-input-row .field-group {padding-right:0}
+.ob-forms .code-send-btn {padding:0 4px;max-width:40%;font-size:14px;background:none;border:0;box-shadow:none}
+.ob-forms .login-form>:is(.code-input-row,.field-group)+:is(.code-input-row,.field-group) {border-top:.65px solid var(--rg-hair)}
+.ob-forms .login-form .field-group:has(+button[type=submit]) {border-radius:0 0 21px 21px}
+.ob-forms .login-form .pill-btn-primary {margin-top:24px}
+.ob-form-links {display:flex;gap:16px;justify-content:space-between}
+.ob-form-links button:only-child {margin:auto}
+.ob-host:is([data-page=pair],[data-page=install],[data-page=temporary]) .ob-content {
+  background:linear-gradient(170deg,color-mix(in srgb,var(--rg-bg) 52%,#879fe914),var(--rg-paper) 48%,var(--rg-bg));
+  padding-top:calc(9px + env(safe-area-inset-top))
+}
+.ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-content>.ob-nav .ob-circle {width:48px;min-height:48px;background:var(--rg-card);box-shadow:0 4px 20px #14223a0d;border:.5px solid var(--rg-hair)}
+.ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-copy p {margin-top:12px;line-height:1.6}
+.ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-dock {padding-top:16px}
+.ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-main {background:var(--rg-ink);color:var(--rg-paper);box-shadow:0 2px 4px #1518250b}
+.ob-steps {display:flex;gap:6px;margin:5px auto}
+.ob-steps i {width:7px;height:7px;background:var(--rg-hair);border-radius:20px}
+.ob-host[data-page=accountStep] .ob-hero {gap:28px;padding-block:24px 44px}
+.ob-host[data-page=accountStep] .ob-art {width:min(75%,39dvh,310px)}
+.ob-host[data-page=accountStep] .ob-copy h2 {font-size:clamp(23px,7.4vw,29px)}
+.ob-host[data-page=install] .ob-steps i:first-child,.ob-host:is([data-page=pair],[data-page=accountStep]) .ob-steps i:last-child {background:var(--rg-accent);width:19px}
+.ob-box {width:min(62%,29dvh,238px);margin:clamp(10px,4.5dvh,50px) auto clamp(12px,2.8dvh,30px)}
+.ob-host:is([data-page=pair],[data-page=install]) .ob-copy h2 {font-size:clamp(23px,7.4vw,29px)}
+.ob-url {margin:clamp(13px,4dvh,42px) var(--ob-side) 0;padding:20px 10px 6px;border-radius:24px;background:var(--rg-card);box-shadow:inset 0 0 0 1px var(--rg-hair)}
+.ob-url>a {font-weight:550;color:inherit;overflow-wrap:anywhere;letter-spacing:-.6px;user-select:text;text-decoration:none}
+.ob-url>div {display:flex;margin-top:14px;border-top:1px solid var(--rg-hair);padding-top:4px}
+.ob-url .ob-link {width:50%;gap:8px}
+.ob-url>div {position:relative}
+.ob-url>div::before {content:"";position:absolute;top:15px;bottom:15px;left:50%;width:1px;background:var(--rg-hair)}
+.ob-url small {color:var(--rg-muted)}
+.ob-host[data-page=pair] .ob-copy {margin-top:clamp(14px,4dvh,48px)}
+.ob-host[data-page=pair] .ob-copy p {font-size:clamp(14px,4vw,16px);line-height:1.6}
+.ob-preview {position:relative;isolation:isolate;overflow:hidden;margin:21px 23px 0;padding:23px 24px;border-radius:26px;background:linear-gradient(125deg,#cae8ff,#a6bafb)}
+.ob-preview::before,.ob-preview::after {content:"";position:absolute;border-radius:50%;width:144%;height:106%;top:40%;left:-14%;transform:rotate(-15deg);background:#478afe66;z-index:-1}
+.ob-preview::after {left:5%;top:53%;transform:rotate(-24deg);background:#5959d165}
+.ob-window {position:relative;font-size:14px;padding:14px 18px 22px;border-radius:19px;background:color-mix(in srgb,var(--rg-card) 92%,transparent);box-shadow:0 12px 24px #19286e38}
+.ob-window>i {position:absolute;left:13px;top:15px;background:#f07970;width:7px;height:7px;border-radius:50%;box-shadow:11px 0 #f1bf51,22px 0 #57c47e}
+.ob-window>div {display:flex;background:var(--rg-fill);padding:3px;border-radius:10px;font-size:13px;margin:19px 0}
+.ob-window span {width:50%;padding:7px 2px;color:var(--rg-muted)}
+.ob-window span:first-child {color:var(--rg-ink);background:var(--rg-card);border-radius:8px;font-weight:600}
+.ob-window strong {position:relative;display:block;background:#305bdd;color:white;font-size:14px;font-weight:600;border-radius:12px;width:fit-content;min-width:140px;margin:auto;padding:10px}
+.ob-window strong svg {position:absolute;width:25px;bottom:-10px;right:8px}
+.ob-host[data-page=pair] .ob-content>p {font-size:15px;margin:20px 20px 0}
+@media(max-height:730px) {
+  .ob-host[data-page=account] .ob-brand {margin:5dvh auto 21px;width:76px;height:76px}
+  .ob-auth-choices {margin-top:5dvh;gap:10px}
+  .ob-host[data-page=install] .ob-box {margin-top:3dvh;width:min(60%,26dvh)}
+  .ob-host[data-page=install] .ob-url {margin-top:2.8dvh}
+}
+@media (max-height:650px) {
+  .ob-host[data-page=welcome] .ob-hero {gap:18px;padding-block:16px 6px}
+  .ob-wordmark {margin-top:14px}
+  .ob-hero {gap:22px;padding-block:22px}
+  .ob-art {width:min(83%,39dvh)}
+  .ob-host[data-page=install] .ob-box {margin-block:10px 12px;width:min(48%,22dvh)}
+  .ob-host[data-page=pair] .ob-copy {margin-top:13px}
+  .ob-host[data-page=account] .ob-brand {width:68px;height:68px;margin:16px auto 14px}
+  .ob-host:not([data-page=account]) .ob-brand {width:48px;height:48px;padding:6px;margin:12px auto}
+  .ob-host .ob-forms {margin-top:20px}
+  .ob-auth-choices {margin-top:23px;gap:8px}
+  .ob-preview {margin-top:20px;padding-block:20px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .ob-examples details[open] p {animation:obFade .22s ease}
+}
+@keyframes obFade {from{opacity:0}to{opacity:1}}

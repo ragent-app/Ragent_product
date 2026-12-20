@@ -1,0 +1,18 @@
+<resources>
+    <string name="setup_assistant_settings">Ajustes del asistente de Ragent</string>
+    <string name="setup_front_title">Envía tareas al ordenador desde el móvil</string>
+    <string name="setup_front_summary">Deja que la IA trabaje en tu ordenador. Consulta el progreso, aprueba acciones y recibe los resultados.</string>
+    <string name="setup_login_entry">Iniciar sesión o registrarse</string>
+    <string name="setup_install_entry">Instalar Ragent en el ordenador</string>
+    <string name="setup_choose_tool">Elegir herramienta de IA</string>
+    <string name="setup_choose_method">Elegir tipo de conexión</string>
+    <string name="setup_protocol">Protocolo API</string>
+    <string name="setup_service_url">URL del servicio</string>
+    <string name="setup_add_key">Añadir clave API</string>
+    <string name="setup_add_token">Añadir Setup Token</string>
+    <string name="setup_service_compatibility">%1$s o un servicio compatible</string>
+    <string name="setup_model_default">Predeterminado</string>
+    <string name="setup_keep_existing">Deja el campo vacío para mantener las credenciales.</string>
+    <string name="setup_more_tools">Más herramientas</string>
+    <string name="setup_clear_input">Borrar campo</string>
+</resources>

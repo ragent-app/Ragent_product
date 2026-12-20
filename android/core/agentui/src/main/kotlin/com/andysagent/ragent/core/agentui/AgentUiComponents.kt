@@ -222,7 +222,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
 
 
-private const val COMPOSER_VISIBLE_LINE_COUNT = 5
 
 internal fun shouldCollapseUserMessage(text: String): Boolean =
     text.length > 220 ||
@@ -413,7 +412,6 @@ fun UserMessage(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .then(
                                 if (!isExpanded && isCollapsible) {
                                     Modifier.heightIn(max = 160.dp).clip(RoundedCornerShape(4.dp))
@@ -426,7 +424,7 @@ fun UserMessage(
                         AgentMarkdown(
                             markdown = text,
                             isStreaming = false,
-                            modifier = Modifier.fillMaxWidth(),
+                            fillWidth = false,
                         )
                     }
 
@@ -1829,8 +1827,7 @@ fun AgentoSendButton(
     val sendBgColor by animateColorAsState(
         targetValue = when {
             !enabled -> if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-            showStop -> if (isDark) AgentoFrostedTokens.AppleRedDark else AgentoFrostedTokens.AppleRedLight
-            showSend -> colors.actionPrimary
+            showStop || showSend -> colors.primaryContent
             else -> if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
         },
         animationSpec = tween(durationMillis = motion.duration(AgentoMotion.DurationFast)),
@@ -1838,8 +1835,7 @@ fun AgentoSendButton(
     )
     val sendContentColor = when {
         !enabled -> colors.disabledContent
-        showStop -> Color.White
-        showSend -> colors.actionPrimaryContent
+        showStop || showSend -> colors.canvas
         else -> colors.disabledContent
     }
 
@@ -1873,7 +1869,7 @@ fun AgentoSendButton(
                     label = "send_stop_icon_morph",
                 ) { isStopping ->
                     AgentoWebIcon(
-                        if (isStopping) AgentoWebGlyph.Stop else AgentoWebGlyph.TriangleSend,
+                    if (isStopping) AgentoWebGlyph.Stop else AgentoWebGlyph.ArrowUp,
                         contentDescription = null,
                         modifier = Modifier.size(if (isStopping) 14.dp else 18.dp),
                         tint = sendContentColor,
@@ -2010,6 +2006,10 @@ fun AgentComposer(
     onSelectSlashSuggestion: (ComposerSlashSuggestion) -> Unit = {},
     selectedCapabilities: List<ComposerSelectedCapability> = emptyList(),
     onRemoveSelectedCapability: (String) -> Unit = {},
+    onAttachmentBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
+    runtimeAnchorTop: Int? = null,
+    runtimeMenuSpec: ChatRuntimeMenuSpec? = null,
+    placeholderOverride: String? = null,
 ) {
     val colors = LocalRagentColors.current
     val isCreatingGoal = goalMode && goalText.isBlank()
@@ -2020,7 +2020,9 @@ fun AgentComposer(
     val goalCancelCd = stringResource(R.string.agentui_goal_cancel_cd)
     val goalSetCd = stringResource(R.string.agentui_goal_set)
     val placeholderText = if (composerVoiceActive && value.isEmpty()) ""
-        else if (isCreatingGoal) goalPlaceholder else composerPlaceholder(enabled, disabledPlaceholder)
+        else if (isCreatingGoal) goalPlaceholder
+        else if (enabled && placeholderOverride != null) placeholderOverride
+        else composerPlaceholder(enabled, disabledPlaceholder)
     val composerContentDescription = stringResource(R.string.agentui_message_composer)
     val approvalPendingDescription = stringResource(R.string.agentui_resolve_approval)
     val fullscreenEditDescription = stringResource(R.string.agentui_fullscreen_edit)
@@ -2031,17 +2033,12 @@ fun AgentComposer(
     val focusManager = LocalFocusManager.current
     val isDark = colors.canvas.red < 0.5f
 
-    var textLineCount by remember { mutableStateOf(1) }
     var textContentHeightPx by remember { mutableIntStateOf(0) }
     var firstLineHeightPx by remember { mutableIntStateOf(0) }
     val fullscreenActive = fullscreen || fullscreenProgress > 0f
     val composerMotion = LocalMotionPolicy.current
     var pendingEditorFocus by remember { mutableStateOf(false) }
     var dismissedSlashQuery by remember { mutableStateOf<String?>(null) }
-    val isOverVisibleLines = remember(value, textLineCount) {
-        textLineCount > COMPOSER_VISIBLE_LINE_COUNT
-            || value.count { it == '\n' } >= COMPOSER_VISIBLE_LINE_COUNT
-    }
 
     // Expansion is an interaction state, not a focus state. The persistent
     // editor keeps its document, selection and input session in both forms.
@@ -2055,16 +2052,6 @@ fun AgentComposer(
     val runtimeLabel = committedRuntime.description
     val effortLevels = runtimeCatalog.tools.firstOrNull { it.id == runtimeTool }?.models
         ?.firstOrNull { it.id == runtimeModel && it.provider == runtimeProvider }?.effortLevels.orEmpty()
-    val effortIndex = if (effortLevels.size > 1) (effort.coerceIn(0f, 1f) * (effortLevels.size - 1)).roundToInt() else 0
-    val reasoningLabel = effortLevels.getOrNull(effortIndex).orEmpty()
-    val thinkingEffortDescription = stringResource(
-        R.string.agentui_thinking_effort_control,
-        reasoningLabel,
-    )
-    val sessionConfigurationDescription = stringResource(
-        R.string.agentui_session_configuration,
-        runtimeLabel,
-    )
     var runtimePickerView by rememberSaveable { mutableStateOf(RuntimePickerLevel.Tools) }
 
     LaunchedEffect(runtimePickerOpen) {
@@ -2126,11 +2113,38 @@ fun AgentComposer(
     // its circular actions. The expanded editor keeps a calmer corner radius
     // so multiline writing still has a stable, readable container.
     val composerDensity = LocalDensity.current
-    val compactTextStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp)
+    val compactTextStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp)
+    // Use a fixed one-line measurement, independent of the moving width and
+    // multiline editor insets. Otherwise the last word toggles wrapping forever.
+    val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val singleLineWidth = remember(value, compactTextStyle, textMeasurer) {
+        if (value.isBlank()) 0 else textMeasurer.measure(
+            text = value.take(512),
+            style = compactTextStyle,
+            softWrap = false,
+            maxLines = 1,
+        ).size.width
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+    val availableWidth = minOf(maxWidth, RagentSizes.ContentMaxWidth).coerceAtLeast(1.dp)
+    val textWidth = with(composerDensity) { singleLineWidth.toDp() }
+    val requestedWidth = textWidth + if (planMode) 184.dp else 116.dp
+    val isOverVisibleLines = value.contains('\n') || requestedWidth > availableWidth
+    val stackEditor = isExpanded && (isOverVisibleLines || fullscreenActive ||
+        selectedCapabilities.isNotEmpty() || isCreatingGoal)
+    val compactFraction = if (runtimeMenuSpec == null) RagentSizes.CollapsedComposerWidthFraction
+        else ((availableWidth + AgentoSpacing.ComposerMargin * 2f) * .8f / availableWidth).coerceIn(.8f, 1f)
+    val inlineFraction = maxOf(compactFraction,
+        (requestedWidth / availableWidth).coerceIn(0f, 1f))
+    val widthFraction by animateFloatAsState(
+        targetValue = if (stackEditor || composerVoiceActive) 1f else inlineFraction,
+        animationSpec = tween(composerMotion.duration(160), easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "composer_width",
+    )
     val modelTextStyle = RagentTextStyles.caption.copy(fontSize = 13.sp)
     val compactRailHeight = composerControlHeight(
         with(composerDensity) { compactTextStyle.lineHeight.toDp() }, 20.dp,
-        composerTypeMinimum(48.dp, 16.dp, composerDensity.fontScale),
+        composerTypeMinimum(54.dp, 16.dp, composerDensity.fontScale),
     )
     val modelChipHeight = composerControlHeight(
         with(composerDensity) { modelTextStyle.lineHeight.toDp() }, 12.dp,
@@ -2138,13 +2152,13 @@ fun AgentComposer(
     )
     val expandedRailHeight = composerControlHeight(modelChipHeight, 10.dp, 48.dp)
     val expansion by animateFloatAsState(
-        targetValue = if (isExpanded) 1f else 0f,
+        targetValue = if (stackEditor && (fullscreenActive || widthFraction >= .998f)) 1f else 0f,
         animationSpec = composerMorphSpec(composerMotion),
         label = "composer_expansion",
     )
     val morph = expansion.coerceIn(0f, 1f)
     val inlineHeaderProgress by animateFloatAsState(
-        targetValue = if (isExpanded && isOverVisibleLines) 1f else 0f,
+        targetValue = if (isExpanded && isOverVisibleLines && widthFraction >= .998f) 1f else 0f,
         // Fullscreen already supplies the geometric clock. A changed document
         // must determine its return endpoint immediately, not after a spring.
         animationSpec = if (fullscreenActive) androidx.compose.animation.core.snap() else composerMorphSpec(composerMotion),
@@ -2154,11 +2168,7 @@ fun AgentComposer(
     val composerCornerRadius = androidx.compose.ui.unit.lerp(compactRailHeight / 2, 20.dp, morph)
     val composerShape = RoundedCornerShape(composerCornerRadius * (1f - fullscreenProgress))
 
-    // The reference interaction has two clearly different silhouettes: a
-    // quiet, conversation-width capsule at rest and an almost edge-to-edge
-    // writing surface once the editor opens. Keep it centered during the
-    // width spring so neither action rail appears to drift.
-    val composerWidthFraction = RagentSizes.CollapsedComposerWidthFraction + (1f - RagentSizes.CollapsedComposerWidthFraction) * morph
+    val composerWidthFraction = if (fullscreenActive) 1f else widthFraction
     val collapsedLeftInset = if (planMode) 124.dp else 58.dp
     val animatedCollapsedLeftInset by animateDpAsState(
         targetValue = collapsedLeftInset,
@@ -2168,14 +2178,14 @@ fun AgentComposer(
     val startPadding = androidx.compose.ui.unit.lerp(animatedCollapsedLeftInset, AgentoSpacing.ScreenHorizontal, morph)
     val compactEndPadding by animateDpAsState(
         targetValue = when {
-            onVoiceClick != null && showRightAction -> 106.dp
             onVoiceClick != null || showRightAction -> 58.dp
             else -> AgentoSpacing.ScreenHorizontal
         },
         animationSpec = composerMorphSpec(composerMotion),
         label = "composer_compact_end_inset",
     )
-    val endPadding = androidx.compose.ui.unit.lerp(compactEndPadding, AgentoSpacing.ScreenHorizontal, morph)
+    val endPadding = androidx.compose.ui.unit.lerp(compactEndPadding,
+        if (isOverVisibleLines && !fullscreenActive) 58.dp else AgentoSpacing.ScreenHorizontal, morph)
     val topPadding = 12.dp * morph
     val bottomPadding = AgentoSpacing.Compact * morph
     val editorTextStyle = androidx.compose.ui.text.lerp(compactTextStyle, RagentTextStyles.userBody, morph)
@@ -2191,8 +2201,8 @@ fun AgentComposer(
         topPadding + bottomPadding).coerceIn(
         RagentSizes.ComposerTextMinHeight, RagentSizes.ComposerMaxHeight,
     ) + selectedCapabilitiesHeight
-    val inlineHeight = (if (expanded) expandedRailHeight else compactRailHeight) + if (expanded) {
-        inlineEditorHeight + if (isOverVisibleLines) 48.dp else 0.dp
+    val inlineHeight = (if (stackEditor) expandedRailHeight else compactRailHeight) + if (stackEditor) {
+        inlineEditorHeight
     } else 0.dp
     val animatedInlineEditorHeight by animateDpAsState(
         targetValue = inlineEditorHeight,
@@ -2236,27 +2246,16 @@ fun AgentComposer(
                 if (isExpanded) contentDescription = composerContentDescription
             },
     ) {
-        val isComposerDark = colors.canvas.red < 0.5f
-        AgentoFrostedGlassBox(
-            modifier = Modifier.fillMaxWidth().then(if (fullscreenActive) Modifier.fillMaxHeight() else Modifier),
-            shape = composerShape,
-            surface = AgentoGlassSurface.Neutral,
-            blurRadius = AgentoFrostedTokens.BlurNavigation,
-            showTopHairline = true,
-            specularBrush = if (isComposerDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
-            backdropLayer = backdropLayer,
-            backdropOffset = composerBackdropOffset.value,
-            material = AgentoGlassMaterial.LiquidClear,
-            hasShadow = false,
+        Box(
+            modifier = Modifier.fillMaxWidth().then(if (fullscreenActive) Modifier.fillMaxHeight() else Modifier)
+                .clip(composerShape)
+                .background(if (colors.canvas.red < .5f) colors.quietSurface else colors.paper),
         ) {
                 ComposerMorphLayout(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if (fullscreenActive) Modifier.fillMaxHeight() else Modifier)
                         .background(colors.canvas.copy(alpha = fullscreenProgress))
-                        // Disabled controls fade, not their sampled substrate.
-                        // Fading the glass itself reveals the sharp transcript
-                        // underneath and defeats blur while approval is pending.
                         .graphicsLayer { alpha = composerAlpha },
                     progress = morph,
                     compactEditor = compactEditor,
@@ -2418,9 +2417,7 @@ fun AgentComposer(
                             selectionActive = isExpanded,
                             isDark = isDark,
                             scrollState = textFieldScrollState,
-                            onTextLayout = { textLayoutResult ->
-                                textLineCount = textLayoutResult.lineCount
-                            },
+                            onTextLayout = {},
                             onContentSizeChange = { textContentHeightPx = it.height },
                             onFirstLineSizeChange = { if (value.isNotEmpty()) firstLineHeightPx = it },
                         )
@@ -2450,12 +2447,8 @@ fun AgentComposer(
                     },
                     rail = {
 
-                // Bottom Bar: Always pinned at the bottom.
-                // Left: '+' button (anchored, does not move).
-                // Center (collapsed): single-line text input & placeholder.
-                // Center (expanded): Goal pill & Speedometer & Model picker expand in horizontally from left and right.
-                // Right: Send/Stop button (anchored, does not move).
-                BoxWithConstraints(
+                // Keep the add menu and voice or send button pinned below the document.
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         // Font-scaled text gains space, while edge actions keep
@@ -2478,173 +2471,173 @@ fun AgentComposer(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (!fullscreenActive) {
-                    // Pinned '+' Button (Left) - Borderless WebUI Mobile Style
-                    val attachmentPressSource = remember { MutableInteractionSource() }
-                    Box(
-                        modifier = Modifier
-                            .width(36.dp)
-                            .height(48.dp)
-                            .testTag("composer-attachment-action")
-                            .clickable(
-                                interactionSource = attachmentPressSource,
-                                indication = null,
-                                enabled = enabled && attachmentsEnabled,
-                                onClick = onAddAttachment,
-                            )
-                            .agentoPressScale(pressedScale = 0.90f, interactionSource = attachmentPressSource)
-                            .semantics {
-                                role = Role.Button
-                                this.contentDescription = attachmentDescription
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AgentoWebIcon(
-                            glyph = AgentoWebGlyph.Plus,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp).testTag("composer-attachment-glyph"),
-                            tint = if (enabled && attachmentsEnabled) colors.secondaryContent else colors.disabledContent,
-                        )
-                    }
-
-                    // Plan Mode Badge (right after '+')
-                    AnimatedVisibility(
-                        visible = planMode,
-                        enter = expandHorizontally(
-                            animationSpec = composerMorphSpec(composerMotion),
-                            expandFrom = Alignment.Start,
-                        ) + fadeIn(animationSpec = composerMorphSpec(composerMotion)),
-                        exit = shrinkHorizontally(
-                            animationSpec = composerMorphSpec(composerMotion),
-                            shrinkTowards = Alignment.Start,
-                        ) + fadeOut(animationSpec = composerMorphSpec(composerMotion)),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            PlanModeBadge(
-                                onClose = onClosePlanMode,
-                                enabled = enabled,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
-                    }
-
-                    // Measure the fixed edge actions before the flexible middle.
-                    // Otherwise a long model label consumes the send button's width.
-                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-
-                    // Mirror the Web composer: icon-only thinking entry plus one flat runtime trigger.
-                    if (isExpanded || morph > .001f) {
-                        Row(
-                            modifier = Modifier.weight(1f).graphicsLayer {
-                                // Tools appear only after the moving first line clears them.
-                                alpha = ((morph - .85f) / .15f).coerceIn(0f, 1f)
-                            }.then(if (!isExpanded) Modifier.clearAndSetSemantics {} else Modifier),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // The composer follows the Web UI: compact effort
-                            // control plus one model trigger, both aligned to
-                            // the action rail rather than a second toolbar.
-                            Box {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("composer-effort-action")
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            enabled = enabled && isExpanded && morph > .9f,
-                                            onClick = onOpenEffortPicker,
-                                        )
-                                        .semantics { contentDescription = thinkingEffortDescription },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AgentoSpeedometerIcon(
-                                        effort = effort,
-                                        modifier = Modifier.size(24.dp),
-                                        primaryColor = if (enabled) colors.accentPrimary else colors.disabledContent,
-                                        trackColor = if (isDark) Color(0x408E8E93) else Color(0x308E8E93),
-                                        needleColor = if (!enabled) colors.disabledContent else if (isDark) Color.White else Color(0xFF1C1C1E),
-                                    )
+                        // Pinned '+' Button (Left) - Borderless WebUI Mobile Style
+                        val attachmentPressSource = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .width(48.dp)
+                                .onGloballyPositioned { coordinates ->
+                                    val position = coordinates.positionInRoot()
+                                    onAttachmentBounds(androidx.compose.ui.geometry.Rect(
+                                        position.x, position.y,
+                                        position.x + coordinates.size.width, position.y + coordinates.size.height,
+                                    ))
                                 }
-                                    EffortSliderPopover(
-                                        expanded = effortPickerOpen,
-                                        effort = effort,
-                                        onEffortChange = onEffortChange,
-                                        onDismiss = onCloseEffortPicker,
-                                        serviceTier = serviceTier,
-                                        supportsFast = supportsFast,
-                                        onServiceTierChange = onSelectServiceTier,
-                                        riskMode = riskMode,
-                                        riskModeLocked = riskModeLocked,
-                                        onRiskModeChange = onSelectRiskMode,
-                                        modelLabel = committedRuntime.label,
-                                        effortLevels = effortLevels,
-                                        onOpenModelPicker = {
-                                            onCloseEffortPicker()
-                                            onOpenRuntimePicker()
-                                        },
-                                        backdropLayer = backdropLayer,
-                                        backdropOrigin = backdropOrigin,
-                                        anchorTop = backdropOrigin.y - composerBackdropOffset.value.y,
-                                    )
-                                    val pickerPage = runtimePickerPage(
-                                        level = runtimePickerView,
-                                        catalog = runtimeCatalog,
-                                        toolId = runtimeTool,
-                                        providerId = runtimeProvider,
-                                        modelId = runtimeModel,
-                                        currentLabel = runtimeLabel,
-                                        strings = RuntimePickerStrings(
-                                            tools = stringResource(R.string.agentui_choose_runtime),
-                                            providers = stringResource(R.string.agentui_choose_provider),
-                                            models = stringResource(R.string.agentui_choose_model),
-                                            returnToTools = stringResource(R.string.agentui_return_to_runtime),
-                                            returnToProviders = stringResource(R.string.agentui_return_to_provider),
-                                            noProviders = stringResource(R.string.agentui_no_providers_available),
-                                            noModels = stringResource(R.string.agentui_no_models_available),
-                                            loading = stringResource(R.string.agentui_loading_models),
-                                        ),
-                                        loading = runtimeModelsLoading,
-                                        error = runtimeModelsError,
-                                        committedIdentity = committedRuntime,
-                                    )
-                                    ComposerRuntimePickerPopover(
-                                        expanded = runtimePickerOpen,
-                                        onDismiss = onCloseRuntimePicker,
-                                        title = pickerPage.title,
-                                        supportingText = pickerPage.context,
-                                        backdropLayer = backdropLayer,
-                                        backdropOrigin = backdropOrigin,
-                                        anchorTop = backdropOrigin.y - composerBackdropOffset.value.y,
-                                        page = pickerPage,
-                                        onPageNavigateUp = { runtimePickerView = it },
-                                        onPageChoice = { level, id ->
-                                            when (level) {
-                                                RuntimePickerLevel.Tools -> {
-                                                    onSelectRuntime(id)
-                                                    runtimePickerView = if (runtimeCatalog.tools.firstOrNull { it.id == id }?.providerSelectionRequired == true)
-                                                        RuntimePickerLevel.Providers else RuntimePickerLevel.Models
-                                                }
-                                                RuntimePickerLevel.Providers -> {
-                                                    onSelectProvider(id)
-                                                    runtimePickerView = RuntimePickerLevel.Models
-                                                }
-                                                RuntimePickerLevel.Models -> onSelectModel(id)
-                                            }
-                                        },
-                                    )
-                            }
-
-                            Spacer(Modifier.width(8.dp))
+                                .height(48.dp)
+                                .testTag("composer-attachment-action")
+                                .clickable(
+                                    interactionSource = attachmentPressSource,
+                                    indication = null,
+                                    enabled = enabled && attachmentsEnabled,
+                                    onClick = onAddAttachment,
+                                )
+                                .agentoPressScale(pressedScale = 0.90f, interactionSource = attachmentPressSource)
+                                .semantics {
+                                    role = Role.Button
+                                    this.contentDescription = attachmentDescription
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AgentoWebIcon(
+                                glyph = AgentoWebGlyph.Plus,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp).testTag("composer-attachment-glyph"),
+                                tint = if (enabled && attachmentsEnabled) colors.secondaryContent else colors.disabledContent,
+                            )
                         }
-                    }
-                    }
 
+                        // Plan Mode Badge (right after '+')
+                        AnimatedVisibility(
+                            visible = planMode,
+                            enter = expandHorizontally(
+                                animationSpec = composerMorphSpec(composerMotion),
+                                expandFrom = Alignment.Start,
+                            ) + fadeIn(animationSpec = composerMorphSpec(composerMotion)),
+                            exit = shrinkHorizontally(
+                                animationSpec = composerMorphSpec(composerMotion),
+                                shrinkTowards = Alignment.Start,
+                            ) + fadeOut(animationSpec = composerMorphSpec(composerMotion)),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                PlanModeBadge(
+                                    onClose = onClosePlanMode,
+                                    enabled = enabled,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                        }
+
+                        // The empty chat and the add menu share the same model,
+                        // provider, effort and permission pickers.
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            if (runtimeMenuSpec == null) EffortSliderPopover(
+                                expanded = effortPickerOpen,
+                                effort = effort,
+                                onEffortChange = onEffortChange,
+                                onDismiss = onCloseEffortPicker,
+                                serviceTier = serviceTier,
+                                supportsFast = supportsFast,
+                                onServiceTierChange = onSelectServiceTier,
+                                riskMode = riskMode,
+                                riskModeLocked = riskModeLocked,
+                                onRiskModeChange = onSelectRiskMode,
+                                modelLabel = runtimeLabel,
+                                effortLevels = effortLevels,
+                                onOpenModelPicker = {
+                                    onCloseEffortPicker()
+                                    onOpenRuntimePicker()
+                                },
+                                backdropLayer = backdropLayer,
+                                backdropOrigin = backdropOrigin,
+                                anchorTop = runtimeAnchorTop ?: (backdropOrigin.y - composerBackdropOffset.value.y),
+                            )
+                            val pickerPage = runtimePickerPage(
+                                level = runtimePickerView,
+                                catalog = runtimeCatalog,
+                                toolId = runtimeTool,
+                                providerId = runtimeProvider,
+                                modelId = runtimeModel,
+                                currentLabel = runtimeLabel,
+                                strings = RuntimePickerStrings(
+                                    tools = stringResource(R.string.agentui_choose_runtime),
+                                    providers = stringResource(R.string.agentui_choose_provider),
+                                    models = stringResource(R.string.agentui_choose_model),
+                                    returnToTools = stringResource(R.string.agentui_return_to_runtime),
+                                    returnToProviders = stringResource(R.string.agentui_return_to_provider),
+                                    noProviders = stringResource(R.string.agentui_no_providers_available),
+                                    noModels = stringResource(R.string.agentui_no_models_available),
+                                    loading = stringResource(R.string.agentui_loading_models),
+                                ),
+                                loading = runtimeModelsLoading,
+                                error = runtimeModelsError,
+                                committedIdentity = committedRuntime,
+                            )
+                            val selectRuntimeChoice: (RuntimePickerLevel, String) -> Unit = { level, id ->
+                                when (level) {
+                                    RuntimePickerLevel.Tools -> {
+                                        onSelectRuntime(id)
+                                        runtimePickerView = if (runtimeCatalog.tools.firstOrNull { it.id == id }?.providerSelectionRequired == true)
+                                            RuntimePickerLevel.Providers else RuntimePickerLevel.Models
+                                    }
+                                    RuntimePickerLevel.Providers -> {
+                                        onSelectProvider(id)
+                                        runtimePickerView = RuntimePickerLevel.Models
+                                    }
+                                    RuntimePickerLevel.Models -> onSelectModel(id)
+                                }
+                            }
+                            if (runtimeMenuSpec != null) {
+                                val selectedTool = runtimeCatalog.tools.firstOrNull { it.id == runtimeTool }
+                                ChatRuntimePanel(
+                                    spec = runtimeMenuSpec,
+                                    open = runtimePickerOpen || effortPickerOpen,
+                                    catalogOpen = runtimePickerOpen,
+                                    identity = committedRuntime,
+                                    providerLabel = selectedTool?.providers?.firstOrNull { it.id == runtimeProvider }?.label,
+                                    providersRequired = selectedTool?.providerSelectionRequired == true,
+                                    page = pickerPage,
+                                    riskMode = riskMode,
+                                    locked = riskModeLocked,
+                                    levels = effortLevels,
+                                    effort = effort,
+                                    tier = serviceTier,
+                                    onEffort = onEffortChange,
+                                    onTier = onSelectServiceTier,
+                                    onRisk = onSelectRiskMode,
+                                    onCatalog = {
+                                        runtimePickerView = it
+                                        onOpenRuntimePicker()
+                                        onCloseEffortPicker()
+                                    },
+                                    onChoice = selectRuntimeChoice,
+                                    onLevel = { runtimePickerView = it },
+                                    onReturn = {
+                                        onOpenEffortPicker()
+                                        onCloseRuntimePicker()
+                                    },
+                                    onDismiss = {
+                                        if (runtimePickerOpen) onCloseRuntimePicker()
+                                        if (effortPickerOpen) onCloseEffortPicker()
+                                    },
+                                )
+                            } else ComposerRuntimePickerPopover(
+                                expanded = runtimePickerOpen,
+                                onDismiss = onCloseRuntimePicker,
+                                title = pickerPage.title,
+                                supportingText = pickerPage.context,
+                                backdropLayer = backdropLayer,
+                                backdropOrigin = backdropOrigin,
+                                anchorTop = runtimeAnchorTop ?: (backdropOrigin.y - composerBackdropOffset.value.y),
+                                page = pickerPage,
+                                onPageNavigateUp = { runtimePickerView = it },
+                                onPageChoice = selectRuntimeChoice,
+                            )
+                        }
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
-                    if (!composerVoiceActive && onVoiceClick != null && !fullscreenActive) {
+                    if (!composerVoiceActive && !showRightAction && onVoiceClick != null && !fullscreenActive) {
                         val voiceDescription = stringResource(
                             if (voiceActive) R.string.agentui_stop_voice_input else R.string.agentui_start_voice_input,
                         )
@@ -2845,7 +2838,7 @@ fun AgentComposer(
                                     enabled = (enabled || forceStopAction) && actionEnabled,
                                     hasText = hasComposerContent && !forceStopAction,
                                     modifier = Modifier.size(48.dp).testTag("composer-send-action"),
-                                    buttonSize = androidx.compose.ui.unit.lerp(30.dp, 34.dp, morph),
+                                    buttonSize = 36.dp,
                                 )
                             }
                         }
@@ -2866,6 +2859,7 @@ fun AgentComposer(
             onDismiss = { dismissedSlashQuery = slashQuery },
             onSelect = onSelectSlashSuggestion,
         )
+    }
     }
 }
 

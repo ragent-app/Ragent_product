@@ -307,7 +307,7 @@
     <string name="sign_in_guide_title">使用同一帐号\n找到工作设备</string>
     <string name="sign_in_guide_continue_with_google">Google 登录</string>
     <string name="sign_in_guide_google_account">Google\n帐号</string>
-    <string name="sign_in_guide_connection_path_description">通过 Google 帐号连接本机与工作设备</string>
+    <string name="sign_in_guide_connection_path_description">手机与电脑配对示意图</string>
     <string name="welcome_connection_methods_title">在电脑上建立连接。</string>
     <string name="welcome_connection_methods_detail">在手机和电脑上登录同一个 Google 帐号，然后点“尝试直接连接”。如需免登录，请扫描电脑端 Ragent 生成的临时配对码。</string>
     <string name="welcome_try_direct_connection">尝试直接连接</string>

@@ -1,0 +1,187 @@
+/* Rounded tab bar. The same inset defines the rim on all four sides. */
+.bottom-dock-host {
+  --dock-height: 56px;
+  --tray-inset: 4px;
+  --tray-ink: var(--rg-ink, var(--text-primary));
+  --tray-idle: #74767e;
+  --tray-base: var(--rg-paper, var(--surface-solid));
+  --tray-glass: rgb(255 255 255 / .60);
+  --tray-lens: rgb(46 55 78 / .095);
+  --tray-held: rgb(51 61 82 / .14);
+  --tray-shadow: 0 6px 22px #1c20331c, 0 1px 5px #1c20330b;
+  bottom: calc(8px + var(--safe-bottom));
+  padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+}
+
+:root[data-resolved-scheme="dark"] .bottom-dock-host {
+  --tray-idle: #a0a2ac;
+  --tray-glass: rgb(35 37 42 / .60);
+  --tray-lens: rgb(225 227 238 / .15);
+  --tray-held: rgb(232 236 245 / .21);
+  --tray-shadow: 0 5px 22px #0007, 0 1px 5px #0003;
+}
+
+:root[data-resolved-scheme="dark"] [data-rg-icon="folder"] {
+  --folder-tab: #526887;
+  --folder-leaf: #c2d0e2;
+  --folder-fold: #a4b5cb;
+  --folder-flap: #8399b4;
+}
+
+.app-shell[data-tab="home"] .bottom-dock-host {
+  --tray-shadow: none;
+  --tray-glass: color-mix(in srgb, var(--tray-base) 68%, transparent);
+}
+
+.bottom-dock-host .bottom-dock-pill {
+  isolation: isolate;
+  flex: 0 1 clamp(202px, 60vw, 240px);
+  min-width: 0;
+  max-width: 240px;
+  height: var(--dock-height);
+  padding: 0 var(--tray-inset);
+  border: 0;
+  background: var(--tray-base);
+  box-shadow: var(--tray-shadow);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  overflow: visible;
+  transition: background-color .2s ease, box-shadow .22s ease;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .bottom-dock-cluster :is(.bottom-dock-pill, .dock-fab-btn) {
+    background: var(--tray-glass);
+    -webkit-backdrop-filter: blur(15px) saturate(150%);
+    backdrop-filter: blur(15px) saturate(150%);
+  }
+}
+
+.bottom-dock-cluster .dock-fab-btn {
+  border: 0;
+  box-shadow: var(--tray-shadow);
+  color: var(--tray-ink);
+}
+
+.bottom-dock-pill,
+.bottom-dock-pill * {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+
+.bottom-dock-pill .dock-tab {
+  z-index: 3;
+  height: 100%;
+  gap: 0;
+  color: var(--tray-idle);
+}
+
+.bottom-dock-pill .dock-tab.active { color: var(--tray-ink); }
+.bottom-dock-pill .dock-tab:focus-visible {
+  outline: 2px solid var(--rg-accent, var(--brand-accent));
+  outline-offset: -4px;
+}
+
+/* Keep localized labels in the accessibility tree. */
+.bottom-dock-pill .dock-tab-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.dock-tab-icon svg { width: 24px; height: 24px; }
+.dock-tab-icon [data-rg-icon="home"] { width: 27px; height: 27px; }
+.dock-optics,
+.dock-symbols,
+.dock-refraction { position: absolute; pointer-events: none; }
+.dock-optics { top: 0; left: 0; }
+.dock-symbols {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: var(--dock-strip);
+  inset: var(--tray-inset) auto var(--tray-inset) var(--tray-inset);
+  align-items: center;
+  color: var(--tray-idle);
+}
+
+.dock-symbols > span { display: grid; place-items: center; }
+.bottom-dock-pill:not(.has-lens) .dock-symbols { display: none; }
+.bottom-dock-pill.has-lens .dock-tab-icon { visibility: hidden; }
+
+.bottom-dock-pill .dock-lens {
+  inset: var(--tray-inset) auto var(--tray-inset) var(--tray-inset);
+  height: auto;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--tray-lens);
+  border: 0;
+  box-shadow: none;
+  transition: background-color .13s ease-out;
+}
+
+.bottom-dock-pill[data-pressed] .dock-lens { background: var(--tray-held); }
+.dock-refraction { inset: 0; }
+.dock-refraction .dock-symbols {
+  inset: 0 auto 0 0;
+  color: var(--tray-ink);
+  transform-origin: 0 50%;
+}
+.dock-refraction svg { transform: scale(var(--dock-zoom, 1)); }
+.bottom-dock-pill[data-optics] .dock-lens { backdrop-filter: url("#rgDockGlass"); }
+.bottom-dock-pill[data-optics]:is([data-crossing], [data-pressed]) .dock-refraction {
+  filter: url("#rgDockInk");
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .bottom-dock-cluster :is(.bottom-dock-pill, .dock-fab-btn),
+  .bottom-dock-pill[data-optics] .dock-lens {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .bottom-dock-cluster :is(.bottom-dock-pill, .dock-fab-btn) { background: var(--tray-base); }
+  .bottom-dock-pill[data-optics]:is([data-crossing], [data-pressed]) .dock-refraction { filter: none; }
+}
+
+@media (forced-colors: active) {
+  .bottom-dock-pill.has-lens .dock-tab-icon { visibility: visible; }
+  .bottom-dock-pill .dock-lens,
+  .bottom-dock-pill .dock-symbols { display: none; }
+  .bottom-dock-pill .dock-tab[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bottom-dock-host,
+  .bottom-dock-host .bottom-dock-pill,
+  .bottom-dock-host .dock-lens,
+  .bottom-dock-host .dock-fab-btn { transition: none; animation: none; }
+}
+
+/* A static wash, anchored to the viewport edge underneath the chat and cards. */
+#horizonAura,
+#chatHorizonAura {
+  --horizon-tone: rgb(85 125 215 / .10);
+  bottom: 0;
+  height: 17%;
+  min-height: 0;
+  max-height: none;
+  z-index: 0;
+  pointer-events: none;
+  transition: none;
+}
+:root[data-resolved-scheme="dark"] :is(#horizonAura, #chatHorizonAura) {
+  --horizon-tone: rgb(50 77 140 / .24);
+}
+#horizonAura { opacity: .36; }
+:is(#horizonAura, #chatHorizonAura) .horizon-aura-glow {
+  background: linear-gradient(to top, var(--horizon-tone), transparent);
+  opacity: 1;
+  filter: none;
+  animation: none;
+  transition: none;
+}
+.horizon-aura-dots { display: none; }

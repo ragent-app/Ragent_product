@@ -7810,6 +7810,7 @@ function isSessionVisibleToAuthSession(authSession, sessionId, session) {
 }
 
 function broadcastScopedSessionsInvalidation(session) {
+  if (session?.awaitFirstMessage) return;
   const clients = getClientsMatching((client) => {
     const authSession = client._authSession;
     if (!authSession) return false;
@@ -7839,6 +7840,7 @@ export function broadcastSessionInvalidation(sessionId, {
   timelineInvalidationGeneration.set(sessionId, { gen: prevGeneration + 1, at: Date.now() });
   touchSessionRuntimeState(sessionId);
   const session = findSessionMetaCached(sessionId);
+  if (session?.awaitFirstMessage) return;
   const clients = getClientsMatching((client) => {
     const authSession = client._authSession;
     return isSessionVisibleToAuthSession(authSession, sessionId, session);
@@ -10639,6 +10641,8 @@ export async function startDetachedRunObservers() {
 
 export async function listSessions({
   includeVisitor = false,
+  archived = null,
+  libraryStats = null,
   includeNonUserAddressable = false,
   rootOnly = false,
   templateId = '',
@@ -10665,7 +10669,7 @@ export async function listSessions({
     : '';
   const filtered = metas
     .filter((meta) => includeVisitor || !meta.visitorId)
-    .filter((meta) => shouldExposeSession(meta))
+    .filter((meta) => meta.awaitFirstMessage !== true && shouldExposeSession(meta))
     .filter((meta) => includeNonUserAddressable || isUserAddressableSession(meta))
     .filter((meta) => !rootOnly || isRootSessionMeta(meta, hierarchyIndex))
     .filter((meta) => !normalizedTemplateId || resolveSessionTemplateId(meta) === normalizedTemplateId)
@@ -10678,6 +10682,13 @@ export async function listSessions({
         && !!meta.folder
         && !!projectRootPath
         && expandProjectRootPath(meta.folder) === projectRootPath;
+    })
+    // Compute the archive hint from the same visible roots without loading their history.
+    // Background work may request both sets by leaving archived unspecified.
+    .filter((meta) => {
+      const inArchive = meta.libraryArchived === true;
+      if (libraryStats && inArchive) libraryStats.hasArchived = true;
+      return archived == null || inArchive === archived;
     });
   const normalizedLimit = Number.isInteger(limit) && limit > 0 ? limit : 0;
   // Enriching a session performs history/run/connector projection work.  A
@@ -11566,6 +11577,7 @@ function hasRequestedProjectAssociation(extra = {}) {
 }
 
 function shouldAssociateProjectWithSession(extra = {}, requestedVisitorId = '') {
+  if (extra.projectDetached === true && !hasRequestedProjectAssociation(extra)) return false;
   if (extra.createdByPrincipalKind === 'temporary_device') return false;
   if (trimString(extra.internalRole)) return false;
   if (trimString(extra.compactsSessionId)) return false;
@@ -12063,6 +12075,8 @@ export async function createSessionWithOutcome(folder, tool, name, extra = {}, {
     }
 
     if (requestedProjectId) session.projectId = requestedProjectId;
+    else if (extra.projectDetached === true) session.projectDetached = true;
+    if (extra.awaitFirstMessage === true) session.awaitFirstMessage = true;
     if (requestedGroup) session.group = requestedGroup;
     if (requestedDescription) session.description = requestedDescription;
     if (workflowState) session.workflowState = workflowState;
@@ -12182,6 +12196,7 @@ export async function createSessionWithOutcome(folder, tool, name, extra = {}, {
 
   if ((created.created || created.changed)
       && extra.suppressBroadcast !== true
+      && created.session.awaitFirstMessage !== true
       && !extra.creationRequest
       && shouldExposeSession(created.session)) {
     broadcastScopedSessionsInvalidation(created.session);
@@ -12808,6 +12823,13 @@ async function claimPendingSessionTitle(id, runId, firstUserText = '') {
 export async function updateSessionGrouping(id, patch = {}) {
   const result = await mutateSessionMeta(id, (session) => {
     let changed = false;
+    // "archived" on disk is reserved for legacy deletion and history repair.
+    // A user's library choice must survive startup and remain reversible.
+    if (typeof patch.archived === 'boolean' && (session.libraryArchived === true) !== patch.archived) {
+      if (patch.archived) session.libraryArchived = true;
+      else delete session.libraryArchived;
+      changed = true;
+    }
     if (Object.prototype.hasOwnProperty.call(patch, 'group')) {
       const nextGroup = normalizeSessionGroup(patch.group || '');
       if (nextGroup) {
@@ -12853,6 +12875,7 @@ export async function updateSessionGrouping(id, patch = {}) {
   if (!result.meta) return null;
   if (result.changed) {
     broadcastSessionInvalidation(id);
+    if (typeof patch.archived === 'boolean') broadcastSessionsInvalidation();
   }
   return enrichSessionMeta(result.meta);
 }
@@ -14076,7 +14099,7 @@ function schedulePreparingRun(sessionId, runId) {
 
 async function createPreparingHttpRun(prepared) {
   const ackAt = nowIso();
-  const { run } = await publishSessionRun(prepared.sessionId, null, () => createRun({
+  const { run, activeSession, firstMessage } = await publishSessionRun(prepared.sessionId, null, () => createRun({
     status: {
       id: prepared.runId,
       sessionId: prepared.sessionId,
@@ -14116,6 +14139,7 @@ async function createPreparingHttpRun(prepared) {
       },
     },
   }, { admissionSession:prepared.session }));
+  if (firstMessage) broadcastScopedSessionsInvalidation(activeSession);
   setApiRequestCorrelation({ runId: run.id });
   await updateRunReplyPublication(run.id, () => buildInitialReplyPublication(run, [prepared.responseId]));
   if (prepared.options.recordUserMessage !== false) {
@@ -14581,10 +14605,12 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
         return false;
       }
       draft.followUpQueue = [...queue, queuedEntry];
+      delete draft.awaitFirstMessage;
       draft.updatedAt = nowIso();
       return true;
     });
     const wasDuplicateQueueInsert = queuedMeta.changed === false;
+    if (queuedMeta.changed && sessionMeta.awaitFirstMessage) broadcastScopedSessionsInvalidation(queuedMeta.meta);
     if (!hasActiveRun && !hasPendingCompact) {
       scheduleQueuedFollowUpDispatch(sessionId);
     }
@@ -14626,10 +14652,12 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
         return false;
       }
       draft.pendingPlanningQueue = [...queue, queuedEntry];
+      delete draft.awaitFirstMessage;
       draft.updatedAt = nowIso();
       return true;
     });
     const wasDuplicateQueueInsert = queuedDispatchMeta.changed === false;
+    if (queuedDispatchMeta.changed && sessionMeta.awaitFirstMessage) broadcastScopedSessionsInvalidation(queuedDispatchMeta.meta);
     schedulePendingDispatchFlush(sessionId, 0);
     broadcastSessionInvalidation(sessionId);
     return {
@@ -15495,6 +15523,7 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
     }
   });
   const activeSession = publication.activeSession;
+  if (publication.firstMessage) broadcastScopedSessionsInvalidation(activeSession);
   setApiRequestCorrelation({ runId: run.id });
 
   if (!replyPublicationRootRunId) {

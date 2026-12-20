@@ -484,7 +484,11 @@ test('production pipeline publishes immutable prepared inputs and logical launch
     socket.on('data', chunk => { text += chunk; if (!text.includes('\n')) return;
       requests.push(JSON.parse(text.split('\n')[0]));
       entered.resolve();
-      void release.promise.then(() => socket.end(JSON.stringify({ ok: false, code: 'FIXTURE_BROKER_DENIED', error: 'Fixture broker rejects actual launch' }) + '\n'));
+      // The lifecycle broker explicitly confirms a pre-launch workspace refusal.
+      void release.promise.then(() => socket.end(JSON.stringify({
+        ok: false, code: 'RUNNER_WORKSPACE_ACCESS_DENIED', launchDefinitelyNotSubmitted: true,
+        error: 'Fixture broker rejects actual launch',
+      }) + '\n'));
     });
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });

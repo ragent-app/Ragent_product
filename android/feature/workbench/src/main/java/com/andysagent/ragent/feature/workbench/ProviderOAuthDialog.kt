@@ -22,10 +22,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.andysagent.ragent.core.designsystem.AgentoButton
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoDialog
 import com.andysagent.ragent.core.designsystem.AgentoDialogActionLayout
-import com.andysagent.ragent.core.designsystem.AgentoTextField
-import com.andysagent.ragent.core.designsystem.RagentSpacing
+import com.andysagent.ragent.core.designsystem.AgentoCredentialField
+import com.andysagent.ragent.core.designsystem.AgentoCredentialGroup
+import com.andysagent.ragent.core.designsystem.AgentoWebIcon
+import com.andysagent.ragent.core.designsystem.LocalRagentColors
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
 
 @Composable
 internal fun ProviderOAuthDialog(state: WebParityUiState, onEvent: (WebParityEvent) -> Unit) {
@@ -45,11 +50,13 @@ internal fun ProviderOAuthDialog(state: WebParityUiState, onEvent: (WebParityEve
         dismissEnabled = !job.terminal && !state.actionInProgress,
         actionLayout = if (job.terminal) AgentoDialogActionLayout.PrimaryOnly else AgentoDialogActionLayout.PrimaryWithTextDismiss,
     ) {
-        Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AgentoWebIcon(runtimeMark(job.agentType), null, Modifier.size(48.dp).align(Alignment.CenterHorizontally))
             state.providerOAuthTargetLabel?.let {
                 Text(stringResource(R.string.pi_local_change, it), style = MaterialTheme.typography.bodyMedium)
             }
-            Text(stringResource(R.string.provider_oauth_remote_vault), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.provider_oauth_remote_vault), style = MaterialTheme.typography.bodySmall,
+                color = LocalRagentColors.current.secondaryContent)
             Text(stringResource(when (job.state) {
                 "completed" -> R.string.provider_oauth_saved
                 "failed" -> R.string.provider_oauth_failed
@@ -58,15 +65,24 @@ internal fun ProviderOAuthDialog(state: WebParityUiState, onEvent: (WebParityEve
                 else -> if (job.agentType == "agy") R.string.provider_oauth_agy_instructions else if (job.code.isBlank()) R.string.provider_oauth_generating else R.string.provider_oauth_waiting
             }))
             if (job.code.isNotBlank() && job.agentType != "agy") {
-                SelectionContainer { Text(job.code, style = MaterialTheme.typography.headlineSmall) }
-                AgentoButton(stringResource(R.string.provider_oauth_copy), { clipboard.setText(AnnotatedString(job.code)) }, secondary = true)
+                AgentoCredentialGroup {
+                    SelectionContainer(Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(job.code, style = MaterialTheme.typography.headlineSmall)
+                    }
+                    ManagementAction(stringResource(R.string.provider_oauth_copy), { clipboard.setText(AnnotatedString(job.code)) },
+                        modifier = Modifier.align(Alignment.CenterHorizontally), emphasized = true)
+                }
             }
-            if (job.canOpenBrowser) AgentoButton(stringResource(R.string.provider_oauth_open), { onEvent(WebParityEvent.OpenProviderOAuth) }, secondary = true)
+            if (job.canOpenBrowser) AgentoButton(stringResource(R.string.provider_oauth_open),
+                { onEvent(WebParityEvent.OpenProviderOAuth) }, actionWidth = AgentoActionWidth.Primary, secondary = true)
             if (job.requiresInput && job.state == "awaiting-input") {
-                AgentoTextField(credential, { credential = it }, stringResource(R.string.provider_oauth_credential), Modifier.fillMaxWidth(), singleLine = false)
+                AgentoCredentialGroup {
+                    AgentoCredentialField(credential, { credential = it }, stringResource(R.string.provider_oauth_credential),
+                        enabled = !state.actionInProgress, secret = true, stacked = true)
+                }
                 AgentoButton(stringResource(R.string.provider_oauth_submit), {
                     onEvent(WebParityEvent.SubmitProviderOAuthCredential(credential))
-                }, enabled = credential.isNotBlank() && !state.actionInProgress)
+                }, actionWidth = AgentoActionWidth.Primary, enabled = credential.isNotBlank() && !state.actionInProgress)
             }
             state.error?.let { Text(localizedParityError(it), color = MaterialTheme.colorScheme.error) }
         }
@@ -74,6 +90,7 @@ internal fun ProviderOAuthDialog(state: WebParityUiState, onEvent: (WebParityEve
 }
 
 @Preview(widthDp = 320, heightDp = 568)
+@Preview(widthDp = 840, heightDp = 900, uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
 @Composable
 private fun ProviderOAuthDialogPreview() {
     MaterialTheme { ProviderOAuthDialog(WebParityUiState(providerOAuthJob = ProviderOAuthJob("preview", "codex", "pending", "https://auth.openai.com/codex/device", "TEST-CODE", false, "", "")), {}) }

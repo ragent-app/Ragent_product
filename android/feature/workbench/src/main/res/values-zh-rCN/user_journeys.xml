@@ -38,7 +38,7 @@
     <string name="journey_connect_summary">按照指引完成配对，即可在手机上继续工作。</string>
     <string name="journey_reverse_sign_in">电脑已登录？扫码登录并连接手机</string>
     <string name="journey_other_sign_in">其他登录方式</string>
-    <string name="journey_temporary_entry">临时访问 · 10 分钟</string>
+    <string name="journey_temporary_entry">临时访问 10 分钟</string>
     <string name="journey_devices_loading">正在查询你的电脑…</string>
     <string name="journey_devices_failed">暂时无法查询你的电脑</string>
     <string name="journey_devices_retry">重新查询</string>

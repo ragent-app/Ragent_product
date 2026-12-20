@@ -1,5 +1,6 @@
 package com.andysagent.ragent.core.designsystem
 
+import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -20,8 +21,10 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.DialogWindowProvider
 import kotlin.math.roundToInt
 
 private val LocalSystemBarsReserved = staticCompositionLocalOf { false }
@@ -33,7 +36,7 @@ val LocalAgentoPageBackdropOrigin = compositionLocalOf { IntOffset.Zero }
 data class HorizonEdgeAuraSpec(
     val ownerKey: String,
     val phase: AgentoAuraPhase,
-    val heightFraction: Float = 0.32f,
+    val heightFraction: Float = 0.17f,
     val renderInEdgeStrip: Boolean = true,
 )
 
@@ -64,15 +67,28 @@ fun remainingAppSystemBars(): WindowInsets =
 /** Only the theme canvas and opted-in horizon aura extend behind system bars; foreground and hit targets stay inside. */
 @Composable
 fun AgentoSystemSafeArea(content: @Composable () -> Unit) {
+    // Full-screen Compose dialogs measure to the display even when Android fits
+    // their floating window between the bars. Let this layout own both insets.
+    val hostView = LocalView.current
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        SideEffect {
+            val dialogWindow = (hostView.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+            val attributes = dialogWindow.attributes
+            if (attributes.fitInsetsTypes != 0) {
+                attributes.fitInsetsTypes = 0
+                dialogWindow.attributes = attributes
+            }
+        }
+    }
     var origin by remember { mutableStateOf(IntOffset.Zero) }
     var safeViewportHeightPx by remember { mutableFloatStateOf(0f) }
     val controller = remember { HorizonEdgeAuraController() }
     val colors = LocalRagentColors.current
-    val canvas = colors.canvas
     val density = LocalDensity.current
     val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val bottomInsetPx = safeInsets.getBottom(density).toFloat()
     val activeSpec = controller.activeSpec
+    val canvas = if (activeSpec != null) colors.paper else colors.canvas
 
     // Paint only reserved bands: a separate Dialog must keep its interior transparent.
     Box(Modifier.fillMaxSize().drawBehind {

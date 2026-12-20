@@ -336,6 +336,8 @@ export function buildCodexAppServerTurnStartMessage({
   executionEnvironment,
 } = {}) {
   const permissionPolicy = resolveCodexAppServerPermissionPolicy({ interactionMode, permissionMode });
+  const turnModel = typeof model === 'string' ? model.trim() : '';
+  const effort = typeof reasoningEffort === 'string' ? reasoningEffort.trim() : '';
   const namedProfile = normalizeNamedPermissionProfile(namedPermissionProfile);
   const environment = codexExecutionEnvironment(executionEnvironment);
   if (environment && namedProfile) throw new TypeError('An external Codex execution environment cannot override a named permission profile');
@@ -366,8 +368,16 @@ export function buildCodexAppServerTurnStartMessage({
             : [],
         }
         : (permissionPolicy.sandboxPolicy || { type: 'dangerFullAccess' }) }),
-      ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}),
-      ...(typeof reasoningEffort === 'string' && reasoningEffort.trim() ? { effort: reasoningEffort.trim() } : {}),
+      ...(turnModel ? { model: turnModel } : {}),
+      ...(effort ? { effort } : {}),
+      // A resumed thread can retain its previous mode. The app-server reads
+      // the current turn's collaboration mode separately from thread config.
+      ...(turnModel && interactionMode ? {
+        collaborationMode: {
+          mode: buildCodexAppServerConfig(interactionMode).mode,
+          settings: { model: turnModel, reasoning_effort: effort || null, developer_instructions: null },
+        },
+      } : {}),
     },
   };
 }

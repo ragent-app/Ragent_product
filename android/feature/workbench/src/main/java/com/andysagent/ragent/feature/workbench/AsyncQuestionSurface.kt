@@ -370,7 +370,7 @@ internal fun ReplyEnvelopeChips(
 ) {
     val colors = LocalRagentColors.current
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
@@ -388,7 +388,6 @@ internal fun ReplyEnvelopeChips(
             replies.forEach { reply ->
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.canvas.copy(alpha = 0.5f))
                         .border(0.5.dp, colors.secondaryContent.copy(alpha = 0.16f), RoundedCornerShape(10.dp))

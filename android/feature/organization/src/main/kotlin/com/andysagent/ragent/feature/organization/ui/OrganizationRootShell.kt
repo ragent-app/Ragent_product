@@ -42,12 +42,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
-import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
-import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
-import com.andysagent.ragent.core.designsystem.AgentoGlassMaterial
-import com.andysagent.ragent.core.designsystem.AgentoBackdropTone
 import com.andysagent.ragent.core.designsystem.ragentComposerShadow
-import com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens
 import com.andysagent.ragent.core.designsystem.MotionPreference
 import com.andysagent.ragent.core.designsystem.motionPolicy
 import kotlin.math.pow
@@ -103,16 +98,15 @@ fun OrganizationRootShell(
     androidx.compose.runtime.SideEffect { onVisibleSizeChanged(width, height) }
     val center = liveOrigin.center + (target.center - liveOrigin.center) * p - (rootOrigin ?: Offset.Zero)
     val corner = when {
-        sourceIsCircle -> minOf(width, height) / 2f +
-            (with(density) { 22.dp.toPx() } - minOf(width, height) / 2f) * smoothRoot(p, .10f, .80f)
-        cardMaterialEnabled -> with(density) { 22.dp.toPx() }
-        else -> 0f
+        sourceIsCircle -> with(density) { (minOf(width, height) / 2f).toDp() } * (1f - smoothRoot(p, .10f, .80f))
+        cardMaterialEnabled -> 27.dp * (1f - p)
+        else -> 0.dp
     }
     val color = (if (surfaceColor == Color.Unspecified) LocalRagentColors.current.canvas else surfaceColor).copy(alpha = 1f)
     val collapsedColor = if (collapsedSurfaceColor == Color.Unspecified) color else collapsedSurfaceColor.copy(alpha = 1f)
-    val shape = RoundedCornerShape(with(density) { corner.coerceAtLeast(0f).toDp() })
+    val shape = if (sourceIsCircle) RoundedCornerShape(corner)
+        else RoundedCornerShape(topStart = corner, topEnd = corner)
     val materialAlpha = if (sourceIsCircle) smoothRoot(p, .15f, .85f) else 1f
-    val isDark = LocalRagentColors.current.canvas.red < .5f
     Box(modifier.fillMaxSize().onGloballyPositioned { rootOrigin = it.localToRoot(Offset.Zero) }) {
         Box(Modifier.align(AbsoluteAlignment.TopLeft)
             .graphicsLayer { alpha = if (rootOrigin != null && origin.width > 0f && origin.height > 0f && target.width > 0f && target.height > 0f) 1f else 0f }
@@ -134,16 +128,6 @@ fun OrganizationRootShell(
                     start = Offset(size.width * .12f, size.height * .08f), end = Offset(size.width * .88f, size.height * .92f))
                 onDrawBehind { drawRect(brush) }
             }) {
-            if (cardMaterialEnabled) {
-                AgentoFrostedGlassBox(
-                    modifier = Modifier.matchParentSize().graphicsLayer { alpha = materialAlpha },
-                    shape = shape, surface = AgentoGlassSurface.Neutral,
-                    material = AgentoGlassMaterial.LiquidClear, blurRadius = AgentoFrostedTokens.BlurNavigation,
-                    backdropTone = AgentoBackdropTone.QuietHeader,
-                    specularBrush = if (isDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
-                    showTopHairline = false, hasShadow = false,
-                ) {}
-            }
             Layout(content = { Box(Modifier.fillMaxSize(), propagateMinConstraints = true) { content(p) } }) { measurables, constraints ->
                 val child = measurables.single().measure(Constraints.fixed(target.width.roundToInt().coerceAtLeast(1), target.height.roundToInt().coerceAtLeast(1)))
                 layout(constraints.maxWidth, constraints.maxHeight) { child.placeRelative(0, constraints.maxHeight - child.height) }

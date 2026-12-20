@@ -26,6 +26,7 @@ enum class RagentAuthError {
     Unavailable,
     RateLimited,
     Network,
+    HostNotFound,
     ExistingConnections,
     Failed,
 }
@@ -275,7 +276,12 @@ class RagentAccountAuthViewModel(
 
     private fun mapError(error: Exception): RagentAuthError {
         val sessionError = error as? AccountSessionException
+        // OkHttpRagentTransport deliberately strips request URLs and exception
+        // messages. Match only its fixed diagnostic for a failed host lookup.
+        if (sessionError?.statusCode == 0 && sessionError.code == "NETWORK_ERROR" &&
+            sessionError.message == "Network request failed (UnknownHostException)") return RagentAuthError.HostNotFound
         return when (sessionError?.code) {
+            "account_session_response_invalid" -> RagentAuthError.Failed
             "demo_existing_connections" -> RagentAuthError.ExistingConnections
             "ragent_auth_email_taken" -> RagentAuthError.EmailTaken
             "ragent_auth_email_invalid" -> RagentAuthError.InvalidEmail

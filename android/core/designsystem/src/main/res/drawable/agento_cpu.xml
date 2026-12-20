@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M74 44h108q30 0 30 30v108q0 30-30 30h-108q-30 0-30-30V74q0-30 30-30ZM80 68h96q12 0 12 12v96q0 12-12 12h-96q-12 0-12-12V80q0-12 12-12ZM95 85h66q10 0 10 10v66q0 10-10 10h-66q-10 0-10-10V95q0-10 10-10Z" />
+    <group android:rotation="0" android:pivotX="128" android:pivotY="128">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M88 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM128 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM168 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9Z" />
+    </group>
+    <group android:rotation="90" android:pivotX="128" android:pivotY="128">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M88 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM128 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM168 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9Z" />
+    </group>
+    <group android:rotation="180" android:pivotX="128" android:pivotY="128">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M88 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM128 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM168 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9Z" />
+    </group>
+    <group android:rotation="270" android:pivotX="128" android:pivotY="128">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M88 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM128 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9ZM168 16h1q9 0 9 9v16q0 9-9 9h-1q-9 0-9-9V25q0-9 9-9Z" />
+    </group>
+</vector>

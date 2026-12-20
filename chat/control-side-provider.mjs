@@ -6,9 +6,9 @@
 // session's provider snapshot; using CLAUDE_MANAGED_HOME_DIR here caused a
 // background title request to inherit whichever account happened to be global.
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { CONFIG_DIR, CODEX_MANAGED_HOME_DIR } from '../lib/config.mjs';
 import { prepareNativeRunProviderHome } from '../lib/provider-runtime/run-provider-prepare.mjs';
@@ -80,12 +80,22 @@ export async function prepareControlSideNativeProvider({
   const safeRoot = resolve(controlRoot);
   const safeHome = resolve(prepared.homeDir);
   const sharedCodexOAuth = isCodex && prepared.oauthOwner === 'ragent';
-  const insideControlRoot = safeHome !== safeRoot && !relative(safeRoot, safeHome).startsWith('..');
+  const homePath = relative(safeRoot, safeHome);
+  const insideControlRoot = Boolean(homePath) && !isAbsolute(homePath) && !homePath.startsWith('..');
+  // A profile id can survive account changes and edits to a gateway URL.
+  // Derive the history partition from the actual prepared binding, not a
+  // client-supplied id or an earlier (possibly stale) catalog lookup.
+  const { providerRevision, authRevision, credentialInstanceId, credentialVersion } = prepared.snapshot || {};
+  const binding = sharedCodexOAuth ? prepared.oauthAccountId
+    : (providerRevision && authRevision && [providerRevision, authRevision, credentialInstanceId, credentialVersion]);
   return {
     providerId: prepared.providerId,
+    conversationScope: binding ? createHash('sha256').update(JSON.stringify([prepared.providerId, binding])).digest('hex') : '',
     model: prepared.snapshot?.model || '',
     codexHomeDir: prepared.codexHomeDir || '',
     codexBroker: sharedCodexOAuth,
+    codexIsolatedKey: isCodex && prepared.oauthOwner === null && insideControlRoot,
+    claudeIsolatedHome: isClaude && insideControlRoot && resolve(prepared.claudeHomeDir) === join(safeHome, 'claude'),
     codexAccountId: sharedCodexOAuth ? (prepared.oauthAccountId || '') : '',
     claudeHomeDir: prepared.claudeHomeDir,
     claudeHomeBridgeDir: prepared.claudeHomeDir,

@@ -18,6 +18,7 @@ import {
 import { getSession } from './session-manager.mjs';
 import { getRun } from './runs.mjs';
 import { getResultPacket } from './result-packets.mjs';
+import { answerHomeQuestion, resolveHomeRuntime } from './home-assistant-runtime.mjs';
 
 const VOICE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS responsibility_voice_sessions (
@@ -2054,12 +2055,36 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     return responsibility;
   }
 
-  async function listVoiceSessions({ responsibilityId = '', limit = 50 } = {}, actor) {
-    const principalId = assertOwnerActor(actor);
+  // This scope belongs to one owner on this host. Keep work-item and handoff sessions separate.
+  function homeSession(db, principalId) {
+    return db.prepare(`
+      SELECT * FROM responsibility_voice_sessions
+      WHERE owner_principal_id=? AND responsibility_id='' AND root_session_id=''
+        AND json_extract(context_summary_json, '$.assistantHome')=1
+      ORDER BY created_at, id LIMIT 1
+    `).get(principalId);
+  }
+
+  function requireHomeSession(db, principalId, sid) {
+    if (homeSession(db, principalId)?.id !== sid) {
+      throw error('Voice session not found', 404, 'VOICE_SESSION_NOT_FOUND');
+    }
+  }
+
+  async function listVoiceSessions({ responsibilityId = '', limit = 50, assistantHome = false } = {}, actor) {
+    const owner = assertOwnerActor(actor);
+    const principalId = assistantHome ? actor.assistantPrincipalId || owner : owner;
     const rid = text(responsibilityId, 160);
+    if (actor.assistantHomeOnly && (!assistantHome || rid)) {
+      throw error('Home assistant access only', 403, 'RESPONSIBILITY_FORBIDDEN');
+    }
     const bounded = Math.max(1, Math.min(Number(limit) || 50, 100));
     return read((db) => {
       ensureVoiceButlerSchema(db);
+      if (assistantHome) {
+        const row = homeSession(db, principalId);
+        return { schemaVersion: 1, sessions: row ? [mapSessionRow(row)] : [] };
+      }
       const rows = db.prepare(`
         SELECT * FROM responsibility_voice_sessions
         WHERE owner_principal_id=? AND (?='' OR responsibility_id=?)
@@ -2074,14 +2099,19 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
   }
 
   async function createVoiceSession(input = {}, actor, authSession = null) {
-    const principalId = assertOwnerActor(actor);
+    const owner = assertOwnerActor(actor);
     const responsibilityId = text(input.responsibilityId, 160);
     const rootSessionId = text(input.rootSessionId, 160);
+    const assistantHome = input.assistantHome === true && !responsibilityId && !rootSessionId;
+    const principalId = assistantHome ? actor.assistantPrincipalId || owner : owner;
+    if (!assistantHome && (actor.assistantHomeOnly || input.assistantHome === true)) {
+      throw error('Home assistant cannot bind a work item', 403, 'RESPONSIBILITY_FORBIDDEN');
+    }
     const responsibility = await validateSessionBindings({ responsibilityId, rootSessionId }, actor);
 
-    const asrEngineId = text(input.asrEngineId, 80) || text(process.env.RAGENT_VOICE_ASR_ENGINE, 80) || 'local';
-    const reasonerEngineId = text(input.reasonerEngineId, 80) || text(process.env.RAGENT_VOICE_REASONER_ENGINE, 80) || 'deterministic-butler';
-    const ttsEngineId = text(input.ttsEngineId, 80) || text(process.env.RAGENT_VOICE_TTS_ENGINE, 80) || 'client-tts';
+    const asrEngineId = assistantHome ? 'local' : text(input.asrEngineId, 80) || text(process.env.RAGENT_VOICE_ASR_ENGINE, 80) || 'local';
+    const reasonerEngineId = assistantHome ? 'deterministic-butler' : text(input.reasonerEngineId, 80) || text(process.env.RAGENT_VOICE_REASONER_ENGINE, 80) || 'deterministic-butler';
+    const ttsEngineId = assistantHome ? 'client-tts' : text(input.ttsEngineId, 80) || text(process.env.RAGENT_VOICE_TTS_ENGINE, 80) || 'client-tts';
     if (!registry.getAsr(asrEngineId)) throw error(`Unknown ASR adapter: ${asrEngineId}`, 400, 'VOICE_UNKNOWN_ADAPTER');
     if (!registry.getReasoner(reasonerEngineId)) throw error(`Unknown reasoner adapter: ${reasonerEngineId}`, 400, 'VOICE_UNKNOWN_ADAPTER');
     if (!registry.getTts(ttsEngineId)) throw error(`Unknown TTS adapter: ${ttsEngineId}`, 400, 'VOICE_UNKNOWN_ADAPTER');
@@ -2092,13 +2122,19 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     const language = text(input.language, 32) || 'zh-CN';
     const idempotencyKey = text(input.idempotencyKey, 255);
 
+    const receiptTarget = assistantHome ? 'assistant-home' : responsibilityId || 'global';
     const created = await transaction((db) => {
       ensureVoiceButlerSchema(db);
+      if (assistantHome) {
+        // Look up inside the same write transaction, including on concurrent first turns.
+        const existing = homeSession(db, principalId);
+        if (existing) return { session: mapSessionRow(existing), replayed: true };
+      }
       if (idempotencyKey) {
         const existingId = db.prepare(`
           SELECT result_json, payload_digest FROM responsibility_receipts
           WHERE actor_id=? AND operation='voice_create_session' AND target_id=? AND idempotency_key=?
-        `).get(principalId, responsibilityId || 'global', idempotencyKey);
+        `).get(principalId, receiptTarget, idempotencyKey);
         if (existingId) {
           const reqDigest = digest({ responsibilityId, rootSessionId, deviceId, deviceType, language, asrEngineId, reasonerEngineId, ttsEngineId });
           if (existingId.payload_digest !== reqDigest) {
@@ -2112,9 +2148,10 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         }
       }
 
-      const sessionId = newId('vsess');
+      const sessionId = newId(assistantHome ? 'vhome' : 'vsess');
       const ts = now();
       const contextSummary = {
+        ...(assistantHome ? { assistantHome: true } : {}),
         responsibilityObjective: responsibility?.objective || '',
         responsibilityLifecycle: responsibility?.lifecycle || null,
         lastIntent: '',
@@ -2152,7 +2189,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         db.prepare('INSERT INTO responsibility_receipts VALUES(?,?,?,?,?,?,?)').run(
           principalId,
           'voice_create_session',
-          responsibilityId || 'global',
+          receiptTarget,
           idempotencyKey,
           reqDigest,
           JSON.stringify({ sessionId }),
@@ -2175,13 +2212,16 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
   }
 
   async function getVoiceSession(sessionId, { turnLimit = 100 } = {}, actor) {
-    const principalId = assertOwnerActor(actor);
+    const owner = assertOwnerActor(actor);
     const sid = text(sessionId, 160);
+    const scopedHome = actor.assistantHomeOnly || sid.startsWith('vhome_');
+    const principalId = scopedHome ? actor.assistantPrincipalId || owner : owner;
     if (!sid) throw error('sessionId is required', 400, 'VOICE_INVALID_INPUT');
     const bounded = Math.max(1, Math.min(Number(turnLimit) || 100, 200));
 
     const data = await read((db) => {
       ensureVoiceButlerSchema(db);
+      if (scopedHome) requireHomeSession(db, principalId, sid);
       const row = db.prepare('SELECT * FROM responsibility_voice_sessions WHERE id=? AND owner_principal_id=?').get(sid, principalId);
       if (!row) throw error('Voice session not found', 404, 'VOICE_SESSION_NOT_FOUND');
       const turnRows = db.prepare(`
@@ -2211,6 +2251,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
 
   async function interruptVoiceTurn(sessionId, input = {}, actor, authSession = null) {
     const principalId = assertOwnerActor(actor);
+    if (actor.assistantHomeOnly) throw error('Home assistant access only', 403, 'RESPONSIBILITY_FORBIDDEN');
     const sid = text(sessionId, 160);
     if (!sid) throw error('sessionId is required', 400, 'VOICE_INVALID_INPUT');
     const reason = text(input.reason, 160) || 'barge_in';
@@ -2314,8 +2355,10 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
   }
 
   async function submitVoiceTurn(sessionId, input = {}, actor, authSession = null) {
-    const principalId = assertOwnerActor(actor);
+    const owner = assertOwnerActor(actor);
     const sid = text(sessionId, 160);
+    const scopedHome = actor.assistantHomeOnly || sid.startsWith('vhome_');
+    const principalId = scopedHome ? actor.assistantPrincipalId || owner : owner;
     if (!sid) throw error('sessionId is required', 400, 'VOICE_INVALID_INPUT');
     const idempotencyKey = text(input.idempotencyKey, 255);
     const minConfidence = resolveMinAsrConfidence(input.minConfidence);
@@ -2325,11 +2368,13 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       status: text(input.asr?.status ?? input.asrStatus, 32),
       errorCode: text(input.asr?.errorCode ?? input.errorCode, 80),
       confidence: input.asr?.confidence ?? input.confidence ?? null,
+      ...(Object.hasOwn(input, 'runtime') ? { runtime: input.runtime } : {}),
     });
 
     // 1. Load current session + turn history (read-only) and verify ownership.
     const initial = await read((db) => {
       ensureVoiceButlerSchema(db);
+      if (scopedHome) requireHomeSession(db, principalId, sid);
       if (idempotencyKey) {
         const existingTurn = db.prepare(`
           SELECT * FROM responsibility_voice_turns
@@ -2389,6 +2434,13 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
 
     // Optional binding/switching to a verified responsibility owned by the same actor.
     const requestedRespId = text(input.responsibilityId, 160);
+    const isHome = currentSession.contextSummary?.assistantHome === true;
+    if (isHome && (requestedRespId || currentSession.rootSessionId || currentSession.responsibilityId)) {
+      throw error('Home assistant cannot bind a work item', 403, 'RESPONSIBILITY_FORBIDDEN');
+    }
+    if (!isHome && Object.hasOwn(input, 'runtime')) {
+      throw error('Runtime selection is limited to the home assistant', 403, 'RESPONSIBILITY_FORBIDDEN');
+    }
     const effectiveRespId = requestedRespId || currentSession.responsibilityId;
     if (requestedRespId && requestedRespId !== currentSession.responsibilityId) {
       await validateSessionBindings({ responsibilityId: requestedRespId, rootSessionId: currentSession.rootSessionId }, actor);
@@ -2410,9 +2462,9 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
           mimeType: input.mimeType,
         };
 
-    const asrAdapterId = text(input.asrEngineId || asrInput.engineId, 80) || currentSession.asrEngineId || 'local';
-    const reasonerAdapterId = text(input.reasonerEngineId, 80) || currentSession.reasonerEngineId || 'deterministic-butler';
-    const ttsAdapterId = text(input.ttsEngineId, 80) || currentSession.ttsEngineId || 'client-tts';
+    const asrAdapterId = isHome ? 'local' : text(input.asrEngineId || asrInput.engineId, 80) || currentSession.asrEngineId || 'local';
+    const reasonerAdapterId = isHome ? 'deterministic-butler' : text(input.reasonerEngineId, 80) || currentSession.reasonerEngineId || 'deterministic-butler';
+    const ttsAdapterId = isHome ? 'client-tts' : text(input.ttsEngineId, 80) || currentSession.ttsEngineId || 'client-tts';
 
     const asrAdapter = registry.getAsr(asrAdapterId);
     const reasonerAdapter = registry.getReasoner(reasonerAdapterId);
@@ -2430,7 +2482,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
 
     const [responsibilitySnapshot, butlerOverview] = await Promise.all([
       buildResponsibilitySnapshot(effectiveRespId, currentSession.rootSessionId, actor),
-      getButlerOverview({
+      actor.assistantHomeOnly ? null : getButlerOverview({
         organizationId: currentSession.organizationId,
         projectId: currentSession.projectId,
         limit: 50,
@@ -2444,6 +2496,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     let approvalCard = null;
     let draft = null;
     let clarificationPrompt = null;
+    let runtime = isHome && input.runtime === null ? null : undefined;
     let reasonerMeta = { engineId: reasonerAdapter.id, mode: reasonerAdapter.mode, model: '' };
 
     if (!asrResult?.ok) {
@@ -2474,6 +2527,26 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         mode: text(reasonerOutput?.mode, 32) || reasonerAdapter.mode || 'deterministic',
         model: text(reasonerOutput?.model, 120) || '',
       };
+      if (isHome) {
+        // Deal with actions and approval cards locally. Only a read-only
+        // question may reach the explicitly selected inference provider.
+        if (reasonerOutput.riskLevel === 'read') {
+          const selection = Object.hasOwn(input, 'runtime') ? input.runtime : currentSession.contextSummary?.runtime ?? null;
+          runtime = await resolveHomeRuntime(selection);
+          if (runtime) {
+            const answer = await answerHomeQuestion({
+              session: currentSession, runtime, historyTurns,
+              utterance: asrResult.transcript, language: asrResult.language,
+            });
+            reasonerOutput.responseText = answer.text;
+            reasonerMeta = { engineId: 'assistant', mode: 'isolated', conversationScope: answer.conversationScope, ...runtime };
+          } else if (!butlerOverview) {
+            reasonerOutput.responseText = /^zh/i.test(asrResult.language || currentSession.language)
+              ? '我是 Ragent。你可以在「Ragent 助手设置」中选择 Codex 或 Claude Code 来问我问题。需要让电脑执行任务时，请前往「对话」新建会话。'
+              : 'I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat.';
+          }
+        }
+      }
       const guarded = enforceVoiceSafetyPolicy({
         utterance: asrResult.transcript,
         reasonerOutput,
@@ -2500,6 +2573,9 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       const row = db.prepare('SELECT * FROM responsibility_voice_sessions WHERE id=? AND owner_principal_id=?').get(sid, principalId);
       if (!row) throw error('Voice session not found', 404, 'VOICE_SESSION_NOT_FOUND');
 
+      if (isHome && Number(row.turn_seq) !== currentSession.turnSeq) {
+        throw error('Another assistant turn completed. Refresh and retry.', 409, 'RESPONSIBILITY_CONFLICT');
+      }
       if (Number.isSafeInteger(input.expectedGeneration) && input.expectedGeneration !== Number(row.playback_generation || 0)) {
         throw error('Voice session playback generation conflict', 409, 'VOICE_GENERATION_CONFLICT');
       }
@@ -2554,6 +2630,8 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         turnCount: nextTurnSeq,
         reasonerMeta,
       };
+      if (runtime) nextSummary.runtime = runtime;
+      else if (runtime === null) delete nextSummary.runtime;
 
       db.prepare(`
         INSERT INTO responsibility_voice_turns (
@@ -2788,6 +2866,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
 
   async function handoffVoiceSession(sessionId, input = {}, actor, authSession = null) {
     const principalId = assertOwnerActor(actor);
+    if (actor.assistantHomeOnly) throw error('Home assistant access only', 403, 'RESPONSIBILITY_FORBIDDEN');
     const sid = text(sessionId, 160);
     if (!sid) throw error('sessionId is required', 400, 'VOICE_INVALID_INPUT');
     const targetDeviceId = text(input.targetDeviceId || input.deviceId || authSession?.deviceId, 160);
@@ -2804,6 +2883,9 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       return mapSessionRow(r);
     });
 
+    if (existingSession.contextSummary?.assistantHome) {
+      throw error('Home assistant cannot be transferred', 403, 'RESPONSIBILITY_FORBIDDEN');
+    }
     if (targetRootSessionId) {
       await validateSessionBindings({ responsibilityId: existingSession.responsibilityId, rootSessionId: targetRootSessionId }, actor);
     }

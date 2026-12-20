@@ -265,7 +265,7 @@
     <string name="sign_in_guide_title">同じアカウントで\n仕事用のパソコンを見つける</string>
     <string name="sign_in_guide_continue_with_google">Google で続行</string>
     <string name="sign_in_guide_google_account">Google\nアカウント</string>
-    <string name="sign_in_guide_connection_path_description">Google アカウントで、このスマートフォンと仕事用パソコンを接続します。</string>
+    <string name="sign_in_guide_connection_path_description">スマートフォンとパソコンのペアリングを示す図</string>
     <string name="welcome_connection_methods_title">コンピュータで\nリンクを設定します。</string>
     <string name="welcome_connection_methods_detail">両方の端末で同じ Google アカウントにログインし、「直接接続を試す」をタップしてください。ログインせずに接続するには、パソコンの Ragent が発行した一時コードをスキャンします。</string>
     <string name="welcome_try_direct_connection">直接接続を試す</string>

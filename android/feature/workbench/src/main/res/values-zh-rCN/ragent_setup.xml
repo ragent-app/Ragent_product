@@ -1,0 +1,18 @@
+<resources>
+    <string name="setup_assistant_settings">Ragent助手设置</string>
+    <string name="setup_front_title">用手机给电脑派任务</string>
+    <string name="setup_front_summary">让电脑上的 AI 处理工作。\n随时查看进度、确认操作、接收结果。</string>
+    <string name="setup_login_entry">登录或注册 Ragent 账号</string>
+    <string name="setup_install_entry">安装电脑版 Ragent</string>
+    <string name="setup_choose_tool">选择运行工具</string>
+    <string name="setup_choose_method">选择连接方式</string>
+    <string name="setup_protocol">接口协议</string>
+    <string name="setup_service_url">服务地址</string>
+    <string name="setup_add_key">添加 API 密钥</string>
+    <string name="setup_add_token">添加 Setup Token</string>
+    <string name="setup_service_compatibility">支持 %1$s 及兼容的第三方服务。</string>
+    <string name="setup_model_default">跟随提供商</string>
+    <string name="setup_keep_existing">留空即可保留现有凭据。</string>
+    <string name="setup_more_tools">更多运行工具</string>
+    <string name="setup_clear_input">清空输入</string>
+</resources>

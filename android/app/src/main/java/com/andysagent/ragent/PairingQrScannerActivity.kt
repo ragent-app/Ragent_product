@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import com.andysagent.ragent.core.designsystem.AgentoButton
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.feature.workbench.R as WorkbenchR
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -129,7 +130,9 @@ class PairingQrScannerActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             Text(status ?: getString(WorkbenchR.string.journey_scanner_hint), color = Color.White, style = MaterialTheme.typography.bodyLarge)
-                            AgentoButton(text = getString(android.R.string.cancel), onClick = { setResult(RESULT_CANCELED); finish() })
+                            AgentoButton(text = getString(android.R.string.cancel),
+                                actionWidth = AgentoActionWidth.Short,
+                                onClick = { setResult(RESULT_CANCELED); finish() })
                         }
                     }
                 }

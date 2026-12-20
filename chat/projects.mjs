@@ -473,12 +473,13 @@ async function readProjectRootStatus(rootPath) {
 function countSessionsByProject(metas = []) {
   const counts = new Map();
   for (const meta of Array.isArray(metas) ? metas : []) {
-    if (shouldHideSessionFromProjectCatalog(meta)) continue;
+    // An upload reservation is still a draft, even when it already has a project.
+    if (shouldHideSessionFromProjectCatalog(meta) || meta.awaitFirstMessage === true) continue;
     const projectId = normalizeProjectId(meta.projectId);
     if (!projectId) continue;
     const current = counts.get(projectId) || { sessionCount: 0, activeSessionCount: 0, archivedSessionCount: 0 };
     current.sessionCount += 1;
-    if (meta.archived === true) current.archivedSessionCount += 1;
+    if (meta.archived === true || meta.libraryArchived === true) current.archivedSessionCount += 1;
     else current.activeSessionCount += 1;
     counts.set(projectId, current);
   }

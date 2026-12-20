@@ -8,12 +8,15 @@ import { pathToFileURL } from 'url';
 
 const repoRoot = process.cwd();
 const tempHome = mkdtempSync(join(tmpdir(), 'ragent-agent-mail-reply-'));
-const mailboxRoot = join(tempHome, '.config', 'ragent', 'agent-mailbox');
-const workspace = join(tempHome, 'workspace');
-const configDir = join(tempHome, '.config', 'ragent');
-const memoryDir = join(tempHome, '.ragent', 'memory');
+const instanceRoot = join(tempHome, '.ragent');
+const configDir = join(instanceRoot, 'config');
+const mailboxRoot = join(configDir, 'agent-mailbox');
+const workspace = join(instanceRoot, 'workspace');
+const memoryDir = join(instanceRoot, 'memory');
 
 process.env.HOME = tempHome;
+if (process.platform === 'win32') process.env.USERPROFILE = tempHome;
+process.env.RAGENT_INSTANCE_ROOT = instanceRoot;
 process.env.RAGENT_CONFIG_DIR = configDir;
 process.env.RAGENT_WORK_ROOT_DIR = workspace;
 process.env.RAGENT_MEMORY_DIR = memoryDir;
@@ -35,7 +38,7 @@ const { sendOutboundEmail } = await import(pathToFileURL(join(repoRoot, 'lib', '
 const { createSession } = await import(pathToFileURL(join(repoRoot, 'chat', 'session-manager.mjs')).href);
 const { appendEvent } = await import(pathToFileURL(join(repoRoot, 'chat', 'history.mjs')).href);
 const { messageEvent } = await import(pathToFileURL(join(repoRoot, 'chat', 'normalizer.mjs')).href);
-const { createRun } = await import(pathToFileURL(join(repoRoot, 'chat', 'runs.mjs')).href);
+const { createRun, getRun } = await import(pathToFileURL(join(repoRoot, 'chat', 'runs.mjs')).href);
 const { dispatchSessionEmailCompletionTargets } = await import(pathToFileURL(join(repoRoot, 'lib', 'agent-mail-completion-targets.mjs')).href);
 
 const requests = [];
@@ -462,6 +465,7 @@ try {
   assert.equal(updatedTodoTail?.status, 'reply_sent');
   assert.equal(updatedTodoTail?.automation?.status, 'reply_sent');
   assert.equal(updatedTodoTail?.automation?.runId, todoTailRun.id);
+  assert.equal(updatedTodoTail?.automation?.lastError, null);
   assert.equal(updatedTodoTail?.automation?.delivery?.provider, 'cloudflare_worker');
 
   const ingestedRetry = await ingestRawMessage(
@@ -516,9 +520,13 @@ try {
     requestId: retryRequestId,
   }));
 
+  // After the provider has been invoked a timeout is not proof of non-delivery.
+  // Neither the fallback transport nor a later completion pass may replay it.
+  let fetchAttempts = 0;
   const retryCurlRequests = [];
-  const forcedFailureDeliveries = await dispatchSessionEmailCompletionTargets(retrySession, retryRun, {
+  const timeoutTransport = {
     fetchImpl: async () => {
+      fetchAttempts++;
       const error = new TypeError('fetch failed');
       error.cause = { code: 'UND_ERR_CONNECT_TIMEOUT' };
       throw error;
@@ -533,16 +541,26 @@ try {
         summary: { id: 'msg_retry_123', message: 'queued' },
       };
     },
-  });
+  };
+  const forcedFailureDeliveries = await dispatchSessionEmailCompletionTargets(retrySession, retryRun, timeoutTransport);
   assert.equal(forcedFailureDeliveries.length, 1);
-  assert.equal(forcedFailureDeliveries[0].state, 'sent');
-  assert.equal(retryCurlRequests.length, 1);
+  assert.equal(forcedFailureDeliveries[0].state, 'unknown_outcome');
+  assert.equal(forcedFailureDeliveries[0].error, 'fetch failed');
+  assert.deepEqual(await dispatchSessionEmailCompletionTargets(retrySession, retryRun, timeoutTransport), []);
+  assert.equal(fetchAttempts, 1);
+  assert.equal(retryCurlRequests.length, 0);
+  const timeoutReceipt = (await getRun(retryRun.id)).completionTargets[forcedFailureDeliveries[0].id];
+  assert.equal(timeoutReceipt.state, 'unknown_outcome');
+  assert.equal(timeoutReceipt.safeToRetry, false);
+  assert.equal(timeoutReceipt.attempts, 1);
+  assert.ok(timeoutReceipt.providerInvokedAt);
+  assert.equal(timeoutReceipt.lastError, 'fetch failed');
 
   const updatedRetryItem = (await findQueueItem(approvedRetry.id, mailboxRoot))?.item;
-  assert.equal(updatedRetryItem?.status, 'reply_sent');
-  assert.equal(updatedRetryItem?.automation?.status, 'reply_sent');
-  assert.equal(updatedRetryItem?.automation?.lastError, null);
-  assert.equal(updatedRetryItem?.automation?.delivery?.provider, 'cloudflare_worker');
+  assert.equal(updatedRetryItem?.status, 'processing_for_reply');
+  assert.equal(updatedRetryItem?.automation?.status, 'processing_for_reply');
+  assert.equal(updatedRetryItem?.automation?.runId, retryRun.id);
+  assert.equal(updatedRetryItem?.automation?.delivery, undefined);
 
   await saveOutboundConfig(mailboxRoot, {
     provider: 'cloudflare_worker',

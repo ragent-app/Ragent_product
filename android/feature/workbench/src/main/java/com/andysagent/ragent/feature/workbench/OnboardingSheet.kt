@@ -102,7 +102,7 @@ internal fun OnboardingSheet(
                         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (showConfirm) AgentoButton(confirmLabel, onConfirm,
-                                Modifier.widthIn(min = 168.dp, max = 224.dp).then(confirmModifier),
+                                confirmModifier, actionWidth = AgentoActionWidth.Primary,
                                 enabled = confirmEnabled, decision = true, labelMaxLines = 3,
                                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                                 labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, lineHeight = 22.sp))

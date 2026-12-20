@@ -17,8 +17,9 @@ import {
 import { createToolInvocation, resolveCommandSpawnSpec } from './process-runner.mjs';
 import { spawnManagedProviderProcess, terminateProviderProcessTree } from '../lib/windows-managed-spawn.mjs';
 import { applyManagedRuntimeEnv } from './runtime-policy.mjs';
+import { isolatedHarnessEnvironment } from './claude-model-discovery.mjs';
 import { prepareControlSideNativeProvider } from './control-side-provider.mjs';
-import { runCodexControlPrompt } from './codex-control-prompt.mjs';
+import { runCodexControlPrompt, runIsolatedCodexProcessPrompt } from './codex-control-prompt.mjs';
 import { resolveRunnableSessionFolder } from './session-folder.mjs';
 import { appendUsageLedgerRecord, buildDetachedUsageLedgerRecord } from './usage-ledger.mjs';
 import { createNativeProviderRegistry } from '../lib/provider-runtime/registry.mjs';
@@ -89,7 +90,15 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     ? options.timeoutMs
     : DEFAULT_TIMEOUT_MS;
 
-  const runtimeFamilyOverride = await resolveDetachedPromptRuntimeFamily(tool);
+  const isolatedConversation = options.isolatedConversation === true;
+  const noToolsAllowed = Array.isArray(options.allowedTools) && options.allowedTools.length === 0;
+  if (isolatedConversation && (!['codex', 'claude'].includes(tool) || !noToolsAllowed ||
+      options.dangerouslySkipPermissions !== false || !sessionMeta.providerProfile)) {
+    throw new Error('Assistant isolation requires a selected read-only runtime');
+  }
+  const runtimeFamilyOverride = isolatedConversation
+    ? (tool === 'codex' ? CODEX_APP_SERVER_RUNTIME_FAMILY : 'claude-stream-json')
+    : await resolveDetachedPromptRuntimeFamily(tool);
   const controlProvider = await prepareControlSideNativeProvider({
     tool,
     runtimeFamily: runtimeFamilyOverride,
@@ -101,12 +110,21 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
   let providerProcess = null;
   const resolvedModel = (options.model ?? model) || controlProvider?.model || '';
   try {
+  const resolvedFolder = resolveRunnableSessionFolder(folder);
+  if (isolatedConversation && (resolvedFolder.repaired || controlProvider?.providerId !== sessionMeta.providerProfile
+      || (tool === 'claude' && !controlProvider.claudeIsolatedHome)
+      || (tool === 'codex' && !(controlProvider.codexBroker && controlProvider.codexAccountId) && !controlProvider.codexIsolatedKey))) {
+    throw new Error('The assistant runtime could not be isolated');
+  }
+  if (isolatedConversation && typeof prompt === 'function') prompt = prompt(controlProvider.conversationScope);
   if (controlProvider?.codexBroker) {
     const result = await runCodexControlPrompt({
       codexHomeDir: controlProvider.codexHomeDir,
+      providerProfile: controlProvider.providerId,
       expectedAccountId: controlProvider.codexAccountId,
       prompt: `${options.systemPrefix || ''}${prompt}`,
-      cwd: resolveRunnableSessionFolder(folder).cwd,
+      cwd: resolvedFolder.cwd,
+      isolatedConversation,
       model: controlProvider.model || resolvedModel.split('@')[0],
       effort: options.effort ?? effort,
       developerInstructions: options.developerInstructions || '',
@@ -119,7 +137,6 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     }
     return result.text;
   }
-  const noToolsAllowed = Array.isArray(options.allowedTools) && options.allowedTools.length === 0;
   const invocation = await createToolInvocation(tool, prompt, {
     dangerouslySkipPermissions: !noToolsAllowed && options.dangerouslySkipPermissions !== false,
     model: resolvedModel,
@@ -137,13 +154,22 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     ...(controlProvider?.claudeHomeDir ? { claudeHomeDir: controlProvider.claudeHomeDir } : {}),
     ...(controlProvider?.codexHomeDir ? { codexHomeDir: controlProvider.codexHomeDir } : {}),
   });
-  const resolvedFolder = resolveRunnableSessionFolder(folder);
+  if (isolatedConversation && tool === 'claude') {
+    const toolsIndex = invocation.args.indexOf('--tools');
+    if (toolsIndex < 0 || invocation.args[toolsIndex + 1] !== '' || invocation.permissionMode !== 'dontAsk') {
+      throw new Error('Claude assistant tool isolation is unavailable');
+    }
+    invocation.args.push('--safe-mode', '--no-session-persistence', '--strict-mcp-config',
+      '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--settings', '{"enabledPlugins":{}}');
+  }
   if (resolvedFolder.repaired) {
     console.log(
       `[detached-assistant] Repaired session cwd for ${sessionMeta?.id?.slice?.(0, 8) || 'unknown'}: ${resolvedFolder.requestedCwd} -> ${resolvedFolder.cwd} (${resolvedFolder.reason})`,
     );
   }
-  const env = buildToolProcessEnv(invocation.envOverrides || {});
+  const env = isolatedConversation
+    ? isolatedHarnessEnvironment(tool === 'claude' ? controlProvider.claudeHomeDir : controlProvider.codexHomeDir)
+    : buildToolProcessEnv(invocation.envOverrides || {});
   delete env.CLAUDECODE;
   delete env.CLAUDE_CODE_ENTRYPOINT;
   // 与主链路同款 managed runtime env（CLAUDE_CONFIG_DIR/HOME/ANTHROPIC_*、
@@ -177,7 +203,12 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
   if (isAgy && (!agyPreparation?.ok || !agyPreparation.agyHomeDir)) {
     throw new Error(`Native AgY provider preparation failed: ${agyPreparation?.error || agyPreparation?.reason || 'unknown error'}`);
   }
-  const managedEnv = await applyManagedRuntimeEnv(tool, env, {
+  // This one-request API-key home already contains the verified provider's
+  // config and auth. Never let personal/inherit mode or a default auth-file
+  // import redirect it to the service user's credentials.
+  const managedEnv = isolatedConversation && tool === 'codex'
+    ? { CODEX_HOME: controlProvider.codexHomeDir }
+    : await applyManagedRuntimeEnv(tool, env, {
     ...(controlProvider?.codexHomeDir ? { codexHomeDir: controlProvider.codexHomeDir } : {}),
     ...(isAgy ? { runtimeFamily: invocation.runtimeFamily, agyHomeDir: agyPreparation.agyHomeDir } : {}),
     ...(controlProvider?.claudeHomeDir ? {
@@ -187,6 +218,11 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     } : {}),
   });
   Object.assign(env, managedEnv);
+  if (isolatedConversation && (tool === 'codex'
+    ? !invocation.isCodexAppServerFamily || env.CODEX_HOME !== controlProvider.codexHomeDir
+    : env.CLAUDE_CONFIG_DIR !== controlProvider.claudeHomeDir || env.HOME !== controlProvider.claudeHomeDir)) {
+    throw new Error('The assistant provider home could not be isolated');
+  }
   const resolvedCmd = await resolveCommandSpawnSpec(invocation.command, invocation.args, {
     cwd: resolvedFolder.cwd,
     env,
@@ -218,6 +254,24 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
   } catch (error) {
     await nativeOAuthLock?.release?.().catch(() => {});
     throw error;
+  }
+
+  if (isolatedConversation && tool === 'codex') {
+    try {
+      const result = await runIsolatedCodexProcessPrompt(proc, {
+        prompt, cwd: resolvedFolder.cwd, model: controlProvider.model || resolvedModel.split('@')[0],
+        effort: options.effort ?? effort, developerInstructions: options.developerInstructions, timeoutMs,
+      });
+      if (result.usage && options.usageTracking) {
+        appendDetachedPromptUsage(sessionMeta, result.usage, {
+          tool, model: resolvedModel, effort: options.effort ?? effort, ...options.usageTracking,
+        });
+      }
+      return result.text;
+    } finally {
+      if (proc.exitCode === null && proc.signalCode === null) terminateProviderProcessTree(proc, 'SIGKILL');
+      await nativeOAuthLock?.release?.().catch(() => {});
+    }
   }
 
   return await new Promise((resolve, reject) => {

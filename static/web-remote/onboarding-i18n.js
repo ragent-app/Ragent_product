@@ -1,0 +1,56 @@
+import { getLocale } from './i18n.js';
+
+const languages = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr'];
+const copy = {
+  scanLink: ["Scan link code","扫描绑定码","掃描綁定碼","連携コードを読む","연결 코드 스캔","Escanear código","Scanner le code"],
+  loginLink: ["Sign in","账号登录","帳號登入","ログイン","로그인","Iniciar sesión","Se connecter"],
+  computersLink: ["My computers","我的电脑","我的電腦","マイパソコン","내 컴퓨터","Mis equipos","Mes ordinateurs"],
+  temporaryLink: ["Guest access","临时访问","臨時存取","一時アクセス","임시 접속","Acceso temporal","Accès temporaire"],
+  signedInHint: ["Sign in to Ragent on your computer with the account you’re using here.\nThen find your computer below.","在电脑上用当前账号登录 Ragent。\n登录后，点下方按钮查找电脑。","在電腦上以目前的帳號登入 Ragent。\n登入後，點下方按鈕尋找電腦。","パソコンの Ragent に今お使いのアカウントでログインし、\n下のボタンからパソコンを探してください。","컴퓨터에서 현재 계정으로 Ragent에 로그인한 뒤\n아래 버튼을 눌러 컴퓨터를 찾으세요.","Inicia sesión en Ragent en el ordenador con tu cuenta actual.\nDespués, búscalo con el botón de abajo.","Sur l’ordinateur, connectez-vous à Ragent avec votre compte actuel.\nRetrouvez-le ensuite avec le bouton ci-dessous."],
+  sameAccount: ["Use the same account","登录同一个账号","登入同一個帳號","同じアカウントでログイン","같은 계정으로 로그인","Usa la misma cuenta","Utilisez le même compte"],
+  sameAccountHint: ["Sign in to Ragent on your computer first.\nThen use the same account here to find it.","先在电脑上登录 Ragent。\n再在这里用同一账号登录，就能找到电脑。","先在電腦上登入 Ragent。\n再在這裡以同一個帳號登入，就能找到電腦。","パソコンで Ragent にログインします。\nここでも同じアカウントでログインすると、パソコンが表示されます。","컴퓨터에서 Ragent에 로그인하세요.\n여기서도 같은 계정으로 로그인하면 컴퓨터가 표시됩니다.","Inicia sesión en Ragent en el ordenador.\nUsa aquí la misma cuenta para encontrarlo.","Connectez-vous à Ragent sur votre ordinateur.\nUtilisez ici le même compte pour le retrouver."],
+  phoneGuide: ["Pair with the Android app","如何用 Android 应用配对？","如何用 Android 應用程式配對？","Android アプリでペアリング","Android 앱에서 페어링하는 방법","Vincular con la app de Android","Associer via l’application Android"],
+  androidDownload: ["Get Ragent for Android","下载 Android 版 Ragent","下載 Android 版 Ragent","Android 版をダウンロード","Android용 Ragent 다운로드","Descargar para Android","Télécharger pour Android"],
+  step2Note: ["Click Create pairing code. Scan it in the Ragent Android app.","点击「创建配对码」，用 Ragent 安卓应用扫码。","按下「建立配對碼」，用 Ragent Android 應用程式掃描。","「ペアリングコードを作成」を押し、Android 版 Ragent でスキャンします。","페어링 코드 만들기를 선택하고 Android용 Ragent 앱에서 스캔하세요.","Pulsa Crear código y escanéalo en Ragent para Android.","Cliquez sur Créer un code puis scannez-le dans Ragent pour Android."],
+  no_code: ["Can’t find the pairing code?","找不到配对码？","找不到配對碼？","ペアリングコードが見つかりませんか？","페어링 코드를 찾을 수 없나요?","¿No ves el código de vinculación?","Code introuvable ?"],
+  pair_help: ["On your computer, open Ragent and select Phone pairing. Click Start phone pairing, choose Trusted and click Create pairing code. If the code expires, create a new one.","在电脑上打开 Ragent，选择「手机配对」，点击「开始手机配对」。选择「正式配对」后点击「创建配对码」。如果配对码已过期，请重新创建。","在電腦上開啟 Ragent，選擇「手機配對」，點選「開始手機配對」。選擇「正式配對」後建立配對碼。配對碼過期請重新建立。","パソコンの Ragent でスマホのペアリングを開始し、通常のペアリングを選んでコードを作成します。期限切れの場合は作り直してください。","컴퓨터의 Ragent에서 휴대폰 페어링을 시작하고 일반 페어링을 선택한 후 코드를 만드세요. 만료되었다면 새 코드를 만드세요.","Abre Ragent en el ordenador e inicia la vinculación del teléfono. Elige la vinculación estándar y crea un código. Si ha caducado, genera uno nuevo.","Dans Ragent sur l’ordinateur, lancez le jumelage du téléphone. Sélectionnez le mode standard et créez un code. Si le code a expiré, créez-en un nouveau."],
+  introTitle: ["Give your computer tasks from your phone","用手机给电脑派任务","用手機給電腦派任務","スマホからパソコンにタスクを依頼","휴대폰으로 컴퓨터에 작업 요청","Asigna tareas a tu ordenador desde el móvil","Confiez des tâches à votre ordinateur depuis votre téléphone"],
+  introText: ["Let AI work on your computer.\nCheck progress, approve actions and see results.","让电脑上的 AI 处理工作。\n随时查看进度、确认操作、接收结果。","讓電腦上的 AI 處理工作。\n隨時查看進度、確認操作、接收結果。","パソコンの AI に作業を任せましょう。\n進捗の確認、操作の承認、結果の受け取りも。","컴퓨터의 AI에 일을 맡기세요.\n진행 상황을 확인하고 작업을 승인하며 결과를 받아보세요.","Deja que la IA trabaje en tu ordenador.\nRevisa el progreso, aprueba acciones y recibe resultados.","Laissez l’IA travailler sur votre ordinateur.\nSuivez la progression, approuvez les actions et recevez les résultats."],
+  connect: ["Connect my computer","连接我的电脑","連接我的電腦","パソコンを接続","내 컴퓨터 연결","Conectar mi ordenador","Connecter mon ordinateur"],
+  loginChoice: ["Sign in or register","登录或注册 Ragent 账号","登入或註冊","ログインまたは新規登録","로그인 또는 가입","Iniciar sesión o registrarse","Connexion ou inscription"],
+  temporary: ["Temporary access · 10 minutes","临时访问 10 分钟","臨時存取 10 分鐘","10 分間の一時アクセス","10분간 임시 접근","Acceso temporal de 10 minutos","Accès temporaire de 10 minutes"],
+  tempInfo: ["Use the Android app for temporary access. On an unlinked computer, choose Temporary pairing. Scan the code in the app and confirm on the computer.","临时访问需使用 Android 应用。在未绑定账号的电脑上选择「临时配对」，用应用扫描配对码，在电脑上确认后开始计时。","臨時存取需使用 Android 應用程式。在未綁定帳號的電腦上選擇「臨時配對」，用應用程式掃碼並在電腦上確認。","一時アクセスには Android アプリを使います。未連携のパソコンで一時ペアリングを選択し、アプリでコードを読み取ってパソコンで承認します。","임시 접근은 Android 앱에서 가능합니다. 연결되지 않은 컴퓨터에서 임시 페어링을 선택하고 앱으로 코드를 스캔한 뒤 컴퓨터에서 승인하세요.","Usa la app de Android. Elige vinculación temporal en un ordenador sin cuenta, escanea el código en la app y confirma en el ordenador.","Utilisez l’application Android. Choisissez l’association temporaire sur un ordinateur non lié, scannez le code dans l’application et confirmez sur l’ordinateur."],
+  download: ["Download Ragent","下载 Ragent","下載 Ragent","Ragent をダウンロード","Ragent 다운로드","Descargar Ragent","Télécharger Ragent"],
+  step1: ["Open Ragent on the computer","在电脑上打开 Ragent","在電腦上開啟 Ragent","パソコンで Ragent を開く","컴퓨터에서 Ragent 열기","Abrir Ragent en el ordenador","Ouvrir Ragent sur l’ordinateur"],
+  step1Hint: ["Not installed yet? Send the link below to your computer,\nthen download and install Ragent.","还没安装？把下面的链接发到电脑，\n下载并安装 Ragent。","還沒安裝？將下方連結傳到電腦，\n下載並安裝 Ragent。","まだインストールしていない場合は、下のリンクをパソコンに送り、\nRagent をダウンロードしてインストールします。","아직 설치하지 않으셨나요? 아래 링크를 컴퓨터로 보내\nRagent를 다운로드하고 설치하세요.","¿Aún no lo has instalado? Envía el enlace al ordenador,\ndescarga Ragent e instálalo.","Pas encore installé ? Envoyez le lien ci-dessous à votre ordinateur,\npuis téléchargez et installez Ragent."],
+  next: ["I’ve opened it. Next","已打开，下一步","已開啟，下一步","開いたので次へ","열었습니다. 다음","Ya lo abrí, continuar","C’est ouvert, continuer"],
+  send: ["Send link","发送链接","傳送連結","リンクを送る","링크 보내기","Enviar enlace","Envoyer le lien"],
+  copy: ["Copy link","复制链接","複製連結","リンクをコピー","링크 복사","Copiar enlace","Copier le lien"],
+  copied: ["Link copied","已复制链接","已複製連結","リンクをコピーしました","링크 복사됨","Enlace copiado","Lien copié"],
+  copyHelp: ["Select and copy the link above.","请选中上方链接复制。","請選取上方連結複製。","上のリンクを選択してコピーしてください。","위 링크를 선택하여 복사하세요.","Selecciona y copia el enlace de arriba.","Sélectionnez le lien ci-dessus et copiez-le."],
+  step2: ["Create a pairing code","在电脑上创建配对码","在電腦上建立配對碼","パソコンでコードを作成","컴퓨터에서 페어링 코드 만들기","Crear un código de vinculación","Créer un code d’association"],
+  step2Hint: ["Open Phone pairing and click Start phone pairing.\nChoose Trusted in the window that opens.","打开「手机配对」，点击「开始手机配对」。\n在弹出的窗口里选择「正式配对」。","開啟「手機配對」，按「開始手機配對」。\n選擇「正式配對」。","「スマホのペアリング」を開き、開始して通常のペアリングを選びます。","휴대폰 페어링을 열고 시작한 후 일반 페어링을 선택하세요.","Abre Vincular móvil, pulsa Iniciar y elige la vinculación normal.","Ouvrez Associer un téléphone, cliquez sur Démarrer et choisissez l’association normale."],
+  pair: ["Phone pairing","配对手机","配對手機","スマホをペアリング","휴대폰 페어링","Vincular móvil","Associer un téléphone"],
+  regular: ["Trusted","正式配对","正式配對","通常","일반","Normal","Normale"],
+  temp: ["Temporary","临时配对","臨時配對","一時","임시","Temporal","Temporaire"],
+  create: ["Create pairing code","创建配对码","建立配對碼","コードを作成","코드 생성","Crear código","Créer le code"],
+  signTitle: ["Sign in to Ragent","登录 Ragent","登入 Ragent","Ragent にログイン","Ragent 로그인","Iniciar sesión en Ragent","Se connecter à Ragent"],
+  register: ["Create a Ragent account","注册 Ragent 账号","註冊 Ragent 帳號","Ragent アカウントを作成","Ragent 계정 만들기","Crear cuenta de Ragent","Créer un compte Ragent"],
+  signHint: ["Use the same Ragent account as on your computer","使用与电脑相同的 Ragent 账号","使用與電腦相同的 Ragent 帳號","パソコンと同じアカウントを使用","컴퓨터와 같은 Ragent 계정 사용","Usa la misma cuenta que en el ordenador","Utilisez le même compte que sur votre ordinateur"],
+  forgot: ["Forgot password?","忘记密码？","忘記密碼？","パスワードを忘れた場合","비밀번호를 잊으셨나요?","¿Olvidaste tu contraseña?","Mot de passe oublié ?"],
+  privacy: ["Privacy notice","隐私说明","隱私說明","プライバシーについて","개인정보 처리 안내","Aviso de privacidad","Confidentialité"],
+  find: ["Find my computers","查找我的电脑","尋找我的電腦","パソコンを探す","내 컴퓨터 찾기","Buscar mis ordenadores","Retrouver mes ordinateurs"],
+  example: ["See an example","先看示例","先看範例","例を見る","예시 보기","Ver ejemplo","Voir un exemple"],
+  login_detail: ["Sign in to find your computer.","登录后，就能找到你的电脑。","登入後，即可找到你的電腦。","ログインするとパソコンが見つかります。","로그인하여 내 컴퓨터를 찾으세요.","Inicia sesión para encontrar tu ordenador.","Connectez-vous pour retrouver votre ordinateur."],
+  no_account: ["New to Ragent?","还没有账号？","還沒有帳號？","アカウントがありませんか？","계정이 없으신가요?","¿Sin cuenta?","Pas de compte ?"],
+  login_ragent: ["Sign in with Ragent","使用 Ragent 账号登录","使用 Ragent 帳號登入","Ragent アカウントでログイン","Ragent 계정으로 로그인","Iniciar sesión con Ragent","Se connecter avec Ragent"],
+  preview_note: ["Choose a question to see how Ragent can help. No computer is connected and nothing will be sent.","点选问题，看看 Ragent 可以怎样帮你。无需连接电脑，不会发送消息。","點選問題，看看 Ragent 可以如何幫你。無需連接電腦，不會傳送訊息。","質問を選ぶと Ragent の使い方を確認できます。接続や送信は行いません。","질문을 선택하여 Ragent 사용 방법을 확인하세요. 컴퓨터에 연결하거나 전송하지 않습니다.","Elige una pregunta para ver cómo te ayuda Ragent. No se conectará ni enviará nada.","Choisissez une question pour découvrir Ragent, sans connexion ni envoi."],
+  demo_decisions: ["Ragent lists the actions that need approval and links to the original chats.","Ragent 会汇总待审批的操作，你可以回到原会话查看原因、允许或拒绝。","Ragent 會彙整待核准的操作，你可以回到原對話查看原因、允許或拒絕。","承認待ちの操作を一覧にし、元のチャットで許可または拒否できます。","승인이 필요한 작업을 모아 보고 원래 대화에서 허용하거나 거부할 수 있어요.","Revisa las acciones pendientes y apruébalas o recházalas en su chat.","Retrouvez les actions en attente et acceptez-les ou refusez-les dans la discussion."],
+  demo_progress: ["See what is running, what finished and where your input is needed.","Ragent 会按会话汇总哪些任务正在执行、哪些已完成，以及哪里需要你补充信息。","Ragent 會依對話彙整執行中、已完成和需要補充資訊的任務。","実行中、完了、入力待ちのタスクをチャット別に確認できます。","진행 중이거나 완료된 작업과 내 답변이 필요한 작업을 대화별로 확인하세요.","Verás las tareas en curso, las finalizadas y las que necesitan tu respuesta.","Consultez les tâches en cours, terminées ou en attente de votre réponse."],
+  demo_files: ["Find files produced by tasks and open the related chat for details.","Ragent 会列出任务生成的文件。打开对应会话，就能查看文件和修改详情。","Ragent 會列出任務產生的檔案。開啟對應對話即可查看檔案與修改詳情。","タスクで作成したファイルと関連チャットの詳細を確認できます。","작업에서 생성된 파일을 찾고 관련 대화에서 변경 사항을 확인하세요.","Busca los archivos de las tareas y consulta los cambios en su chat.","Retrouvez les fichiers créés et les changements dans la discussion associée."],
+};
+
+export function guideText(key) {
+  const row = copy[key];
+  return row?.[languages.indexOf(getLocale())] ?? row?.[0] ?? '';
+}

@@ -1,8 +1,8 @@
-// 100% Code-Faithful Android ChatSurface Parity
-// Directly ports WorkbenchScreen.kt, TurnTimeline.kt, TurnTimelineModels.kt, AgentUiComponents.kt,
-// AgentMarkdown.kt, and ChatComposerAddons.kt over E2E RagentTransport.
+// Remote chat, backed by the same session and runtime APIs as Android.
 
 import { createIconSvg } from './icons.js';
+import { isCodexTextModel } from '../chat/codex-text-model.js';
+import { measureComposer } from './composer-sizing.js';
 import { getLocale, t } from './i18n.js';
 import {
   applyLinkMetadataToRenderedDom,
@@ -15,7 +15,6 @@ import {
 } from './link-presentation.js';
 
 const PAGE_LIMIT = 50;
-const FULLSCREEN_LINE_THRESHOLD = 4;
 const CODE_COLLAPSE_THRESHOLD = 48;
 
 const DEFAULT_EFFORT_KEYS = ['low', 'medium', 'high', 'max'];
@@ -128,40 +127,6 @@ function formatCodeLanguage(rawLang) {
   const key = String(rawLang || '').trim().toLowerCase();
   if (!key) return t('chat.plain_text');
   return LANG_DISPLAY_NAMES[key] || (key.length <= 4 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1));
-}
-
-// ---- Exact Android AgentoSpeedometerIcon SVG (AgentUiComponents.kt:816-879) ----
-function createSpeedometerSvg(effortFraction = 0.5) {
-  const clamped = Math.max(0, Math.min(1, Number.isFinite(effortFraction) ? effortFraction : 0.5));
-  const cx = 12;
-  const cy = 13;
-  const r = 8.4;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const pt = (deg) => [
-    cx + r * Math.cos(toRad(deg)),
-    cy + r * Math.sin(toRad(deg)),
-  ];
-  const arcPath = (startDeg, sweepDeg) => {
-    const endDeg = startDeg + sweepDeg;
-    const [sx, sy] = pt(startDeg);
-    const [ex, ey] = pt(endDeg);
-    const largeArc = sweepDeg > 180 ? 1 : 0;
-    return `M ${sx.toFixed(2)} ${sy.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${ex.toFixed(2)} ${ey.toFixed(2)}`;
-  };
-  const activeSweep = Math.max(3, clamped * 240);
-  const needleDeg = 150 + clamped * 240;
-  const needleLen = r * 0.68;
-  const nx = cx + needleLen * Math.cos(toRad(needleDeg));
-  const ny = cy + needleLen * Math.sin(toRad(needleDeg));
-
-  const tpl = document.createElement('template');
-  tpl.innerHTML = `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true">
-    <path d="${arcPath(150, 240)}" stroke="rgba(142,142,147,0.28)" stroke-width="2.2" stroke-linecap="round"/>
-    <path d="${arcPath(150, activeSweep)}" stroke="var(--brand-accent)" stroke-width="2.2" stroke-linecap="round"/>
-    <circle cx="${cx}" cy="${cy}" r="2" fill="var(--text-primary)"/>
-    <line x1="${cx}" y1="${cy}" x2="${nx.toFixed(2)}" y2="${ny.toFixed(2)}" stroke="var(--text-primary)" stroke-width="1.8" stroke-linecap="round"/>
-  </svg>`;
-  return tpl.content.firstElementChild;
 }
 
 // ---- Android AgentoSwitch (RagentComponents.kt: 48x28px pill track, 22px white thumb) ----
@@ -595,7 +560,7 @@ function formatFileSize(bytes) {
   return n > 0 ? `${n} B` : '';
 }
 
-function normalizeEffortLevels(modelMeta, toolEffortLevels = null) {
+export function normalizeEffortLevels(modelMeta, toolEffortLevels = null) {
   const capLevels = Array.isArray(modelMeta?.capabilities?.effort?.levels) && modelMeta.capabilities.effort.levels.length
     ? modelMeta.capabilities.effort.levels
     : null;
@@ -644,7 +609,7 @@ function normalizeModelEntry(entry) {
   };
 }
 
-function extractModelsFromApiResponse(data) {
+export function extractModelsFromApiResponse(data, toolId) {
   const seen = new Set();
   const models = [];
   const pushList = (arr) => {
@@ -652,6 +617,7 @@ function extractModelsFromApiResponse(data) {
     for (const raw of arr) {
       const norm = normalizeModelEntry(raw);
       if (!norm || seen.has(norm.id)) continue;
+      if (toolId.split('-')[0] === 'codex' && !isCodexTextModel(norm.id)) continue;
       seen.add(norm.id);
       models.push(norm);
     }
@@ -661,7 +627,8 @@ function extractModelsFromApiResponse(data) {
   if (Array.isArray(data?.catalogs)) {
     for (const cat of data.catalogs) pushList(cat?.models);
   }
-  const defaultModel = String(data?.defaultModel || data?.catalog?.defaultModel || models[0]?.id || '').trim();
+  const preferred = String(data?.defaultModel || data?.catalog?.defaultModel || '').trim();
+  const defaultModel = seen.has(preferred) ? preferred : (models[0]?.id || '');
   const effortLevels = Array.isArray(data?.effortLevels) && data.effortLevels.length
     ? data.effortLevels
     : null;
@@ -817,7 +784,10 @@ export function createNativeChatController({
   mountEl,
   getTransport,
   getActiveComputer,
-  getActiveProjectId,
+  onOpenComputerSwitcher,
+  onCreateProject,
+  onOpenRunDetails,
+  onReport,
   getProjects,
   getAccountPolicy = () => 'full-auto',
   getLinkPreviewEnabled = () => true,
@@ -827,6 +797,7 @@ export function createNativeChatController({
   onToast,
   onOpenSheet,
   onCloseSheet,
+  onConfigureAI,
   onOpenWorkspacePage,
   onOpenAgentsPage,
   onOpenConnectorsPage,
@@ -836,6 +807,20 @@ export function createNativeChatController({
   const ctx = {
     sessionId: '',
     sessionMeta: null,
+    draftProjectId: '',
+    setupSelection: null,
+    pendingCreation: null,
+    queueBusy: new Set(),
+    team: [],
+    teamRootId: '',
+    teamPane: null,
+    teamRevision: 0,
+    teamRefreshTimer: null,
+    organizationId: '',
+    teamDrafts: new Map(),
+    teamUpdatedAt: 0,
+    providers: [],
+    selectedProvider: '',
     events: [],
     latestSeq: 0,
     earliestSeq: 0,
@@ -875,13 +860,15 @@ export function createNativeChatController({
     composerExpanded: false,
     composerFullscreen: false,
     planMode: false,
+    modeOverride: null,
     sessionGoalMode: false,
     fastResponses: false,
     voiceListening: false,
     voiceRecognition: null,
     voiceBaseDraft: '',
-    popoverMode: null, // null | 'effort' | 'tools' | 'models'
+    popoverMode: null,
     toolsCatalog: [],
+    toolsLoaded: false,
     modelsByTool: new Map(), // toolId -> { models, defaultModel, effortLevels, reasoning, loading, loaded, error }
     selectedTool: '',
     selectedModel: '',
@@ -892,16 +879,22 @@ export function createNativeChatController({
     // Timeline UI state
     followTail: true,
     expandedUserMsgs: new Set(),
-    expandedProcessGroups: new Set(),
-    expandedThinkingRows: new Set(),
     activeContextMenu: null,
     pollTimer: null,
+    paneVisible: false,
+    idleTimer: null,
+    idleWait: null,
     deltaInFlight: false,
+    deltaQueued: false,
     pendingRuntimePersist: null,
     openGeneration: 0,
   };
 
   const linkPreviewCache = new Map(); // `${instanceId}:${url}` -> meta | null
+  // The list endpoint also serves legitimate empty sessions. Only hide ids
+  // reserved by this client while waiting for the first user turn.
+  const provisionalSessions = new Set();
+  const candidateKey = (instanceId, sessionId) => JSON.stringify([instanceId, sessionId]);
   const linkPreviewInFlight = new Map(); // `${instanceId}:${url}` -> Promise
 
   function linkCacheKey(url) {
@@ -1072,9 +1065,7 @@ export function createNativeChatController({
   fsToggleBtn.setAttribute('aria-label', t('chat.fullscreen_edit'));
   fsToggleBtn.appendChild(createIconSvg('expand', 16));
   fsToggleBtn.addEventListener('click', () => {
-    ctx.composerFullscreen = !ctx.composerFullscreen;
-    renderComposerControls();
-    requestAnimationFrame(() => textarea.focus());
+    toggleFullscreen();
   });
   inlineHeader.append(fsTitle, fsToggleBtn);
 
@@ -1106,7 +1097,6 @@ export function createNativeChatController({
     if (ctx.draftText.length > 0 && !ctx.composerExpanded) {
       ctx.composerExpanded = true;
     }
-    syncComposerHeight();
     renderComposerControls();
   });
   let isComposingText = false;
@@ -1129,8 +1119,7 @@ export function createNativeChatController({
       } else if (ctx.popoverMode) {
         closePopover();
       } else if (ctx.composerFullscreen) {
-        ctx.composerFullscreen = false;
-        renderComposerControls();
+        toggleFullscreen();
       } else if (ctx.editingRequestId) {
         ctx.editingRequestId = '';
         renderComposerControls();
@@ -1169,6 +1158,16 @@ export function createNativeChatController({
     if (files.length) addAttachmentFiles(files);
   });
 
+  const captureInput = document.createElement('input');
+  captureInput.type = 'file';
+  captureInput.accept = 'image/*';
+  captureInput.setAttribute('capture', 'environment');
+  captureInput.hidden = true;
+  captureInput.addEventListener('change', () => {
+    if (captureInput.files?.length) addAttachmentFiles([...captureInput.files]);
+    captureInput.value = '';
+  });
+
   const fileInput = document.createElement('input');
   fileInput.type = 'file';
   fileInput.multiple = true;
@@ -1188,7 +1187,7 @@ export function createNativeChatController({
   plusBtn.className = 'composer-plus-btn';
   plusBtn.title = t('chat.actions.title');
   plusBtn.setAttribute('aria-label', t('chat.actions.title'));
-  plusBtn.appendChild(createIconSvg('new-chat', 19));
+  plusBtn.appendChild(createIconSvg('plus', 20));
   plusBtn.addEventListener('click', () => openComposerActionSheet());
 
   // Exact Android PlanModeBadge (AgentUiComponents.kt:1866-1921: 34dp pill, "Plan" + 24dp circular close)
@@ -1211,31 +1210,29 @@ export function createNativeChatController({
   });
   planBadge.append(planBadgeLabel, planBadgeClose);
 
-  const railSpacer = document.createElement('div');
-  railSpacer.className = 'composer-rail-spacer';
-
-  const runtimeChip = document.createElement('button');
-  runtimeChip.type = 'button';
-  runtimeChip.className = 'composer-runtime-chip';
-  runtimeChip.title = t('chat.runtime_settings');
-  runtimeChip.setAttribute('aria-label', t('chat.runtime_settings'));
-  runtimeChip.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (ctx.popoverMode) closePopover();
-    else openPopover('effort');
+  const draftContext = document.createElement('div');
+  draftContext.className = 'ctContext';
+  const targetButton = document.createElement('button');
+  targetButton.type = 'button';
+  targetButton.className = 'ctTarget';
+  targetButton.setAttribute('aria-haspopup', 'dialog');
+  targetButton.addEventListener('click', () => {
+    if (!ctx.sessionId && !ctx.pendingCreation && !ctx.sending) openPopover('target', targetButton);
   });
-
-  const speedoBtn = document.createElement('button');
-  speedoBtn.type = 'button';
-  speedoBtn.className = 'composer-speedometer-btn';
-  speedoBtn.title = t('chat.thinking_effort');
-  speedoBtn.setAttribute('aria-label', t('chat.thinking_effort'));
-  speedoBtn.hidden = true;
-  speedoBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (ctx.popoverMode) closePopover();
-    else openPopover('effort');
-  });
+  const makeRuntimeChip = (className) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = className;
+    chip.setAttribute('aria-haspopup', 'dialog');
+    chip.addEventListener('click', () => {
+      if (ctx.popoverMode) closePopover();
+      else openPopover('runtime', chip);
+    });
+    return chip;
+  };
+  const runtimeChip = makeRuntimeChip('ctSetup');
+  const compactRuntime = makeRuntimeChip('ctCompact');
+  draftContext.append(targetButton, compactRuntime);
 
   // Exact Android Microphone button (AgentUiComponents.kt:2144-2152: 48dp hit target, 20dp solid mic icon)
   const micBtn = document.createElement('button');
@@ -1259,7 +1256,7 @@ export function createNativeChatController({
   sendHit.appendChild(sendDisc);
   sendHit.addEventListener('click', () => { void handlePrimaryAction(); });
 
-  actionRail.append(plusBtn, planBadge, railSpacer, runtimeChip, speedoBtn, micBtn, sendHit);
+  actionRail.append(plusBtn, micBtn, sendHit);
 
   // Exact Android VoiceCaptureActionRail (AgentUiComponents.kt:2622-2651)
   const voiceRail = document.createElement('div');
@@ -1300,14 +1297,40 @@ export function createNativeChatController({
 
   voiceRail.append(voiceCancelBtn, voiceWaveWrap, voiceDoneBtn);
 
+  const measure = document.createElement('span');
+  measure.className = 'chat-input-measure';
+  measure.setAttribute('aria-hidden', 'true');
+  const inbox = document.createElement('div');
+  inbox.className = 'chat-inbox';
+  inbox.hidden = true;
+  const team = document.createElement('div');
+  team.className = 'chat-team';
+  team.hidden = true;
+  const teamBar = document.createElement('button');
+  teamBar.type = 'button';
+  teamBar.className = 'tmBar';
+  teamBar.addEventListener('click', () => showMainConversation(mountEl.dataset.team === 'graph'));
+  const card = document.createElement('div');
+  card.className = 'tmCard';
+  card.append(teamBar, timelineScroll);
   composerBody.append(editorWrap, actionRail, voiceRail);
-  composerShell.append(inlineHeader, attachStrip, composerBody, imageInput, fileInput);
-  composerFrame.append(popoverEl, editBanner, composerShell);
-  composerHost.appendChild(composerFrame);
+  composerShell.append(inlineHeader, planBadge, attachStrip, composerBody, imageInput, fileInput, captureInput);
+  composerFrame.append(editBanner, composerShell);
+  composerHost.append(inbox, draftContext, composerFrame, measure);
+  mountEl.append(team, card, bottomGradientMask, scrollBottomFab, composerHost, popoverBackdrop, popoverEl);
+  textarea.addEventListener('focus', () => {
+    if (mountEl.dataset.team === 'graph') showMainConversation(true);
+  });
+  const composerObserver = new ResizeObserver(() => {
+    syncComposerHeight();
+    const space = composerHost.offsetHeight;
+    mountEl.style.setProperty('--chat-foot', space + 'px');
+    scrollBottomFab.style.setProperty('--composer-clearance', space + 'px');
+    placePopover();
+  });
+  composerObserver.observe(composerHost);
+  composerObserver.observe(mountEl);
 
-  mountEl.append(timelineScroll, bottomGradientMask, scrollBottomFab, popoverBackdrop, composerHost);
-
-  // Clicking on the transcript while composer is empty collapses it smoothly back to 86% idle capsule!
   timelineScroll.addEventListener('pointerdown', () => {
     dismissContextMenu();
     if (ctx.popoverMode) closePopover();
@@ -1328,9 +1351,21 @@ export function createNativeChatController({
 
   // Scroll tracking for smart follow-tail + ScrollToBottomFab + load-older
   let autoScrollIgnoreUntil = 0;
+  let previousScroll = 0;
+  const interruptTail = () => {
+    autoScrollIgnoreUntil = 0;
+    previousScroll = timelineScroll.scrollTop;
+  };
+  timelineScroll.addEventListener('pointerdown', interruptTail, { passive: true });
+  timelineScroll.addEventListener('wheel', (event) => {
+    interruptTail();
+    if (event.deltaY < 0) ctx.followTail = false;
+  }, { passive: true });
   timelineScroll.addEventListener('scroll', () => {
     const distFromBottom = timelineScroll.scrollHeight - timelineScroll.scrollTop - timelineScroll.clientHeight;
-    const isNearBottom = distFromBottom < 72;
+    const movingUp = timelineScroll.scrollTop < previousScroll;
+    previousScroll = timelineScroll.scrollTop;
+    const isNearBottom = distFromBottom <= 2 || (!movingUp && distFromBottom < 20);
     if (isNearBottom) {
       autoScrollIgnoreUntil = 0;
       ctx.followTail = true;
@@ -1415,16 +1450,15 @@ export function createNativeChatController({
   }
 
   // ---- Exact Android ComposerActionSheet (ChatComposerAddons.kt:173-560) ----
-  function openComposerActionSheet() {
+  function openComposerActionSheet(more = false) {
     closePopover();
     if (typeof onOpenSheet !== 'function') {
       fileInput.click();
       return;
     }
     onOpenSheet({
-      title: t('chat.actions.title'),
+      title: t(more ? 'chat.actions.more' : 'chat.actions.title'),
       renderBody(container) {
-        // 1. 2-column Quick Tiles: Images & Files
         const tileGrid = document.createElement('div');
         tileGrid.className = 'composer-action-tiles';
 
@@ -1448,9 +1482,10 @@ export function createNativeChatController({
 
         tileGrid.append(
           makeTile('image', t('chat.actions.images'), 'tint-accent', () => imageInput.click()),
-          makeTile('file', t('chat.actions.files'), 'tint-green', () => fileInput.click()),
+          makeTile('paperclip', t('chat.actions.files'), 'tint-accent', () => fileInput.click()),
+          makeTile('camera', t('chat.actions.capture'), 'tint-accent', () => captureInput.click()),
         );
-        container.appendChild(tileGrid);
+        if (!more) container.appendChild(tileGrid);
 
         // 2. Group 1: Plan mode + Session goal (with Android AgentoSwitch)
         const group1 = document.createElement('div');
@@ -1484,7 +1519,7 @@ export function createNativeChatController({
           ctx.sessionGoalMode = next;
           void persistSessionRuntime({ goal: { enabled: next } });
         }));
-        container.appendChild(group1);
+        if (more) container.appendChild(group1);
 
         // 3. Group 2: Agents & apps + Connectors
         const group2 = document.createElement('div');
@@ -1510,6 +1545,17 @@ export function createNativeChatController({
           });
           return row;
         };
+
+        if (!more) {
+          const settings = makeNavRow('sliders', t('chat.runtime_settings'), () => openPopover('runtime', plusBtn));
+          const summary = document.createElement('span');
+          summary.className = 'chat-row-value';
+          summary.textContent = runtimeChip.textContent;
+          settings.insertBefore(summary, settings.lastElementChild);
+          group2.append(settings, makeNavRow('blocks', t('chat.actions.more'), () => openComposerActionSheet(true)));
+          container.appendChild(group2);
+          return;
+        }
 
         group2.appendChild(makeNavRow('sparkle', t('chat.actions.agents'), () => {
           if (onOpenAgentsPage) onOpenAgentsPage();
@@ -1559,18 +1605,36 @@ export function createNativeChatController({
   }
 
   function syncComposerHeight() {
-    if (!ctx.composerExpanded || ctx.composerFullscreen) {
-      textarea.style.height = '';
-      return;
-    }
-    textarea.style.height = 'auto';
-    const next = Math.min(142, Math.max(26, textarea.scrollHeight));
-    textarea.style.height = `${next}px`;
+    const maxWidth = composerFrame.clientWidth;
+    if (!maxWidth) return;
+    const inset = parseFloat(getComputedStyle(composerShell).getPropertyValue('--ct-field-inset')) || 5;
+    const { width, height, tall } = measureComposer(measure, textarea.value, {
+      // Two 44px controls and 6px shell insets, plus the responsive field insets.
+      frame: maxWidth, viewport: mountEl.clientWidth, controls: 100 + 2 * inset,
+      expanded: ctx.planMode || Boolean(ctx.attachments.length),
+    });
+    composerShell.style.setProperty('--chat-width', (ctx.voiceListening ? maxWidth : width) + 'px');
+    composerShell.dataset.tall = String(tall);
+    textarea.style.height = ctx.composerFullscreen ? '' : height + 'px';
+    inlineHeader.hidden = (!tall && !ctx.composerFullscreen) || ctx.voiceListening;
+  }
+
+  function toggleFullscreen() {
+    const start = composerShell.getBoundingClientRect();
+    ctx.composerFullscreen = !ctx.composerFullscreen;
+    renderComposerControls();
+    morph(composerShell, start);
+    textarea.focus({ preventScroll: true });
+  }
+
+  function projectIdForChat() {
+    return ctx.sessionId ? ctx.sessionMeta?.projectId || '' : ctx.draftProjectId;
   }
 
   function scrollToBottom(smooth = false) {
     autoScrollIgnoreUntil = Date.now() + (smooth ? 550 : 140);
     requestAnimationFrame(() => {
+      if (!ctx.followTail) return;
       timelineScroll.scrollTo({
         top: timelineScroll.scrollHeight,
         behavior: smooth ? 'smooth' : 'auto',
@@ -1579,7 +1643,7 @@ export function createNativeChatController({
   }
 
   function resolveProjectName() {
-    const pid = ctx.sessionMeta?.projectId || getActiveProjectId?.() || '';
+    const pid = projectIdForChat();
     if (!pid) return '';
     const list = getProjects?.() || [];
     return list.find((p) => p.id === pid)?.name || '';
@@ -1588,7 +1652,7 @@ export function createNativeChatController({
   function notifyOuterState() {
     onSessionStateChange?.({
       sessionId: ctx.sessionId,
-      projectId: ctx.sessionMeta?.projectId || getActiveProjectId?.() || '',
+      projectId: projectIdForChat(),
       projectName: resolveProjectName(),
       title: ctx.sessionMeta?.title || ctx.sessionMeta?.name || t('chat.new_conversation'),
       runStatus: ctx.runStatus,
@@ -1603,7 +1667,11 @@ export function createNativeChatController({
   function getModelsEntryForTool(toolId) {
     const id = String(toolId || '').trim();
     if (!id) return null;
-    return ctx.modelsByTool.get(id) || null;
+    return ctx.modelsByTool.get(modelCatalogKey(id)) || null;
+  }
+
+  function modelCatalogKey(toolId) {
+    return JSON.stringify([toolId, ctx.selectedProvider]);
   }
 
   function getModelsForTool(toolId) {
@@ -1612,6 +1680,7 @@ export function createNativeChatController({
     if (cached && Array.isArray(cached.models) && cached.models.length) {
       return cached.models;
     }
+    if (ctx.selectedProvider) return [];
     const tool = ctx.toolsCatalog.find((tl) => tl.id === id);
     if (Array.isArray(tool?.models) && tool.models.length) {
       return tool.models.map(normalizeModelEntry).filter(Boolean);
@@ -1623,11 +1692,13 @@ export function createNativeChatController({
     const id = String(toolId || '').trim();
     const transport = getTransport?.();
     if (!id || !transport?.isRealtimeConnected?.()) return [];
-    const existing = ctx.modelsByTool.get(id);
+    const key = modelCatalogKey(id);
+    const generation = ctx.openGeneration;
+    const existing = ctx.modelsByTool.get(key);
     if (!refresh && existing?.loading) return existing.models || [];
     if (!refresh && existing?.loaded && existing.models.length > 0) return existing.models;
 
-    ctx.modelsByTool.set(id, {
+    ctx.modelsByTool.set(key, {
       models: existing?.models || [],
       defaultModel: existing?.defaultModel || '',
       effortLevels: existing?.effortLevels || null,
@@ -1639,12 +1710,16 @@ export function createNativeChatController({
     if (ctx.popoverMode === 'models' || ctx.popoverMode === 'effort') renderPopover();
 
     try {
-      const query = `/api/models?tool=${encodeURIComponent(id)}${refresh ? '&refresh=1' : ''}`;
+      const params = new URLSearchParams({ tool: id });
+      if (ctx.selectedProvider) params.set('provider', ctx.selectedProvider);
+      if (refresh) params.set('refresh', '1');
+      const query = '/api/models?' + params;
       const res = await transport.fetch(query, { method: 'GET', lane: 'bg' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json().catch(() => ({}));
-      const parsed = extractModelsFromApiResponse(data);
-      ctx.modelsByTool.set(id, {
+      const parsed = extractModelsFromApiResponse(data, id);
+      if (generation !== ctx.openGeneration || key !== modelCatalogKey(id)) return [];
+      ctx.modelsByTool.set(key, {
         ...parsed,
         loading: false,
         loaded: true,
@@ -1666,8 +1741,9 @@ export function createNativeChatController({
       if (ctx.popoverMode) renderPopover();
       return parsed.models;
     } catch (err) {
-      const prev = ctx.modelsByTool.get(id);
-      ctx.modelsByTool.set(id, {
+      if (generation !== ctx.openGeneration || key !== modelCatalogKey(id)) return [];
+      const prev = ctx.modelsByTool.get(key);
+      ctx.modelsByTool.set(key, {
         models: prev?.models || [],
         defaultModel: prev?.defaultModel || '',
         effortLevels: prev?.effortLevels || null,
@@ -1684,31 +1760,47 @@ export function createNativeChatController({
   async function loadToolsCatalog({ refresh = false } = {}) {
     const transport = getTransport?.();
     if (!transport?.isRealtimeConnected?.()) return;
+    const generation = ctx.openGeneration;
     if (refresh) ctx.modelsByTool.clear();
     try {
       const res = await transport.fetch('/api/tools', { method: 'GET', lane: 'bg' });
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));
+      if (generation !== ctx.openGeneration) return;
       const rawList = Array.isArray(data?.tools) ? data.tools : [];
       const list = rawList
         .map((tl) => ({
           ...tl,
           id: String(tl?.id || '').trim(),
-          label: String(tl?.label || tl?.name || tl?.id || '').trim(),
+          label: String(tl?.label || tl?.name || tl?.id || '').trim().replace(/^codex$/i, 'Codex'),
           models: Array.isArray(tl?.models) ? tl.models.map(normalizeModelEntry).filter(Boolean) : [],
         }))
         .filter((tl) => tl.id);
-      if (list.length) {
-        ctx.toolsCatalog = list;
+      ctx.toolsCatalog = list;
+      ctx.toolsLoaded = true;
+      if (!list.length) {
+        if (!ctx.sessionId) {
+          ctx.selectedTool = ctx.selectedModel = ctx.selectedProvider = '';
+          ctx.providers = [];
+        }
+        renderComposerControls();
+        if (ctx.popoverMode) renderPopover();
+      } else {
         if (!ctx.selectedTool || !list.some((tl) => tl.id === ctx.selectedTool)) {
           const fromSession = ctx.sessionMeta?.tool && list.some((tl) => tl.id === ctx.sessionMeta.tool)
             ? ctx.sessionMeta.tool
             : '';
-          ctx.selectedTool = fromSession || list[0].id || 'codex';
+          const requested = ctx.setupSelection || ctx.sessionMeta;
+          ctx.selectedTool = fromSession || toolForFamily(requested?.tool)?.id || list[0].id;
         }
         renderComposerControls();
         if (ctx.popoverMode) renderPopover();
-        void loadModelsForTool(ctx.selectedTool, { refresh });
+        const models = loadModelsForTool(ctx.selectedTool, { refresh });
+        if (!ctx.sessionId && onConfigureAI) {
+          const discovery = Promise.all([models, loadProviders()]);
+          ctx.draftDiscovery = discovery;
+          void discovery.finally(() => { if (ctx.draftDiscovery === discovery) ctx.draftDiscovery = null; });
+        }
       }
     } catch {}
   }
@@ -1740,21 +1832,54 @@ export function createNativeChatController({
     return models.find((m) => m.id === targetId) || models[0] || null;
   }
 
-  function getEffortFraction() {
-    const tool = getSelectedToolMeta();
-    const entry = getModelsEntryForTool(tool?.id || ctx.selectedTool);
-    const levels = normalizeEffortLevels(getSelectedModelMeta(), entry?.effortLevels);
-    if (levels.length <= 1) return 0.5;
-    const idx = levels.findIndex((l) => l.id.toLowerCase() === String(ctx.selectedEffort || 'medium').toLowerCase());
-    const resolved = idx >= 0 ? idx : Math.min(1, levels.length - 1);
-    return resolved / (levels.length - 1);
+  function providerFamily() {
+    const meta = getSelectedToolMeta();
+    return [meta?.id || ctx.selectedTool, meta?.runtimeFamily]
+      .map((value) => String(value || '').split('-')[0])
+      .find((id) => ['codex', 'claude', 'agy'].includes(id)) || '';
   }
 
-  // ---- Composer Controls & Speedometer Popover ----
+  function toolForFamily(family) {
+    return family && (ctx.toolsCatalog.find(item => item.id === family)
+      || ctx.toolsCatalog.find(item => item.runtimeFamily === family || item.id.split('-')[0] === family));
+  }
+
+  function needsProvider() {
+    // Some tools work without a managed provider. Only interrupt a new draft
+    // after both the model and provider endpoints confirm no usable choice.
+    const family = providerFamily();
+    const catalog = getModelsEntryForTool(ctx.selectedTool);
+    return Boolean(onConfigureAI && !ctx.sessionId && !ctx.pendingCreation && family &&
+      ctx.providerFamilyLoaded === family && !ctx.providers.length && !ctx.selectedProvider &&
+      !ctx.selectedModel && catalog?.loaded && !catalog.error && !getModelsForTool(ctx.selectedTool).length);
+  }
+
+  async function loadProviders() {
+    const family = providerFamily();
+    const generation = ctx.openGeneration;
+    const transport = getTransport?.();
+    if (!family || !transport?.isRealtimeConnected?.()) return;
+    try {
+      const res = await transport.fetch('/api/native-providers?tool=' + encodeURIComponent(family), { lane: 'bg', method: 'GET' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (generation !== ctx.openGeneration || family !== providerFamily()) return;
+      if (!Array.isArray(data?.providers)) return;
+      ctx.providerFamilyLoaded = family;
+      ctx.providers = data.providers
+        .filter((p) => p?.agentType === family && (p.id || p.name) && p.enabled !== false && p.credentialOk !== false)
+        .map((p) => ({ id: p.id || p.name, label: p.displayName || p.name || p.id }));
+      renderComposerControls();
+      if (['runtime', 'inference', 'providers'].includes(ctx.popoverMode)) renderPopover();
+    } catch (error) {
+      if (generation === ctx.openGeneration && ctx.popoverMode === 'providers') onToast?.(error.message);
+    }
+  }
+
   function renderComposerControls() {
     const hasContent = ctx.draftText.trim().length > 0 || ctx.attachments.length > 0;
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
-    const showStop = ctx.runStatus === 'waiting' || (isWorking && !hasContent);
+    const showStop = isWorking && !hasContent;
     const showSendAction = hasContent || isWorking || ctx.sending;
     const expanded = ctx.composerExpanded || ctx.composerFullscreen || hasContent || ctx.voiceListening || Boolean(ctx.popoverMode);
 
@@ -1765,16 +1890,24 @@ export function createNativeChatController({
     composerShell.dataset.voiceActive = ctx.voiceListening ? 'true' : 'false';
     editBanner.hidden = !ctx.editingRequestId;
 
-    // Inline / fullscreen expand button when >= 4 lines or in fullscreen
-    const lineCount = ctx.draftText.split('\n').length;
-    const showInlineHeader = ctx.composerFullscreen || (expanded && (lineCount >= FULLSCREEN_LINE_THRESHOLD || textarea.scrollHeight >= 110));
-    inlineHeader.hidden = !showInlineHeader;
     fsTitle.textContent = ctx.composerFullscreen ? t('chat.edit_message') : '';
     fsToggleBtn.replaceChildren(createIconSvg(ctx.composerFullscreen ? 'compress' : 'expand', 16));
 
     // Sync dynamic placeholder, aria-labels, and badges with active locale
-    textarea.placeholder = t('chat.composer_prompt');
-    textarea.setAttribute('aria-label', t('chat.composer_prompt'));
+    const draft = !ctx.sessionId;
+    mountEl.dataset.draft = String(draft);
+    draftContext.hidden = !draft || ctx.composerFullscreen;
+    if (draft) {
+      const computer = getActiveComputer?.();
+      const label = resolveProjectName() || computer?.alias || computer?.displayName || computer?.name || computer?.instanceId || t('nav.computers');
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      targetButton.disabled = ctx.sending || !!ctx.pendingCreation;
+      targetButton.setAttribute('aria-label', t('chat.target') + ' · ' + label);
+      targetButton.replaceChildren(createIconSvg(ctx.draftProjectId ? 'folder-solid' : 'monitor', 16), caption, createIconSvg('chevron-down', 13));
+    }
+    textarea.placeholder = t(draft ? 'chat.task_prompt' : 'chat.composer_prompt');
+    textarea.setAttribute('aria-label', textarea.placeholder);
     editBannerText.textContent = t('chat.editing_banner');
     editCancelBtn.textContent = t('chat.cancel');
     planBadge.hidden = !ctx.planMode;
@@ -1787,23 +1920,27 @@ export function createNativeChatController({
     actionRail.hidden = ctx.voiceListening;
     voiceRail.hidden = !ctx.voiceListening;
 
-    // Compact runtime selector + speedometer stay accessible whenever not fullscreen
     const toolMeta = getSelectedToolMeta();
     const modelMeta = getSelectedModelMeta();
     const runtimeToolText = toolMeta?.label || ctx.selectedTool || '';
     const runtimeModelText = modelMeta?.label || ctx.selectedModel || '';
-    const runtimeSummary = [runtimeToolText, runtimeModelText].filter(Boolean).join(' · ');
-    runtimeChip.hidden = ctx.composerFullscreen || (!runtimeSummary && !ctx.toolsCatalog.length);
-    if (!runtimeChip.hidden) {
-      runtimeChip.textContent = runtimeSummary || t('chat.runtime_settings');
+    const preset = draft && ctx.setupSelection?.tool === ctx.selectedTool &&
+      ctx.setupSelection?.providerProfile === ctx.selectedProvider ? ctx.setupSelection : null;
+    const runtimeSummary = [runtimeToolText, preset?.providerLabel || runtimeModelText].filter(Boolean).join(' · ');
+    const configure = (ctx.toolsLoaded && !ctx.toolsCatalog.length && onConfigureAI) || needsProvider();
+    const chipLabel = configure ? t('prefs.add_provider') : runtimeSummary || t('chat.choose_tool');
+    for (const chip of [runtimeChip, compactRuntime]) {
+      chip.disabled = ctx.sending;
+      chip.setAttribute('aria-label', t('chat.runtime_settings') + ' · ' + chipLabel);
+      if (chip.textContent !== chipLabel) {
+        const caption = document.createElement('span');
+        caption.textContent = chipLabel;
+        chip.replaceChildren(caption);
+      }
+      chip.setAttribute('aria-expanded', String(ctx.popoverMode === 'runtime'));
     }
-    speedoBtn.hidden = ctx.composerFullscreen;
-    if (!speedoBtn.hidden) {
-      speedoBtn.replaceChildren(createSpeedometerSvg(getEffortFraction()));
-    }
-
-    // Microphone ALWAYS visible in both collapsed and expanded states (exact Android AgentComposer!)
-    micBtn.hidden = ctx.composerFullscreen;
+    plusBtn.disabled = ctx.sending;
+    micBtn.hidden = ctx.composerFullscreen || showSendAction;
 
     // Send/Stop button ONLY appears when hasContent || working (exact Android AnimatedVisibility!)
     sendHit.hidden = !showSendAction;
@@ -1815,44 +1952,181 @@ export function createNativeChatController({
       sendHit.setAttribute('aria-label', t('chat.stop_generating'));
       sendHit.title = t('chat.stop_generating');
     } else {
-      sendDisc.appendChild(createIconSvg('triangle-send', expanded ? 18 : 16));
+      sendDisc.appendChild(createIconSvg('arrow-up', 21));
       sendHit.setAttribute('aria-label', t('chat.send_message'));
       sendHit.title = t('chat.send_message');
     }
 
     syncComposerHeight();
     renderAttachmentDrafts();
-    requestAnimationFrame(() => {
-      if (!composerHost.isConnected) return;
-      const h = Math.max(76, Math.round(composerHost.getBoundingClientRect().height) + 12);
-      scrollBottomFab.style.setProperty('--composer-clearance', `${h}px`);
+  }
+
+  let popoverAnchor;
+  let popoverAnimation;
+  let inboxSignature = '';
+  const compactMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  function morph(element, from, reverse = false) {
+    if (!element.animate || compactMotion() || !from?.width || !from.height) return;
+    const to = element.getBoundingClientRect();
+    if (!to.width || !to.height) return;
+    const x = from.left + from.width / 2 - to.left - to.width / 2;
+    const y = from.top + from.height / 2 - to.top - to.height / 2;
+    const origin = {
+      transform: 'translate(' + x + 'px,' + y + 'px) scale(' + from.width / to.width + ',' + from.height / to.height + ')',
+      opacity: .5,
+    };
+    return element.animate([origin, { transform: 'none', opacity: 1 }], {
+      duration: reverse ? 235 : 365, direction: reverse ? 'reverse' : 'normal',
+      easing: reverse ? 'cubic-bezier(.6,0,.8,.35)' : 'cubic-bezier(.18,.85,.2,1)',
     });
   }
 
-  function openPopover(mode = 'effort') {
-    ctx.composerExpanded = true;
+  function openPopover(mode = 'runtime', anchor = plusBtn) {
+    popoverAnimation?.cancel();
     ctx.popoverMode = mode;
+    popoverAnchor = anchor;
     popoverBackdrop.hidden = false;
     popoverEl.hidden = false;
+    popoverEl.inert = false;
+    popoverEl.setAttribute('role', 'dialog');
     composerHost.classList.add('has-popover');
-    if (!ctx.toolsCatalog.length) {
-      void loadToolsCatalog();
-    } else {
-      const activeToolId = ctx.selectedTool || ctx.sessionMeta?.tool || ctx.toolsCatalog[0]?.id || '';
-      if (activeToolId && !getModelsEntryForTool(activeToolId)?.loaded) {
-        void loadModelsForTool(activeToolId);
-      }
+    if (mode === 'runtime' || mode === 'effort' || mode === 'models') {
+      if (!ctx.toolsCatalog.length) void loadToolsCatalog();
+      else void loadModelsForTool(ctx.selectedTool);
+      void loadProviders();
     }
     renderComposerControls();
     renderPopover();
+    popoverAnimation = morph(popoverEl, anchor.getBoundingClientRect());
+    popoverEl.querySelector('button')?.focus({ preventScroll: true });
   }
 
-  function closePopover() {
-    if (!ctx.popoverMode) return;
+  function closePopover(immediate = false) {
+    if (!ctx.popoverMode && (!immediate || popoverEl.hidden)) return;
+    if (ctx.popoverMode === 'team') endTeamPane();
     ctx.popoverMode = null;
-    popoverBackdrop.hidden = true;
-    popoverEl.hidden = true;
-    composerHost.classList.remove('has-popover');
+    popoverAnimation?.cancel();
+    popoverEl.inert = true;
+    runtimeChip.setAttribute('aria-expanded', 'false');
+    compactRuntime.setAttribute('aria-expanded', 'false');
+    const finish = () => {
+      popoverBackdrop.hidden = popoverEl.hidden = true;
+      composerHost.classList.remove('has-popover');
+      popoverEl.replaceChildren();
+      inboxSignature = '';
+    };
+    const destination = popoverAnchor?.isConnected ? popoverAnchor : plusBtn;
+    if (popoverEl.contains(document.activeElement)) destination.focus({ preventScroll: true });
+    popoverAnimation = immediate ? null : morph(popoverEl, destination?.getBoundingClientRect(), true);
+    if (popoverAnimation) popoverAnimation.onfinish = finish;
+    else finish();
+  }
+
+  function goBack() {
+    if (ctx.popoverMode) {
+      if (ctx.popoverMode === 'team' && ctx.teamPane) {
+        endTeamPane();
+        renderPopover();
+      } else if (['providers','tools','models','effort','risk','inference'].includes(ctx.popoverMode)) {
+        ctx.popoverMode = ['providers','models','effort'].includes(ctx.popoverMode) ? 'inference' : 'runtime';
+        renderPopover();
+      } else closePopover();
+      return true;
+    }
+    if (ctx.composerFullscreen) { toggleFullscreen(); return true; }
+    if (ctx.voiceListening) { stopVoiceCapture({ commit: false }); return true; }
+    if (mountEl.dataset.team === 'main') { showMainConversation(false); return true; }
+    return false;
+  }
+
+  popoverEl.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { event.stopPropagation(); goBack(); }
+  });
+
+  function pickerHeader(title, back = false) {
+    const row = document.createElement('div');
+    row.className = 'popover-head';
+    if (back) {
+      const previous = document.createElement('button');
+      previous.type = 'button';
+      previous.className = 'chat-picker-back';
+      previous.setAttribute('aria-label', t('nav.back'));
+      previous.append(createIconSvg('chevron-left', 19));
+      previous.addEventListener('click', goBack);
+      row.append(previous);
+    }
+    row.append(document.createTextNode(title));
+    const exit = document.createElement('button');
+    exit.type = 'button';
+    exit.className = 'chat-picker-close';
+    exit.setAttribute('aria-label', t('nav.close'));
+    exit.append(createIconSvg('close', 18));
+    exit.addEventListener('click', () => closePopover());
+    row.append(exit);
+    popoverEl.append(row);
+    popoverEl.setAttribute('aria-label', title);
+  }
+
+  function pickerRow(label, detail, select, selected = null) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'chat-picker-row';
+    const name = document.createElement('span');
+    name.textContent = label;
+    row.append(name);
+    if (detail) {
+      const value = document.createElement('span');
+      value.className = 'chat-row-value';
+      value.textContent = detail;
+      row.append(value);
+    }
+    if (selected !== null) row.setAttribute('aria-pressed', String(selected));
+    if (selected !== false) row.append(createIconSvg(selected ? 'check' : 'chevron-right', 16));
+    row.addEventListener('click', select);
+    popoverEl.append(row);
+    return row;
+  }
+
+  function configureAI(family = '') {
+    closePopover(true);
+    if (ctx.voiceListening) stopVoiceCapture({ commit: true });
+    ctx.composerFullscreen = false;
+    renderComposerControls();
+    onConfigureAI?.(family);
+  }
+
+  function renderTargetPicker() {
+    if (ctx.sessionId || ctx.sending || ctx.pendingCreation) return closePopover();
+    const generation = ctx.openGeneration;
+    pickerHeader(t('chat.target'));
+    const computer = getActiveComputer?.();
+    if (computer) {
+      teamNote(popoverEl, t('nav.computers'), 'picker-section');
+      const online = getTransport?.()?.isRealtimeConnected?.();
+      const row = pickerRow(computer.alias || computer.displayName || computer.name || computer.instanceId,
+        online ? t('connect.connected') : t('connect.status.reconnecting'), () => {}, false);
+      row.disabled = true;
+      row.removeAttribute('aria-pressed');
+      row.prepend(createIconSvg('monitor', 20));
+    }
+    const pick = (id) => {
+      if (generation !== ctx.openGeneration || ctx.sessionId || ctx.sending || ctx.pendingCreation) return;
+      ctx.draftProjectId = id;
+      closePopover();
+      notifyOuterState();
+      renderComposerControls();
+      renderTimeline();
+    };
+    teamNote(popoverEl, t('sessions.project'), 'picker-section');
+    for (const p of getProjects?.() || []) {
+      if (p?.id) pickerRow(p.name || p.id, '', () => pick(p.id), p.id === ctx.draftProjectId);
+    }
+    if (onCreateProject) pickerRow(t('home.new_project'), '', () => {
+      closePopover(true);
+      onCreateProject(pick);
+    }).prepend(createIconSvg('folder-plus', 20));
+    if (ctx.draftProjectId) popoverEl.append(teamButton(t('chat.clear_project'), () => pick('')));
   }
 
   // Exact Android 20dp rounded capsule track + 4dp stop dots + 32dp pure white circular thumb
@@ -1969,9 +2243,32 @@ export function createNativeChatController({
     return wrap;
   }
 
-  function renderPopover() {
-    popoverEl.replaceChildren();
+  function placePopover() {
     if (!ctx.popoverMode) return;
+    popoverEl.style.bottom = '';
+    const origin = popoverAnchor === compactRuntime && !compactRuntime.offsetWidth ? runtimeChip : popoverAnchor;
+    if (origin !== runtimeChip || !origin.offsetWidth) return;
+    const anchor = origin.getBoundingClientRect();
+    const page = mountEl.getBoundingClientRect();
+    const bottom = page.bottom - anchor.top - (anchor.height + popoverEl.offsetHeight) / 2;
+    popoverEl.style.bottom = Math.max(12, Math.min(page.height - popoverEl.offsetHeight - 68, bottom)) + 'px';
+  }
+
+  function renderPopover() {
+    renderPopoverContent();
+    placePopover();
+  }
+
+  function renderPopoverContent() {
+    if (!ctx.popoverMode) return;
+    popoverEl.dataset.mode = ctx.popoverMode;
+    if (ctx.popoverMode === 'inbox') return renderInboxPanel();
+    if (ctx.popoverMode === 'find' && popoverEl.querySelector('.chat-search-input')) return;
+    if (ctx.popoverMode === 'team' && ctx.teamPane?.surface?.isConnected) return;
+    popoverEl.replaceChildren();
+    if (ctx.popoverMode === 'find') return renderChatSearch();
+    if (ctx.popoverMode === 'target') return renderTargetPicker();
+    if (ctx.popoverMode === 'team') return renderTeamPicker();
 
     const toolMeta = getSelectedToolMeta();
     const activeToolId = toolMeta?.id || ctx.selectedTool || ctx.sessionMeta?.tool || '';
@@ -1979,7 +2276,71 @@ export function createNativeChatController({
     const modelMeta = getSelectedModelMeta();
     const effortLevels = normalizeEffortLevels(modelMeta, modelsEntry?.effortLevels);
 
+    // An unfiltered catalog still selects a specific model@provider. Reflect
+    // that provider without forcing a catalog reload or altering the draft.
+    const effectiveProvider = ctx.selectedProvider || /@([\w.-]+)$/.exec(modelMeta?.id || '')?.[1] || '';
+    if (ctx.popoverMode === 'runtime' || ctx.popoverMode === 'inference') {
+      const inference = ctx.popoverMode === 'inference';
+      pickerHeader(t(inference ? 'chat.inference' : 'chat.runtime_settings'), inference);
+      const navigate = (mode) => {
+        ctx.popoverMode = mode;
+        renderPopover();
+        if (mode === 'providers') void loadProviders();
+        if (mode === 'models') void loadModelsForTool(activeToolId);
+      };
+      const provider = ctx.providers.find((item) => item.id === effectiveProvider);
+      const level = effortLevels.find((item) => item.id === ctx.selectedEffort);
+      if (!ctx.toolsCatalog.length && onConfigureAI) {
+        pickerRow(t('assistant.configure'), '', () => configureAI());
+        pickerRow(t('chat.approval_mode'), t('chat.risk.' + resolveEffectiveRiskMode()), () => navigate('risk'));
+        return;
+      }
+      const setup = needsProvider();
+      const model = setup ? t('prefs.add_provider') : modelMeta?.label || ctx.selectedModel || t('chat.default_model');
+      if (!inference) {
+        const family = providerFamily();
+        const mark = ['codex', 'claude'].includes(family) ? 'mark-' + family : 'terminal';
+        pickerRow(t('chat.tool'), toolMeta?.label || activeToolId || t('chat.choose_tool'), () => navigate('tools')).prepend(createIconSvg(mark, 21));
+        pickerRow(t('chat.inference'), model, () => navigate('inference')).prepend(createIconSvg('box', 19));
+        pickerRow(t('chat.approval_mode'), t('chat.risk.' + resolveEffectiveRiskMode()), () => navigate('risk')).prepend(createIconSvg('shield-check', 19));
+      } else {
+        if (providerFamily()) pickerRow(t('chat.provider'), setup ? t('prefs.add_provider') : provider?.label || ctx.setupSelection?.providerLabel || ctx.selectedProvider || '—',
+          () => setup ? configureAI(providerFamily()) : navigate('providers')).prepend(createIconSvg('layers', 21));
+        if (setup) return;
+        pickerRow(t('chat.model'), model, () => navigate('models')).prepend(createIconSvg('box', 19));
+        pickerRow(t('chat.thinking_effort'), level?.label || ctx.selectedEffort, () => navigate('effort')).prepend(createIconSvg('brain', 19));
+      }
+      return;
+    }
+
+    if (ctx.popoverMode === 'providers') {
+      pickerHeader(t('chat.provider'), true);
+      if (!ctx.providers.length) {
+        const empty = document.createElement('p');
+        empty.className = 'popover-supporting';
+        empty.textContent = t('providers.empty');
+        popoverEl.append(empty);
+      }
+      for (const choice of ctx.providers) {
+        pickerRow(choice.label, '', () => {
+          if (choice.id !== ctx.selectedProvider) {
+            ctx.setupSelection = null;
+            ctx.selectedProvider = choice.id;
+            ctx.selectedModel = '';
+            void persistSessionRuntime({ providerProfile: choice.id, model: '' });
+          }
+          ctx.popoverMode = 'models';
+          void loadModelsForTool(activeToolId, { refresh: true });
+          renderComposerControls();
+          renderPopover();
+        }, choice.id === effectiveProvider);
+      }
+      if (onConfigureAI) pickerRow(t('providers.add'), '', () => configureAI(providerFamily()));
+      return;
+    }
+
     if (ctx.popoverMode === 'effort') {
+      pickerHeader(t('chat.thinking_effort'), true);
       const curIdx = Math.max(0, effortLevels.findIndex((l) => l.id.toLowerCase() === String(ctx.selectedEffort || 'medium').toLowerCase()));
       const curLevel = effortLevels[curIdx] || effortLevels[0];
 
@@ -1988,7 +2349,7 @@ export function createNativeChatController({
       head.className = 'popover-head';
       const title = document.createElement('span');
       title.className = 'popover-title';
-      title.textContent = t('chat.thinking_effort');
+      title.textContent = modelMeta?.label || ctx.selectedModel;
       const sup = document.createElement('span');
       sup.className = 'popover-supporting';
       sup.textContent = curLevel?.label || '';
@@ -2003,7 +2364,6 @@ export function createNativeChatController({
             if (!next) return;
             ctx.selectedEffort = next.id;
             sup.textContent = next.label;
-            speedoBtn.replaceChildren(createSpeedometerSvg(getEffortFraction()));
           },
           () => {
             void persistSessionRuntime({ effort: ctx.selectedEffort });
@@ -2029,64 +2389,16 @@ export function createNativeChatController({
         popoverEl.appendChild(fastRow);
       }
 
-      // 2. Harness / Tool & Model Rows -> open Tools / Models pickers
-      if (ctx.toolsCatalog.length > 0) {
-        const divTool = document.createElement('div');
-        divTool.className = 'popover-divider';
-        popoverEl.appendChild(divTool);
+      return;
+    }
 
-        const toolRow = document.createElement('div');
-        toolRow.className = 'popover-row';
-        const tLbl = document.createElement('span');
-        tLbl.textContent = t('chat.tool');
-        const tPill = document.createElement('button');
-        tPill.type = 'button';
-        tPill.className = 'popover-model-pill';
-        const tName = document.createElement('span');
-        tName.textContent = toolMeta?.label || activeToolId || t('chat.choose_tool');
-        tPill.append(tName, createIconSvg('chevron-down', 12));
-        tPill.addEventListener('click', () => {
-          ctx.popoverMode = 'tools';
-          renderPopover();
-        });
-        toolRow.append(tLbl, tPill);
-        popoverEl.appendChild(toolRow);
-      }
-
-      const div1 = document.createElement('div');
-      div1.className = 'popover-divider';
-      popoverEl.appendChild(div1);
-
-      const modelRow = document.createElement('div');
-      modelRow.className = 'popover-row';
-      const mLbl = document.createElement('span');
-      mLbl.textContent = t('chat.model');
-      const mPill = document.createElement('button');
-      mPill.type = 'button';
-      mPill.className = 'popover-model-pill';
-      const mName = document.createElement('span');
-      mName.textContent = modelMeta?.label || ctx.selectedModel || toolMeta?.label || t('chat.default_model');
-      mPill.append(mName, createIconSvg('chevron-down', 12));
-      mPill.addEventListener('click', () => {
-        ctx.popoverMode = 'models';
-        if (activeToolId && !getModelsEntryForTool(activeToolId)?.loaded) {
-          void loadModelsForTool(activeToolId);
-        }
-        renderPopover();
-      });
-      modelRow.append(mLbl, mPill);
-      popoverEl.appendChild(modelRow);
-
-      // 3. Approval Mode (4-way segment matching Android)
-      const div2 = document.createElement('div');
-      div2.className = 'popover-divider';
-      popoverEl.appendChild(div2);
-
+    if (ctx.popoverMode === 'risk') {
+      pickerHeader(t('chat.approval_mode'), true);
       const riskHead = document.createElement('div');
       riskHead.className = 'popover-head';
       const rTitle = document.createElement('span');
       rTitle.style.fontSize = '14px';
-      rTitle.textContent = t('chat.approval_mode');
+      rTitle.textContent = t('chat.risk.' + resolveEffectiveRiskMode());
       const rHint = document.createElement('span');
       rHint.className = 'popover-supporting';
       rHint.textContent = t('chat.next_message');
@@ -2100,6 +2412,8 @@ export function createNativeChatController({
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `risk-mode-btn${activeRiskMode === modeId ? ' is-selected' : ''}`;
+        btn.dataset.riskMode = modeId;
+        btn.setAttribute('aria-pressed', String(activeRiskMode === modeId));
         btn.textContent = t(`chat.risk.${modeId}`);
         btn.addEventListener('click', () => {
           ctx.selectedRiskMode = modeId;
@@ -2130,7 +2444,7 @@ export function createNativeChatController({
       backBtn.style.gap = '4px';
       backBtn.append(createIconSvg('chevron-left', 14), document.createTextNode(toolMeta?.label || activeToolId || t('chat.choose_model')));
       backBtn.addEventListener('click', () => {
-        ctx.popoverMode = ctx.toolsCatalog.length > 1 ? 'tools' : 'effort';
+        ctx.popoverMode = 'runtime';
         renderPopover();
       });
       const headActions = document.createElement('div');
@@ -2153,7 +2467,7 @@ export function createNativeChatController({
       doneBtn.className = 'text-action-btn';
       doneBtn.textContent = t('chat.done');
       doneBtn.addEventListener('click', () => {
-        ctx.popoverMode = 'effort';
+        ctx.popoverMode = 'runtime';
         renderPopover();
       });
       headActions.appendChild(doneBtn);
@@ -2196,7 +2510,7 @@ export function createNativeChatController({
               ...(activeToolId ? { tool: activeToolId } : {}),
               model: m.id,
             });
-            ctx.popoverMode = 'effort';
+          ctx.popoverMode = 'runtime';
             renderComposerControls();
             renderPopover();
           });
@@ -2217,7 +2531,7 @@ export function createNativeChatController({
       back.type = 'button';
       back.className = 'text-action-btn';
       back.textContent = t('chat.done');
-      back.addEventListener('click', () => { ctx.popoverMode = 'effort'; renderPopover(); });
+      back.addEventListener('click', () => { ctx.popoverMode = 'runtime'; renderPopover(); });
       head.append(title, back);
       popoverEl.appendChild(head);
 
@@ -2230,6 +2544,11 @@ export function createNativeChatController({
         opt.className = `picker-option${selected ? ' is-selected' : ''}`;
         const lbl = document.createElement('span');
         lbl.textContent = tl.label || tl.id;
+        const family = tl.id.split('-')[0];
+        if (family === 'codex' || family === 'claude') {
+          lbl.className = 'picker-tool-name';
+          lbl.prepend(createIconSvg('mark-' + family, 21));
+        }
         opt.appendChild(lbl);
         if (selected) {
           const chk = document.createElement('span');
@@ -2238,11 +2557,17 @@ export function createNativeChatController({
           opt.appendChild(chk);
         }
         opt.addEventListener('click', () => {
+          if (tl.id !== ctx.selectedTool) {
+            ctx.setupSelection = null;
+            ctx.selectedProvider = '';
+            ctx.providers = [];
+          }
           ctx.selectedTool = tl.id;
           const cached = getModelsEntryForTool(tl.id);
           const firstModel = cached?.defaultModel || cached?.models?.[0]?.id || tl.models?.[0]?.id || '';
           ctx.selectedModel = firstModel;
-          ctx.popoverMode = 'models';
+          ctx.popoverMode = providerFamily() ? 'providers' : 'models';
+          if (ctx.popoverMode === 'providers') void loadProviders();
           void persistSessionRuntime({
             tool: tl.id,
             ...(firstModel ? { model: firstModel } : {}),
@@ -2262,6 +2587,7 @@ export function createNativeChatController({
         list.appendChild(opt);
       }
       popoverEl.appendChild(list);
+      if (onConfigureAI) pickerRow(t('assistant.configure'), '', () => configureAI());
     }
   }
 
@@ -2408,6 +2734,7 @@ export function createNativeChatController({
 
   // ---- Session Data Loading & Delta Polling ----
   function applySnapshot(data) {
+    ctx.loadError = '';
     if (data?.session) ctx.sessionMeta = data.session;
     if (Array.isArray(data?.events)) {
       ctx.events = data.events;
@@ -2468,6 +2795,7 @@ export function createNativeChatController({
     if (!ctx.pendingRuntimePersist) {
       if (ctx.sessionMeta?.tool) {
         ctx.selectedTool = ctx.sessionMeta.tool;
+        ctx.selectedProvider = ctx.sessionMeta.providerProfile || '';
         if (!getModelsEntryForTool(ctx.selectedTool)?.loaded) {
           void loadModelsForTool(ctx.selectedTool);
         }
@@ -2486,9 +2814,6 @@ export function createNativeChatController({
       }
       if (typeof ctx.sessionMeta?.serviceTier === 'string') {
         ctx.fastResponses = ctx.sessionMeta.serviceTier.trim().toLowerCase() === 'fast';
-      }
-      if (typeof ctx.sessionMeta?.interactionMode === 'string') {
-        ctx.planMode = ctx.sessionMeta.interactionMode.trim().toLowerCase() === 'plan';
       }
     }
     if (ctx.sessionMeta?.goal && typeof ctx.sessionMeta.goal === 'object') {
@@ -2525,6 +2850,7 @@ export function createNativeChatController({
         );
         traces.push({
           title: String(title),
+          type,
           status: ev.state || ev.status || 'completed',
           isTool: type === 'tool_use' || type === 'operation',
         });
@@ -2567,10 +2893,49 @@ export function createNativeChatController({
     );
   }
 
-  async function openSession(sessionId) {
+  async function openSession(sessionId, projectId = '', initial = null) {
     const transport = getTransport?.();
     const gen = ++ctx.openGeneration;
-    ctx.sessionId = String(sessionId || '');
+    const nextId = String(sessionId || '');
+    if (ctx.voiceListening) stopVoiceCapture({ commit: false });
+    if (!nextId || nextId !== ctx.sessionId) {
+      for (const attachment of ctx.attachments) {
+        if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+      }
+      ctx.draftText = textarea.value = nextId ? '' : String(initial?.initialText || '');
+      ctx.attachments = [];
+    }
+    ctx.sessionId = nextId;
+    ctx.sessionMeta = null;
+    ctx.modeOverride = null;
+    clearRunDetails();
+    ctx.sending = false;
+    ctx.pendingRuntimePersist = null;
+    ctx.pendingCreation = null;
+    ctx.draftProjectId = nextId ? '' : String(projectId || '');
+    ctx.setupSelection = !nextId && initial?.tool ? initial : null;
+    ctx.draftTemplate = !nextId && initial?.templateId
+      ? { templateId: initial.templateId, templateName: initial.templateName || '' } : null;
+    ctx.providers = [];
+    ctx.providerFamilyLoaded = '';
+    ctx.draftDiscovery = null;
+    ctx.selectedProvider = ctx.setupSelection?.providerProfile || '';
+    ctx.queueBusy.clear();
+    ctx.activeRunId = ctx.currentAction = ctx.liveProgressText = '';
+    ctx.stepTraces = [];
+    ctx.changedFiles = [];
+    ctx.team = [];
+    ctx.teamRootId = '';
+    ctx.teamRevision++;
+    clearTimeout(ctx.teamRefreshTimer);
+    ctx.teamRefreshTimer = null;
+    ctx.organizationId = '';
+    ctx.teamDrafts.clear();
+    endTeamPane();
+    ctx.teamUpdatedAt = 0;
+    team.hidden = true;
+    team.replaceChildren();
+    delete mountEl.dataset.team;
     ctx.events = [];
     ctx.latestSeq = 0;
     ctx.earliestSeq = 0;
@@ -2592,28 +2957,29 @@ export function createNativeChatController({
     ctx.runEndedAt = 0;
     ctx.totalTokens = 0;
     ctx.deltaInFlight = false;
+    ctx.deltaQueued = false;
     ctx.loadingOlder = false;
     ctx.followTail = true;
     ctx.composerExpanded = false;
     ctx.composerFullscreen = false;
-    if (ctx.voiceListening) stopVoiceCapture({ commit: false });
-    closePopover();
+    closePopover(true);
     dismissContextMenu();
     stopPolling();
+    ctx.toolsCatalog = [];
+    ctx.toolsLoaded = false;
+    ctx.modelsByTool.clear();
+    ctx.selectedTool = ctx.setupSelection?.tool || '';
+    ctx.selectedModel = ctx.setupSelection?.model || '';
+    ctx.selectedEffort = 'medium';
+    ctx.selectedRiskMode = '';
+    ctx.selectedRiskModeExplicit = false;
+    ctx.planMode = false;
+    ctx.sessionGoalMode = false;
+    ctx.fastResponses = false;
+    renderComposerControls();
 
     if (!ctx.sessionId) {
-      ctx.sessionMeta = null;
       ctx.loadingInitial = false;
-      ctx.toolsCatalog = [];
-      ctx.modelsByTool.clear();
-      ctx.selectedTool = '';
-      ctx.selectedModel = '';
-      ctx.selectedEffort = 'medium';
-      ctx.selectedRiskMode = '';
-      ctx.selectedRiskModeExplicit = false;
-      ctx.planMode = false;
-      ctx.sessionGoalMode = false;
-      ctx.fastResponses = false;
       notifyOuterState();
       renderComposerControls();
       renderTimeline();
@@ -2622,6 +2988,7 @@ export function createNativeChatController({
     }
 
     if (!transport?.isRealtimeConnected?.()) {
+      ctx.loadingInitial = false;
       ctx.loadError = t('chat.connect_first');
       renderTimeline();
       return;
@@ -2649,6 +3016,7 @@ export function createNativeChatController({
       ctx.loadingInitial = false;
       applySnapshot(data);
       scrollToBottom(false);
+      if (ctx.deltaQueued) void fetchDelta();
     } catch (err) {
       if (gen !== ctx.openGeneration) return;
       ctx.loadingInitial = false;
@@ -2734,6 +3102,7 @@ export function createNativeChatController({
       ctx.activeRunId,
       ctx.currentAction,
       ctx.liveProgressText,
+      queuedMessages().map((q) => q.requestId).join(','),
       aprIds,
       qIds,
       optIds,
@@ -2745,8 +3114,16 @@ export function createNativeChatController({
     const transport = getTransport?.();
     const sessionId = ctx.sessionId;
     const gen = ctx.openGeneration;
-    if (!sessionId || ctx.deltaInFlight || !transport?.isRealtimeConnected?.()) return;
+    if (!sessionId || !transport?.isRealtimeConnected?.()) return;
+    // A push can arrive after a snapshot or a delta has already been read on
+    // the host. Coalesce these hints, then read once more from the new cursor.
+    if (ctx.loadingInitial || ctx.deltaInFlight) {
+      ctx.deltaQueued = true;
+      return;
+    }
+    ctx.deltaQueued = false;
     ctx.deltaInFlight = true;
+    const afterSeq = ctx.latestSeq;
     const beforeSig = computeTimelineRenderSignature();
     try {
       const res = await transport.fetch(
@@ -2778,7 +3155,7 @@ export function createNativeChatController({
         const approvalStateChanged = (deltaActionRequired && ctx.pendingApprovals.length === 0)
           || (!deltaActionRequired && deltaRunActivity && ctx.pendingApprovals.length > 0 && ctx.runStatus === 'waiting')
           || (deltaApprovalIds !== null && deltaApprovalIds !== currentApprovalIds);
-        const needsSnapshotReload = incoming.length > 0
+        const needsSnapshotReload = Boolean(ctx.loadError) || incoming.length > 0
           || serverLatestSeq !== ctx.latestSeq
           || (ctx.events.length === 0 && serverLatestSeq > 0)
           || approvalStateChanged
@@ -2809,7 +3186,10 @@ export function createNativeChatController({
         }
         ctx.streamingText = '';
       }
-      if (data?.session) ctx.sessionMeta = data.session;
+      if (data?.session) {
+        ctx.sessionMeta = data.session;
+        if (!incoming.length) syncInteractionMode();
+      }
       const activeRun = data?.activeRun || data?.run || null;
       if (activeRun) {
         ctx.activeRunId = activeRun.id || activeRun.runId || ctx.activeRunId;
@@ -2863,25 +3243,87 @@ export function createNativeChatController({
     } finally {
       if (gen === ctx.openGeneration && ctx.sessionId === sessionId) {
         ctx.deltaInFlight = false;
+        if (transport.mode === 'remote' && !ctx.pollTimer && ctx.latestSeq !== afterSeq) onCatalogDirty?.();
+        if (ctx.deltaQueued) void fetchDelta();
+        else scheduleIdleWait();
       }
     }
   }
 
+  // Browser-authenticated peers do not negotiate dc_push_invalidation_v1.
+  // Watch only the foreground, idle conversation. The durable wait is a hint:
+  // never append its raw event to the visible timeline or advance its cursor.
+  function stopIdleWait() {
+    clearTimeout(ctx.idleTimer);
+    ctx.idleTimer = null;
+    ctx.idleWait?.abort();
+    ctx.idleWait = null;
+  }
+
+  function scheduleIdleWait(delay = 250) {
+    const transport = getTransport?.();
+    if (!ctx.paneVisible || document.hidden || !ctx.sessionId || ctx.loadingInitial || ctx.deltaInFlight ||
+        ctx.pollTimer || ctx.idleWait || ctx.idleTimer || transport?.mode !== 'remote' || !transport.isRealtimeConnected()) return;
+    ctx.idleTimer = setTimeout(async () => {
+      ctx.idleTimer = null;
+      if (ctx.deltaInFlight || !transport.isRealtimeConnected()) return;
+      const sessionId = ctx.sessionId;
+      const afterSeq = ctx.latestSeq;
+      const controller = new AbortController();
+      ctx.idleWait = controller;
+      let changed = false;
+      let retry = false;
+      try {
+        const res = await transport.fetch(
+          `/api/sessions/${encodeURIComponent(sessionId)}/events/wait?afterSeq=${afterSeq}&limit=1&timeoutMs=12000`,
+          { method: 'GET', lane: 'bg', signal: controller.signal },
+        );
+        if (!res.ok) retry = true;
+        else {
+          const data = await res.json();
+          changed = Boolean(data.events?.length || data.notified || Number(data.latestSeq) > afterSeq);
+        }
+      } catch {
+        retry = true;
+      }
+      if (ctx.idleWait !== controller) return;
+      ctx.idleWait = null;
+      if (retry) {
+        // An older host may only support the visible delta endpoint.
+        ctx.idleTimer = setTimeout(() => { ctx.idleTimer = null; void fetchDelta(); }, 3000);
+      } else if (changed && afterSeq === ctx.latestSeq) {
+        await fetchDelta();
+      } else {
+        // A saturated host may end a wait early. Avoid resubmitting in a tight loop.
+        scheduleIdleWait(1000);
+      }
+    }, delay);
+  }
+
+  function onVisibilityChange() {
+    stopIdleWait();
+    if (ctx.paneVisible && !document.hidden && !ctx.loadingInitial) void fetchDelta();
+  }
+
   function updatePolling() {
-    const needsPoll = Boolean(ctx.sessionId) && (ctx.runStatus === 'running' || ctx.runStatus === 'waiting' || ctx.optimisticTurns.length > 0);
+    const needsPoll = Boolean(ctx.sessionId) && (ctx.runStatus === 'running' || ctx.runStatus === 'waiting' || ctx.optimisticTurns.length > 0 || queuedMessages().length);
+    if (!needsPoll && ctx.pollTimer) ctx.teamUpdatedAt = 0;
+    void refreshTeam();
     if (needsPoll && !ctx.pollTimer) {
-      ctx.pollTimer = setInterval(() => { void fetchDelta(); }, 1800);
+      stopIdleWait();
+      ctx.pollTimer = setInterval(() => { if (!ctx.deltaInFlight) void fetchDelta(); }, 1800);
     } else if (!needsPoll && ctx.pollTimer) {
       clearInterval(ctx.pollTimer);
       ctx.pollTimer = null;
     }
+    if (!needsPoll) scheduleIdleWait();
   }
 
   // ---- Send / Cancel / Branch / Regenerate / Approval ----
   async function handlePrimaryAction() {
     const hasContent = ctx.draftText.trim().length > 0 || ctx.attachments.length > 0;
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
-    if (ctx.runStatus === 'waiting' || (isWorking && !hasContent)) {
+    if (isWorking && !hasContent) {
       await cancelCurrentRun();
       return;
     }
@@ -3030,6 +3472,7 @@ export function createNativeChatController({
           steerIfRunning: true,
           requestId,
           ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+          ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
           ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
           ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
           ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
@@ -3082,9 +3525,23 @@ export function createNativeChatController({
     const hadAttachments = overrideText === null && ctx.attachments.length > 0;
     if (!text && !hadAttachments) return;
     if (ctx.sending) return;
+    if (!ctx.sessionId && !ctx.pendingCreation && !ctx.selectedTool && onConfigureAI) {
+      const generation = ctx.openGeneration;
+      await loadToolsCatalog();
+      if (generation !== ctx.openGeneration || ctx.sending || (overrideText === null && ctx.draftText.trim() !== text)) return;
+      if (!ctx.selectedTool) return configureAI();
+    }
 
+    if (!ctx.sessionId && ctx.draftDiscovery) {
+      const generation = ctx.openGeneration;
+      await ctx.draftDiscovery;
+      if (generation !== ctx.openGeneration || ctx.sending || (overrideText === null && ctx.draftText.trim() !== text)) return;
+    }
+    if (needsProvider()) return configureAI(providerFamily());
     const sendGen = ctx.openGeneration;
-    let targetSessionId = ctx.sessionId;
+    const creating = !ctx.sessionId;
+    const sourceInstance = getActiveComputer?.()?.instanceId || '';
+    let targetSessionId = ctx.sessionId || ctx.pendingCreation?.id;
     const savedDraft = overrideText === null
       ? {
         draftText: ctx.draftText,
@@ -3106,13 +3563,16 @@ export function createNativeChatController({
         if (sendGen !== ctx.openGeneration) return;
       }
       if (!targetSessionId) {
-        const projectId = getActiveProjectId?.() || '';
+        const projectId = ctx.draftProjectId;
         const createRes = await transport.fetch('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            awaitFirstMessage: true,
+            ...ctx.draftTemplate,
             ...(projectId ? { projectId } : {}),
             ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+            ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
             ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
             ...(ctx.selectedRiskModeExplicit && ctx.selectedRiskMode ? { riskMode: ctx.selectedRiskMode } : {}),
             ...(ctx.planMode ? { interactionMode: 'plan' } : {}),
@@ -3121,43 +3581,22 @@ export function createNativeChatController({
         });
         if (!createRes.ok) throw new Error(`${t('chat.send_failed')} (${createRes.status})`);
         const created = await createRes.json();
-        if (sendGen !== ctx.openGeneration) return;
         const createdMeta = created?.session || created;
         const createdId = createdMeta?.id || created?.id || '';
         if (!createdId) throw new Error(t('chat.send_failed'));
+        provisionalSessions.add(candidateKey(sourceInstance, createdId));
+        if (sendGen !== ctx.openGeneration) return;
         targetSessionId = createdId;
-        ctx.sessionMeta = createdMeta;
-        ctx.sessionId = createdId;
+        ctx.pendingCreation = { ...createdMeta, id: createdId };
       }
 
       const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const uploadedAttachments = hadAttachments ? await uploadAttachments(targetSessionId, requestId) : [];
-      if (sendGen !== ctx.openGeneration || ctx.sessionId !== targetSessionId) return;
+      if (sendGen !== ctx.openGeneration) return;
       const editTarget = overrideEditTarget || (savedDraft ? savedDraft.editingRequestId : ctx.editingRequestId);
       const sendText = text || (uploadedAttachments.length ? uploadedAttachments.map((a) => a.originalName).join(', ') : '');
       const activePlanMode = ctx.planMode;
-
-      ctx.optimisticTurns.push({
-        requestId,
-        text: sendText,
-        attachments: uploadedAttachments,
-        createdAt: Date.now(),
-      });
-      if (savedDraft) {
-        ctx.draftText = '';
-        ctx.editingRequestId = '';
-        textarea.value = '';
-        ctx.attachments = [];
-      }
-      ctx.runStatus = 'running';
-      ctx.runStartedAt = Date.now();
-      ctx.runEndedAt = 0;
-      ctx.followTail = true;
-      syncComposerHeight();
-      notifyOuterState();
-      renderComposerControls();
-      renderTimeline();
-      scrollToBottom(true);
+      const modeAtSend = ctx.modeOverride;
 
       const endpoint = editTarget
         ? `/api/sessions/${encodeURIComponent(targetSessionId)}/resend-edited`
@@ -3170,6 +3609,7 @@ export function createNativeChatController({
           newRequestId: requestId,
           ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
           ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+          ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
           ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
           ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
           ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
@@ -3180,6 +3620,7 @@ export function createNativeChatController({
           requestId,
           ...(uploadedAttachments.length ? { attachments: uploadedAttachments } : {}),
           ...(ctx.selectedTool ? { tool: ctx.selectedTool } : {}),
+          ...(ctx.selectedProvider ? { providerProfile: ctx.selectedProvider } : {}),
           ...(ctx.selectedModel ? { model: ctx.selectedModel } : {}),
           ...(ctx.selectedEffort ? { effort: ctx.selectedEffort } : {}),
           ...(ctx.fastResponses ? { serviceTier: 'fast' } : {}),
@@ -3197,37 +3638,48 @@ export function createNativeChatController({
         const err = await sendRes.json().catch(() => ({}));
         throw new Error(err?.error || `${t('chat.send_failed')} (${sendRes.status})`);
       }
-      if (savedDraft) {
-        for (const a of savedDraft.attachments) {
-          if (a.previewUrl) try { URL.revokeObjectURL(a.previewUrl); } catch {}
-        }
-      }
-      if (sendGen !== ctx.openGeneration || ctx.sessionId !== targetSessionId) return;
       const respData = await sendRes.json().catch(() => ({}));
+      if (creating) provisionalSessions.delete(candidateKey(sourceInstance, targetSessionId));
+      if (sendGen !== ctx.openGeneration) return;
+      // A session id is reserved for uploads first. Only publish it once the
+      // message is accepted. A failed send keeps its id and draft for retry.
+      if (creating) {
+        foldRuntimeChip();
+        ctx.sessionId = targetSessionId;
+        ctx.sessionMeta = ctx.pendingCreation;
+        ctx.pendingCreation = null;
+      }
+      if (respData?.session) ctx.sessionMeta = respData.session;
+      if (!editTarget && ctx.modeOverride === modeAtSend) ctx.modeOverride = null;
+      if (savedDraft) {
+        if (ctx.draftText === savedDraft.draftText) ctx.draftText = textarea.value = '';
+        ctx.editingRequestId = '';
+        ctx.attachments = ctx.attachments.filter((item) => !savedDraft.attachments.includes(item));
+        for (const a of savedDraft.attachments) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+      }
+      if (!respData?.queued) {
+        ctx.optimisticTurns.push({ requestId, text: sendText, attachments: uploadedAttachments, createdAt: Date.now() });
+        reconcileOptimisticTurns();
+        ctx.runStatus = 'running';
+        ctx.runStartedAt = Date.now();
+        ctx.runEndedAt = 0;
+        ctx.followTail = true;
+      }
       if (respData?.run?.id) ctx.activeRunId = respData.run.id;
       updatePolling();
-      setTimeout(() => { void fetchDelta(); }, 450);
+      notifyOuterState();
+      renderComposerControls();
+      renderTimeline();
+      if (ctx.followTail) scrollToBottom(true);
+      setTimeout(() => { if (sendGen === ctx.openGeneration) void fetchDelta(); }, 450);
       onCatalogDirty?.();
     } catch (err) {
-      if (sendGen !== ctx.openGeneration || (targetSessionId && ctx.sessionId !== targetSessionId)) {
-        onToast?.(err?.message || t('chat.send_failed'));
-        return;
-      }
-      if (savedDraft) {
-        ctx.draftText = savedDraft.draftText;
-        ctx.editingRequestId = savedDraft.editingRequestId;
-        ctx.attachments = savedDraft.attachments;
-        textarea.value = savedDraft.draftText;
-      }
-      ctx.optimisticTurns = [];
-      ctx.runStatus = 'idle';
-      onToast?.(err?.message || t('chat.send_failed'));
-      syncComposerHeight();
-      notifyOuterState();
-      renderTimeline();
+      if (sendGen === ctx.openGeneration) onToast?.(err?.message || t('chat.send_failed'));
     } finally {
-      ctx.sending = false;
-      renderComposerControls();
+      if (sendGen === ctx.openGeneration) {
+        ctx.sending = false;
+        renderComposerControls();
+      }
     }
   }
 
@@ -3357,139 +3809,1030 @@ export function createNativeChatController({
   }
 
   // ---- Exact Android EmptyConversationSuggestionRail (WorkbenchScreen.kt:4580-4669) ----
+  function foldRuntimeChip() {
+    const source = compactRuntime.offsetWidth ? compactRuntime : runtimeChip;
+    if (!source.isConnected || compactMotion() || !source.animate || !source.offsetWidth) return;
+    const from = source.getBoundingClientRect();
+    const bounds = mountEl.getBoundingClientRect();
+    const clone = source.cloneNode(true);
+    clone.inert = true;
+    clone.style.cssText = 'position:absolute;display:inline-flex;max-width:none;margin:0;pointer-events:none;z-index:18';
+    clone.style.width = from.width + 'px';
+    clone.style.left = from.left - bounds.left + 'px';
+    clone.style.top = from.top - bounds.top + 'px';
+    mountEl.append(clone);
+    requestAnimationFrame(() => {
+      const animation = morph(clone, plusBtn.getBoundingClientRect(), true);
+      if (!animation) { clone.remove(); return; }
+      animation.oncancel = () => clone.remove();
+      animation.onfinish = () => {
+        clone.remove();
+        plusBtn.animate([{ transform: 'scale(.78)' }, { transform: 'scale(1.15)' }, { transform: 'none' }], { duration: 230 });
+      };
+    });
+  }
+
   function buildEmptySuggestionRail() {
     const rail = document.createElement('div');
-    rail.className = 'empty-suggestion-rail';
+    rail.className = 'ctFirst';
+    const intro = document.createElement('div');
+    intro.className = 'ctIntro';
+    const prompts = document.createElement('div');
+    prompts.className = 'ctPrompts';
 
-    const prompt = document.createElement('div');
-    prompt.className = 'empty-suggestion-prompt';
-    prompt.textContent = t('chat.composer_prompt');
-    rail.appendChild(prompt);
+    const prompt = document.createElement('h2');
+    prompt.textContent = t('chat.start');
+    intro.append(createIconSvg('ragent', 29), prompt, prompts);
+    rail.append(intro);
 
-    const suggestions = [
-      { icon: 'folder-solid', tint: 'accent', label: t('chat.suggestion.organize') },
-      { icon: 'file', tint: 'green', label: t('chat.suggestion.explain') },
-      { icon: 'target-arrow', tint: 'purple', label: t('chat.suggestion.plan') },
-    ];
+    const suggestions = projectIdForChat() ? ['tree', 'changes', 'guide'] : ['files', 'changes', 'schedule'];
 
     for (const s of suggestions) {
       const chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'suggestion-pill-chip';
-      const iconSpan = document.createElement('span');
-      iconSpan.className = `suggestion-pill-icon tint-${s.tint}`;
-      iconSpan.appendChild(createIconSvg(s.icon, 16));
+      chip.className = 'ctSuggestion';
       const textSpan = document.createElement('span');
-      textSpan.textContent = s.label;
-      chip.append(iconSpan, textSpan);
+      const label = t('chat.suggestion.' + s);
+      textSpan.textContent = label;
+      chip.append(textSpan, createIconSvg('corner-down-left', 15));
       chip.addEventListener('click', () => {
-        ctx.draftText = s.label;
-        textarea.value = s.label;
+        if (ctx.sending) return;
+        ctx.draftText = label;
+        textarea.value = label;
         ctx.composerExpanded = true;
         syncComposerHeight();
         renderComposerControls();
-        requestAnimationFrame(() => textarea.focus());
+        textarea.focus({ preventScroll: true });
       });
-      rail.appendChild(chip);
+      prompts.appendChild(chip);
     }
 
+    if (!ctx.sessionId) rail.appendChild(runtimeChip);
     return rail;
   }
 
   // ---- Render TurnTimelineView (Exact Android TurnGroupProjector + splitTurnEntries) ----
-  function buildProcessDisclosure(groupKey, items) {
-    if (!items.length) return null;
-    const expanded = ctx.expandedProcessGroups.has(groupKey);
-    const wrap = document.createElement('div');
-    wrap.className = 'process-disclosure';
 
-    // Exact Android TurnTimelineView: transparent 36dp row ("处理过程 >" / "Activity >")
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'process-toggle-row';
-    toggle.append(
-      document.createTextNode(t('chat.process')),
-      createIconSvg(expanded ? 'chevron-down' : 'chevron-right', 14),
-    );
-    toggle.addEventListener('click', () => {
-      if (expanded) ctx.expandedProcessGroups.delete(groupKey);
-      else ctx.expandedProcessGroups.add(groupKey);
-      renderTimeline();
+  function queuedMessages() {
+    return Array.isArray(ctx.sessionMeta?.queuedMessages) ? ctx.sessionMeta.queuedMessages.filter(Boolean) : [];
+  }
+
+  function renderChatSearch() {
+    pickerHeader(t('chat.find'));
+    const field = document.createElement('input');
+    field.type = 'search';
+    field.className = 'chat-search-input';
+    field.placeholder = t('chat.find');
+    field.setAttribute('aria-label', field.placeholder);
+    const results = document.createElement('div');
+    results.className = 'chat-search-results';
+    const update = () => {
+      results.replaceChildren();
+      const query = field.value.trim().toLocaleLowerCase();
+      if (!query) return;
+      const selector = '.turn-user-text, .turn-assistant-prose, .plan-card-body, .async-question-card';
+      const matches = [...timelineInner.querySelectorAll(selector)].reverse();
+      for (const node of matches) {
+        const content = node.textContent.trim();
+        const index = content.toLocaleLowerCase().indexOf(query);
+        if (index < 0) continue;
+        const hit = teamButton(content.slice(Math.max(0, index - 45), index + query.length + 80), () => {
+          const target = node.isConnected ? node : [...timelineInner.querySelectorAll(selector)].reverse()
+            .find((item) => item.textContent.trim() === content);
+          if (!target) { update(); return; }
+          closePopover(true);
+          if (!team.hidden) showMainConversation(true);
+          ctx.followTail = false;
+          requestAnimationFrame(() => {
+            target.scrollIntoView({ block: 'center', behavior: compactMotion() ? 'instant' : 'smooth' });
+            if (!compactMotion()) target.animate?.([{ opacity: .35 }, { opacity: 1 }], { duration: 470 });
+          });
+        });
+        hit.classList.add('chat-search-hit');
+        results.append(hit);
+      }
+      if (!results.childElementCount) teamNote(results, t('chat.no_results'));
+      if (ctx.hasOlder) results.append(teamButton(t('chat.load_older'), async (event) => {
+        event.currentTarget.disabled = true;
+        await loadOlderEvents();
+        if (field.isConnected) update();
+      }));
+    };
+    field.addEventListener('input', update);
+    popoverEl.append(field, results);
+  }
+
+  function renderInbox() {
+    const count = ctx.pendingApprovals.length;
+    const queued = queuedMessages().length;
+    inbox.hidden = !count && !queued;
+    if (inbox.hidden) {
+      if (ctx.popoverMode === 'inbox') closePopover();
+      inbox.replaceChildren();
+      return;
+    }
+    const first = ctx.pendingApprovals[0];
+    for (const [kind, amount, label, glyph] of [
+      ['approval', count, [t('chat.approval_pending'), first?.title || first?.toolName || (count > 1 ? count : '')].filter(Boolean).join(' · '), 'shield-check'],
+      ['queue', queued, queued + ' · ' + t('chat.queue'), 'list-ordered'],
+    ]) {
+      let pill = inbox.querySelector('[data-inbox="' + kind + '"]');
+      if (!amount) { pill?.remove(); continue; }
+      if (!pill) {
+        pill = document.createElement('button');
+        pill.type = 'button';
+        pill.dataset.inbox = kind;
+        pill.className = 'chat-inbox-pill';
+        pill.addEventListener('click', () => openPopover('inbox', pill));
+        if (kind === 'approval') inbox.prepend(pill);
+        else inbox.append(pill);
+      }
+      if (pill.textContent !== label) {
+        const copy = document.createElement('span');
+        copy.textContent = label;
+        pill.replaceChildren(createIconSvg(glyph, 17), copy, createIconSvg('chevron-up', 16));
+      }
+    }
+    if (ctx.popoverMode === 'inbox') renderInboxPanel();
+  }
+
+  function renderInboxPanel() {
+    const scope = popoverAnchor?.dataset.inbox;
+    const messages = scope === 'approval' ? [] : queuedMessages();
+    const approvals = scope === 'queue' ? [] : ctx.pendingApprovals;
+    if (!messages.length && !approvals.length) return closePopover();
+    const signature = JSON.stringify([
+      approvals.map((item) => [item.approvalId, item.id, item.status, ctx.approvalDrafts.get(String(item.approvalId || item.id || 'apr'))?.submitting]),
+      messages.map((item) => [item.requestId, ctx.queueBusy.has(item.requestId)]),
+    ]);
+    // Keep form nodes mounted through streaming updates and keyboard resize.
+    if (signature === inboxSignature) return;
+    inboxSignature = signature;
+    const scroll = popoverEl.scrollTop;
+    const focus = document.activeElement;
+    popoverEl.dataset.mode = 'inbox';
+    popoverEl.replaceChildren();
+    pickerHeader(t(approvals.length ? 'chat.approval_title' : 'chat.queue'));
+    for (const apr of approvals) popoverEl.appendChild(buildApprovalCard(apr));
+    for (const message of messages) {
+      const item = document.createElement('div');
+      item.className = 'chat-queue-item';
+      const body = document.createElement('p');
+      const content = String(message.text || '');
+      body.textContent = message.asyncQuestionReplies?.length || /<send_user_message_question_reply\b/i.test(content)
+        ? t('chat.question.answered')
+        : content || (message.attachments || []).map((file) => file.originalName || file.name).join(', ');
+      item.append(body);
+      for (const action of ['steer', 'delete']) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'text-action-btn';
+        button.textContent = t(action === 'steer' ? 'chat.steer' : 'chat.remove');
+        button.disabled = !message.requestId || ctx.queueBusy.has(message.requestId);
+        button.addEventListener('click', () => changeQueue(message.requestId, action));
+        item.append(button);
+      }
+      popoverEl.append(item);
+    }
+    popoverEl.scrollTop = scroll;
+    if (focus?.dataset?.draftFocusKey) {
+      const replacement = [...popoverEl.querySelectorAll('[data-draft-focus-key]')]
+        .find((el) => el.dataset.draftFocusKey === focus.dataset.draftFocusKey);
+      replacement?.focus({ preventScroll: true });
+      if (replacement && typeof focus.selectionStart === 'number') replacement.setSelectionRange(focus.selectionStart, focus.selectionEnd);
+    }
+  }
+
+  async function changeQueue(requestId, action) {
+    const transport = getTransport?.();
+    if (!transport?.isRealtimeConnected?.() || !ctx.sessionId || ctx.queueBusy.has(requestId)) return;
+    const gen = ctx.openGeneration;
+    ctx.queueBusy.add(requestId);
+    renderInboxPanel();
+    try {
+      const res = await transport.fetch('/api/sessions/' + encodeURIComponent(ctx.sessionId) + '/queue', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, requestId }),
+      });
+      const data = await res.json();
+      if (gen !== ctx.openGeneration) return;
+      if (!res.ok) throw new Error(data?.error || 'HTTP ' + res.status);
+      if (data?.session) ctx.sessionMeta = data.session;
+      onCatalogDirty?.();
+      void fetchDelta();
+    } catch (err) {
+      if (gen === ctx.openGeneration) onToast?.(err?.message || t('chat.send_failed'));
+    } finally {
+      if (gen === ctx.openGeneration) {
+        ctx.queueBusy.delete(requestId);
+        renderInbox();
+      }
+    }
+  }
+
+  function memberName(member) {
+    if (member.canonicalId === ctx.teamRootId) return t('chat.main');
+    return member.displayName || member.name || member.role || member.canonicalId;
+  }
+
+  function memberState(state) {
+    const key = state === 'completed' ? 'done' : state === 'running' ? 'working' : state;
+    return ['working','waiting','blocked','done','idle','failed','paused','reviewing','provisioning'].includes(key)
+      ? t('chat.member_' + key) : '';
+  }
+
+  function memberStatus(member) {
+    return [...new Set([member.role, member.executionHarnessId, member.model,
+      member.activity?.text || memberState(member.activity?.state) || memberState(member.status)].filter(Boolean))].join(' · ');
+  }
+
+  function updateTeamBar() {
+    if (team.hidden) return;
+    const expand = mountEl.dataset.team === 'main';
+    teamBar.setAttribute('aria-expanded', String(expand));
+    const text = document.createElement('span');
+    text.textContent = expand ? t('chat.graph') + ' · ' + t('chat.member_count', { n: ctx.team.length }) : t('chat.main');
+    if (!expand) {
+      const status = document.createElement('small');
+      status.textContent = ctx.currentAction || ctx.liveProgressText ||
+        timelineInner.querySelector('.turn-group:last-child .turn-assistant-prose')?.textContent ||
+        ctx.sessionMeta?.title || '';
+      if (status.textContent) text.appendChild(status);
+    }
+    teamBar.replaceChildren(text, createIconSvg(expand ? 'chevron-down' : 'chevron-up', 17));
+    if (expand) teamBar.prepend(createIconSvg('network', 17));
+  }
+
+  function showMainConversation(expand) {
+    if (team.hidden) return;
+    mountEl.dataset.team = expand ? 'main' : 'graph';
+    team.inert = expand;
+    updateTeamBar();
+    if (ctx.followTail) scrollToBottom();
+  }
+
+  function endTeamPane() {
+    if (ctx.teamPane) clearTimeout(ctx.teamPane.timer);
+    ctx.teamPane = null;
+  }
+
+  function teamButton(label, onClick, icon = '') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'text-action-btn';
+    if (icon) {
+      button.append(createIconSvg(icon, 18));
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    } else button.textContent = label;
+    if (onClick) button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function openTeamPane(kind, member = null, anchor = null) {
+    if (member && member.canonicalId === ctx.teamRootId) {
+      closePopover(true);
+      showMainConversation(true);
+      return;
+    }
+    endTeamPane();
+    ctx.teamPane = { kind, member, session: ctx.sessionId, gen: ctx.openGeneration, entries: [], channel: '' };
+    if (anchor) openPopover('team', anchor);
+    else renderPopover();
+  }
+
+  function teamNote(container, text, style = '') {
+    const note = document.createElement('p');
+    note.className = style || 'popover-supporting';
+    note.textContent = text;
+    container.append(note);
+    return note;
+  }
+
+  function currentTeamPane(pane) {
+    return ctx.teamPane === pane && ctx.popoverMode === 'team' &&
+      ctx.sessionId === pane.session && ctx.openGeneration === pane.gen;
+  }
+
+  async function teamRequest(pane, path, options = {}) {
+    const transport = getTransport?.();
+    if (!currentTeamPane(pane) || !transport?.isRealtimeConnected?.()) throw new Error(t('chat.connect_first'));
+    const policy = pane.kind === 'collab_settings';
+    const endpoint = policy ? '/collaboration-policy' + path : '/organization/' + path;
+    const res = await transport.fetch('/api/sessions/' + encodeURIComponent(pane.session) + endpoint, {
+      method: 'GET', lane: 'bg', ...options,
     });
-    wrap.appendChild(toggle);
+    const data = await res.json().catch(() => null);
+    if (!currentTeamPane(pane)) return null;
+    if (policy) {
+      if (res.status === 409) throw new Error(t('chat.collab_conflict'));
+      if (res.status === 401 || res.status === 403) throw new Error(t('chat.collab_forbidden'));
+      if (res.status === 404 || res.status === 501) throw new Error(t('chat.collab_unsupported'));
+      if (!res.ok || data?.sessionId !== pane.session || !Number.isSafeInteger(data?.revision) ||
+          typeof data.baseCanDelegate !== 'boolean' || typeof data.effective?.canDelegate !== 'boolean') {
+        throw new Error(data?.error || t('chat.collab_load_error'));
+      }
+      return data;
+    }
+    if (!res.ok || !data || (data.rootSessionId && data.rootSessionId !== pane.session)) {
+      if ([401, 403, 404, 409].includes(res.status)) {
+        pane.entries = [];
+        pane.surface.replaceChildren();
+        if (res.status === 401 || res.status === 403) ctx.teamDrafts.clear();
+        ctx.teamUpdatedAt = 0;
+        void refreshTeam();
+      }
+      throw new Error(data?.error || t('chat.load_failed'));
+    }
+    return data;
+  }
 
-    if (expanded) {
-      const list = document.createElement('div');
-      list.className = 'process-list';
-      items.forEach((pEv, pIdx) => {
-        const pType = String(pEv.type || '').toLowerCase();
-        const detailText = extractEventText(pEv);
-        if (pType.includes('think') || pType === 'reasoning') {
-          const tKey = pEv.id || `${groupKey}-t-${pIdx}`;
-          const tOpen = ctx.expandedThinkingRows.has(tKey);
-          const tRow = document.createElement('div');
-          tRow.className = 'thinking-row';
-          const tState = String(pEv.state || pEv.status || '').trim().toLowerCase();
-          if (tState) tRow.dataset.state = tState;
-          const tHead = document.createElement('button');
-          tHead.type = 'button';
-          tHead.className = `thinking-header${tOpen ? ' is-open' : ''}`;
-          const firstLine = detailText.split('\n').map((l) => l.trim()).find(Boolean) || '';
-          const lbl = document.createElement('span');
-          lbl.textContent = t('chat.thinking');
-          tHead.appendChild(lbl);
-          if (!tOpen && firstLine) {
-            const prev = document.createElement('span');
-            prev.className = 'thinking-preview';
-            prev.textContent = firstLine;
-            tHead.appendChild(prev);
-          } else {
-            const sp = document.createElement('span');
-            sp.style.flex = '1';
-            tHead.appendChild(sp);
-          }
-          if (detailText) {
-            tHead.appendChild(createIconSvg(tOpen ? 'chevron-down' : 'chevron-right', 14));
-            tHead.addEventListener('click', () => {
-              if (tOpen) ctx.expandedThinkingRows.delete(tKey);
-              else ctx.expandedThinkingRows.add(tKey);
-              renderTimeline();
+  function renderTeamPicker() {
+    const pane = ctx.teamPane;
+    if (!pane) {
+      pickerHeader(t(ctx.team.length > 1 ? 'chat.members' : 'chat.team'));
+      pickerRow(t('chat.collab_settings'), '', () => openTeamPane('collab_settings'));
+      if (ctx.team.length < 2) return;
+      pickerRow(t('chat.tasks'), '', () => openTeamPane('tasks'));
+      pickerRow(t('chat.board'), '', () => openTeamPane('board'));
+      for (const member of ctx.team) {
+        const row = pickerRow(memberName(member), memberStatus(member), () => openTeamPane('member', member));
+        row.classList.add('chat-team-member');
+      }
+      return;
+    }
+    pickerHeader(pane.member ? memberName(pane.member) : t('chat.' + pane.kind), true);
+    const toolbar = popoverEl.querySelector('.popover-head');
+    pane.refresh = teamButton(t('nav.refresh'), () => loadTeamPane(pane), 'refresh');
+    toolbar.insertBefore(pane.refresh, toolbar.lastElementChild);
+    pane.surface = document.createElement('div');
+    pane.surface.className = 'chat-team-surface';
+    pane.status = document.createElement('div');
+    pane.status.className = 'popover-supporting';
+    pane.status.setAttribute('role', 'status');
+    popoverEl.append(pane.status, pane.surface);
+    pane.status.textContent = t('settings.permission_loading');
+    void loadTeamPane(pane);
+  }
+
+  async function loadTeamPane(pane, direction = '') {
+    if (!currentTeamPane(pane) || pane.busy) return;
+    clearTimeout(pane.timer);
+    pane.busy = pane.refresh.disabled = true;
+    let poll = false;
+    try {
+      if (pane.kind === 'member') {
+        poll = await readMember(pane, direction);
+      } else if (pane.kind === 'collab_settings') {
+        const policy = await teamRequest(pane, '');
+        if (policy) renderCollaborationPolicy(pane, policy);
+      } else if (pane.kind === 'board') {
+        const query = new URLSearchParams({ limit: '200' });
+        if (pane.channel) query.set('channel', pane.channel);
+        const data = await teamRequest(pane, 'board?' + query);
+        if (data) renderTeamBoard(pane, data);
+      } else {
+        await refreshTeam(true);
+        if (!currentTeamPane(pane)) return;
+        pane.surface.replaceChildren();
+        for (const member of ctx.team) {
+          const task = member.currentTask?.objective || member.currentActivity || member.resultPacketSummary || member.resultSummary;
+          if (!task) continue;
+          const item = teamButton(memberName(member), () => openTeamPane('member', member));
+          item.className = 'chat-member-task';
+          teamNote(item, [memberState(member.currentTask?.state), task].filter(Boolean).join(' · '));
+          pane.surface.append(item);
+        }
+        if (!pane.surface.childElementCount) teamNote(pane.surface, t('chat.no_tasks'));
+      }
+      if (currentTeamPane(pane)) pane.status.textContent = '';
+    } catch (error) {
+      if (currentTeamPane(pane)) pane.status.textContent = error?.message || t('chat.load_failed');
+    } finally {
+      pane.busy = pane.refresh.disabled = false;
+      if (poll && currentTeamPane(pane)) {
+        pane.timer = setTimeout(() => {
+          if (document.visibilityState !== 'hidden' && mountEl.getClientRects().length) void loadTeamPane(pane, 'after');
+        }, 3600);
+      }
+    }
+  }
+
+  async function readMember(pane, direction) {
+    const ref = pane.member.conversation;
+    const content = pane.surface;
+    if (!ref?.ref) {
+      content.replaceChildren();
+      teamNote(content, memberStatus(pane.member));
+      return false;
+    }
+    const query = new URLSearchParams({ limit: '50' });
+    if (direction === 'before') query.set('beforeSeq', pane.before);
+    if (direction === 'after' && pane.after) query.set('afterSeq', pane.after);
+    const page = await teamRequest(pane, 'members/' + encodeURIComponent(ref.ref) + '/conversation?' + query);
+    if (!page) return false;
+    if (page.reset || !Number.isSafeInteger(page.generation) || page.generation !== ref.generation ||
+        !['full','captured_only','activity_only','unavailable'].includes(page.scope) ||
+        (pane.revision != null && page.revision != null && page.revision < pane.revision)) {
+      pane.entries = [];
+      content.replaceChildren();
+      throw new Error(t('chat.load_failed'));
+    }
+    const oldHeight = content.scrollHeight;
+    const oldTop = content.scrollTop;
+    const atTail = oldHeight - oldTop - content.clientHeight < 36;
+    const reset = !direction || pane.scope !== page.scope;
+    const entries = new Map((reset ? [] : pane.entries).map((item) => [eventSeq(item), item]));
+    if (page.scope === 'full' || page.scope === 'captured_only') {
+      for (const item of page.entries || []) {
+        if (eventSeq(item)) entries.set(eventSeq(item), item);
+      }
+    } else entries.clear();
+    pane.scope = page.scope;
+    pane.revision = page.revision;
+    if (reset || direction === 'before') pane.before = page.hasMoreBefore && page.nextBeforeSeq;
+    if (reset || direction !== 'before') pane.after = page.nextAfterSeq;
+    const next = [...entries.values()].sort((a, b) => eventSeq(a) - eventSeq(b));
+    const status = memberState(page.activity?.state) || memberStatus(pane.member);
+    const signature = JSON.stringify([status, pane.scope, pane.before, page.gap, page.coverage, next]);
+    if (signature !== pane.signature) {
+      pane.signature = signature;
+      pane.entries = next;
+      content.replaceChildren();
+      teamNote(content, status);
+      if (pane.before) content.append(teamButton(t('chat.load_older'), () => loadTeamPane(pane, 'before')));
+      if (page.scope === 'activity_only' || page.scope === 'unavailable') teamNote(content, t('chat.activity_only'));
+      else if (page.scope === 'captured_only' || page.gap || page.coverage === 'unknown') teamNote(content, t('chat.captured'));
+      for (const turn of projectTurnGroups(next, false)) {
+        if (turn.userText) teamNote(content, /<send_user_message_question_reply\b/i.test(turn.userText)
+          ? t('chat.question.answered') : turn.userText, 'team-prompt');
+        for (const event of turn.outsideEntries) {
+          if (isProcessOnlyEvent(event)) continue;
+          const text = extractEventText(event).trim();
+          if (text) teamNote(content, text, 'team-answer');
+        }
+      }
+      if (direction === 'before') content.scrollTop = oldTop + content.scrollHeight - oldHeight;
+      else content.scrollTop = atTail || reset ? content.scrollHeight : oldTop;
+    }
+    return page.scope !== 'unavailable' && (page.hasMoreAfter || ctx.runStatus === 'running' || ctx.runStatus === 'waiting');
+  }
+
+  function renderCollaborationPolicy(pane, policy) {
+    const form = document.createElement('form');
+    form.className = 'team-policy';
+    teamNote(form, t('chat.collab_scope'));
+    const dirty = new Set();
+    let enabled = policy.effective.canDelegate;
+    const fields = new Map();
+    const update = () => {
+      for (const input of fields.values()) input.disabled = !enabled;
+      save.disabled = !dirty.size || [...fields.values()].some((field) => !field.validity.valid);
+    };
+    const row = (label, control) => {
+      const wrapper = document.createElement('label');
+      wrapper.append(document.createTextNode(label), control);
+      form.append(wrapper);
+    };
+    const delegate = createAgentoSwitch(enabled, (next) => {
+      enabled = next;
+      dirty.add('canDelegate');
+      update();
+    }, t('chat.collab_delegate'));
+    delegate.disabled = !policy.baseCanDelegate;
+    row(t('chat.collab_delegate'), delegate);
+    if (!policy.baseCanDelegate) teamNote(form, t('chat.collab_delegate_locked'));
+    for (const [key, label, min, max] of [['maxConcurrent', 'concurrent', 1, 64], ['maxChildren', 'children', 1, 200], ['maxDepth', 'depth', 0, 8]]) {
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.inputMode = 'numeric';
+      input.required = true;
+      input.min = String(min);
+      input.max = String(max);
+      input.value = String(policy.effective[key]);
+      input.addEventListener('input', () => { dirty.add(key); update(); });
+      row(t('chat.collab_' + label) + ' · ' + min + '–' + max, input);
+      fields.set(key, input);
+    }
+    async function persist(reset) {
+      if (!currentTeamPane(pane) || pane.busy || !form.isConnected) return;
+      const override = { ...policy.override };
+      for (const key of dirty) {
+        if (key !== 'canDelegate') {
+          if (enabled) override[key] = fields.get(key).valueAsNumber;
+        } else if (enabled) delete override.canDelegate;
+        else override.canDelegate = false;
+      }
+      pane.busy = pane.refresh.disabled = form.inert = true;
+      try {
+        const result = await teamRequest(pane, reset ? '?expectedRevision=' + policy.revision : '', reset
+          ? { method: 'DELETE' }
+          : { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expectedRevision: policy.revision, override }) });
+        if (!result) return;
+        if (reset) {
+          pane.status.textContent = '';
+          renderCollaborationPolicy(pane, result);
+        } else closePopover();
+      } catch (error) {
+        if (currentTeamPane(pane)) pane.status.textContent = error.message;
+      } finally {
+        pane.busy = pane.refresh.disabled = form.inert = false;
+      }
+    }
+    const save = teamButton(t('chat.collab_save'));
+    save.type = 'submit';
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!save.disabled) void persist(false);
+    });
+    const actions = document.createElement('div');
+    actions.append(teamButton(t('chat.collab_reset'), () => persist(true)), save);
+    form.append(actions);
+    update();
+    pane.surface.replaceChildren(form);
+  }
+
+  function renderTeamBoard(pane, data) {
+    const board = data.board || data.nativeBoard;
+    const content = pane.surface;
+    content.replaceChildren();
+    if (!board) {
+      teamNote(content, t('chat.no_board'));
+      return;
+    }
+    const writable = data.mode === 'ragent_swarm' && data.readOnly === false && !board.readOnly && !board.isDone;
+    const channels = (board.channels || data.channels || []).filter((channel) => channel?.name);
+    const selected = pane.channel || channels.find((channel) => channel.name === 'main')?.name || channels[0]?.name || 'main';
+    if (channels.length > 0) {
+      const tabs = document.createElement('div');
+      tabs.className = 'team-channels';
+      for (const { name } of channels) {
+        const tab = teamButton('#' + name, () => {
+          if (pane.busy || pane.channel === name) return;
+          pane.channel = name;
+          content.replaceChildren();
+          void loadTeamPane(pane);
+        });
+        tab.setAttribute('aria-pressed', String(name === selected));
+        tabs.append(tab);
+      }
+      content.append(tabs);
+    }
+    const feed = document.createElement('div');
+    feed.className = 'team-feed';
+    for (const message of board.messages || []) {
+      if ((message.channel || 'main') !== selected) continue;
+      const sender = message.senderName || message.sender || message.senderNodeId || message.senderKind;
+      const item = document.createElement('article');
+      teamNote(item, [sender, message.replyToSeq && '↩ #' + message.replyToSeq].filter(Boolean).join(' · '));
+      teamNote(item, message.bodyMarkdown || message.text || '', 'team-answer');
+      if (writable && Number.isSafeInteger(message.seq)) {
+        item.append(teamButton(t('chat.reply'), () => {
+          draft.replyToSeq = message.seq;
+          renderReply();
+          input.focus();
+        }));
+      }
+      feed.append(item);
+    }
+    content.append(feed);
+    if (!writable) {
+      teamNote(content, t('chat.readonly'));
+      feed.scrollTop = feed.scrollHeight;
+      return;
+    }
+    const draftKey = JSON.stringify([data.organizationId, selected]);
+    const draft = ctx.teamDrafts.get(draftKey) || { text: '', replyToSeq: null, busy: false };
+    ctx.teamDrafts.set(draftKey, draft);
+    const reply = document.createElement('div');
+    const renderReply = () => {
+      reply.replaceChildren();
+      if (draft.replyToSeq) {
+        reply.append(t('chat.reply') + ' #' + draft.replyToSeq, teamButton(t('chat.cancel'), () => {
+          draft.replyToSeq = null;
+          renderReply();
+        }, 'close'));
+      }
+    };
+    renderReply();
+    const form = document.createElement('form');
+    form.className = 'team-compose';
+    const input = document.createElement('textarea');
+    input.rows = 2;
+    input.value = draft.text;
+    input.placeholder = '#' + selected;
+    input.setAttribute('aria-label', t('chat.board') + ' #' + selected);
+    input.disabled = draft.busy;
+    const submit = teamButton(t('chat.send_message'), null, 'arrow-up');
+    submit.type = 'submit';
+    submit.disabled = draft.busy || !draft.text.trim();
+    input.addEventListener('input', () => {
+      draft.text = input.value;
+      submit.disabled = draft.busy || !draft.text.trim();
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!currentTeamPane(pane) || !form.isConnected || pane.busy || draft.busy || !draft.text.trim()) return;
+      const payload = { channel: selected, bodyMarkdown: draft.text.trim(), replyToSeq: draft.replyToSeq };
+      const fingerprint = JSON.stringify(payload);
+      if (draft.fingerprint !== fingerprint) {
+        draft.key = 'board_' + bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+        draft.fingerprint = fingerprint;
+      }
+      draft.busy = pane.busy = pane.refresh.disabled = input.disabled = submit.disabled = true;
+      reply.inert = feed.inert = true;
+      try {
+        const result = await teamRequest(pane, 'board/messages', {
+          method: 'POST', lane: 'fg',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': draft.key },
+          body: JSON.stringify({ ...payload, idempotencyKey: draft.key }),
+        });
+        if (result) {
+          ctx.teamDrafts.delete(draftKey);
+          content.replaceChildren();
+          pane.busy = false;
+          await loadTeamPane(pane);
+        }
+      } catch (error) {
+        if (currentTeamPane(pane)) pane.status.textContent = error?.message || t('chat.send_failed');
+      } finally {
+        draft.busy = pane.busy = pane.refresh.disabled = input.disabled = submit.disabled = false;
+        reply.inert = feed.inert = false;
+      }
+    });
+    form.append(input, submit);
+    content.append(reply, form);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function enableTeamGestures(board, graph, scale) {
+    const points = new Map();
+    let start;
+    let moved = false;
+    const reset = teamButton(t('chat.reset_graph'), () => {
+      scale = 1;
+      paint();
+      board.scrollTo({ left: (board.scrollWidth - board.clientWidth) / 2, top: 0, behavior: compactMotion() ? 'auto' : 'smooth' });
+    }, 'refresh');
+    reset.className = 'chat-team-reset';
+    const paint = () => {
+      board.dataset.scale = String(scale);
+      graph.style.transform = 'scale(' + scale + ')';
+      reset.hidden = scale === 1;
+    };
+    const center = () => {
+      const [first, second] = points.values();
+      if (!second) return { x: first.x, y: first.y, distance: 0 };
+      return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2,
+        distance: Math.hypot(first.x - second.x, first.y - second.y) };
+    };
+    board.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      if (!points.size) moved = false;
+      points.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (points.size > 1) moved = true;
+      start = center();
+    });
+    board.addEventListener('pointermove', (event) => {
+      if (!points.has(event.pointerId)) return;
+      points.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const next = center();
+      if (!moved && Math.hypot(next.x - start.x, next.y - start.y) < 6) return;
+      moved = true;
+      board.setPointerCapture(event.pointerId);
+      const bounds = board.getBoundingClientRect();
+      const ratio = start.distance && next.distance ? next.distance / start.distance : 1;
+      const old = scale;
+      scale = Math.min(2.6, Math.max(1, scale * ratio));
+      const x = (board.scrollLeft + start.x - bounds.left) * scale / old;
+      const y = (board.scrollTop + start.y - bounds.top) * scale / old;
+      paint();
+      board.scrollLeft = x - next.x + bounds.left;
+      board.scrollTop = y - next.y + bounds.top;
+      start = next;
+    });
+    const release = (event) => {
+      if (points.delete(event.pointerId) && points.size) start = center();
+    };
+    board.addEventListener('pointerup', release);
+    board.addEventListener('pointercancel', release);
+    board.addEventListener('lostpointercapture', (event) => {
+      if (event.target === board) release(event);
+    });
+    board.addEventListener('click', (event) => {
+      if (moved && event.detail) { event.preventDefault(); event.stopPropagation(); }
+    }, true);
+    paint();
+    return reset;
+  }
+
+  function renderTeam(rootId) {
+    if (ctx.team.length < 2) {
+      if (ctx.popoverMode === 'team' && ctx.teamPane?.kind !== 'collab_settings') {
+        if (ctx.teamPane || !ctx.team.length) closePopover(true);
+        else renderPopover();
+      }
+      team.hidden = true;
+      team.replaceChildren();
+      delete mountEl.dataset.team;
+      return;
+    }
+    const firstRender = team.hidden;
+    team.hidden = false;
+    if (firstRender) mountEl.dataset.team = 'graph';
+    const bar = document.createElement('div');
+    bar.className = 'chat-team-toolbar';
+    const members = document.createElement('button');
+    members.type = 'button';
+    const roster = document.createElement('div');
+    roster.className = 'tmRoster';
+    const showRoster = (visible) => {
+      team.classList.toggle('tmListing', visible);
+      members.setAttribute('aria-expanded', String(visible));
+      members.replaceChildren(createIconSvg(visible ? 'chevron-left' : 'users', 17),
+        document.createTextNode(visible ? t('chat.graph') : t('chat.member_count', { n: ctx.team.length })));
+      if (!visible) members.append(createIconSvg('chevron-right', 13));
+    };
+    showRoster(!firstRender && team.classList.contains('tmListing'));
+    members.addEventListener('click', () => showRoster(!team.classList.contains('tmListing')));
+    const tasks = teamButton(t('chat.tasks'), () => openTeamPane('tasks', null, tasks), 'list-checks');
+    bar.append(members, tasks);
+    const board = document.createElement('div');
+    board.className = 'chat-team-board';
+    const graph = document.createElement('div');
+    graph.className = 'chat-team-graph';
+    const byId = new Map(ctx.team.map((member) => [member.canonicalId, member]));
+    const levels = new Map([[rootId, 0]]);
+    const nodes = new Map();
+    for (const member of ctx.team) {
+      const parents = new Set();
+      let node = member;
+      while (node && node.canonicalId !== rootId && !parents.has(node.canonicalId)) {
+        parents.add(node.canonicalId);
+        node = byId.get(node.parentCanonicalId);
+      }
+      levels.set(member.canonicalId, parents.size);
+    }
+    const rows = Math.max(...levels.values()) + 1;
+    let columns = 1;
+    for (let level = 0; level < rows; level++) {
+      const row = ctx.team.filter((m) => levels.get(m.canonicalId) === level);
+      columns = Math.max(columns, row.length);
+      row.forEach((member, i) => nodes.set(member.canonicalId, {
+        x: 100 * (i + 1) / (row.length + 1), y: 100 * (level + .5) / rows,
+      }));
+    }
+    // Use the asymmetric layout only for its matching hierarchy. Other team
+    // sizes and relationships keep the live projection's level layout.
+    const branch = ctx.team.filter((m) => m.parentCanonicalId === rootId);
+    const leaves = ctx.team.filter((m) => m.parentCanonicalId === branch[0]?.canonicalId);
+    if (ctx.team.length === 5 && branch.length === 1 && leaves.length === 3) {
+      const points = [[137,68,48], [128,183.3,37.33], [169.1,287.2,32], [68.6,282.8,32], [315.4,184.5,32]];
+      const review = (m) => m.role === 'reviewer' || m.iconKey === 'file-magnifying-glass';
+      leaves.sort((a, b) => Number(review(a)) - Number(review(b)));
+      [rootId, branch[0].canonicalId, ...leaves.map(m => m.canonicalId)].forEach((id, i) => {
+        const [x, y, radius] = points[i];
+        nodes.set(id, { x: x / 384 * 100, y: y / 336 * 100, diameter: radius / 192 * 100 });
+      });
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    graph.append(svg);
+    graph.style.minWidth = (columns + 1) * 78 + 'px';
+    graph.style.minHeight = rows * 92 + 'px';
+    for (const member of ctx.team) {
+      const root = member.canonicalId === rootId;
+      const position = nodes.get(member.canonicalId);
+      const parent = nodes.get(member.parentCanonicalId) || nodes.get(rootId);
+      if (!root && parent) {
+        const line = document.createElementNS(svg.namespaceURI, 'line');
+        line.setAttribute('x1', parent.x + '%');
+        line.setAttribute('y1', parent.y + '%');
+        line.setAttribute('x2', position.x + '%');
+        line.setAttribute('y2', position.y + '%');
+        if (!member.relationKnown || member.role === 'reviewer') line.setAttribute('stroke-dasharray', '4 5');
+        svg.append(line);
+      }
+      const dot = document.createElement('button');
+      dot.className = 'chat-team-node';
+      dot.type = 'button';
+      dot.style.left = position.x + '%';
+      dot.style.top = position.y + '%';
+      if (position.diameter) {
+        dot.style.width = position.diameter + '%';
+        dot.style.height = 'auto';
+        dot.style.aspectRatio = '1';
+      }
+      dot.dataset.root = String(root);
+      dot.dataset.level = String(levels.get(member.canonicalId));
+      dot.title = memberName(member);
+      dot.setAttribute('aria-label', dot.title);
+      dot.dataset.attention = String(Boolean(member.activity?.actionRequired || member.blocker));
+      const glyph = ['file-code', 'file-magnifying-glass', 'brain', 'server', 'smartphone', 'monitor'].includes(member.iconKey)
+        ? member.iconKey : member.currentTask ? 'clipboard-check' : 'terminal';
+      dot.append(createIconSvg(root ? 'compass' : glyph, root ? 32 : 28));
+      dot.addEventListener('click', () => openTeamPane('member', member, dot));
+      graph.append(dot);
+      const entry = document.createElement('button');
+      entry.type = 'button';
+      const caption = document.createElement('span');
+      caption.textContent = dot.title;
+      const status = document.createElement('small');
+      status.textContent = memberStatus(member);
+      caption.append(status);
+      entry.append(createIconSvg(root ? 'compass' : glyph, 21), caption, createIconSvg('chevron-right', 14));
+      entry.addEventListener('click', () => openTeamPane('member', member, entry));
+      roster.append(entry);
+    }
+    board.append(graph);
+    const previous = team.querySelector('.chat-team-board');
+    const x = previous?.scrollLeft, y = previous?.scrollTop;
+    const reset = enableTeamGestures(board, graph, Number(previous?.dataset.scale) || 1);
+    team.replaceChildren(bar, board, reset, roster);
+    board.scrollLeft = x ?? Math.max(0, (board.scrollWidth - board.clientWidth) / 2);
+    board.scrollTop = y || 0;
+    showMainConversation(mountEl.dataset.team === 'main');
+    if (ctx.popoverMode === 'team' && !ctx.teamPane) renderPopover();
+  }
+
+  async function refreshTeam(force = false) {
+    const id = ctx.sessionId;
+    const gen = ctx.openGeneration;
+    const transport = getTransport?.();
+    if (!id || !transport?.isRealtimeConnected?.() || (!force && Date.now() - ctx.teamUpdatedAt < 12000)) return;
+    const revision = ++ctx.teamRevision;
+    const current = () => gen === ctx.openGeneration && revision === ctx.teamRevision && id === ctx.sessionId;
+    const base = '/api/sessions/' + encodeURIComponent(id) + '/organization/';
+    ctx.teamUpdatedAt = Date.now();
+    try {
+      const res = await transport.fetch(base + 'members', { method: 'GET', lane: 'bg' });
+      if (!current()) return;
+      if (!res.ok) {
+        if ([401, 403, 404].includes(res.status)) {
+          ctx.team = [];
+          ctx.teamDrafts.clear();
+          renderTeam('');
+        }
+        return;
+      }
+      const data = await res.json();
+      if (!current() || id !== data?.rootSessionId || !data.rootCanonicalId || !Array.isArray(data.members)) return;
+      // The members endpoint contains harness delegates only. The primary
+      // conversation is identified separately. Formal nodes live in projection.
+      const root = data.rootCanonicalId;
+      const members = new Map([[root, { canonicalId: root }]]);
+      for (const member of data.members) {
+        if (!member?.canonicalId || (member.canonicalId !== root && members.has(member.canonicalId))) return;
+        members.set(member.canonicalId, member);
+      }
+      if (root.startsWith('formal:')) {
+        const response = await transport.fetch(base + 'projection?version=2', { method: 'GET', lane: 'bg' });
+        if (!current()) return;
+        if (response.status === 403 || response.status === 401) {
+          ctx.team = [];
+          ctx.teamDrafts.clear();
+          renderTeam('');
+          return;
+        }
+        if (response.ok) {
+          const { projection } = await response.json();
+          if (!current() || projection?.rootSessionId !== id || projection.rootCanonicalId !== root) return;
+          ctx.organizationId = projection.organizationId || '';
+          for (const node of projection.nodes || []) {
+            const member = node.member;
+            if (!member?.canonicalId) continue;
+            members.set(member.canonicalId, {
+              ...member, role: node.role, displayName: node.displayName, iconKey: node.iconKey,
+              currentTask: node.currentTask, currentActivity: node.currentActivity, activity: node.activity,
+              status: node.status, blocker: node.blocker, resultPacketSummary: node.resultPacketSummary,
+              resultSummary: node.resultSummary,
             });
           }
-          tRow.appendChild(tHead);
-          if (tOpen && detailText) {
-            const pre = document.createElement('pre');
-            pre.className = 'thinking-detail';
-            pre.textContent = detailText;
-            tRow.appendChild(pre);
-          }
-          list.appendChild(tRow);
-        } else if (isAssistantMessageEvent(pEv)) {
-          // Intermediate assistant commentary tucked cleanly inside 处理过程
-          const comm = document.createElement('div');
-          comm.className = 'process-commentary-line';
-          comm.textContent = detailText.trim();
-          list.appendChild(comm);
-        } else {
-          const line = document.createElement('div');
-          line.className = 'process-op-line';
-          const opState = String(pEv.state || pEv.status || '').trim().toLowerCase();
-          if (opState) line.dataset.state = opState;
-          const title = resolveOperationDisplayTitle(
-            pEv,
-            buildToolSummaryMap(ctx.events),
-            detailText.split('\n')[0] || t('chat.operation_fallback'),
-          );
-          line.textContent = String(title).slice(0, 140);
-          list.appendChild(line);
         }
-      });
-      wrap.appendChild(list);
+      }
+      const next = [...members.values()];
+      if (JSON.stringify(ctx.team) === JSON.stringify(next)) return;
+      const activeMember = ctx.teamPane?.member;
+      if (activeMember && members.get(activeMember.canonicalId)?.conversation?.ref !== activeMember.conversation?.ref) {
+        closePopover(true);
+      }
+      ctx.team = next;
+      ctx.teamRootId = root;
+      renderTeam(root);
+    } catch (error) {
+      if (force && current()) throw error;
     }
-    return wrap;
+  }
+
+  // Like the Android timeline, ask for the latest run and lazily resolve older
+  // durations as they enter the viewport. Only one background read at a time.
+  const runInfo = new Map();
+  const runRows = new Map();
+  const pendingRuns = new Set();
+  let latestTurnRun = '';
+  let latestEventMode = '';
+  let runRead = null;
+  const runObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !timelineInner.contains(entry.target)) continue;
+      runObserver.unobserve(entry.target);
+      requestRunDetails(entry.target.dataset.runId);
+    }
+  }, { root: timelineScroll, rootMargin: '120px 0px' });
+
+  function clearRunDetails() {
+    runObserver.disconnect();
+    pendingRuns.clear();
+    runRows.clear();
+    runInfo.clear();
+    latestTurnRun = '';
+    latestEventMode = '';
+    runRead?.abort();
+    runRead = null;
+  }
+
+  function syncInteractionMode() {
+    if (!ctx.sessionId || ctx.optimisticTurns.length) return;
+    if (ctx.modeOverride?.untilRun && latestTurnRun && ctx.modeOverride.untilRun !== latestTurnRun) {
+      ctx.modeOverride = null;
+    }
+    const mode = ctx.modeOverride?.value || runInfo.get(latestTurnRun)?.mode || latestEventMode || ctx.sessionMeta?.interactionMode;
+    if (mode !== 'agent' && mode !== 'plan') return;
+    if (ctx.planMode === (mode === 'plan')) return;
+    ctx.planMode = mode === 'plan';
+    renderComposerControls();
+  }
+
+  function turnRunId(turn) {
+    if (turn.userEvent?.runId) return turn.userEvent.runId;
+    const related = turn.entries.filter(entry => entry.runId && !isNoticeEvent(entry)
+      && (!turn.userRequestId || !entry.requestId || entry.requestId === turn.userRequestId));
+    const ids = new Set(related.map(entry => entry.runId));
+    return ids.size === 1 ? related[0].runId : '';
+  }
+
+  function showRunDuration(id) {
+    const row = runRows.get(id);
+    const elapsed = runInfo.get(id)?.duration;
+    if (!row || elapsed == null) return;
+    const seconds = Math.floor(elapsed / 1000);
+    row.textContent = t(seconds < 60 ? 'chat.took_seconds' : 'chat.took_minutes',
+      { m: Math.floor(seconds / 60), s: seconds % 60 });
+    row.hidden = false;
+  }
+
+  async function requestRunDetails(id) {
+    const transport = getTransport?.();
+    if (!id || !transport?.isRealtimeConnected?.() || !/^[a-z0-9_-]+$/i.test(id)) return;
+    const known = runInfo.get(id);
+    if (known?.duration != null || (known && Date.now() - known.at < 30_000 && known.active === !runRows.has(id))) return;
+    pendingRuns.add(id);
+    if (runRead) return;
+    const controller = new AbortController();
+    runRead = controller;
+    try {
+      while (pendingRuns.size && !controller.signal.aborted) {
+        const runId = pendingRuns.values().next().value;
+        pendingRuns.delete(runId);
+        const info = { at: Date.now(), active: !runRows.has(runId) };
+        runInfo.set(runId, info);
+        try {
+          const response = await transport.fetch('/api/runs/' + encodeURIComponent(runId),
+            { method: 'GET', lane: 'bg', signal: controller.signal });
+          if (!response.ok) continue;
+          const data = await response.json();
+          const run = data.run || data;
+          if (controller.signal.aborted || (run.sessionId && run.sessionId !== ctx.sessionId)
+              || (run.id && run.id !== runId)) continue;
+          if (['agent', 'plan'].includes(run.interactionMode)) info.mode = run.interactionMode;
+          if (runId === latestTurnRun) syncInteractionMode();
+          if (!/^(completed|finished|succeeded|success|failed|error|interrupted|cancelled|canceled)$/i.test(run.state || run.status)) continue;
+          const time = value => typeof value === 'number' ? value : Date.parse(value);
+          const start = time(run.startedAt || run.createdAt);
+          const end = time(run.finishedAt || run.completedAt || run.finalizedAt);
+          const elapsed = run.durationMs ?? (end - start);
+          if (!Number.isFinite(elapsed) || elapsed < 0) continue;
+          info.duration = elapsed;
+          showRunDuration(runId);
+          if (ctx.followTail) scrollToBottom(false);
+        } catch {
+          // Expired runs have no duration. Do not approximate it from message dates.
+        }
+      }
+    } finally {
+      if (runRead === controller) runRead = null;
+    }
   }
 
   function renderTimeline() {
+    runObserver.disconnect();
+    runRows.clear();
+    pendingRuns.clear();
+    latestTurnRun = '';
+    latestEventMode = '';
+    renderInbox();
+    updateTeamBar();
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const activeDraftFocus = activeEl && timelineInner.contains(activeEl) && activeEl.dataset?.draftFocusKey
       ? {
@@ -3532,6 +4875,7 @@ export function createNativeChatController({
     }
 
     if (!ctx.events.length && !ctx.optimisticTurns.length && !ctx.streamingText) {
+      syncInteractionMode();
       timelineInner.classList.add('is-empty-state');
       timelineInner.appendChild(buildEmptySuggestionRail());
       return;
@@ -3565,8 +4909,22 @@ export function createNativeChatController({
         }));
       }
 
-      const procEl = buildProcessDisclosure(`proc-${turn.key}`, turn.processEntries);
-      if (procEl) groupEl.appendChild(procEl);
+      const runId = turnRunId(turn);
+      if (turn.isLastTurn) {
+        latestTurnRun = runId || '';
+        const mode = turn.userEvent?.interactionMode;
+        if (mode === 'agent' || mode === 'plan') latestEventMode = mode;
+      }
+      if (runId && !turn.isTurnActive) {
+        const label = document.createElement('div');
+        label.className = 'turn-duration';
+        label.hidden = true;
+        groupEl.appendChild(label);
+        runRows.set(runId, label);
+        groupEl.dataset.runId = runId;
+        showRunDuration(runId);
+        runObserver.observe(groupEl);
+      }
 
       turn.outsideEntries.forEach((ev, outIdx) => {
         if (isAsyncMessageEvent(ev)) {
@@ -3603,7 +4961,7 @@ export function createNativeChatController({
           event: ev,
           isStreaming: Boolean(turn.isTurnActive && isLastOutside),
           showActionBar: showCopyBar,
-          showBranch: showCopyBar && Boolean(ctx.sessionId),
+          showBranch: showCopyBar && turn.isLastTurn && Boolean(ctx.sessionId),
           lastUserTurn: showRegenerate ? { text: turn.userText, requestId: turn.userRequestId } : null,
         }));
       });
@@ -3611,6 +4969,8 @@ export function createNativeChatController({
       timelineInner.appendChild(groupEl);
     }
 
+    syncInteractionMode();
+    if (ctx.paneVisible) void requestRunDetails(latestTurnRun);
     for (const opt of ctx.optimisticTurns) {
       const groupEl = document.createElement('div');
       groupEl.className = 'turn-group';
@@ -3626,7 +4986,8 @@ export function createNativeChatController({
 
     if (ctx.streamingText) {
       timelineInner.appendChild(buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }));
-    } else if (ctx.runStatus === 'running') {
+    }
+    if (ctx.runStatus === 'running') {
       const live = document.createElement('div');
       live.className = 'live-thinking-row';
       const dot = document.createElement('span');
@@ -3637,11 +4998,15 @@ export function createNativeChatController({
       if (ctx.revealedAction !== actionKey) txt.className = 'live-action-wipe';
       ctx.revealedAction = actionKey;
       live.append(dot, txt);
+      if (onOpenRunDetails) {
+        live.setAttribute('role', 'button');
+        live.tabIndex = 0;
+        live.addEventListener('click', () => onOpenRunDetails());
+        live.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenRunDetails(); }
+        });
+      }
       timelineInner.appendChild(live);
-    }
-
-    for (const apr of ctx.pendingApprovals) {
-      timelineInner.appendChild(buildApprovalCard(apr));
     }
 
     if (activeDraftFocus) {
@@ -3763,7 +5128,7 @@ export function createNativeChatController({
       block.appendChild(buildAttachmentsStrip(attachments));
     }
 
-    // Exact Android AgentMessageActionBar: 48dp hit targets, 32dp circular discs (Copy + Branch + 2-arrow Regenerate)
+    // Older replies retain only the read-only actions.
     if (showActionBar && text) {
       const bar = document.createElement('div');
       bar.className = 'agent-action-bar';
@@ -3799,6 +5164,8 @@ export function createNativeChatController({
           void branchFromEvent(event);
         }));
       }
+
+      if (onReport) bar.appendChild(makeAction('flag', t('library.feedback'), onReport));
 
       if (lastUserTurn?.text) {
         bar.appendChild(makeAction('refresh', t('chat.regenerate'), () => {
@@ -4062,6 +5429,9 @@ export function createNativeChatController({
       const data = await res.json().catch(() => ({}));
       if (action === 'execute') {
         ctx.planMode = false;
+        // The originating proposal stays visible after Execute. Its completed
+        // plan run must not switch the composer back before the new run arrives.
+        ctx.modeOverride = latestTurnRun ? { value: 'agent', untilRun: latestTurnRun } : null;
         if (ctx.sessionMeta) ctx.sessionMeta.interactionMode = 'agent';
         onToast?.(t('chat.plan.started'));
       } else {
@@ -4168,7 +5538,7 @@ export function createNativeChatController({
               inp.required = true;
               const btn = document.createElement('button');
               btn.type = 'submit';
-              btn.className = 'pill-btn pill-btn-primary full-width';
+              btn.className = 'pill-btn pill-btn-primary rg-action';
               btn.textContent = t('chat.plan.revise');
               form.append(inp, btn);
               form.addEventListener('submit', (e) => {
@@ -4482,19 +5852,21 @@ export function createNativeChatController({
   }
 
   function persistSessionRuntime(patch) {
+    const session = ctx.sessionMeta || ctx.pendingCreation;
+    // A local choice belongs to the next message, including while the PATCH
+    // is in flight. Other devices must not overwrite that unsent choice.
+    if (patch?.interactionMode) ctx.modeOverride = { value: patch.interactionMode };
     if (patch && typeof patch === 'object') {
-      if (ctx.sessionMeta) {
-        if (typeof patch.tool === 'string') ctx.sessionMeta.tool = patch.tool;
-        if (typeof patch.model === 'string') ctx.sessionMeta.model = patch.model;
-        if (typeof patch.effort === 'string') ctx.sessionMeta.effort = patch.effort;
-        if (typeof patch.riskMode === 'string') ctx.sessionMeta.riskMode = patch.riskMode;
-        if (typeof patch.interactionMode === 'string') ctx.sessionMeta.interactionMode = patch.interactionMode;
+      if (session) {
+        for (const key of ['tool', 'providerProfile', 'model', 'effort', 'riskMode', 'interactionMode']) {
+          if (typeof patch[key] === 'string') session[key] = patch[key];
+        }
       }
       notifyOuterState();
     }
     const transport = getTransport?.();
-    if (!ctx.sessionId || !transport?.isRealtimeConnected?.()) return Promise.resolve();
-    const sessionId = ctx.sessionId;
+    const sessionId = ctx.sessionId || ctx.pendingCreation?.id;
+    if (!sessionId || !transport?.isRealtimeConnected?.()) return Promise.resolve();
     const nextPersist = Promise.resolve(ctx.pendingRuntimePersist)
       .catch(() => {})
       .then(async () => {
@@ -4531,6 +5903,25 @@ export function createNativeChatController({
     const evSessId = String(payload.sessionId || payload.session_id || '');
     if (evSessId && evSessId !== ctx.sessionId) return;
     const type = String(payload.type || '').toLowerCase();
+    if (type === 'organization_invalidated') {
+      if (ctx.organizationId && payload.organizationId && payload.organizationId !== ctx.organizationId) return;
+      if (ctx.teamRefreshTimer) return;
+      ctx.teamRefreshTimer = setTimeout(() => {
+        ctx.teamRefreshTimer = null;
+        ctx.teamUpdatedAt = 0;
+        const pane = ctx.teamPane;
+        if (ctx.popoverMode === 'team' && pane && !pane.busy && pane.kind === 'tasks') {
+          void loadTeamPane(pane);
+          return;
+        }
+        void refreshTeam();
+        if (ctx.popoverMode === 'team' && pane?.kind === 'board' && !pane.busy &&
+            !pane.surface.contains(document.activeElement) && !pane.surface.querySelector('textarea')?.value) {
+          void loadTeamPane(pane);
+        }
+      }, 1200);
+      return;
+    }
     if (type === 'session_events' && Array.isArray(payload.events)) {
       let hasStreamDelta = false;
       let hasOther = false;
@@ -4552,7 +5943,7 @@ export function createNativeChatController({
       }
       if (hasStreamDelta || ctx.liveProgressText) {
         notifyOuterState();
-        if (hasStreamDelta) {
+        if (hasStreamDelta || ctx.liveProgressText) {
           renderComposerControls();
           renderTimeline();
           if (ctx.followTail) scrollToBottom(false);
@@ -4566,6 +5957,8 @@ export function createNativeChatController({
       if (title) {
         ctx.liveProgressText = title;
         notifyOuterState();
+        renderTimeline();
+        if (ctx.followTail) scrollToBottom(false);
       }
       return;
     }
@@ -4585,20 +5978,48 @@ export function createNativeChatController({
   }
 
   function stopPolling() {
+    stopIdleWait();
     if (ctx.pollTimer) {
       clearInterval(ctx.pollTimer);
       ctx.pollTimer = null;
     }
   }
 
+  document.addEventListener('visibilitychange', onVisibilityChange);
   renderComposerControls();
 
   return {
     openSession,
-    startNewSession() {
-      void openSession('');
+    setPaneVisible(visible) {
+      if (ctx.paneVisible === visible) return;
+      ctx.paneVisible = visible;
+      if (visible) void requestRunDetails(latestTurnRun);
+      onVisibilityChange();
     },
-    openEffortPopover(mode = 'effort') {
+    startNewSession(projectId = '', initial = null) {
+      void openSession('', projectId, initial);
+    },
+    dismissOverlay: goBack,
+    getDraftSummary() {
+      return ctx.draftText.trim().slice(0, 100) || ctx.attachments[0]?.name || '';
+    },
+    isDraftSession(id, instanceId, latestSeq) {
+      const key = candidateKey(instanceId, id);
+      if (Number(latestSeq) > 0) provisionalSessions.delete(key);
+      return provisionalSessions.has(key);
+    },
+    openTargetPicker() {
+      if (!ctx.sessionId && !ctx.pendingCreation && !ctx.sending) openPopover('target', targetButton);
+    },
+    openCollaboration() {
+      if (ctx.sessionId) openPopover('team', team.querySelector('button') || plusBtn);
+    },
+    openFind() {
+      if (!ctx.sessionId) return;
+      openPopover('find', plusBtn);
+      popoverEl.querySelector('.chat-search-input')?.focus({ preventScroll: true });
+    },
+    openEffortPopover(mode = 'runtime') {
       openPopover(mode);
     },
     getRuntimeState() {
@@ -4628,6 +6049,10 @@ export function createNativeChatController({
       if (!patch || typeof patch !== 'object') return;
       const persistPatch = {};
       if (typeof patch.tool === 'string' && patch.tool.trim()) {
+        if (ctx.selectedTool !== patch.tool.trim()) {
+          ctx.selectedProvider = '';
+          ctx.providers = [];
+        }
         ctx.selectedTool = patch.tool.trim();
         persistPatch.tool = ctx.selectedTool;
         const cached = getModelsEntryForTool(ctx.selectedTool);
@@ -4684,8 +6109,6 @@ export function createNativeChatController({
       scrollBottomFab.setAttribute('aria-label', t('chat.scroll_bottom'));
       plusBtn.title = t('chat.actions.title');
       plusBtn.setAttribute('aria-label', t('chat.actions.title'));
-      speedoBtn.title = t('chat.thinking_effort');
-      speedoBtn.setAttribute('aria-label', t('chat.thinking_effort'));
       micBtn.title = t('chat.voice.start');
       micBtn.setAttribute('aria-label', t('chat.voice.start'));
       fsToggleBtn.title = t('chat.fullscreen_edit');
@@ -4696,6 +6119,22 @@ export function createNativeChatController({
     },
     refresh() { return fetchDelta(); },
     refreshLinkPreviews() { renderTimeline(); },
+    async useConfiguredProvider({ agentType, providerId }) {
+      const generation = ctx.openGeneration;
+      await loadToolsCatalog({ refresh: true });
+      if (generation !== ctx.openGeneration) return;
+      const tool = toolForFamily(agentType);
+      if (!tool || !providerId) return;
+      ctx.selectedTool = tool.id;
+      ctx.selectedProvider = providerId;
+      ctx.selectedModel = '';
+      ctx.providers = [];
+      renderComposerControls();
+      await persistSessionRuntime({ tool: tool.id, providerProfile: providerId, model: '' });
+      if (generation !== ctx.openGeneration || ctx.selectedProvider !== providerId) return;
+      void loadProviders();
+      void loadModelsForTool(tool.id, { refresh: true });
+    },
     refreshRuntimeCatalog() { return loadToolsCatalog({ refresh: true }); },
     cancelRun: cancelCurrentRun,
     compactSession: compactCurrentSession,
@@ -4703,13 +6142,13 @@ export function createNativeChatController({
     getRunDetails() {
       const toolMeta = getSelectedToolMeta();
       const modelMeta = getSelectedModelMeta();
-      const durationMs = ctx.runStartedAt > 0
+      const durationMs = runInfo.get(latestTurnRun)?.duration ?? (ctx.runStartedAt > 0
         ? Math.max(0, (ctx.runEndedAt || Date.now()) - ctx.runStartedAt)
-        : 0;
+        : 0);
       const toolCallCount = ctx.stepTraces.filter((s) => s.isTool).length || ctx.stepTraces.length;
       return {
         sessionId: ctx.sessionId,
-        projectId: ctx.sessionMeta?.projectId || getActiveProjectId?.() || '',
+        projectId: projectIdForChat(),
         projectName: resolveProjectName(),
         title: ctx.sessionMeta?.title || ctx.sessionMeta?.name || t('chat.new_conversation'),
         runStatus: ctx.runStatus,
@@ -4727,6 +6166,13 @@ export function createNativeChatController({
       };
     },
     destroy() {
+      ctx.openGeneration++;
+      clearRunDetails();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearTimeout(ctx.teamRefreshTimer);
+      endTeamPane();
+      ctx.teamDrafts.clear();
+      composerObserver.disconnect();
       stopPolling();
       if (ctx.voiceListening) stopVoiceCapture({ commit: false });
       closePopover();

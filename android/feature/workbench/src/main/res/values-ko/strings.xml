@@ -265,7 +265,7 @@
     <string name="sign_in_guide_title">같은 계정으로\n업무용 컴퓨터 찾기</string>
     <string name="sign_in_guide_continue_with_google">Google로 계속하기</string>
     <string name="sign_in_guide_google_account">Google\n계정</string>
-    <string name="sign_in_guide_connection_path_description">Google 계정으로 이 휴대전화와 업무용 컴퓨터를 연결합니다.</string>
+    <string name="sign_in_guide_connection_path_description">휴대전화와 컴퓨터의 연결을 나타내는 그림</string>
     <string name="welcome_connection_methods_title">컴퓨터에서\n연결을 설정하세요.</string>
     <string name="welcome_connection_methods_detail">두 기기에서 같은 Google 계정으로 로그인한 뒤 ‘직접 연결 시도’를 누르세요. 로그인 없이 연결하려면 컴퓨터의 Ragent에서 만든 임시 코드를 스캔하세요.</string>
     <string name="welcome_try_direct_connection">직접 연결 시도</string>

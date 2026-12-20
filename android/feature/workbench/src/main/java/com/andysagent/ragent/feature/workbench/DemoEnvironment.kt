@@ -33,6 +33,7 @@ import com.andysagent.ragent.feature.workbench.accounts.DemoConnectionGate
 import kotlinx.coroutines.delay
 
 val LocalRestrictedDemoEnvironment = staticCompositionLocalOf { false }
+internal val LocalLookupRecoveryVisible = staticCompositionLocalOf { false }
 
 private fun isDemoModel(value: String) = value.substringBeforeLast('@', value) == "gpt-5.6-luna"
 
@@ -84,6 +85,7 @@ fun DemoEnvironmentSurface(
     computerRecovery: DemoConnectionUiState? = null,
     onRetryComputerRecovery: () -> Unit = {},
     testAccount: Boolean = restricted,
+    lookupInProgress: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     var connectionDismissed by remember(connection?.targetId) { mutableStateOf(false) }
@@ -104,10 +106,15 @@ fun DemoEnvironmentSurface(
     CompositionLocalProvider(LocalRestrictedDemoEnvironment provides restricted) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
-                val showConnection = testAccount && connection != null && !connection.ready && !connectionDismissed
-                val showComputerRecovery = !showConnection && computerRecovery != null && !computerRecoveryDismissed
-                Box(Modifier.fillMaxSize()) {
-                    content()
+                // During account discovery the full-screen lookup already owns the progress UI.
+                // A slow or failed connection can still surface its recovery actions.
+                val connecting = testAccount && connection != null && !connection.ready && !connectionDismissed
+                val showConnection = connecting && (!lookupInProgress || connection?.takingLonger == true ||
+                    connection?.phase == DemoConnectionPhase.Unavailable)
+                val showComputerRecovery = !connecting && computerRecovery != null && !computerRecoveryDismissed &&
+                    (!lookupInProgress || computerRecoveryElapsed >= 5_000L)
+                CompositionLocalProvider(LocalLookupRecoveryVisible provides (showConnection || showComputerRecovery)) {
+                    Box(Modifier.fillMaxSize()) { content() }
                 }
                 if (showConnection) {
                     DemoConnectionGate(requireNotNull(connection), onRetryConnection, { connectionDismissed = true })

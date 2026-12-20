@@ -109,6 +109,9 @@ class SwitchingSessionRepository(scope: CoroutineScope) : SessionRepository {
     override suspend fun createSession(name: String, tool: String): Session = current().createSession(name, tool)
     override suspend fun createSessionInProject(projectId: String?, name: String, tool: String): Session = current().createSessionInProject(projectId, name, tool)
     override suspend fun setSessionPinned(sessionId: String, pinned: Boolean) = current().setSessionPinned(sessionId, pinned)
+    override suspend fun readArchivedSessions() = current().readArchivedSessions()
+    override suspend fun setSessionArchived(sessionId: String, archived: Boolean) =
+        current().setSessionArchived(sessionId, archived)
     override suspend fun bindAgent(sessionId: String, templateId: String) = current().bindAgent(sessionId, templateId)
     override suspend fun renameSession(sessionId: String, name: String) = current().renameSession(sessionId, name)
     override suspend fun deleteSession(sessionId: String) = current().deleteSession(sessionId)

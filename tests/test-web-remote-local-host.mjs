@@ -429,7 +429,7 @@ function jsonRes(res, status, data) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const p = url.pathname;
-  if (p === '/' || p === '/login' || p.startsWith('/web-remote/') || p === '/manifest.json' || p === '/favicon.ico' || p === '/icon.svg' || p === '/apple-touch-icon.png') {
+  if (p === '/' || p === '/login' || p.startsWith('/web-remote/') || p === '/chat/codex-text-model.js' || p === '/manifest.json' || p === '/favicon.ico' || p === '/icon.svg' || p === '/apple-touch-icon.png') {
     await handleRequest(req, res);
     return;
   }
@@ -706,18 +706,24 @@ try {
     });
 
     await page.goto(`${baseUrl}/?session=sess-e2e-1`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('.process-toggle-row, .approval-card', { timeout: 15000 });
+    await page.waitForSelector('[data-inbox="approval"]', { timeout: 15000 });
 
-    // Expand collapsed process group and confirm natural-language actionSummary renders
-    const toggle = page.locator('.process-toggle-row').first();
-    await toggle.click();
-    const processText = await page.locator('.process-list').innerText();
+    // Historical actions live in the top bar. Only the current action stays inline.
+    async function openTrace(tab) {
+      await tab.locator('#runIslandPill').click();
+      await tab.locator('.island-handle-hit').click();
+      await tab.locator('.island-tab-btn').last().click();
+      return tab.locator('.island-trace-list').innerText();
+    }
+    const processText = await openTrace(page);
+    await page.locator('.island-handle-hit').click();
     assert.ok(
       processText.includes('统计 chat/adapters 目录下的文件数量'),
-      `expected actionSummary in process-list, got: ${processText}`,
+      `expected actionSummary in execution trace, got: ${processText}`,
     );
 
     // Interactive permission checks: 3 approval cards (command approval, multi-question, MCP elicitation)
+    await page.locator('[data-inbox="approval"]').click();
     assert.equal(await page.locator('.approval-card').count(), 3, 'should render all 3 interactive cards');
 
     // Card 1: Command approval (Approve once)
@@ -739,11 +745,17 @@ try {
     assert.equal(approvalPayloads[2].elicitationResponse?.action, 'accept');
     assert.equal(approvalPayloads[2].elicitationResponse?.content?.envName, 'local-qa');
 
-    // Focus composer to expand action rail, switch risk mode in effort/approval popover + send a message
+    // After creation the runtime controls move behind the composer plus button.
+    async function openRuntime(tab) {
+      await tab.getByRole('button', { name: /Add and configure|添加与设置/ }).click();
+      await tab.locator('.composer-action-row', { hasText: /Run settings|运行设置/ }).click();
+    }
     const composerBox = page.locator('#nativeChatMount textarea').first();
     await composerBox.click();
-    await page.locator('.composer-speedometer-btn:not([hidden])').first().click();
+    await openRuntime(page);
+    await page.locator('.chat-picker-row', { hasText: /Permissions|权限模式/ }).click();
     await page.locator('.risk-mode-btn').last().click();
+    await page.locator('.chat-picker-close').click();
     assert.equal(sessionRiskMode, 'full-auto', 'clicking 4th risk button should PATCH riskMode=full-auto');
 
     await composerBox.fill('Verify web-remote permission mode send');
@@ -785,7 +797,9 @@ try {
       // 1(b) Opening from bare '/' and clicking a session updates window.location.search cleanly
       await zhPage.goto(`${baseUrl}/`, { waitUntil: 'networkidle' });
       await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
-      await zhPage.locator('.session-row-wrap .list-row-btn', { hasText: 'Older Pagination Verification' }).first().click();
+      const projectRow = zhPage.locator('#sessionsContentMount .rg-work-row', { hasText: 'Ragent QA' }).filter({ has: zhPage.locator('.rg-caret') });
+      await projectRow.click();
+      await zhPage.locator('#sessionsContentMount .rg-work-row', { hasText: 'Older Pagination Verification' }).click();
       await zhPage.waitForSelector('.load-older-pill', { timeout: 15000 });
       assert.equal(await zhPage.evaluate(() => window.location.search), '?session=sess-older-ok');
 
@@ -822,7 +836,7 @@ try {
       assert.ok(timelineTextAfterOlder.includes('Older reply 40'), '40-item page end must render in DOM');
 
       // 1(a) Mid-flight session switch discards stale loadOlderEvents() response via openGeneration
-      await zhPage.locator('.session-row-wrap .list-row-btn', { hasText: 'Older Generation Race' }).first().click();
+      await zhPage.locator('#sessionsContentMount .rg-work-row', { hasText: 'Older Generation Race' }).click();
       await zhPage.waitForSelector('.load-older-pill', { timeout: 10000 });
       assert.equal(await zhPage.evaluate(() => window.location.search), '?session=sess-older-race');
       await zhPage.locator('.load-older-pill').click();
@@ -831,7 +845,7 @@ try {
         return b && b.disabled && b.textContent === '正在加载更早消息…';
       }, null, { timeout: 5000 });
       // Immediately switch to sess-mixed-lang while sess-older-race/events is delayed 350ms on server
-      await zhPage.locator('.session-row-wrap .list-row-btn', { hasText: 'Mixed Lang & Layer 3 Convergence' }).first().click();
+      await zhPage.locator('#sessionsContentMount .rg-work-row', { hasText: 'Mixed Lang & Layer 3 Convergence' }).click();
       await zhPage.waitForFunction(
         () => window.location.search === '?session=sess-mixed-lang'
           && document.querySelector('.chat-timeline-inner')?.textContent?.includes('Partial failure recorded.'),
@@ -848,18 +862,23 @@ try {
       // 1(c) Mixed-language / actionSummary priority & Layer 3 converged terminal states in rendered DOM
       assert.equal(await zhPage.locator('.live-thinking-row').count(), 0, 'terminal session must not render live spinner');
       assert.match(await zhPage.locator('.timeline-notice.is-error').first().innerText(), /error:\s*crashed/);
-      await zhPage.locator('.process-toggle-row').first().click();
-      const mixedProcessText = await zhPage.locator('.process-list').innerText();
+      const mixedProcessText = await openTrace(zhPage);
       assert.ok(mixedProcessText.includes('检查仓库构建配置'), `actionSummary must take precedence over activityDescription, got: ${mixedProcessText}`);
       assert.ok(!mixedProcessText.includes('Check build config'), 'superseded English activityDescription must not render when actionSummary exists');
       assert.ok(mixedProcessText.includes('Inspect git diff'), `activityDescription must render over generic tool title, got: ${mixedProcessText}`);
       assert.ok(mixedProcessText.includes('汇总测试运行结果'), `history tool_summary folded by buildSessionDisplayEvents must render, got: ${mixedProcessText}`);
       assert.ok(mixedProcessText.includes('增量工具摘要回填'), `tool_summary delta must resolve via buildToolSummaryMap, got: ${mixedProcessText}`);
-      assert.equal(await zhPage.locator('.thinking-row[data-state="completed"]').count(), 1, 'converged thinking_block must have state=completed');
-      assert.equal(await zhPage.locator('.process-op-line[data-state="failed"]').count(), 1, 'converged dangling operation must have state=failed');
+      assert.equal(await zhPage.locator('.island-trace-row[data-type="thinking_block"][data-state="completed"]').count(), 1, 'converged thinking_block must have state=completed');
+      assert.equal(await zhPage.locator('.island-trace-row[data-type="operation"][data-state="failed"]').count(), 1, 'converged dangling operation must have state=failed');
+      await zhPage.locator('.island-handle-hit').click();
 
       // 1(b) Starting a new session clears ?session= from window.location.search
-      await zhPage.locator('#desktopNewChatBtn').click();
+      async function startDraft() {
+        if (await zhPage.locator('#projectBackBtn').isVisible()) await zhPage.locator('#projectBackBtn').click();
+        await zhPage.locator('#desktopNewChatBtn').click();
+        await zhPage.locator('#sheetOverlay .rg-row', { hasText: '新会话' }).click();
+      }
+      await startDraft();
       await zhPage.waitForFunction(() => window.location.search === '', null, { timeout: 5000 });
 
       // 1(b) Hitting 404 and 403 stale ?session= clears window.location.search cleanly
@@ -897,70 +916,79 @@ try {
       assert.equal(planActionPayloads.length, 1);
       assert.equal(planActionPayloads[0].action, 'execute');
 
-      // Defect #4 (Playwright): Runtime picker in composer + 更多操作 + Settings 模型与思考强度
-      const runtimeChip = zhPage.locator('.composer-runtime-chip');
-      await runtimeChip.waitFor({ state: 'visible', timeout: 5000 });
-      await runtimeChip.click();
-      await zhPage.locator('.popover-row .popover-model-pill').first().click(); // opens tools picker
+      // Defect #4 (Playwright): runtime picker on an existing session
+      await openRuntime(zhPage);
+      await zhPage.locator('.chat-picker-row', { hasText: '运行工具' }).click();
       await zhPage.locator('.picker-option', { hasText: 'Antigravity (agy)' }).click();
       await zhPage.waitForTimeout(150);
       assert.ok(
         sessionPatchPayloads.some((p) => p.sessionId === 'sess-plan-mode' && p.tool === 'agy'),
         'selecting agy in runtime popover must PATCH tool=agy',
       );
-      await zhPage.locator('.composer-popover-backdrop').click({ force: true });
+      await zhPage.locator('.chat-picker-close').click();
 
       // Defect #2 (Playwright): Account permissionPolicy ('approval' -> 'recommended' & 'conservative-auto') inherited by new sessions + uiLanguage=zh-CN
       await zhPage.locator('#desktopRail .rail-item[data-nav-target="settings"]').click();
-      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '权限模式' }).click();
-      await zhPage.locator('#settingsDetailMount .list-row-btn', { hasText: '高危审批' }).click();
+      async function selectPolicy(label) {
+        await zhPage.locator('#settingsOverviewMount [data-page="permission"]').click();
+        const option = zhPage.locator('#settingsDetailMount .rg-row', { hasText: label });
+        if (await option.getAttribute('aria-pressed') === 'true') return;
+        await option.click();
+        await zhPage.locator('#sheetOverlay .rg-btn').click();
+      }
+      await selectPolicy('高危审批');
       await zhPage.waitForTimeout(150);
       assert.equal(accountPermissionPolicy, 'approval');
 
-      // Start new chat and verify Settings -> 模型与思考强度 reflects 'recommended' (not 'full-auto') for 'approval' account policy
+      // The draft's settings are now on the conversation itself.
       await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
-      await zhPage.locator('#desktopNewChatBtn').click();
-      await zhPage.waitForTimeout(150);
-      await zhPage.locator('#desktopRail .rail-item[data-nav-target="settings"]').click();
-      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '模型与思考强度' }).click();
-      await zhPage.waitForSelector('#settingsSessionToolSelect', { timeout: 5000 });
-      assert.equal(await zhPage.locator('#settingsSessionModelSelect').count(), 1);
-      assert.equal(await zhPage.locator('#settingsSessionEffortSelect').count(), 1);
-      assert.equal(await zhPage.locator('#settingsSessionRiskSelect').count(), 1);
+      await startDraft();
+      await zhPage.locator('.ctSetup').click();
+      const runtimeRow = label => zhPage.locator('.chat-picker-row', { hasText: label });
+      await runtimeRow('模型与推理').click();
+      assert.equal(await runtimeRow('模型').filter({ hasNotText: '提供商' }).count(), 1);
+      assert.equal(await runtimeRow('思考强度').count(), 1);
+      await zhPage.locator('.chat-picker-back').click();
+      assert.equal(await runtimeRow('权限模式').count(), 1);
+      await runtimeRow('权限模式').click();
+      const selectedRisk = zhPage.locator('.risk-mode-btn[aria-pressed="true"]');
       assert.equal(
-        await zhPage.locator('#settingsSessionRiskSelect').inputValue(),
+        await selectedRisk.getAttribute('data-risk-mode'),
         'recommended',
         'account policy approval must resolve default riskMode to recommended in settings UI',
       );
-      await zhPage.locator('#settingsSessionToolSelect').selectOption('agy');
-      await zhPage.waitForTimeout(150);
-      assert.equal(await zhPage.locator('#settingsSessionToolSelect').inputValue(), 'agy');
+      await zhPage.locator('.chat-picker-back').click();
+      await runtimeRow('运行工具').click();
+      await zhPage.locator('.picker-option', { hasText: 'Antigravity (agy)' }).click();
+      await zhPage.locator('.chat-picker-close').click();
+      assert.match(await zhPage.locator('.ctSetup').innerText(), /Antigravity \(agy\)/);
 
-      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '权限模式' }).click();
-      await zhPage.locator('#settingsDetailMount .list-row-btn', { hasText: '沙箱自动' }).click();
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="settings"]').click();
+      await selectPolicy('沙箱自动');
       await zhPage.waitForTimeout(150);
       assert.equal(accountPermissionPolicy, 'conservative-auto');
-      await zhPage.locator('#settingsOverviewMount .list-row-btn', { hasText: '模型与思考强度' }).click();
-      await zhPage.waitForSelector('#settingsSessionRiskSelect', { timeout: 5000 });
+      await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
+      await zhPage.locator('.ctSetup').click();
+      await runtimeRow('权限模式').click();
       assert.equal(
-        await zhPage.locator('#settingsSessionRiskSelect').inputValue(),
+        await selectedRisk.getAttribute('data-risk-mode'),
         'conservative-auto',
         'account policy conservative-auto must resolve default riskMode to conservative-auto in settings UI',
       );
 
       // Start new chat and verify POST /api/sessions inherits account policy instead of forcing full-auto/recommended
-      await zhPage.locator('#desktopRail .rail-item[data-nav-target="sessions"]').click();
-      await zhPage.locator('.project-card-row', { hasText: 'AgentoC Workspace' }).first().click().catch(() => {});
+      await zhPage.locator('.chat-picker-close').click();
+      if (await projectRow.isVisible()) await projectRow.click();
       if (await zhPage.locator('#projectSettingsBtn').isVisible()) {
         await zhPage.locator('#projectSettingsBtn').click();
         await zhPage.waitForSelector('#sheetOverlay:not([hidden])', { timeout: 3000 });
         assert.ok(
-          await zhPage.locator('#sheetOverlay .list-row-btn', { hasText: '工具、模型与权限' }).count() >= 1,
+          await zhPage.locator('#sheetOverlay .list-row-btn', { hasText: '运行设置' }).count() >= 1,
           '#projectSettingsBtn sheet must include runtime settings action',
         );
         await zhPage.locator('#sheetCloseBtn').click();
       }
-      await zhPage.locator('#desktopNewChatBtn').click();
+      await startDraft();
       await zhPage.waitForTimeout(150);
       const newBox = zhPage.locator('#nativeChatMount textarea').first();
       await newBox.fill('Check inherited permission policy');
@@ -973,6 +1001,7 @@ try {
 
       // Defect #2 (Playwright): delta polling reloads snapshot when runActivity.actionRequired becomes true
       await zhPage.goto(`${baseUrl}/?session=sess-delta-apr`, { waitUntil: 'networkidle' });
+      await zhPage.locator('[data-inbox="approval"]').click({timeout: 10000});
       await zhPage.waitForSelector('.approval-card', { timeout: 10000 });
       assert.match(await zhPage.locator('.approval-card').first().innerText(), /Delta-triggered approval/);
 
@@ -1028,7 +1057,7 @@ try {
 
       // Defect #5 (Mobile): Settings subpage hides/inerts overview & has opaque canvas; switching to 主页 updates dock active highlight
       await mobilePage.locator('#bottomDockNav .dock-tab[data-nav-target="settings"]').click();
-      await mobilePage.locator('#settingsOverviewMount .list-row-btn', { hasText: '权限模式' }).click();
+      await mobilePage.locator('#settingsOverviewMount [data-page="permission"]').click();
       await mobilePage.waitForSelector('#appShell[data-subpage="true"]', { timeout: 5000 });
       assert.equal(await mobilePage.evaluate(() => getComputedStyle(document.getElementById('settingsOverviewPane')).display), 'none', 'mobile settings overview must not remain visible behind detail subpage');
       assert.equal(await mobilePage.evaluate(() => Boolean(document.getElementById('settingsOverviewPane')?.inert)), true, 'mobile settings overview must be inert behind subpage');

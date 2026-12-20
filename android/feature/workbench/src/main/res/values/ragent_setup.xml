@@ -1,0 +1,18 @@
+<resources>
+    <string name="setup_assistant_settings">Ragent assistant settings</string>
+    <string name="setup_front_title">Give your computer tasks from your phone</string>
+    <string name="setup_front_summary">Let AI work on your computer.\nCheck progress, approve actions and see results.</string>
+    <string name="setup_login_entry">Sign in or register</string>
+    <string name="setup_install_entry">Install Ragent on your computer</string>
+    <string name="setup_choose_tool">Choose an AI tool</string>
+    <string name="setup_choose_method">Choose a connection method</string>
+    <string name="setup_protocol">API protocol</string>
+    <string name="setup_service_url">Service URL</string>
+    <string name="setup_add_key">Add API key</string>
+    <string name="setup_add_token">Add Setup Token</string>
+    <string name="setup_service_compatibility">%1$s or a compatible service</string>
+    <string name="setup_model_default">Provider default</string>
+    <string name="setup_keep_existing">Leave blank to keep the saved credential.</string>
+    <string name="setup_more_tools">More tools</string>
+    <string name="setup_clear_input">Clear field</string>
+</resources>

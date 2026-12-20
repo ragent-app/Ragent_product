@@ -1,4 +1,5 @@
 import { filterWorkbenchModels, workbenchToolAllowed } from '../lib/workbench-execution-policy.mjs';
+import { isCodexTextModel } from '../static/chat/codex-text-model.js';
 import { readFile } from 'fs/promises';
 import { createHash } from 'crypto';
 import { homedir } from 'os';
@@ -1328,7 +1329,7 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
         ? configuredModels
         : [{ id: providerModelFromConfig(row), label: '' }]);
     return entries
-      .filter((entry) => entry?.id)
+      .filter((entry) => isCodexTextModel(entry?.id))
       .filter((entry) => !(isZenProvider(row) && RETIRED_CODEX_MODEL_SLUGS.has(entry.id)))
       .map((entry) => {
         let capabilities = entry.capabilities || parseModelCapabilities(entry, {

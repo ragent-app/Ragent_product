@@ -46,7 +46,12 @@ class ExecutionTimelineUiTest {
         rule.onNodeWithText("Checking source").assertDoesNotExist()
         rule.onNodeWithTag("turn-process-toggle").performClick()
         rule.onNodeWithText("Checking source").assertIsDisplayed()
-        rule.onNodeWithTag("thinking-row").assertIsDisplayed()
+        rule.onNodeWithTag("thinking-row").assertDoesNotExist()
+        rule.onNodeWithText("Thinking").assertDoesNotExist()
+        rule.onNodeWithText("Reasoning").assertDoesNotExist()
+        rule.onNodeWithText("Final result").assertIsDisplayed()
+        rule.onNodeWithTag("turn-process-toggle").performClick()
+        rule.onNodeWithText("Checking source").assertDoesNotExist()
         rule.onNodeWithText("Final result").assertIsDisplayed()
     }
 
@@ -60,9 +65,9 @@ class ExecutionTimelineUiTest {
 
         rule.onNodeWithText("The finished answer is visible").assertIsDisplayed()
         rule.onNodeWithTag("process-operation").assertDoesNotExist()
-        rule.onNodeWithTag("turn-process-toggle").performClick()
-        rule.onNodeWithTag("process-operation").assertIsDisplayed()
-        rule.onNodeWithText("The finished answer is visible").assertIsDisplayed()
+        rule.onNodeWithText("Fetched video transcript").assertDoesNotExist()
+        rule.onNodeWithTag("turn-process-toggle").assertDoesNotExist()
+        rule.onAllNodesWithText("The finished answer is visible").assertCountEquals(1)
     }
 
     @Test fun userMessageBranchCopiesThroughTheSelectedPrompt() {

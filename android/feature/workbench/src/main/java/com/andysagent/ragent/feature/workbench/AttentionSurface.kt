@@ -121,6 +121,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.AgentoBackdropTone
 import com.andysagent.ragent.core.designsystem.AgentoDiffuseShadowBox
@@ -1262,7 +1263,7 @@ private fun AttentionActions(
                     text = stringResource(R.string.attention_details),
                     onClick = { onOpenSession(item.sessionId) },
                     enabled = !resolving,
-                    modifier = Modifier.weight(1f),
+                    actionWidth = AgentoActionWidth.Short,
                 )
             }
         }
@@ -1342,14 +1343,16 @@ private fun PrivilegedCategoryActions(
             if (pending.isNotEmpty()) {
                 val checked = pending.map { it.id }.filterTo(mutableSetOf()) { it in selected }
                 Text(stringResource(label), color = colors.secondaryContent, style = MaterialTheme.typography.labelSmall)
+                val canApprove = item.approval?.executorUnavailableReasonCode != "macos_administrator_unavailable"
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.approval?.executorUnavailableReasonCode != "macos_administrator_unavailable") {
+                    if (canApprove) {
                         AgentoButton(text = stringResource(R.string.attention_approve_selected),
                             onClick = { onEvent(AttentionEvent.ResolvePrivilegedCategory(item.id, category, checked)) },
                             enabled = !resolving && checked.isNotEmpty(), decision = true, modifier = Modifier.weight(1f))
                     }
                     AgentoButton(text = stringResource(R.string.attention_deny),
                         onClick = { onEvent(AttentionEvent.ResolvePrivilegedCategory(item.id, category, emptySet())) },
+                        actionWidth = if (canApprove) null else AgentoActionWidth.Short,
                         enabled = !resolving, secondary = true, decision = true, modifier = Modifier.weight(1f))
                 }
             }

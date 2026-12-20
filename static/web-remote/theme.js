@@ -29,67 +29,17 @@ export const THEME_PRESETS = [
     dark: false,
   },
   {
-    id: 'dark',
-    label: 'OLED 深色',
-    enLabel: 'OLED Dark',
-    canvas: '#000000',
-    surface: '#242426',
-    accent: '#8EA8FF',
-    dark: true,
+    id: 'dark', label: '深色', enLabel: 'Dark', canvas: '#0d0e12', surface: '#1b1d23', accent: '#93b3ff', dark: true,
   },
   {
-    id: 'blue',
-    label: '星夜蓝',
-    enLabel: 'Indigo Night',
-    canvas: '#0B1020',
-    surface: '#19223B',
-    accent: '#8EA8FF',
-    dark: true,
+    id: 'oled', label: '纯黑', enLabel: 'Black', canvas: '#000000', surface: '#111111', accent: '#93b3ff', dark: true,
   },
   {
-    id: 'amber',
-    label: '琥珀暖',
-    enLabel: 'Warm Amber',
-    canvas: '#F7F2E8',
-    surface: '#EFE6D5',
-    accent: '#B56E15',
-    dark: false,
+    id: 'amber', label: '琥珀', enLabel: 'Amber', canvas: '#1b1610', surface: '#2b2319', accent: '#efba65', dark: true,
   },
   {
-    id: 'purple',
-    label: '暮光紫',
-    enLabel: 'Twilight Violet',
-    canvas: '#0E0A18',
-    surface: '#221A34',
-    accent: '#C4A1FF',
-    dark: true,
-  },
-  {
-    id: 'green',
-    label: '森系绿',
-    enLabel: 'Forest Green',
-    canvas: '#07110C',
-    surface: '#16281F',
-    accent: '#5ED98A',
-    dark: true,
-  },
-  {
-    id: 'rose',
-    label: '绯樱粉',
-    enLabel: 'Rose Dusk',
-    canvas: '#140B10',
-    surface: '#2A1822',
-    accent: '#FF8FB3',
-    dark: true,
-  },
-  {
-    id: 'teal',
-    label: '青碧蓝',
-    enLabel: 'Ocean Teal',
-    canvas: '#071215',
-    surface: '#14272D',
-    accent: '#64D2FF',
-    dark: true,
+    id: 'monet', label: '动态色', enLabel: 'Dynamic', splitPreview: true,
+    canvasLight: '#f0f7f5', canvasDark: '#0e1817', accentLight: '#157261', accentDark: '#81cfb9',
   },
 ];
 
@@ -135,7 +85,7 @@ export function readStoredLanguage() {
 
 export function isThemeCurrentlyDark(themeId = readStoredTheme()) {
   const normalized = normalizeTheme(themeId);
-  if (normalized === 'system') {
+  if (normalized === 'system' || normalized === 'monet') {
     return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)')?.matches);
   }
   const preset = THEME_PRESETS.find((t) => t.id === normalized);

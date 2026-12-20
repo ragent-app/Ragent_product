@@ -600,6 +600,8 @@ export async function mutateSessionMeta(sessionId, mutator) {
     // Boot-recovery and session-visibility fields flush the whole-file rewrite
     // immediately; everything else is debounced (see the perf note above).
     const critical = (current.activeRunId ?? null) !== (draft.activeRunId ?? null)
+      || current.awaitFirstMessage !== draft.awaitFirstMessage
+      || current.libraryArchived !== draft.libraryArchived
       || current.archived !== draft.archived;
     await saveSessionsMeta(metas, { immediate: critical });
     return { meta: draft, changed: true };

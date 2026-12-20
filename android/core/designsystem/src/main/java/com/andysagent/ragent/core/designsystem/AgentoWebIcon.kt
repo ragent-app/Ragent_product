@@ -1,16 +1,32 @@
 package com.andysagent.ragent.core.designsystem
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+
+/** Align the body of the mark, leaving its detached dot outside the alignment bounds. */
+@Composable
+fun AgentoAccountMark(size: Dp, darkBackground: Boolean = LocalRagentColors.current.canvas.red < .5f) {
+    // The two-tone drawable places the body at (22, 29) in a 50 × 50 viewport.
+    val artwork = if (darkBackground) R.drawable.agento_ragent_brand_dark else R.drawable.agento_ragent_brand
+    Icon(
+        painter = painterResource(artwork),
+        contentDescription = null,
+        modifier = Modifier.size(size).absoluteOffset(x = size * .06f, y = size * -.08f),
+        tint = Color.Unspecified,
+    )
+}
 
 /**
- * Native copies of the canonical paths in static/chat/icons.js.
- * Keep the Android chrome on the same icon language as the Web UI.
+ * Filled glyphs shared with static/web-remote/icons.js. Attribution is
+ * bundled in assets/ICONS-NOTICE.txt. Retain product colors on brand marks.
  */
 enum class AgentoWebGlyph(@DrawableRes val resource: Int) {
     Menu(R.drawable.agento_menu),
@@ -69,6 +85,44 @@ enum class AgentoWebGlyph(@DrawableRes val resource: Int) {
     SiteVideo(R.drawable.agento_site_video),
     SiteDoc(R.drawable.agento_site_doc),
     SiteSocial(R.drawable.agento_site_social),
+    Ragent(R.drawable.agento_ragent),
+    RagentBrand(R.drawable.agento_ragent_brand),
+    AudioLines(R.drawable.agento_audio_lines),
+    ArrowUp(R.drawable.agento_arrow_up),
+    Camera(R.drawable.agento_camera),
+    Users(R.drawable.agento_users),
+    Brain(R.drawable.agento_brain),
+    ChevronLeft(R.drawable.agento_chevron_left),
+    ChevronUp(R.drawable.agento_chevron_up),
+    User(R.drawable.agento_user),
+    Layer(R.drawable.agento_layer),
+    Minimize(R.drawable.agento_minimize),
+    Paperclip(R.drawable.agento_paperclip),
+    CornerDownLeft(R.drawable.agento_corner_down_left),
+    Mail(R.drawable.agento_mail),
+    Key(R.drawable.agento_key),
+    Fingerprint(R.drawable.agento_fingerprint),
+    SignOut(R.drawable.agento_sign_out),
+    CheckCircle(R.drawable.agento_check_circle),
+    Sparkles(R.drawable.agento_sparkles),
+    MarkClaude(R.drawable.agento_mark_claude),
+    MarkCodex(R.drawable.agento_mark_codex),
+    Archive(R.drawable.agento_archive),
+    Inbox(R.drawable.agento_inbox),
+    Bot(R.drawable.agento_bot),
+    Sliders(R.drawable.agento_sliders),
+    Help(R.drawable.agento_help),
+    Cpu(R.drawable.agento_cpu),
+    Guide(R.drawable.agento_guide),
+    Moon(R.drawable.agento_moon),
+    Laptop(R.drawable.agento_laptop),
+    Question(R.drawable.agento_question),
+    ShareNodes(R.drawable.agento_share_nodes),
+    Loader(R.drawable.agento_loader),
+    Calendar(R.drawable.agento_calendar),
+    ScanLine(R.drawable.agento_scan_line),
+    UserCircle(R.drawable.agento_user_circle),
+    Download(R.drawable.agento_download),
 }
 
 @Composable
@@ -78,10 +132,20 @@ fun AgentoWebIcon(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
 ) {
+    // An explicit in-app appearance can differ from Android's night qualifier.
+    val resource = if (LocalRagentColors.current.canvas.red < .5f) when (glyph) {
+        AgentoWebGlyph.Folder -> R.drawable.agento_folder_solid_dark
+        AgentoWebGlyph.RagentBrand -> R.drawable.agento_ragent_brand_dark
+        else -> glyph.resource
+    } else glyph.resource
     Icon(
-        painter = painterResource(glyph.resource),
+        painter = painterResource(resource),
         contentDescription = contentDescription,
         modifier = modifier,
-        tint = tint,
+        tint = when (glyph) {
+            AgentoWebGlyph.Folder, AgentoWebGlyph.MarkCodex,
+            AgentoWebGlyph.MarkClaude, AgentoWebGlyph.RagentBrand -> Color.Unspecified
+            else -> tint
+        },
     )
 }

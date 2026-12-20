@@ -214,7 +214,9 @@ async function main() {
       'auth info should extend server-side session expiry as a sliding session',
     );
 
-    const page = await request(port, 'GET', '/');
+    // These script tags and Run Sheet belong to templates/chat.html. The
+    // default shell has its own browser coverage in test-web-remote-local-host.
+    const page = await request(port, 'GET', '/?legacy=1');
     assert.equal(page.status, 200, 'chat page should render for owner session');
     assert.match(page.text, /chat\/approval-explanation\.js\?v=/, 'approval explanation helper should be loaded with an asset version');
     const approvalExplanationAsset = await request(port, 'GET', '/chat/approval-explanation.js');
@@ -829,7 +831,7 @@ async function main() {
       'manifest should not expose SVG or sizes:any icons that can stall Android WebAPK minting',
     );
 
-    const prefixedPage = await request(port, 'GET', '/', null, { 'x-forwarded-prefix': '/owner' });
+    const prefixedPage = await request(port, 'GET', '/?legacy=1', null, { 'x-forwarded-prefix': '/owner' });
     assert.equal(prefixedPage.status, 200, 'chat page should still render behind a forwarded product prefix');
     assert.match(prefixedPage.text, /<base href="\/owner\/">/, 'chat page should advertise the forwarded product prefix through base href');
     assert.match(prefixedPage.text, /<link rel="manifest" href="manifest\.json\?v=/, 'chat page should keep the manifest link relative inside a prefixed surface');

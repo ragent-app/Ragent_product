@@ -29,10 +29,13 @@ export function publishSessionRun(sessionId, replaceRunId, publish, decorate = (
     const run = await publish();
     if (!run || run.sessionId !== sessionId) throw sessionApiError('MESSAGE_RUN_BINDING_INVALID', 503, 'Run admission identity is unavailable');
     session.activeRunId = run.id;
+    // Publish a reserved chat to all clients in the same durable write as its first accepted run.
+    const firstMessage = session.awaitFirstMessage === true;
+    delete session.awaitFirstMessage;
     delete session.lastAuthRecovery;
     decorate(session, run);
     session.updatedAt = new Date().toISOString();
     await save(snapshot, { immediate: true, durable: true });
-    return { run, activeSession: structuredClone(session) };
+    return { run, activeSession: structuredClone(session), firstMessage };
   });
 }

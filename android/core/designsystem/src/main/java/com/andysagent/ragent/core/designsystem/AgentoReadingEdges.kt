@@ -36,6 +36,7 @@ fun Modifier.agentoReadingEdges(
     val revision = LocalAgentoBackdropRevision.current
     val bandPx = with(density) { 28.dp.toPx() }
     val fadePx = with(density) { 16.dp.toPx() }
+    val topFadePx = with(density) { 10.dp.toPx() }
     val radii = with(density) { listOf(4.dp.toPx(), 12.dp.toPx()) }
     val effects = remember(density) {
         radii.map { radius ->
@@ -56,11 +57,12 @@ fun Modifier.agentoReadingEdges(
         val bottom = (height - bottomInsetPx()).coerceIn(top, height)
         val band = bandPx.coerceAtMost((bottom - top) / 2f)
         val fade = fadePx.coerceAtMost(band)
+        val topFade = topFadePx.coerceAtMost(band)
         val visibility = Brush.verticalGradient(
             0f to Color.Transparent,
             top / height to Color.Transparent,
-            (top + fade * .5f) / height to Color.White.copy(alpha = .5f),
-            (top + fade) / height to Color.White,
+            (top + topFade * .5f) / height to Color.White.copy(alpha = .5f),
+            (top + topFade) / height to Color.White,
             (bottom - fade) / height to Color.White,
             (bottom - fade * .5f) / height to Color.White.copy(alpha = .5f),
             bottom / height to Color.Transparent,
@@ -105,8 +107,7 @@ fun Modifier.agentoReadingEdges(
                     translate(top = start) { drawLayer(masked) }
                 }
             }
-            // Only the final 8dp fades away; the rest of the 24dp band stays
-            // fully opaque and progressively loses detail instead of vanishing.
+            // Keep the top fade shorter than the bottom reading edge.
             drawRect(visibility, blendMode = BlendMode.DstIn)
         }
     }

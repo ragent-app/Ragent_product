@@ -1,5 +1,8 @@
 package com.andysagent.ragent.core.designsystem
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,10 +25,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -45,7 +56,7 @@ fun RagentapsuleGlassBox(modifier: Modifier = Modifier, shape: Shape = RoundedCo
         hasShadow = false, content = content)
 }
 
-/** Slot-based dialog using the same neutral glass as the conversation capsule. */
+/** A dialog owns its surface. The dimmer never requests a window blur. */
 @Composable
 fun AgentoAlertDialog(
     onDismissRequest: () -> Unit,
@@ -62,9 +73,28 @@ fun AgentoAlertDialog(
     val isDark = colors.canvas.red < 0.5f
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+    val motion = LocalMotionPolicy.current.preference
+    val progress = remember { Animatable(if (motion == MotionPreference.None) 1f else 0f) }
+    val dismiss by rememberUpdatedState(onDismissRequest)
+    var closing by remember { mutableStateOf(false) }
+    val requestClose: () -> Unit = { closing = true }
+    LaunchedEffect(closing, motion) {
+        val target = if (closing) 0f else 1f
+        when {
+            motion == MotionPreference.None -> progress.snapTo(target)
+            motion == MotionPreference.Reduced || closing -> progress.animateTo(target, tween(RagentMotion.DurationFast))
+            else -> progress.animateTo(target, RagentMotion.AppleSpring)
+        }
+        if (closing) {
+            dismiss()
+            // A host can reject dismissal, e.g. while an operation is pending.
+            // Restore the surface if the host keeps this dialog mounted.
+            closing = false
+        }
+    }
+    Dialog(onDismissRequest = requestClose, properties = properties) {
         CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides configuration) {
-            AgentoModalBackgroundDim(amount = if (isDark) 0.20f else 0.16f)
+            AgentoModalBackgroundDim(amount = if (isDark) .42f else .30f)
             Box(
                 Modifier
                     .fillMaxSize()
@@ -74,8 +104,8 @@ fun AgentoAlertDialog(
                     .padding(16.dp)
                     .then(
                         if (properties.dismissOnClickOutside) {
-                            Modifier.pointerInput(onDismissRequest) {
-                                detectTapGestures { onDismissRequest() }
+                            Modifier.pointerInput(Unit) {
+                                detectTapGestures { requestClose() }
                             }
                         } else {
                             Modifier
@@ -83,22 +113,21 @@ fun AgentoAlertDialog(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                AgentoFrostedGlassBox(
+                Box(
                     modifier = modifier
-                        .fillMaxWidth()
                         .widthIn(max = 560.dp)
+                        .fillMaxWidth()
                         .heightIn(max = 700.dp)
+                        .graphicsLayer {
+                            alpha = progress.value.coerceIn(0f, 1f)
+                            scaleX = if (motion == MotionPreference.Full) .95f + .05f * alpha else 1f
+                            scaleY = scaleX
+                        }
+                        .clip(AgentoShapes.SquircleXL)
+                        .background(colors.quietSurface)
                         .pointerInput(Unit) {
                             detectTapGestures { }
                         },
-                    shape = RoundedCornerShape(28.dp),
-                    surface = AgentoGlassSurface.Neutral,
-                    blurRadius = AgentoFrostedTokens.BlurNavigation,
-                    showTopHairline = true,
-                    material = AgentoGlassMaterial.LiquidClear,
-                    backdropTone = AgentoBackdropTone.QuietHeader,
-                    specularBrush = if (isDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
-                    hasShadow = false,
                 ) {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         title?.let {

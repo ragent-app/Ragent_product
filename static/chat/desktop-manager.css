@@ -41,172 +41,159 @@ body.desktop-manager .sidebar-overlay {
   overflow: hidden;
 }
 
+/* The manager owns its chrome. The real panels still belong to the existing
+   sidebar controller, including external login, the account policy and pairing. */
+.desktop-manager-rail { display: none; }
+
+body.desktop-manager {
+  --dm-canvas: #f5f6fa;
+  --dm-paper: #fff;
+  --dm-ink: #191a1e;
+  --dm-muted: #656a76;
+  --dm-accent: #4166bd;
+  --dm-hair: color-mix(in srgb, var(--dm-ink) 10%, transparent);
+  --dm-fill: color-mix(in srgb, var(--dm-ink) 5%, var(--dm-paper));
+  --dm-gutter: clamp(24px, 5vw, 80px);
+  --dm-width: 760px;
+  --dm-ease: cubic-bezier(.2,.75,.22,1);
+  --bg: var(--dm-paper);
+  --text: var(--dm-ink);
+  --text-secondary: var(--dm-muted);
+  --sys-on-surface: var(--dm-ink);
+  --sys-on-surface-variant: var(--dm-muted);
+  --sys-surface-container: var(--dm-paper);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: var(--dm-ink);
+  background: var(--dm-canvas);
+}
+
+:root[data-theme="dark"] body.desktop-manager {
+  --dm-canvas: #09090b;
+  --dm-paper: #191a1e;
+  --dm-ink: #f4f5f8;
+  --dm-muted: #a9afb9;
+  --dm-accent: #97b6fb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"],[data-theme="amber"]) body.desktop-manager {
+    --dm-canvas: #09090b;
+    --dm-paper: #191a1e;
+    --dm-ink: #f4f5f8;
+    --dm-muted: #a9afb9;
+    --dm-accent: #97b6fb;
+  }
+}
+
 body.desktop-manager .sidebar {
-  display: flex;
+  display: grid !important;
+  grid-template-columns: clamp(210px, 22vw, 272px) minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   position: static !important;
-  flex-direction: column;
   width: 100% !important;
   max-width: none !important;
   height: 100% !important;
   min-height: 0;
-  padding: 18px clamp(18px, 6vw, 92px) 36px !important;
+  padding: 0 !important;
   border: 0 !important;
-  background: var(--bg) !important;
-  box-sizing: border-box;
-  overflow-y: auto;
+  background: var(--dm-canvas) !important;
+  overflow: hidden;
   transform: none !important;
   box-shadow: none !important;
 }
 
-body.desktop-manager .desktop-manager-header,
-body.desktop-manager .desktop-manager-nav,
-body.desktop-manager .desktop-manager-page-heading,
-body.desktop-manager .sidebar-subpage-header {
-  width: min(100%, 1080px);
-  margin-right: auto;
-  margin-left: auto;
-  box-sizing: border-box;
+body.desktop-manager .desktop-manager-rail {
+  display: flex;
+  flex-direction: column;
+  grid-area: 1 / 1 / -1 / 2;
+  padding: 32px 14px;
+  min-height: 0;
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--dm-paper) 58%, var(--dm-canvas));
 }
 
 body.desktop-manager .desktop-manager-header {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 0 20px;
+  padding: 2px 10px 36px;
+  flex-wrap: wrap;
 }
 
 body.desktop-manager .desktop-manager-header img {
-  flex: 0 0 40px;
   width: 40px;
   height: 40px;
   object-fit: contain;
+  border-radius: 11px;
 }
 
 body.desktop-manager .desktop-manager-brand-copy {
   display: grid;
-  gap: 2px;
+  flex: 1;
+  gap: 1px;
+  color: var(--dm-muted);
+  font-size: 12px;
 }
 
 body.desktop-manager .desktop-manager-brand-copy strong {
-  color: var(--text);
-  font-size: 18px;
-  font-weight: 720;
-  letter-spacing: -0.02em;
+  color: var(--dm-ink);
+  font-size: 19px;
+  letter-spacing: -.03em;
+  font-weight: 650;
 }
 
-body.desktop-manager .desktop-manager-brand-copy span {
-  color: var(--text-secondary);
-  font-size: 12px;
+body.desktop-manager .desktop-manager-update:not([hidden]) {
+  flex-basis: 100%;
+  margin-top: 6px;
 }
 
 body.desktop-manager .desktop-manager-nav {
   display: flex;
-  flex: 0 0 auto;
-  gap: 8px;
-  padding: 0 0 14px;
-  border-bottom: 1px solid var(--border);
-}
-
-body.desktop-manager .desktop-manager-page-heading:not([hidden]) {
-  display: flex;
-  position: relative;
-  min-height: 104px;
-  align-items: center;
-  margin-top: 18px;
-  padding: 18px 24px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--border));
-  border-radius: 20px;
-  background:
-    radial-gradient(circle at 94% 4%, color-mix(in srgb, var(--accent) 17%, transparent), transparent 34%),
-    linear-gradient(115deg, color-mix(in srgb, var(--accent) 7%, var(--bg)), var(--bg-secondary, var(--bg)));
-  box-sizing: border-box;
-}
-
-body.desktop-manager .desktop-manager-page-heading > div {
-  position: relative;
-  z-index: 1;
-  max-width: 740px;
-}
-
-body.desktop-manager .desktop-manager-page-eyebrow {
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 760;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-}
-
-body.desktop-manager .desktop-manager-page-heading h1 {
-  margin: 5px 0 0;
-  color: var(--text);
-  font-size: clamp(24px, 3vw, 30px);
-  font-weight: 740;
-  letter-spacing: -0.035em;
-  line-height: 1.16;
-}
-
-body.desktop-manager .desktop-manager-page-heading p {
-  margin: 7px 0 0;
-  color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-body.desktop-manager .sidebar-subpage-header:not([hidden]) {
-  min-height: 52px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
+  flex-direction: column;
+  gap: 5px;
 }
 
 body.desktop-manager .desktop-manager-nav button {
-  display: inline-flex;
-  min-height: 42px;
+  flex: none;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 0 15px;
-  border: 1px solid transparent;
-  border-radius: 22px;
+  gap: 12px;
+  min-height: 46px;
+  padding: 10px 13px;
+  border: 0;
+  border-radius: 15px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--dm-ink);
   font: inherit;
-  font-size: 13px;
-  font-weight: 620;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: start;
   cursor: pointer;
+  transition: background-color .2s, transform .22s var(--dm-ease), box-shadow .2s;
 }
 
-body.desktop-manager .desktop-manager-nav button:hover {
-  background: var(--surface-hover, var(--bg-secondary));
-  color: var(--text);
+body.desktop-manager .desktop-manager-nav svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  color: var(--dm-muted);
+  transition: color .18s;
 }
 
-body.desktop-manager .desktop-manager-nav button[hidden] {
-  display: none;
+body.desktop-manager .desktop-manager-nav button:hover { background: var(--dm-fill); }
+body.desktop-manager .desktop-manager-nav button:active { transform: scale(.975); }
+body.desktop-manager .desktop-manager-nav button:focus-visible {
+  outline: 2px solid var(--dm-accent);
+  outline-offset: 2px;
 }
-
 body.desktop-manager .desktop-manager-nav button[aria-current="page"] {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
-  color: var(--text);
+  background: var(--dm-paper);
+  font-weight: 620;
+  box-shadow: 0 2px 12px rgb(22 30 50 / .06);
 }
-
-body.desktop-manager .desktop-manager-external-status:not([hidden]) {
-  width: min(100%, 1080px);
-  margin: 12px auto 0;
-  padding: 11px 14px;
-  border: 1px solid color-mix(in srgb, var(--danger, #ba1a1a) 28%, var(--border));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--danger, #ba1a1a) 9%, var(--bg));
-  color: var(--danger, #ba1a1a);
-  font-size: 13px;
-}
-
-body.desktop-manager .desktop-manager-nav [data-icon] {
-  width: 17px;
-  height: 17px;
-}
+body.desktop-manager .desktop-manager-nav button[aria-current="page"] svg { color: var(--dm-accent); }
 
 body.desktop-manager #sidebarAppBar,
 body.desktop-manager #sidebarDeviceBar,
@@ -221,87 +208,198 @@ body.desktop-manager .sidebar-account-popover {
   display: none !important;
 }
 
-body.desktop-manager .settings-panel {
-  flex: 1 1 auto;
-  width: min(100%, 1080px);
-  min-height: 0;
-  margin: 0 auto;
-  padding: 22px 0 30px;
-  overflow-x: hidden;
-  overflow-y: auto;
-  background: transparent !important;
-  box-sizing: border-box;
-}
-
+body.desktop-manager #settingsAppearanceGroup,
+body.desktop-manager #settingsDeviceSessionGroup,
+body.desktop-manager #modelProvidersSettingsSection,
+body.desktop-manager #crossDeviceTabs,
+body.desktop-manager .desktop-manager-page-eyebrow,
+body.desktop-manager .settings-panel > .settings-group:first-child > .settings-group-heading,
 body.desktop-manager .settings-panel:not(.visible),
 body.desktop-manager .settings-panel[hidden] {
   display: none !important;
 }
 
-body.desktop-manager .settings-panel.visible:not([hidden]) {
+body.desktop-manager .settings-panel.visible:not([hidden]),
+body.desktop-manager .desktop-manager-account-group:not([hidden]),
+body.desktop-manager .desktop-manager-devices-group:not([hidden]) {
   display: block !important;
 }
 
-body.desktop-manager .desktop-manager-pairing-panel:not([hidden]) {
-  display: block !important;
-}
-
-body.desktop-manager .settings-group {
-  margin-bottom: 22px;
-}
-
-body.desktop-manager .settings-group-title {
-  padding-left: 4px;
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 680;
-}
-
-body.desktop-manager #settingsAppearanceGroup,
-body.desktop-manager #settingsDeviceSessionGroup,
-body.desktop-manager #modelProvidersSettingsSection {
-  display: none !important;
-}
-
-body.desktop-manager .desktop-manager-account-group,
-body.desktop-manager .desktop-manager-devices-group {
-  display: block !important;
-}
-
-body.desktop-manager .desktop-manager-account-status {
-  margin: 0 0 14px;
-}
-
-body.desktop-manager .desktop-manager-sign-in {
-  max-width: 560px;
+body.desktop-manager :is(.desktop-manager-page-heading, .sidebar-subpage-header, .desktop-manager-external-status) {
+  box-sizing: border-box;
+  width: min(var(--dm-width), 100% - var(--dm-gutter) * 2);
   margin: 0 auto;
+  grid-column: 2;
+  grid-row: 1;
 }
 
-body.desktop-manager .desktop-manager-sign-in-body {
+body.desktop-manager :is(.desktop-manager-page-heading, .sidebar-subpage-header):not([hidden]) {
+  display: flex;
+  padding: clamp(28px, 5vh, 60px) 0 18px;
   align-items: center;
+  background: transparent;
+}
+
+body.desktop-manager .desktop-manager-page-heading h1 {
+  margin: 0;
+  color: var(--dm-ink);
+  font-size: clamp(24px, 2.5vw, 30px);
+  font-weight: 660;
+  letter-spacing: -.035em;
+  line-height: 1.22;
+  text-wrap: balance;
+}
+
+body.desktop-manager .desktop-manager-page-heading p {
+  margin: 8px 0 0;
+  color: var(--dm-muted);
+  font-size: 14px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+body.desktop-manager .desktop-manager-external-status:not([hidden]) {
+  grid-row: 2;
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--danger, #ba1a1a) 8%, var(--dm-paper));
+  color: var(--danger, #ba1a1a);
+  font-size: 13px;
+}
+
+body.desktop-manager .settings-panel {
+  grid-column: 2;
+  grid-row: 3;
+  min-height: 0;
+  min-width: 0;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  padding: 8px var(--dm-gutter) max(36px, var(--safe-bottom, 0px)) !important;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  background: transparent !important;
+  box-sizing: border-box;
+  mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 24px), transparent);
+}
+
+body.desktop-manager .settings-panel > * {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--dm-width);
+  margin-inline: auto;
+}
+
+body.desktop-manager .settings-panel > .settings-group {
+  margin: 0 auto 24px !important;
+}
+
+body.desktop-manager .settings-panel .settings-group-heading {
+  gap: 8px;
+  padding: 0 3px 10px;
+}
+
+body.desktop-manager .settings-panel .settings-group-title {
+  margin: 0 !important;
+  padding: 0 !important;
+  color: var(--dm-ink) !important;
+  font-size: 17px !important;
+  font-weight: 640;
+}
+
+body.desktop-manager :is(#settingsPanel, .settings-panel) .settings-group-card,
+body.desktop-manager .cross-device-card {
+  background: var(--dm-paper) !important;
+  border-radius: 21px !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+body.desktop-manager :is(#settingsPanel, .settings-panel) .settings-row-title,
+body.desktop-manager .cross-device-card-title {
+  color: var(--dm-ink);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: -.01em;
+}
+
+body.desktop-manager .cross-device-card-header { padding: 20px 22px 14px; }
+body.desktop-manager .cross-device-card-body { padding: 0 22px 20px; }
+body.desktop-manager .cross-device-summary {
+  background: var(--dm-fill);
+  border: 0;
+  border-radius: 14px;
+}
+
+body.desktop-manager :is(.cross-device-device-list, .cross-device-history-list, .harnesses-list) {
+  gap: 0;
+}
+
+body.desktop-manager :is(.cross-device-device-row, .cross-device-history-row, .harness-card, .model-provider-card) {
+  padding: 15px 2px;
+  border-bottom: 1px solid var(--dm-hair) !important;
+  border-radius: 0;
+}
+
+body.desktop-manager :is(.cross-device-device-row, .cross-device-history-row, .harness-card, .model-provider-card):last-child {
+  border-bottom: none !important;
+}
+
+body.desktop-manager .cross-device-device-icon {
+  border-radius: 12px;
+  background: var(--dm-fill);
+  color: var(--dm-muted);
+}
+
+body.desktop-manager :is(.harness-card-title, .model-provider-card-title) { font-size: 15px; }
+body.desktop-manager :is(.harness-card-detail, .harness-card-state, .model-provider-card-detail, .model-provider-card-state) {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+body.desktop-manager :is(#settingsPanel, .desktop-manager-header, .settings-panel, .cross-device-sheet) :is(.settings-row-button, .cross-device-action) {
+  min-height: 38px;
+  padding: 8px 16px;
+  border-radius: 999px !important;
+  font-size: 13px;
+  font-weight: 560;
+}
+
+body.desktop-manager :is(#settingsPanel, .desktop-manager-header, .settings-panel, .cross-device-sheet) :is(.settings-row-button-primary, .cross-device-action[data-tone="primary"]) {
+  background: var(--dm-ink) !important;
+  color: var(--dm-paper) !important;
+  border: 0;
+}
+
+body.desktop-manager .desktop-manager-account-status { margin-bottom: 14px; }
+
+body.desktop-manager .desktop-manager-sign-in .desktop-manager-sign-in-body {
+  padding: 24px;
   text-align: center;
 }
 
 body.desktop-manager .desktop-manager-claim-qr {
-  width: min(320px, 100%);
-  margin: 12px auto 0;
+  width: min(clamp(200px, 33vh, 288px), 100%);
+  margin: 14px auto;
   padding: 8px;
 }
 
 body.desktop-manager .desktop-manager-sign-in-actions {
   justify-content: center;
-  margin-top: 18px;
+  margin-top: 20px;
 }
 
-body.desktop-manager .desktop-manager-provider-action {
+body.desktop-manager #settingsPanel .desktop-manager-sign-in-actions .desktop-manager-provider-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  min-width: 210px;
+  min-width: min(210px, 100%);
   min-height: 48px;
   box-sizing: border-box;
   font-size: 14px;
+  background: var(--dm-fill);
+  color: var(--dm-ink);
 }
 
 body.desktop-manager .desktop-manager-provider-mark {
@@ -312,199 +410,26 @@ body.desktop-manager .desktop-manager-provider-mark {
   flex: none;
 }
 
-body.desktop-manager .desktop-manager-account-group[hidden],
-body.desktop-manager .desktop-manager-devices-group[hidden] {
-  display: none !important;
-}
-
-body.desktop-manager .settings-panel > .settings-group:first-child > .settings-group-heading,
-body.desktop-manager .model-providers-panel > .settings-group:first-child > .settings-group-heading,
-body.desktop-manager .harnesses-panel > .settings-group:first-child > .settings-group-heading,
-body.desktop-manager .account-policy-panel > .settings-group:first-child > .settings-group-heading {
-  display: none;
-}
-
-body.desktop-manager .desktop-manager-account-policy-group .settings-group-title {
-  font-size: 18px;
-}
-
 body.desktop-manager .desktop-manager-pairing-card {
-  max-width: 720px;
-  margin: 4px auto 0;
-  border: 1px solid var(--border);
-  background:
-    radial-gradient(circle at 98% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 38%),
-    color-mix(in srgb, var(--text) 3%, var(--bg));
-  box-shadow: 0 16px 40px color-mix(in srgb, var(--text) 7%, transparent);
+  padding: 44px 16px 14px;
+  text-align: center;
 }
 
-body.desktop-manager .desktop-manager-pairing-card .cross-device-card-header {
-  padding: 26px 28px 12px;
+body.desktop-manager .desktop-manager-pairing-art {
+  width: 80px;
+  color: var(--dm-accent);
 }
 
-body.desktop-manager .desktop-manager-pairing-card .cross-device-card-title {
-  font-size: 21px;
+body.desktop-manager .desktop-manager-pairing-card :is(.cross-device-card-header, .cross-device-actions) {
+  justify-content: center;
 }
 
-body.desktop-manager .desktop-manager-pairing-card .cross-device-card-body {
-  padding: 6px 28px 24px;
-}
-
-body.desktop-manager .desktop-manager-pairing-card .cross-device-helper {
-  margin: 14px 0 0;
-}
-
-body.desktop-manager #crossDeviceTabs {
-  display: none !important;
-}
-
-body.desktop-manager #crossDeviceOverlay {
-  z-index: 1000;
-}
-
-@media (max-width: 700px) {
-  body.desktop-manager .sidebar {
-    padding-right: 16px !important;
-    padding-left: 16px !important;
-  }
-
-  body.desktop-manager .desktop-manager-nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  body.desktop-manager .desktop-manager-page-heading:not([hidden]) {
-    min-height: 0;
-    margin-top: 14px;
-    padding: 16px 18px;
-    border-radius: 16px;
-  }
-
-  body.desktop-manager .desktop-manager-page-heading p {
-    font-size: 13px;
-  }
-
-  body.desktop-manager .desktop-manager-pairing-card .cross-device-card-header {
-    padding: 20px 20px 10px;
-  }
-
-  body.desktop-manager .desktop-manager-pairing-card .cross-device-card-body {
-    padding: 6px 20px 20px;
-  }
-
-  body.desktop-manager .desktop-manager-nav button {
-    padding: 0 8px;
-    font-size: 12px;
-  }
-}
-
-/* A quieter desktop surface, scoped to the native manager. */
-body.desktop-manager .sidebar-overlay,
-body.desktop-manager .sidebar {
-  background: color-mix(in srgb, var(--bg) 96%, #7789ae) !important;
-}
-
-body.desktop-manager .desktop-manager-header {
-  padding-top: 12px;
-  padding-bottom: 25px;
-}
-
-body.desktop-manager .desktop-manager-header img {
-  width: 44px;
-  height: 44px;
-  flex-basis: 44px;
-}
-
-body.desktop-manager .desktop-manager-brand-copy strong {
-  font-size: 19px;
-  letter-spacing: -.025em;
-}
-
-body.desktop-manager .desktop-manager-nav {
-  gap: 3px;
-  padding-bottom: 12px;
-  border-bottom-color: color-mix(in srgb, var(--text) 10%, transparent);
-}
-
-body.desktop-manager .desktop-manager-nav button {
-  min-height: 40px;
-  padding: 0 16px;
-  border-radius: 10px;
-  font-weight: 600;
-}
-
-body.desktop-manager .desktop-manager-nav button[aria-current="page"] {
-  border-color: color-mix(in srgb, #3864d6 16%, transparent);
-  background: color-mix(in srgb, #3864d6 11%, var(--bg));
-  color: color-mix(in srgb, #315cc5 76%, var(--text));
-}
-
-body.desktop-manager .desktop-manager-page-heading:not([hidden]) {
-  min-height: 110px;
-  margin-top: 22px;
-  padding: 20px 0 8px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-body.desktop-manager .desktop-manager-page-eyebrow {
-  letter-spacing: .035em;
-  text-transform: none;
-}
-
-body.desktop-manager .desktop-manager-page-heading h1 {
-  margin-top: 8px;
-  font-size: clamp(25px, 3vw, 32px);
-}
-
-body.desktop-manager .settings-panel {
-  padding-top: 18px;
-}
-
-body.desktop-manager .cross-device-card {
-  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent) !important;
-  border-radius: 15px;
-  background: color-mix(in srgb, var(--bg) 98%, var(--text));
-  box-shadow: 0 5px 18px color-mix(in srgb, var(--text) 4%, transparent);
-}
-
-body.desktop-manager .cross-device-card-header {
-  padding: 21px 22px 15px;
-}
-
-body.desktop-manager .cross-device-card-body {
-  padding: 0 22px 20px;
-}
-
-body.desktop-manager .cross-device-card-title {
-  font-size: 15px;
-  letter-spacing: -.01em;
-}
-
-body.desktop-manager .cross-device-summary {
-  border: 1px solid color-mix(in srgb, #3d70d8 12%, transparent);
-  background: color-mix(in srgb, #3d70d8 4%, var(--bg));
-}
-
-body.desktop-manager .cross-device-device-list,
-body.desktop-manager .cross-device-history-list {
-  gap: 0;
-}
-
-body.desktop-manager .cross-device-device-row,
-body.desktop-manager .cross-device-history-row {
-  min-height: 66px;
-  padding: 11px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--text) 7%, transparent) !important;
-  border-radius: 8px;
-}
-
-body.desktop-manager .cross-device-device-icon {
-  border-radius: 11px;
-  background: color-mix(in srgb, #456ac7 10%, var(--bg));
-  color: color-mix(in srgb, #456ac7 75%, var(--text));
-}
+body.desktop-manager .desktop-manager-pairing-card .cross-device-card-header > div { max-width: 440px; }
+body.desktop-manager .desktop-manager-pairing-card .cross-device-card-title { font-size: 20px; }
+body.desktop-manager .desktop-manager-pairing-card .cross-device-helper { margin: 14px 0 0; }
+body.desktop-manager #crossDeviceOverlay { z-index: 1000; }
+body.desktop-manager .cross-device-backdrop { background: rgb(0 0 0 / .33); backdrop-filter: none; }
+body.desktop-manager .cross-device-sheet { border-radius: 26px; background: var(--dm-canvas); }
 
 .cross-device-account-group + .cross-device-account-group { margin-top: 18px; }
 .cross-device-account-group-title {
@@ -523,38 +448,49 @@ body.desktop-manager .cross-device-device-icon {
 .cross-device-account-more summary:hover { color: var(--text); }
 .cross-device-account-more summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-body.desktop-manager .harnesses-panel .settings-group-card,
-body.desktop-manager .model-providers-panel .settings-group-card,
-body.desktop-manager .account-policy-panel .settings-group-card {
-  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent) !important;
-  background: color-mix(in srgb, var(--bg) 98%, var(--text));
-  box-shadow: 0 5px 18px color-mix(in srgb, var(--text) 4%, transparent);
+@media (prefers-reduced-motion: no-preference) {
+  body.desktop-manager .settings-panel.visible:not([hidden]),
+  body.desktop-manager .desktop-manager-page-heading:not([hidden]),
+  body.desktop-manager .cross-device-overlay:not([hidden]) .cross-device-sheet {
+    animation: manager-enter .28s var(--dm-ease);
+  }
+
+  @keyframes manager-enter {
+    from { opacity: 0; translate: 0 10px; }
+    to { opacity: 1; translate: 0; }
+  }
 }
 
-body.desktop-manager .harnesses-list { gap: 0; padding: 0 20px 12px; }
-body.desktop-manager .harness-card,
-body.desktop-manager .model-provider-card {
-  padding: 15px 2px;
-  border-bottom: 1px solid color-mix(in srgb, var(--text) 7%, transparent);
-}
-body.desktop-manager .harness-card:last-child,
-body.desktop-manager .model-provider-card:last-child { border-bottom: 0; }
-body.desktop-manager .harness-card-title,
-body.desktop-manager .model-provider-card-title { font-size: 14px; }
-body.desktop-manager .harness-card-detail,
-body.desktop-manager .harness-card-state,
-body.desktop-manager .model-provider-card-detail,
-body.desktop-manager .model-provider-card-state { font-size: 12px; line-height: 1.5; }
-body.desktop-manager .settings-row-button { border-radius: 9px; }
+@media (max-width: 760px) {
+  body.desktop-manager .sidebar {
+    --dm-gutter: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+  }
 
-
-@media (max-width: 700px) {
-  body.desktop-manager .desktop-manager-nav { gap: 3px; }
-  body.desktop-manager .desktop-manager-nav button { padding: 0 8px; }
-  body.desktop-manager .desktop-manager-page-heading:not([hidden]) { padding: 16px 0 4px; }
+  body.desktop-manager .desktop-manager-rail {
+    grid-area: 1 / 1;
+    padding: max(12px, env(safe-area-inset-top)) 0 0;
+    background: transparent;
+  }
+  body.desktop-manager .desktop-manager-header { padding: 0 var(--dm-gutter) 12px; }
+  body.desktop-manager .desktop-manager-update:not([hidden]) { flex-basis: auto; margin: 0; }
+  body.desktop-manager .desktop-manager-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    scroll-padding-inline: var(--dm-gutter);
+    padding: 4px var(--dm-gutter);
+    scrollbar-width: none;
+  }
+  body.desktop-manager .desktop-manager-nav button { min-height: 42px; gap: 6px; font-size: 13px; }
+  body.desktop-manager .desktop-manager-nav svg { width: 17px; height: 17px; }
+  body.desktop-manager :is(.desktop-manager-page-heading, .sidebar-subpage-header):not([hidden]) {
+    grid-area: 2 / 1;
+    padding: 20px 0 10px;
+  }
+  body.desktop-manager .desktop-manager-external-status:not([hidden]) { grid-area: 3 / 1; }
+  body.desktop-manager .settings-panel { grid-area: 4 / 1; }
+  body.desktop-manager .desktop-manager-page-heading p { font-size: 13px; }
   body.desktop-manager .cross-device-card-header { padding: 18px 16px 12px; }
   body.desktop-manager .cross-device-card-body { padding: 0 16px 16px; }
 }
-
-body.desktop-manager .desktop-manager-update:not([hidden]) { margin-left: auto; }
-body.desktop-manager .desktop-manager-nav { flex-wrap: wrap; }

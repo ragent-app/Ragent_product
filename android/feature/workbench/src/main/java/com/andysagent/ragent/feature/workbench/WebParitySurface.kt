@@ -1,5 +1,14 @@
 package com.andysagent.ragent.feature.workbench
 
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.foundation.lazy.itemsIndexed
+import com.andysagent.ragent.core.designsystem.AgentoFrostedModalBottomSheet
+import com.andysagent.ragent.core.designsystem.MobileList
+import com.andysagent.ragent.core.designsystem.mobileListEdges
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -84,6 +93,7 @@ import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
 import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
 import com.andysagent.ragent.core.designsystem.AgentoGlassMaterial
 import com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.RagentCard
 import com.andysagent.ragent.core.designsystem.AgentoDialog
@@ -133,6 +143,10 @@ fun WebParitySurface(
     backProgress: Float = 0f,
     connectionAvailable: Boolean = true,
     modifier: Modifier = Modifier,
+    onManageHarnesses: (() -> Unit)? = null,
+    onConnectionHelp: (() -> Unit)? = null,
+    onThisPhone: (() -> Unit)? = null,
+    onMoreDevices: (() -> Unit)? = null,
 ) {
     LaunchedEffect(page, targetId) { onEvent(WebParityEvent.OpenPage(page)) }
     val title = stringResource(page.titleRes())
@@ -147,7 +161,7 @@ fun WebParitySurface(
     AgentoSurface(modifier.fillMaxSize(), color = if (page == WebParityPage.ModelProviders || page == WebParityPage.Harnesses)
         LocalRagentColors.current.surfaceLow else LocalRagentColors.current.canvas) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            SettingsWebHeader(
+            if (page != WebParityPage.Devices) SettingsWebHeader(
                 onBack = { if (state.selectedFile != null) onEvent(WebParityEvent.CloseFile) else onBack() },
                 title = title, subtitle = when (page) {
                     WebParityPage.Harnesses -> stringResource(R.string.settings_scope_account_computers)
@@ -169,7 +183,7 @@ fun WebParitySurface(
                 backProgress = backProgress,
                 modifier = Modifier.weight(1f).widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth(),
                 parentContent = {
-                    if (state.loading) {
+                    if (state.loading && page != WebParityPage.Devices) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AgentoProgress(modifier = Modifier.size(24.dp)) }
                     } else {
                         when (page) {
@@ -182,7 +196,8 @@ fun WebParitySurface(
                                     if (state.providerTargetId == null) AccountProvidersOverview(state, onEvent)
                                     else if (selectedProviderInstance?.available == true) key(state.providerTargetId) {
                                         ProvidersPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, providerLabel,
-                                            instanceSelector = { ProviderInstanceSelector(state, onEvent, Modifier, targetConnectionStates) })
+                                            instanceSelector = { ProviderInstanceSelector(state, onEvent, Modifier, targetConnectionStates) },
+                                            onManageHarnesses = onManageHarnesses, targetId = state.providerTargetId)
                                     } else Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         if (selectedProviderInstance?.loading == true) Text(stringResource(R.string.pi_loading))
                                         else {
@@ -193,11 +208,16 @@ fun WebParitySurface(
                                         OnboardingTextAction(stringResource(R.string.pi_retry), { state.providerTargetId?.let { onEvent(WebParityEvent.RetryProviderInstance(it)) } })
                                     }
                                 }
-                            } else ProvidersPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, targetLabel)
+                            } else ProvidersPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, targetLabel,
+                                onManageHarnesses = onManageHarnesses, targetId = targetId)
                             WebParityPage.Harnesses -> HarnessesPage(restrictDemoParityState(state, LocalRestrictedDemoEnvironment.current), onEvent, targetId)
                             WebParityPage.Devices -> DevicesPage(
                                 state = state,
                                 onEvent = onEvent,
+                                onBack = onBack,
+                                onConnectionHelp = onConnectionHelp,
+                                onThisPhone = onThisPhone,
+                                onMoreDevices = onMoreDevices,
                                 fallbackDevices = fallbackDevices,
                                 connectedTargetId = connectedTargetId,
                                 targetConnectionStates = targetConnectionStates,
@@ -224,19 +244,7 @@ fun WebParitySurface(
                     }
                 },
             )
-            if (page == WebParityPage.ModelProviders) {
-                val uriHandler = LocalUriHandler.current
-                val clipboard = LocalClipboardManager.current
-                LaunchedEffect(state.externalUrl) {
-                    state.externalUrl?.let { url ->
-                        state.providerOAuthJob?.takeIf { it.agentType != "agy" && it.url == url && it.code.isNotBlank() }?.let {
-                            clipboard.setText(AnnotatedString(it.code))
-                        }
-                        runCatching { uriHandler.openUri(url) }.onFailure { onEvent(WebParityEvent.ProviderOAuthBrowserFailed) }
-                        onEvent(WebParityEvent.ClearExternalUrl)
-                    }
-                }
-            }
+            if (page == WebParityPage.ModelProviders) ProviderOAuthLaunchEffect(state, onEvent)
             if (crossProviders && !LocalRestrictedDemoEnvironment.current) ProviderOAuthDialog(state, onEvent)
             state.error?.let { AgentoErrorText(localizedParityError(it), Modifier.fillMaxWidth().padding(RagentSpacing.Gutter)) }
         }
@@ -245,13 +253,29 @@ fun WebParitySurface(
 
 }
 
+@Composable
+internal fun ProviderOAuthLaunchEffect(state: WebParityUiState, onEvent: (WebParityEvent) -> Unit) {
+    val uriHandler = LocalUriHandler.current
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(state.externalUrl) {
+        state.externalUrl?.let { url ->
+            state.providerOAuthJob?.takeIf { it.agentType != "agy" && it.url == url && it.code.isNotBlank() }?.let {
+                clipboard.setText(AnnotatedString(it.code))
+            }
+            runCatching { uriHandler.openUri(url) }.onFailure { onEvent(WebParityEvent.ProviderOAuthBrowserFailed) }
+            onEvent(WebParityEvent.ClearExternalUrl)
+        }
+    }
+}
+
 private val LocalRemoteSettingsWritable = staticCompositionLocalOf { true }
 
 @Composable
 private fun RemoteSettingsAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    enabled: Boolean = true, secondary: Boolean = false, leadingIcon: (@Composable () -> Unit)? = null) {
+    enabled: Boolean = true, secondary: Boolean = false, leadingIcon: (@Composable () -> Unit)? = null,
+    actionWidth: AgentoActionWidth? = null) {
     AgentoButton(text, onClick, modifier, enabled = enabled && LocalRemoteSettingsWritable.current,
-        secondary = secondary, leadingIcon = leadingIcon)
+        secondary = secondary, leadingIcon = leadingIcon, actionWidth = actionWidth)
 }
 
 @Composable
@@ -451,6 +475,7 @@ fun AgentsAppsPage(
                             "Open session",
                             { onEvent(WebParityEvent.StartAgent(agent.id, projectId)) },
                             modifier = Modifier.weight(1f),
+                            actionWidth = if (agent.builtin) AgentoActionWidth.Primary else null,
                         )
                         if (!agent.builtin) {
                             AgentoButton(stringResource(R.string.sp_edit), {
@@ -530,7 +555,7 @@ fun AgentsAppsPage(
                 AgentoButton(
                     text = if (advancedConfigurationExpanded) "Hide advanced configuration" else "Advanced configuration",
                     onClick = { advancedConfigurationExpanded = !advancedConfigurationExpanded },
-                    modifier = Modifier.fillMaxWidth(),
+                    actionWidth = AgentoActionWidth.Primary,
                     secondary = true,
                 )
                 AnimatedVisibility(
@@ -829,10 +854,27 @@ private fun ConnectorsPage(state: WebParityUiState, onEvent: (WebParityEvent) ->
     }
 }
 
-internal data class ProviderHarnessChoice(val id: String, val label: String, val protocols: List<String>)
+internal data class ProviderHarnessChoice(
+    val id: String,
+    val label: String,
+    val protocols: List<String>,
+    val offersOfficialLogin: Boolean = false,
+)
 
 internal fun installedProviderHarnessChoices(harnesses: List<WebHarness>): List<ProviderHarnessChoice> {
-    return harnesses.filter { it.installed || it.globallyInstalled }.mapNotNull { harness ->
+    return advertisedProviderHarnessChoices(harnesses, allowInstall = false)
+}
+
+internal fun advertisedProviderHarnessChoices(
+    harnesses: List<WebHarness>,
+    allowInstall: Boolean = true,
+    firstConnection: Boolean = false,
+): List<ProviderHarnessChoice> {
+    return harnesses.mapNotNull { harness ->
+        // Shared profiles can be managed from another computer. First use and
+        // official sign-in require an executable on the selected computer.
+        val local = harness.installed || (allowInstall && harness.supportedOnPlatform)
+        if (!local && (firstConnection || !harness.globallyInstalled || harness.id == "agy")) return@mapNotNull null
         // Older instances lack this capability field; retain their known
         // native clients without inventing support for other runtimes.
         val advertised = harness.providerProtocols ?: when (harness.id) {
@@ -849,7 +891,8 @@ internal fun installedProviderHarnessChoices(harnesses: List<WebHarness>): List<
             else -> null
         } }.distinct()
         if (protocols.isEmpty() && !(harness.id == "agy" && "agy" in advertised)) null
-        else ProviderHarnessChoice(harness.id, harness.name.ifBlank { harness.id }, protocols)
+        else ProviderHarnessChoice(harness.id, harness.name.ifBlank { harness.id }, protocols,
+            offersOfficialLogin = local && harness.id in setOf("codex", "agy"))
     }
 }
 
@@ -891,31 +934,27 @@ private fun ProviderQuotaSection(snapshot: JsonObject) {
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> Unit, targetLabel: String?,
-    instanceSelector: (@Composable () -> Unit)? = null) {
-    val uriHandler = LocalUriHandler.current
+    instanceSelector: (@Composable () -> Unit)? = null, onManageHarnesses: (() -> Unit)? = null, targetId: String? = null) {
     var dialog by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
-    var setupToken by remember { mutableStateOf("") }
+    var firstTool by remember { mutableStateOf<ProviderHarnessChoice?>(null) }
     LaunchedEffect(state.actionInProgress, state.error, state.providerSavedTarget, state.providerOAuthJob) {
         if (submitted && !state.actionInProgress) {
             if (state.error == null || state.providerSavedTarget != null || state.providerOAuthJob != null) {
                 dialog = false
-                setupToken = ""
+                firstTool = null
             }
             submitted = false
         }
     }
-    var agentType by remember { mutableStateOf("codex") }
     val restrictedDemo = LocalRestrictedDemoEnvironment.current
-    var authMode by remember { mutableStateOf("api-key") }
-    var name by remember { mutableStateOf("") }
-    var baseUrl by remember { mutableStateOf("") }
-    var apiKey by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("") }
-    var protocol by remember { mutableStateOf("responses") }
+    val writable = LocalRemoteSettingsWritable.current && !state.actionInProgress && !restrictedDemo
     var editingProvider by remember { mutableStateOf<WebProvider?>(null) }
     var deletingProvider by remember { mutableStateOf<WebProvider?>(null) }
-    val availableHarnesses = remember(state.harnesses) { installedProviderHarnessChoices(state.harnesses) }
+    val availableHarnesses = remember(state.harnesses, targetId) {
+        if (targetId.isNullOrBlank()) installedProviderHarnessChoices(state.harnesses)
+        else advertisedProviderHarnessChoices(state.harnesses)
+    }
     Column(Modifier.fillMaxSize().background(LocalRagentColors.current.surfaceLow)) {
       FlowRow(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
           horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -923,12 +962,9 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
         if (!restrictedDemo) {
             RemoteSettingsAction(stringResource(R.string.sp_add_provider), {
                 editingProvider = null
-                agentType = availableHarnesses.firstOrNull()?.id.orEmpty()
-                authMode = if (agentType == "agy") "oauth" else "api-key"
-                protocol = availableHarnesses.firstOrNull()?.protocols?.firstOrNull() ?: "chat"
-                name = ""; baseUrl = ""; apiKey = ""; setupToken = ""; model = ""
+                firstTool = null
                 dialog = true
-            }, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Plus, null, Modifier.size(18.dp)) })
+            }, enabled = writable, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Plus, null, Modifier.size(16.dp)) })
         }
       }
       LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 80.dp)) {
@@ -942,12 +978,31 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
             }
         }
         if (state.providers.isEmpty()) {
-            item { AgentoEmptyState(stringResource(R.string.sp_none_provider), stringResource(R.string.sp_none_provider_detail)) }
+            if (restrictedDemo) {
+                item { AgentoEmptyState(stringResource(R.string.sp_none_provider), stringResource(R.string.sp_none_provider_detail)) }
+            } else item {
+                Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(stringResource(R.string.setup_choose_tool), style = MaterialTheme.typography.titleLarge)
+                    if (availableHarnesses.isEmpty()) Text(stringResource(
+                        if (state.providerHarnessesLoaded) R.string.sp_provider_installed_harness_hint
+                        else R.string.sp_provider_harness_status_unavailable),
+                        style = MaterialTheme.typography.bodySmall, color = LocalRagentColors.current.secondaryContent)
+                    ToolChoices(availableHarnesses, state.harnesses, writable && !dialog, { tool ->
+                        editingProvider = null
+                        firstTool = tool
+                        dialog = true
+                    }, onPaper = false, tag = "provider-first")
+                    if (onManageHarnesses != null) ManagementAction(stringResource(R.string.settings_harnesses),
+                        onManageHarnesses, enabled = !state.actionInProgress, emphasized = true)
+                }
+            }
         }
         items(state.providers, key = { it.id }) { provider ->
             val harnessInstalled = state.providerHarnessesLoaded && state.harnesses.any { it.id == provider.agentType && it.installed }
-            ManagementSection(Modifier.fillMaxWidth().testTag("provider-card-${provider.id}")) {
+            RuntimeGroup(Modifier.fillMaxWidth().testTag("provider-card-${provider.id}")) {
                 Row(modifier = Modifier.testTag("provider-info-${provider.id}"), horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact), verticalAlignment = Alignment.Top) {
+                    AgentoWebIcon(runtimeMark(provider.agentType), null, Modifier.size(24.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Grid)) {
                         Text(provider.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val machineLocal = provider.agentType in setOf("codex", "claude", "agy") && provider.authType in setOf("oauth", "oauth-token")
@@ -1002,19 +1057,7 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
                         }
                         if (!restrictedDemo) RemoteManagementAction(stringResource(R.string.sp_edit), {
                             editingProvider = provider
-                            name = provider.name
-                            agentType = provider.agentType
-                            authMode = if (provider.agentType == "claude" && provider.authType in setOf("oauth", "oauth-token")) "oauth-token" else provider.authType.ifBlank { "api-key" }
-                            baseUrl = provider.baseUrl
-                            model = provider.defaultModel
-                            protocol = when (provider.protocol) {
-                                "openai-responses" -> "responses"
-                                "openai-chat" -> "chat"
-                                "anthropic-messages" -> "anthropic"
-                                else -> provider.protocol.ifBlank { "responses" }
-                            }
-                            apiKey = ""
-                            setupToken = ""
+                            firstTool = null
                             dialog = true
                         }, modifier = Modifier.testTag("provider-edit-${provider.id}"), emphasized = true)
                         if (!restrictedDemo) RemoteManagementAction(stringResource(R.string.sp_delete), { deletingProvider = provider }, modifier = Modifier.testTag("provider-delete-${provider.id}"))
@@ -1023,6 +1066,7 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
         }
     }
     }
+
     deletingProvider?.let { provider ->
         RemoteSettingsDialog(
             title = stringResource(R.string.sp_delete_provider_title),
@@ -1038,107 +1082,24 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
                 targetLabel.orEmpty()), style = MaterialTheme.typography.bodySmall)
         } }
     }
-    if (dialog) {
-        RemoteSettingsDialog(
-            title = stringResource(if (editingProvider == null) R.string.sp_add_model_provider else R.string.sp_edit_model_provider),
-            confirmLabel = stringResource(if (editingProvider == null && authMode == "oauth") R.string.sp_start_login else R.string.settings_save),
-            dismissLabel = stringResource(R.string.settings_cancel),
-            onDismiss = {
-                if (!state.actionInProgress) {
-                    dialog = false
-                    editingProvider = null
-                    setupToken = ""
-                }
-            },
-            confirmModifier = Modifier.testTag("provider-save"),
-            onConfirm = {
-                val current = editingProvider
-                submitted = true
-                if (agentType == "claude" && authMode == "oauth-token") {
-                    onEvent(WebParityEvent.SaveClaudeSetupTokenProvider(current?.id, name, setupToken, model))
-                } else if (current != null) {
-                    onEvent(WebParityEvent.UpdateProvider(current.id, name, baseUrl, apiKey, model, protocol, current.enabled))
-                } else if (authMode == "oauth") {
-                    onEvent(WebParityEvent.StartProviderOAuth(agentType, name))
-                } else {
-                    onEvent(WebParityEvent.CreateProviderApiKey(agentType, name, baseUrl, apiKey, model, protocol))
-                }
-            },
-            confirmEnabled = !state.actionInProgress && (editingProvider != null || availableHarnesses.any { it.id == agentType }) &&
-                (editingProvider != null || authMode != "oauth" || state.harnesses.any { it.id == agentType && it.installed }) &&
-                (authMode != "oauth-token" || editingProvider?.authType == "oauth-token" || setupToken.isNotBlank()),
-            dismissEnabled = !state.actionInProgress,
-        ) {
-                Column(verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
-                    state.error?.let { AgentoErrorText(localizedParityError(it)) }
-                    if (editingProvider == null) {
-                        Text(stringResource(if (state.providerHarnessesLoaded) R.string.sp_provider_installed_harness_hint else R.string.sp_provider_harness_status_unavailable), style = MaterialTheme.typography.bodySmall)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
-                            availableHarnesses.forEach { choice ->
-                                RemoteSettingsAction(choice.label, {
-                                    setupToken = ""
-                                    agentType = choice.id
-                                    authMode = if (choice.id == "agy") "oauth" else "api-key"
-                                    protocol = choice.protocols.firstOrNull() ?: "chat"
-                                }, modifier = Modifier.testTag("provider-harness-${choice.id}"), secondary = agentType != choice.id)
-                            }
-                        }
-                    } else {
-                        Text(providerRuntimeLabel(editingProvider?.agentType.orEmpty()), style = MaterialTheme.typography.labelMedium,
-                            color = LocalRagentColors.current.accentPrimary)
-                    }
-                    Text(stringResource(if (authMode == "api-key") R.string.pi_shared_change else R.string.pi_local_change,
-                        targetLabel.orEmpty()), style = MaterialTheme.typography.bodySmall,
-                        color = LocalRagentColors.current.secondaryContent)
-                    if (agentType.isNotBlank()) {
-                        if (editingProvider == null) Row(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
-                            if (agentType != "agy") RemoteSettingsAction(stringResource(R.string.sp_api_key), { setupToken = ""; authMode = "api-key" }, modifier = Modifier.weight(1f), secondary = authMode != "api-key")
-                            if (agentType == "claude") RemoteSettingsAction(stringResource(R.string.sp_claude_setup_token), { authMode = "oauth-token" }, modifier = Modifier.weight(1f), secondary = authMode != "oauth-token")
-                            if ((agentType == "codex" || agentType == "agy") && state.harnesses.any { it.id == agentType && it.installed }) RemoteSettingsAction(stringResource(R.string.sp_official_oauth), { authMode = "oauth" }, modifier = Modifier.weight(1f), secondary = authMode != "oauth")
-                        }
-                        ManagementField(name, { name = it }, stringResource(R.string.sp_display_name), enabled = !state.actionInProgress, inputModifier = Modifier.testTag("provider-name"))
-                        if (authMode == "api-key") {
-                            ManagementField(baseUrl, { baseUrl = it }, stringResource(R.string.sp_base_url), enabled = !state.actionInProgress)
-                            if (agentType == "claude" && editingProvider == null) Text(stringResource(R.string.sp_claude_default_base_url), style = MaterialTheme.typography.bodySmall)
-                            val officialClaudeApi = agentType == "claude" &&
-                                (baseUrl.isBlank() || baseUrl.trim().trimEnd('/').equals("https://api.anthropic.com", ignoreCase = true))
-                            if (officialClaudeApi) {
-                                var claudeConsoleOpenFailed by remember { mutableStateOf(false) }
-                                Text(stringResource(R.string.sp_claude_console_hint), style = MaterialTheme.typography.bodySmall)
-                                RemoteSettingsAction(stringResource(R.string.sp_claude_console_open), {
-                                    claudeConsoleOpenFailed = runCatching { uriHandler.openUri("https://platform.claude.com/settings/keys") }.isFailure
-                                }, enabled = !state.actionInProgress, secondary = true)
-                                if (claudeConsoleOpenFailed) AgentoErrorText(stringResource(R.string.sp_claude_console_open_failed))
-                            }
-                            ManagementField(apiKey, { apiKey = it }, stringResource(R.string.sp_api_key),
-                                enabled = !state.actionInProgress, secret = agentType == "claude")
-                            ManagementField(model, { model = it }, stringResource(R.string.sp_default_model), enabled = !state.actionInProgress)
-                            val protocols = availableHarnesses.firstOrNull { it.id == agentType }?.protocols.orEmpty()
-                            if (protocols.size > 1) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
-                                    protocols.forEach { option ->
-                                        val label = when (option) { "responses" -> "Responses"; "chat" -> "Chat"; "anthropic" -> "Anthropic"; else -> "GitHub Copilot" }
-                                        RemoteSettingsAction(label, { protocol = option }, secondary = protocol != option)
-                                    }
-                                }
-                            }
-                        } else if (agentType == "claude" && authMode == "oauth-token") {
-                            Text(stringResource(R.string.sp_claude_setup_token_hint), style = MaterialTheme.typography.bodySmall)
-                            ManagementField(setupToken, { setupToken = it }, stringResource(R.string.sp_claude_setup_token),
-                                enabled = !state.actionInProgress, inputModifier = Modifier.testTag("provider-setup-token"), secret = true)
-                            if (editingProvider?.authType == "oauth-token") Text(stringResource(R.string.sp_claude_setup_token_keep), style = MaterialTheme.typography.bodySmall)
-                            ManagementField(model, { model = it }, stringResource(R.string.sp_default_model), enabled = !state.actionInProgress)
-                        } else {
-                            if (agentType == "agy" && !state.harnesses.any { it.id == "agy" && it.installed }) {
-                                Text(stringResource(R.string.pi_harness_missing), style = MaterialTheme.typography.bodySmall,
-                                    color = LocalRagentColors.current.secondaryContent)
-                            } else {
-                                Text(stringResource(R.string.sp_oauth_hint), style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                }
+    if (dialog && !restrictedDemo) {
+        fun closeSetup() {
+            dialog = false
+            firstTool = null
+            editingProvider = null
+            submitted = false
         }
+        ProviderSetupSurface(
+            state = state, current = editingProvider, choices = availableHarnesses,
+            initialTool = firstTool, targetLabel = targetLabel, writable = writable,
+            installTargetId = targetId,
+            onDismiss = { if (!state.actionInProgress) closeSetup() },
+            onManage = onManageHarnesses?.let { open -> { closeSetup(); open() } },
+            onSubmit = { event ->
+                submitted = event !is WebParityEvent.InstallHarness
+                onEvent(event)
+            },
+        )
     }
     if (!restrictedDemo && !state.providerCrossInstance) ProviderOAuthDialog(state, onEvent)
 }
@@ -1148,7 +1109,7 @@ private fun WebParityPage.titleRes(): Int = when (this) {
     WebParityPage.Connectors -> R.string.settings_connectors_mcp
     WebParityPage.ModelProviders -> R.string.settings_model_providers
     WebParityPage.Harnesses -> R.string.settings_harnesses
-    WebParityPage.Devices -> R.string.settings_manage_devices
+    WebParityPage.Devices -> R.string.ml_devices
     WebParityPage.Files -> R.string.settings_workspace_files
     WebParityPage.Triggers -> R.string.settings_scheduled_work
     WebParityPage.Usage -> R.string.usage_stats_title
@@ -1236,9 +1197,9 @@ private fun HarnessesPage(
                 harness.version.takeIf { it.isNotBlank() && !multipleTargets }?.let { stringResource(R.string.sp_version_value, it) },
                 harness.installationSource.takeIf { it.isNotBlank() && !multipleTargets }?.let { stringResource(R.string.sp_source_value, it) },
             ).joinToString(" · ")
-            ManagementSection(Modifier.fillMaxWidth()) {
+            RuntimeGroup(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
-                        ManagementIdentity(AgentoWebGlyph.Terminal)
+                        AgentoWebIcon(runtimeMark(harness.id), null, Modifier.size(24.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Grid)) {
                             Text(harness.name, style = MaterialTheme.typography.titleSmall)
                             Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1367,10 +1328,15 @@ private fun HarnessesPage(
     }
 }
 
+@OptIn(ExperimentalMaterialApi::class)
 @Composable
 private fun DevicesPage(
     state: WebParityUiState,
     onEvent: (WebParityEvent) -> Unit,
+    onBack: () -> Unit,
+    onConnectionHelp: (() -> Unit)?,
+    onThisPhone: (() -> Unit)?,
+    onMoreDevices: (() -> Unit)?,
     fallbackDevices: List<WebDevice>,
     connectedTargetId: String?,
     targetConnectionStates: Map<String, RuntimeConnectionState>,
@@ -1383,147 +1349,139 @@ private fun DevicesPage(
     var revokingDevice by remember { mutableStateOf<WebDevice?>(null) }
     var deviceName by remember { mutableStateOf("") }
     var actionsForDeviceId by remember { mutableStateOf<String?>(null) }
-    val devices = if (state.page == WebParityPage.Devices) state.devices else fallbackDevices
+    val colors = LocalRagentColors.current
+    val gutter = MobileList.gutter
+    val refresh = rememberPullRefreshState(state.refreshing, { onEvent(WebParityEvent.Refresh) })
+    val platforms = remember(fallbackDevices) { fallbackDevices.associate { it.instanceId to it.platform } }
+    val devices = if (state.page == WebParityPage.Devices && !state.loading) state.devices else fallbackDevices
     val computers = devices.filter { isComputerDevice(it.platform) }
-    LazyColumn(contentPadding = navigationContentPadding(), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
-        onAddComputer?.let { addComputer ->
-            item(key = "device-add-computer") {
-                DeviceSettingsCard(Modifier.fillMaxWidth()) {
-                    AgentoListItem(
-                        title = stringResource(R.string.settings_add_computer),
-                        modifier = Modifier.testTag("settings-add-computer"),
-                        leading = {
-                            DeviceSettingsIcon(AgentoWebGlyph.Plus)
-                        },
-                        trailing = { AgentoWebIcon(AgentoWebGlyph.ChevronRight, contentDescription = null) },
-                        onClick = addComputer,
-                    )
-                }
-            }
+    val context = LocalContext.current
+    fun connected(device: WebDevice): Boolean {
+        val connection = targetConnectionStates[device.instanceId]
+        return !device.status.equals("revoked", true) && (connection == RuntimeConnectionState.Connected ||
+            (connection == null && device.instanceId.isNotBlank() && device.instanceId == connectedTargetId))
+    }
+    fun connecting(device: WebDevice): Boolean {
+        val connection = targetConnectionStates[device.instanceId]
+        return !connected(device) && (device.instanceId == connectingTargetId ||
+            connection == RuntimeConnectionState.Connecting || connection == RuntimeConnectionState.Reconnecting)
+    }
+    fun platform(device: WebDevice): String {
+        val name = device.platform.takeUnless { it.isBlank() || it.equals("computer", true) }
+            ?: platforms[device.instanceId].orEmpty()
+        return when (name.lowercase()) {
+            "darwin", "mac", "macos" -> "macOS"
+            "win32", "windows" -> "Windows"
+            "linux" -> "Linux"
+            "computer", "" -> ""
+            else -> name
         }
-        if (computers.isEmpty()) {
-            item {
-                DevicesEmptyState()
-            }
-        } else {
-            item(key = "devices-section-label") {
-                Text(
-                    text = stringResource(R.string.sp_computers),
-                    modifier = Modifier.padding(start = RagentSpacing.Compact, top = RagentSpacing.Grid),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            item(key = "devices-group") {
-                DeviceSettingsCard(Modifier.fillMaxWidth()) {
-                    BoxWithConstraints {
-                    val compact = maxWidth < 360.dp || LocalDensity.current.fontScale > 1.3f
-                    Column {
-                        computers.forEachIndexed { index, device ->
-                            val connection = targetConnectionStates[device.instanceId]
-                            val isConnected = connection == RuntimeConnectionState.Connected ||
-                                (connection == null && device.instanceId == connectedTargetId)
-                            val isConnecting = !isConnected && (device.instanceId == connectingTargetId ||
-                                connection == RuntimeConnectionState.Connecting ||
-                                connection == RuntimeConnectionState.Reconnecting)
-                            val canUseConnection = device.instanceId.isNotBlank() &&
-                                device.status.lowercase() != "revoked" &&
-                                (onConnectComputer != null || onDisconnectComputer != null)
-                            // The list already establishes that these are computers.
-                            // Escalate only a transitional or exceptional state.
-                            val detail = when {
-                                isConnecting -> if (canUseConnection) "" else stringResource(R.string.settings_connecting)
-                                device.status.equals("revoked", ignoreCase = true) -> stringResource(R.string.settings_device_revoked)
-                                isConnected -> stringResource(R.string.sp_device_connected)
-                                canUseConnection -> stringResource(R.string.sp_device_not_connected)
-                                else -> ""
-                            }
-                            val connectionAction: @Composable () -> Unit = {
-                                            AgentoButton(
-                                                text = when {
-                                                    isConnecting -> stringResource(R.string.settings_connecting)
-                                                    isConnected -> stringResource(R.string.settings_disconnect)
-                                                    else -> stringResource(R.string.settings_connect)
-                                                },
-                                                onClick = {
-                                                    if (isConnected) onDisconnectComputer?.invoke(device.instanceId)
-                                                    else onConnectComputer?.invoke(device.instanceId)
-                                                },
-                                                enabled = !isConnecting,
-                                                secondary = true,
-                                                secondaryContainerColor = LocalRagentColors.current.actionPrimary.copy(alpha = 0.22f),
-                                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                                labelMaxLines = 2,
-                                                modifier = Modifier.testTag("settings-device-action-${device.instanceId}"),
-                                            )
-                            }
-                            AgentoListItem(
-                                title = device.name,
-                                modifier = Modifier.testTag("settings-device-${device.instanceId}"),
-                                supportingText = detail.ifBlank { null },
-                                leading = {
-                                    DeviceSettingsIcon(deviceGlyph(device.platform))
-                                },
-                                trailing = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (canUseConnection && !compact) connectionAction()
-                                        if (device.accountOwned || device.revocable) {
-                                            Box {
-                                                AgentoToolbarIconButton(
-                                                    onClick = { actionsForDeviceId = device.id },
-                                                    contentDescription = stringResource(R.string.settings_device_actions, device.name),
-                                                    modifier = Modifier.testTag("settings-device-menu-${device.id}"),
-                                                ) {
-                                                    AgentoWebIcon(AgentoWebGlyph.More, contentDescription = null)
-                                                }
-                                                AgentoDropdownMenu(
-                                                    expanded = actionsForDeviceId == device.id,
-                                                    onDismissRequest = { actionsForDeviceId = null },
-                                                    opaqueFallback = true,
-                                                ) {
-                                                    if (device.accountOwned) {
-                                                        AgentoDropdownMenuItem(
-                                                            text = stringResource(R.string.settings_rename),
-                                                            leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Edit, null) },
-                                                            modifier = Modifier.testTag("settings-device-rename-${device.id}"),
-                                                            onClick = {
-                                                                actionsForDeviceId = null
-                                                                editingDevice = device
-                                                                deviceName = device.name
-                                                            },
-                                                        )
-                                                    }
-                                                    if (device.revocable) {
-                                                        AgentoDropdownMenuItem(
-                                                            text = stringResource(if (device.accountOwned) R.string.settings_unbind else R.string.settings_revoke),
-                                                            leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Trash, null) },
-                                                            modifier = Modifier.testTag("settings-device-unbind-${device.id}"),
-                                                            onClick = {
-                                                                actionsForDeviceId = null
-                                                                revokingDevice = device
-                                                            },
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            SettingsWebHeader(onBack = onBack, title = stringResource(R.string.ml_devices),
+                onRefresh = onAddComputer ?: { onEvent(WebParityEvent.Refresh) },
+                refreshDescription = if (onAddComputer != null) stringResource(R.string.settings_add_computer)
+                    else stringResource(R.string.settings_refresh_page, stringResource(R.string.ml_devices)),
+                refreshGlyph = if (onAddComputer != null) AgentoWebGlyph.Plus else AgentoWebGlyph.Refresh)
+            Box(Modifier.weight(1f).fillMaxWidth().pullRefresh(refresh)) {
+                LazyColumn(Modifier.fillMaxSize().mobileListEdges(),
+                    contentPadding = PaddingValues(start = gutter, end = gutter, top = 12.dp,
+                        bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars()
+                            .asPaddingValues().calculateBottomPadding() + 30.dp)) {
+                    item(key = "computers-label") { MobileList.Label(stringResource(R.string.sp_computers)) }
+                    if (state.loading && computers.isEmpty()) item {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                            AgentoProgress(modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    if (!state.loading && computers.isEmpty() && onAddComputer == null) item {
+                        Text(stringResource(R.string.settings_no_computers), color = colors.secondaryContent)
+                    }
+                    itemsIndexed(computers, key = { _, device -> "computer-" + device.id }) { index, device ->
+                        val os = platform(device)
+                        val online = connected(device)
+                        val status = when {
+                            device.status.equals("revoked", true) -> R.string.settings_device_revoked
+                            connecting(device) -> R.string.settings_connecting
+                            online -> R.string.sp_device_connected
+                            else -> R.string.ml_offline
+                        }
+                        val actionable = device.accountOwned || device.revocable ||
+                            (device.instanceId.isNotBlank() && !device.status.equals("revoked", true) &&
+                                (if (online) onDisconnectComputer != null else onConnectComputer != null))
+                        MobileList.Item(if (os == "macOS") AgentoWebGlyph.Laptop else AgentoWebGlyph.Monitor,
+                            device.name, modifier = Modifier.testTag("settings-device-" + device.instanceId),
+                            subtitle = os.takeIf { it.isNotBlank() }, value = stringResource(status), positive = online,
+                            index = index, count = computers.size + if (onAddComputer != null) 1 else 0,
+                            chevron = actionable, onClick = if (actionable) ({ actionsForDeviceId = device.id }) else null)
+                    }
+                    if (onAddComputer != null) item(key = "device-add-computer") {
+                        MobileList.Item(AgentoWebGlyph.Plus, stringResource(R.string.settings_add_computer),
+                            modifier = Modifier.testTag("settings-add-computer"), index = computers.size,
+                            count = computers.size + 1, onClick = onAddComputer)
+                    }
+                    item(key = "device-this-phone") {
+                        MobileList.Label(stringResource(R.string.ml_phone), Modifier.padding(top = 22.dp))
+                        MobileList.Item(AgentoWebGlyph.Device, stringResource(R.string.ml_this_phone), value = "Android",
+                            onClick = onThisPhone ?: {
+                                val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", context.packageName, null))
+                                if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
+                            })
+                    }
+                    item(key = "device-help") {
+                        Column(Modifier.padding(top = 22.dp)) {
+                            val links = listOfNotNull(
+                                onConnectionHelp?.let { Triple(AgentoWebGlyph.Help, R.string.journey_connection_help, it) },
+                                (onMoreDevices ?: onAddComputer)?.let { Triple(AgentoWebGlyph.Sparkles, R.string.ml_help_more, it) },
                             )
-                            if (canUseConnection && compact) {
-                                Row(Modifier.fillMaxWidth().padding(start = 68.dp, end = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.End) {
-                                    connectionAction()
-                                }
-                            }
-                            if (index < computers.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 68.dp),
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                                )
+                            links.forEachIndexed { i, (icon, label, action) ->
+                                MobileList.Item(icon, stringResource(label), index = i, count = links.size, onClick = action)
                             }
                         }
                     }
+                }
+                PullRefreshIndicator(state.refreshing, refresh, Modifier.align(Alignment.TopCenter),
+                    backgroundColor = colors.quietSurface, contentColor = colors.accentPrimary, scale = true)
+            }
+        }
+        computers.firstOrNull { it.id == actionsForDeviceId }?.let { device ->
+            AgentoFrostedModalBottomSheet(onDismissRequest = { actionsForDeviceId = null }, backdropLayer = null) {
+                val online = connected(device)
+                val busy = connecting(device)
+                val connection = if (online) onDisconnectComputer else onConnectComputer
+                val canConnect = device.instanceId.isNotBlank() && !device.status.equals("revoked", true) && connection != null
+                val count = listOf(canConnect, device.accountOwned, device.revocable).count { it }
+                LazyColumn(Modifier.fillMaxWidth().testTag("settings-device-menu-" + device.id),
+                    contentPadding = PaddingValues(horizontal = gutter, vertical = 14.dp)) {
+                    item {
+                        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(device.name, Modifier.weight(1f), color = colors.primaryContent, style = MaterialTheme.typography.titleLarge)
+                            MobileList.Action(AgentoWebGlyph.Close, stringResource(R.string.settings_cancel), { actionsForDeviceId = null })
+                        }
+                    }
+                    if (canConnect) item {
+                        MobileList.Item(AgentoWebGlyph.Monitor, stringResource(when {
+                            busy -> R.string.settings_connecting
+                            online -> R.string.settings_disconnect
+                            else -> R.string.settings_connect
+                        }), modifier = Modifier.testTag("settings-device-action-" + device.instanceId),
+                            count = count, enabled = !busy && !state.actionInProgress, chevron = false,
+                            onClick = { actionsForDeviceId = null; connection?.invoke(device.instanceId) })
+                    }
+                    if (device.accountOwned) item {
+                        MobileList.Item(AgentoWebGlyph.Edit, stringResource(R.string.settings_rename),
+                            modifier = Modifier.testTag("settings-device-rename-" + device.id),
+                            index = if (canConnect) 1 else 0, count = count, enabled = !state.actionInProgress,
+                            onClick = { actionsForDeviceId = null; editingDevice = device; deviceName = device.name })
+                    }
+                    if (device.revocable) item {
+                        MobileList.Item(AgentoWebGlyph.Trash,
+                            stringResource(if (device.accountOwned) R.string.settings_unbind else R.string.settings_revoke),
+                            modifier = Modifier.testTag("settings-device-unbind-" + device.id),
+                            index = count - 1, count = count, enabled = !state.actionInProgress, chevron = false,
+                            onClick = { actionsForDeviceId = null; revokingDevice = device })
                     }
                 }
             }
@@ -1560,70 +1518,6 @@ private fun DevicesPage(
     }
 }
 
-@Composable
-private fun DeviceSettingsCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val colors = LocalRagentColors.current
-    val dark = colors.canvas.red < 0.5f
-    AgentoFrostedGlassBox(
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        surface = AgentoGlassSurface.Neutral,
-        material = AgentoGlassMaterial.LiquidClear,
-        showTopHairline = true,
-        specularBrush = if (dark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
-        shadowElevation = 5.dp, shadowAlpha = 0.035f, shadowSpotAlpha = 0.01f,
-    ) { content() }
-}
-
-@Composable
-private fun DeviceSettingsIcon(glyph: AgentoWebGlyph) {
-    val colors = LocalRagentColors.current
-    val dark = colors.canvas.red < 0.5f
-    Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
-        .background(colors.actionPrimary.copy(alpha = if (dark) 0.16f else 0.09f)),
-        contentAlignment = Alignment.Center) {
-        AgentoWebIcon(glyph, contentDescription = null, modifier = Modifier.size(19.dp), tint = colors.accentPrimary)
-    }
-}
-
-@Composable
-private fun DevicesEmptyState() {
-    val colors = LocalRagentColors.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(250.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        androidx.compose.material3.Surface(
-            modifier = Modifier.size(56.dp),
-            shape = com.andysagent.ragent.core.designsystem.AgentoShapes.SurfaceLargeShape,
-            color = colors.navigationSelection,
-            contentColor = colors.accentPrimary,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.Monitor,
-                    contentDescription = null,
-                    modifier = Modifier.size(27.dp),
-                    tint = colors.accentPrimary,
-                )
-            }
-        }
-        androidx.compose.foundation.layout.Spacer(Modifier.height(16.dp))
-        Text(
-            text = stringResource(R.string.settings_no_computers),
-            style = MaterialTheme.typography.titleLarge,
-            color = colors.primaryContent,
-        )
-    }
-}
-
-private fun deviceGlyph(platform: String): AgentoWebGlyph = when (platform.trim().lowercase()) {
-    "phone", "android", "mobile", "tablet" -> AgentoWebGlyph.Device
-    else -> AgentoWebGlyph.Monitor
-}
 
 private fun isComputerDevice(platform: String): Boolean = platform.trim().lowercase() !in setOf(
     "phone",
@@ -1707,7 +1601,14 @@ private fun TriggersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> U
                 }
             }
         }
-        RemoteSettingsAction(stringResource(R.string.sp_schedule_followup), { dialog = true }, enabled = !state.openSessionId.isNullOrBlank(), modifier = Modifier.fillMaxWidth().padding(start = RagentSpacing.Gutter, end = RagentSpacing.Gutter).navigationBarsPadding(), leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Plus, null) })
+        RemoteSettingsAction(
+            stringResource(R.string.sp_schedule_followup),
+            { dialog = true },
+            enabled = !state.openSessionId.isNullOrBlank(),
+            modifier = Modifier.padding(horizontal = RagentSpacing.Gutter).navigationBarsPadding(),
+            actionWidth = AgentoActionWidth.Primary,
+            leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Plus, null) },
+        )
     }
     deletingTrigger?.let { trigger ->
         RemoteSettingsDialog(

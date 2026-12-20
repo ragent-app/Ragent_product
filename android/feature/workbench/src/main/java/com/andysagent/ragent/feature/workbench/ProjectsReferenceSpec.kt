@@ -92,6 +92,9 @@ object ProjectsReferenceSpec {
         .take(previewLimit)
         .map { session -> session.toRowUi() }
 
+    fun unassignedSessions(sessions: List<Session>): List<SessionRowUi> =
+        previewSessions(sessions.filter { it.projectId.isNullOrBlank() }, Int.MAX_VALUE)
+
     fun sessionsOfProject(sessions: List<Session>, projectId: String): List<SessionRowUi> {
         val domainProjectId = projectId.takeUnless { it == UnassignedProjectId }
         return previewSessions(

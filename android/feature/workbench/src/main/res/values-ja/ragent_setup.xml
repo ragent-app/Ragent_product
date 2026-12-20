@@ -1,0 +1,18 @@
+<resources>
+    <string name="setup_assistant_settings">Ragent アシスタント設定</string>
+    <string name="setup_front_title">スマホからパソコンに作業を依頼</string>
+    <string name="setup_front_summary">パソコンの AI に作業を任せて、進捗の確認や操作の承認、結果の受け取りを。</string>
+    <string name="setup_login_entry">ログインまたは登録</string>
+    <string name="setup_install_entry">パソコンに Ragent をインストール</string>
+    <string name="setup_choose_tool">AI ツールを選択</string>
+    <string name="setup_choose_method">接続方法を選択</string>
+    <string name="setup_protocol">API プロトコル</string>
+    <string name="setup_service_url">サービス URL</string>
+    <string name="setup_add_key">API キーを追加</string>
+    <string name="setup_add_token">Setup Token を追加</string>
+    <string name="setup_service_compatibility">%1$s または互換サービス</string>
+    <string name="setup_model_default">デフォルト</string>
+    <string name="setup_keep_existing">空欄のままにすると現在の認証情報が保持されます。</string>
+    <string name="setup_more_tools">その他のツール</string>
+    <string name="setup_clear_input">入力を消去</string>
+</resources>

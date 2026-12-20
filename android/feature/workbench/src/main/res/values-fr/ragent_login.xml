@@ -31,4 +31,9 @@
     <string name="ragent_auth_use_saved_password">Utiliser un mot de passe enregistré</string>
     <string name="ragent_auth_no_saved_password">Aucun mot de passe enregistré n’a été trouvé. Saisissez votre identifiant et votre mot de passe manuellement.</string>
     <string name="ragent_auth_password_manager_unavailable">Impossible d’ouvrir le gestionnaire de mots de passe. Saisissez votre identifiant et votre mot de passe manuellement.</string>
+    <string name="account_password_heading">Connexion à Ragent</string>
+    <string name="account_password_subtitle">Utilisez le même compte Ragent que sur votre ordinateur.</string>
+    <string name="account_password_rate_error">Trop de tentatives de connexion. Réessayez dans une minute.</string>
+    <string name="account_password_network_error">Le service de connexion est inaccessible. Vérifiez votre connexion et réessayez.</string>
+    <string name="account_password_dns_error">Impossible de trouver l’adresse du serveur de connexion. Vérifiez les paramètres réseau ou DNS et réessayez.</string>
 </resources>

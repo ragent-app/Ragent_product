@@ -2,8 +2,8 @@ package com.andysagent.ragent.feature.workbench.accounts
 
 import android.app.Activity
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -23,6 +23,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalAutofill
 import androidx.compose.ui.platform.LocalAutofillTree
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.credentials.CreatePasswordRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
@@ -34,6 +35,7 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.andysagent.ragent.core.designsystem.*
 import com.andysagent.ragent.feature.workbench.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -69,7 +71,12 @@ internal fun SavedPasswordButton(
     val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
-    TextButton(
+    AgentoButton(
+        text = stringResource(R.string.ragent_auth_use_saved_password),
+        secondary = true,
+        actionWidth = AgentoActionWidth.Primary,
+        secondaryContainerColor = LocalRagentColors.current.setupFill,
+        leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Key, null, Modifier.size(19.dp)) },
         enabled = enabled && !choosing,
         onClick = {
             choosing = true
@@ -98,9 +105,7 @@ internal fun SavedPasswordButton(
                 else message = R.string.ragent_auth_password_manager_unavailable
             }
         },
-    ) {
-        Text(stringResource(R.string.ragent_auth_use_saved_password))
-    }
+    )
     message?.let { Text(stringResource(it)) }
 }
 

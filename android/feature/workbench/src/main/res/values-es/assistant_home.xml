@@ -1,0 +1,24 @@
+<resources>
+    <string name="ragent_home_title">¿Qué quieres saber?</string>
+    <string name="ragent_home_ask">Preguntar a Ragent</string>
+    <string name="ragent_home_send">Enviar</string>
+    <string name="ragent_home_voice">Iniciar chat de voz</string>
+    <string name="ragent_home_pause">Pausar el chat de voz</string>
+    <string name="ragent_home_resume">Reanudar el chat de voz</string>
+    <string name="ragent_home_keyboard">Cambiar a texto</string>
+    <string name="ragent_home_expand">Editar en pantalla completa</string>
+    <string name="ragent_home_shrink">Contraer editor</string>
+    <string name="ragent_home_running">Pensando…</string>
+    <string name="ragent_home_listen">Te escucho…</string>
+    <string name="ragent_home_setup">Conectar IA</string>
+    <string name="ragent_home_guide">Elige una herramienta e inicia sesión o añade una clave de API.</string>
+    <string name="ragent_home_unavailable">Para usar el asistente hay que verificar al propietario de este equipo. Puedes iniciar un chat de todos modos.</string>
+    <string name="ragent_home_host">Equipo</string>
+    <string name="ragent_home_connect">Conectar equipo</string>
+    <string name="ragent_home_host_note">La conversación se guarda en este equipo. Si cambias de equipo, se abrirá la conversación guardada allí.</string>
+    <string name="ragent_home_read_aloud">Leer las respuestas en voz alta en el modo de voz</string>
+    <string name="ragent_home_prompt1">¿Qué decisiones tengo pendientes?</string>
+    <string name="ragent_home_prompt2">¿Cómo va el trabajo?</string>
+    <string name="ragent_home_prompt3">¿Qué archivos puedo revisar?</string>
+    <string name="ragent_home_retry">Reintentar</string>
+</resources>

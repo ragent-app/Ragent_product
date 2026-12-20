@@ -2114,6 +2114,15 @@ export async function getRunManifest(runId) {
   return getRunManifestUnlocked(runId);
 }
 
+// Polling clients need the submitted mode, not the session's current setting.
+// Never project any other manifest fields (including the prompt and options).
+export async function getRunInteractionMode(runId, sessionId) {
+  const manifest = runManifestCache.get(runId) || await getRunManifestUnlocked(runId);
+  if (!sessionId || manifest?.sessionId !== sessionId) return null;
+  const mode = manifest.options?.interactionMode ?? manifest.preparation?.options?.interactionMode;
+  return mode === 'agent' || mode === 'plan' ? mode : null;
+}
+
 export async function readRunAuthRecoveryToken(runId) {
   try {
     return (await readFile(runAuthRecoveryCapabilityPath(runId), 'utf8')).trim();

@@ -88,6 +88,7 @@ import com.andysagent.ragent.core.agentui.AgentRunStatus
 import com.andysagent.ragent.core.agentui.PermissionRequestUiState
 import com.andysagent.ragent.core.designsystem.AgentoBreathingDot
 import com.andysagent.ragent.core.designsystem.AgentoButton
+import com.andysagent.ragent.core.designsystem.agentoActionWidth
 import com.andysagent.ragent.core.designsystem.Ragentolors
 import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
 import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
@@ -163,7 +164,7 @@ fun RunDock(
 ) {
     val hasPendingAsyncQuestions = pendingAsyncQuestions.isNotEmpty()
     val hasOtherCapsules = approval != null || hasPendingAsyncQuestions || queuedMessages.isNotEmpty()
-    val hasGoal = goalMode
+    val hasGoal = goalMode && goalExpanded
     val isVisible = hasOtherCapsules || hasGoal
 
     AnimatedVisibility(
@@ -185,10 +186,17 @@ fun RunDock(
             val maxCapsuleWidth = maxWidth * 0.75f
             when {
                 approval != null -> {
+                    Row(
+                        modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                    if (!queueExpanded || queuedMessages.isEmpty()) {
                     ApprovalIsland(
                         approval = approval,
                         expanded = approvalExpanded,
                         onExpand = onExpandApproval,
+                        onCollapse = onCollapseApproval,
                         onApprove = { onApprove(approval.id) },
                         onDeny = { onDeny(approval.id) },
                         onApproveForSession = onApproveForSession?.let { handler -> { handler(approval.id) } },
@@ -199,8 +207,24 @@ fun RunDock(
                         onReviewChanges = onReviewChanges,
                         backdropLayer = backdropLayer,
                         backdropOrigin = backdropOrigin,
-                        modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth),
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    }
+                    if (!approvalExpanded && queuedMessages.isNotEmpty()) {
+                        QueuedMessageIsland(
+                            queuedMessages = queuedMessages,
+                            expanded = queueExpanded,
+                            onExpand = onExpandQueue,
+                            onCollapse = onCollapseQueue,
+                            onEdit = onEditQueuedMessage,
+                            onSteer = onSteerQueue,
+                            onRemove = onRemoveQueuedMessage,
+                            backdropLayer = backdropLayer,
+                            backdropOrigin = backdropOrigin,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    }
                 }
                 hasPendingAsyncQuestions || queuedMessages.isNotEmpty() -> {
                     Column(
@@ -821,7 +845,7 @@ private fun QueuePillContent(count: Int, onExpand: () -> Unit) {
     val label = pluralStringResource(R.plurals.composer_queued_messages, count, count)
     Row(
         modifier = Modifier
-            .height(40.dp)
+            .heightIn(min = 42.dp)
             .testTag("queue-island-pill")
             .agentoPressScale(pressedScale = 0.94f, onClick = onExpand)
             .padding(start = 15.dp, end = 13.dp)
@@ -829,8 +853,8 @@ private fun QueuePillContent(count: Int, onExpand: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Box(Modifier.size(7.dp).background(colors.accentPrimary, CircleShape))
-        Text(label, style = MaterialTheme.typography.bodyMedium,
+        AgentoWebIcon(AgentoWebGlyph.Inbox, null, Modifier.size(17.dp), colors.secondaryContent)
+        Text(label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium, color = colors.primaryContent,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         AgentoWebIcon(AgentoWebGlyph.ChevronDown, contentDescription = null,
@@ -1141,6 +1165,7 @@ private fun ApprovalIsland(
     approval: PermissionRequestUiState,
     expanded: Boolean,
     onExpand: () -> Unit,
+    onCollapse: () -> Unit,
     onApprove: () -> Unit,
     onDeny: () -> Unit,
     onReviewChanges: () -> Unit,
@@ -1204,6 +1229,7 @@ private fun ApprovalIsland(
             if (isExpanded) {
                 ApprovalCardContent(
                     approval = approval,
+                    onCollapse = onCollapse,
                     onApprove = onApprove,
                     onDeny = onDeny,
                     onApproveForSession = onApproveForSession,
@@ -1231,29 +1257,30 @@ private fun ApprovalPillContent(
     onExpand: () -> Unit,
 ) {
     val colors = LocalRagentColors.current
+    val label = approval.title.ifBlank { stringResource(R.string.journey_approval_needed) }
     Row(
         modifier = Modifier
-            .height(38.dp)
+            .heightIn(min = 42.dp)
+            .clip(AgentoShapes.PillShape)
+            .background(colors.primaryContent)
             .agentoPressScale(
                 pressedScale = 0.94f,
                 onClick = onExpand,
             )
             .padding(start = 14.dp, end = 12.dp)
             .semantics {
-                contentDescription = "Expand approval request"
+                contentDescription = label
                 role = Role.Button
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AgentoBreathingDot(
-            color = Color(0xFFF59E0B),
-            size = 7.dp,
-        )
+        AgentoWebIcon(AgentoWebGlyph.Shield, null, Modifier.size(17.dp), colors.paper)
         Text(
-            text = approval.title.ifBlank { "Needs your approval" },
+            text = label,
+            modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 12.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
                 lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
@@ -1261,24 +1288,29 @@ private fun ApprovalPillContent(
                     trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
                 ),
             ),
-            color = colors.primaryContent,
+            color = colors.paper,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         AgentoWebIcon(
-            glyph = AgentoWebGlyph.ChevronDown,
+            glyph = AgentoWebGlyph.ChevronUp,
             contentDescription = null,
-            modifier = Modifier
-                .size(13.dp)
-                .rotate(180f),
-            tint = colors.secondaryContent,
+            modifier = Modifier.size(16.dp),
+            tint = colors.paper,
         )
     }
 }
 
-/**
- * Expanded action card content living inside the island surface.
- */
+@Composable
+private fun ApprovalCollapse(onCollapse: () -> Unit) {
+    Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = onCollapse),
+        contentAlignment = Alignment.Center) {
+        AgentoWebIcon(AgentoWebGlyph.ChevronDown, stringResource(R.string.ct_close),
+            Modifier.size(18.dp), LocalRagentColors.current.secondaryContent)
+    }
+}
+
+/** Expanded action card content living inside the island surface. */
 @Composable
 internal fun ApprovalCardContent(
     approval: PermissionRequestUiState,
@@ -1290,6 +1322,7 @@ internal fun ApprovalCardContent(
     onSubmitElicitation: (String, String?) -> Unit = { action, _ ->
         if (action == "accept") onApprove() else onDeny()
     },
+    onCollapse: (() -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
@@ -1315,6 +1348,7 @@ internal fun ApprovalCardContent(
                 )
                 Text(
                     text = approval.title.ifBlank { stringResource(R.string.journey_approval_needed) },
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
@@ -1323,6 +1357,7 @@ internal fun ApprovalCardContent(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (onCollapse != null) ApprovalCollapse(onCollapse)
             }
             Column(
                 modifier = Modifier
@@ -1364,12 +1399,14 @@ internal fun ApprovalCardContent(
             )
             Text(
                 text = stringResource(R.string.journey_approval_needed),
+                modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                 ),
                 color = colors.primaryContent,
             )
+            if (onCollapse != null) ApprovalCollapse(onCollapse)
         }
 
         // Description / Scope
@@ -1431,9 +1468,9 @@ internal fun ApprovalCardContent(
                 onClick = onReviewChanges,
                 shape = RoundedCornerShape(8.dp),
                 color = Color.Transparent,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                modifier = Modifier.agentoActionWidth(),
             ) {
-                Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = "Review changes",
                         style = MaterialTheme.typography.labelLarge,
@@ -1495,9 +1532,7 @@ internal fun ApprovalCardContent(
             Surface(
                 onClick = onApproveForSession,
                 enabled = !approval.resolving,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp),
+                modifier = Modifier.agentoActionWidth(),
                 shape = RoundedCornerShape(50),
                 color = if (isDark) Color(0x14FFFFFF) else Color(0x0A000000),
             ) {
@@ -1507,6 +1542,7 @@ internal fun ApprovalCardContent(
                 ) {
                     Text(
                         text = stringResource(R.string.attention_approve_for_session),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,
@@ -1520,9 +1556,7 @@ internal fun ApprovalCardContent(
             Surface(
                 onClick = onApproveAlways,
                 enabled = !approval.resolving,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp),
+                modifier = Modifier.agentoActionWidth(),
                 shape = RoundedCornerShape(50),
                 color = if (isDark) Color(0x14FFFFFF) else Color(0x0A000000),
             ) {
@@ -1532,6 +1566,7 @@ internal fun ApprovalCardContent(
                 ) {
                     Text(
                         text = stringResource(R.string.attention_approve_always),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,

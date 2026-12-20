@@ -877,7 +877,12 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         }
     }
 
-    private suspend fun loadProviders(): List<WebProvider> = request("GET", "/api/native-providers")["providers"]?.jsonArray.orEmpty().mapNotNull { value ->
+    internal suspend fun assistantProviders(): List<WebProvider> {
+        val installed = loadHarnesses().filter { it.installed && it.id in setOf("codex", "claude") }.map { it.id }
+        return loadProviders(includeQuota = false).filter { it.ready && it.enabled && it.agentType in installed }
+    }
+
+    private suspend fun loadProviders(includeQuota: Boolean = true): List<WebProvider> = request("GET", "/api/native-providers")["providers"]?.jsonArray.orEmpty().mapNotNull { value ->
         val item = value.jsonObject
         val id = item.string("id") ?: return@mapNotNull null
         // Hosts may still return legacy scalar or JSON-encoded policy values.
@@ -890,7 +895,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
             else -> null
         }
         val legacyModelPolicy = (rawModelPolicy as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val quota = item["quota"] ?: try { request("GET", "/api/native-providers/${path(id)}/quota")["quota"] } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        val quota = item["quota"] ?: if (!includeQuota) null else try { request("GET", "/api/native-providers/${path(id)}/quota")["quota"] } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
         WebProvider(
             id = id,
             name = item.string("displayName") ?: id,
@@ -1001,7 +1006,7 @@ fun parseWebHarnesses(payload: JsonObject): List<WebHarness> = payload["harnesse
             id = id,
             name = item.string("name") ?: id,
             version = item.string("harnessVersion") ?: item.string("version") ?: "",
-            installed = item.boolean("installed") || item.boolean("available"),
+            installed = item.string("installed")?.toBooleanStrictOrNull() ?: item.boolean("available"),
             commandAvailable = item.boolean("commandAvailable"),
             supportedOnPlatform = item.boolean("supportedOnPlatform"),
             installationSource = item.string("installationSource") ?: "",
@@ -1066,6 +1071,16 @@ class WebParityViewModel(
     private var folderReadJob: Job? = null
     private var fileReadGeneration = 0L
     private var folderReadGeneration = 0L
+
+    /** The assistant owns one computer. Do not reuse the independent target
+     * picker, in-flight OAuth job or cached settings of the management page. */
+    internal fun forAssistantHost(id: String, transport: RagentTransport): WebParityViewModel =
+        WebParityViewModel(
+            repository = providerRepositoryFactory?.invoke(id) ?: WebParityRepository(transport),
+            harnessMutation = harnessMutation,
+            currentTargetIdProvider = { id },
+            onRuntimeCatalogChanged = onRuntimeCatalogChanged,
+        )
 
     suspend fun loadProjectFolderRoots(): List<ProjectFolderLocation> = repository.loadProjectFolderRoots()
 

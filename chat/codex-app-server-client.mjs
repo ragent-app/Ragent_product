@@ -24,6 +24,7 @@ import {
   codexBrokerAccountDigest,
   codexBrokerPolicyBindingDigest,
   ensureCodexAppServerBroker,
+  isCodexAppServerBrokerReady,
 } from './codex-app-server-broker.mjs';
 import { buildSharedCodexWindowsHook } from './codex-shared-windows-hook.mjs';
 import { WORKBENCH_EXECUTION_POLICY } from '../lib/workbench-execution-policy.mjs';
@@ -353,6 +354,50 @@ async function ensureCodexBrokerForClient({
     expectedAccountDigest,
   });
   return socketPath;
+}
+
+// A cached model catalog may outlive its broker. Only an explicit home
+// assistant selection may warm it here. No thread or user prompt is sent.
+export async function ensureAssistantCodexBroker({
+  providerProfile, codexHomeDir, expectedAccountId, model, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+}) {
+  const home = trimString(codexHomeDir);
+  const expectedAccountDigest = codexBrokerAccountDigest(expectedAccountId);
+  if (!trimString(providerProfile) || !home || !expectedAccountDigest || !trimString(model)) {
+    throw new Error('The assistant needs a verified Codex provider binding');
+  }
+  // Windows services must use the pipe returned by the interactive owner
+  // host. Its broker home differs from the control service staging directory.
+  if (!isControlPlaneWindowsServiceMode()) {
+    const socketPath = codexAppServerBrokerSocketPath(home);
+    const separateRunner = process.platform === 'linux' && String(process.env.RAGENT_RUNNER_SAME_USER).trim() === '0';
+    if (await isCodexAppServerBrokerReady(socketPath, Math.min(1500, timeoutMs), {
+      expectedAccountDigest, expectedPolicyDigest: codexBrokerPolicyBindingDigest(),
+      expectedUid: process.platform === 'linux' && !separateRunner ? process.getuid?.() ?? null : null,
+      failOnAccessDenied: true, requireConclusive: true,
+    })) return socketPath;
+    if (separateRunner) throw new Error('The separate runner must own the Codex broker');
+  }
+
+  // Use the very same account home and single-owner startup as model/list.
+  // A concurrent provider change cannot redirect this request to a new account.
+  const { prepareNativeRunProviderHome } = await import('../lib/provider-runtime/run-provider-prepare.mjs');
+  const prepared = await prepareNativeRunProviderHome(`catalog-${providerProfile}`, {
+    tool: 'codex', runtimeFamily: 'codex-app-server-json',
+    options: { runtimeFamily: 'codex-app-server-json', providerProfile, model },
+  }, {
+    configDir: CONFIG_DIR, providerHomesRoot: dirname(CODEX_MANAGED_HOME_DIR),
+    externalOAuthOwnership: false, holdNativeOAuthLock: false,
+  });
+  if (!prepared?.ok || prepared.oauthOwner !== 'ragent' || prepared.providerId !== providerProfile
+      || prepared.codexHomeDir !== home || prepared.oauthAccountId !== expectedAccountId) {
+    throw new Error('The Codex owner or provider changed before warmup');
+  }
+  const { command, env } = await resolveCodexToolInvocation('codex', { codexHomeDir: home });
+  return ensureCodexBrokerForClient({
+    codexHomeDir: home, command, args: ['app-server', '--stdio'], env, expectedAccountId, timeoutMs,
+    includeSharedWindowsHook: process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY,
+  });
 }
 
 export async function listCodexAppServerModels({

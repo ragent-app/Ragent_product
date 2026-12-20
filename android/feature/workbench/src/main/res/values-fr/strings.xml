@@ -267,7 +267,7 @@
     <string name="sign_in_guide_title">Utilisez le même compte\npour trouver votre ordinateur</string>
     <string name="sign_in_guide_continue_with_google">Continuer avec Google</string>
     <string name="sign_in_guide_google_account">Compte\nGoogle</string>
-    <string name="sign_in_guide_connection_path_description">Connectez ce téléphone et votre ordinateur via votre compte Google.</string>
+    <string name="sign_in_guide_connection_path_description">Un téléphone associé à un ordinateur.</string>
     <string name="welcome_connection_methods_title">Configurez un lien\nsur votre ordinateur.</string>
     <string name="welcome_connection_methods_detail">Connectez-vous au même compte Google sur les deux appareils, puis touchez « Essayer la connexion directe ». Pour vous connecter sans compte, scannez un code temporaire généré par Ragent sur votre ordinateur.</string>
     <string name="welcome_try_direct_connection">Essayer la connexion directe</string>

@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.AgentoShapes
 import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
@@ -86,6 +87,12 @@ fun ButlerVisualApprovalCardContent(
 ) {
     val colors = LocalRagentColors.current
     val hasDirectEndpoint = card.confirmationEndpoint != null && card.confirmationEndpoint.path.isNotBlank()
+    val detailsAction: (() -> Unit)? = if (onOpenDetails != null && !card.responsibilityId.isNullOrBlank()) {
+        {
+            onDismiss()
+            onOpenDetails(card.responsibilityId, card.planId)
+        }
+    } else null
     val isHighRisk = card.riskLevel in setOf("irreversible_write", "external_broadcast", "critical", "high")
 
     Column(
@@ -219,6 +226,7 @@ fun ButlerVisualApprovalCardContent(
             AgentoButton(
                 text = stringResource(R.string.butler_approval_cancel),
                 onClick = onDismiss,
+                actionWidth = if (hasDirectEndpoint || detailsAction != null) null else AgentoActionWidth.Short,
                 enabled = !busy,
                 secondary = true,
                 modifier = Modifier.weight(1f),
@@ -237,13 +245,10 @@ fun ButlerVisualApprovalCardContent(
                         .weight(1f)
                         .testTag("butler-approval-confirm-button"),
                 )
-            } else if (onOpenDetails != null && !card.responsibilityId.isNullOrBlank()) {
+            } else if (detailsAction != null) {
                 AgentoButton(
                     text = stringResource(R.string.butler_approval_manual_only),
-                    onClick = {
-                        onDismiss()
-                        onOpenDetails(card.responsibilityId, card.planId)
-                    },
+                    onClick = detailsAction,
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                 )

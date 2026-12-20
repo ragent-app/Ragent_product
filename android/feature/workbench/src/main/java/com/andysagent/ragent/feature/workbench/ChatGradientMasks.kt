@@ -96,7 +96,8 @@ fun ChatTopGradientMask(
     val maskLayer = rememberGraphicsLayer()
     var maskOrigin by remember { mutableStateOf(IntOffset.Zero) }
 
-    val totalHeight = topControlsHeight
+    // Keep the status bar opaque and limit the fade to the upper controls.
+    val totalHeight = minOf(topControlsHeight, statusBarHeight + 48.dp)
 
     Box(
         modifier = modifier

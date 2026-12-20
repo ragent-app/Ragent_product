@@ -3,6 +3,7 @@ package com.andysagent.ragent.feature.workbench
 import androidx.compose.material3.ButtonDefaults
 
 import com.andysagent.ragent.core.designsystem.AgentoBackdropTone
+import com.andysagent.ragent.core.designsystem.agentoActionWidth
 
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
@@ -477,8 +478,8 @@ private fun RunIslandCardContent(
                     androidx.compose.material3.TextButton(
                         onClick = onOpenRequest,
                         enabled = !pendingRequest.submitting,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("run-island-request").runIslandReadingItem(),
-                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.agentoActionWidth().testTag("run-island-request").runIslandReadingItem(),
+                        shape = AgentoShapes.Pill,
                         colors = ButtonDefaults.textButtonColors(
                             contentColor = colors.accentPrimary,
                             containerColor = colors.actionPrimary.copy(alpha = 0.08f),
@@ -487,6 +488,7 @@ private fun RunIslandCardContent(
                         androidx.compose.material3.Text(
                             text = stringResource(if (pendingRequest.kind == RunIslandRequestKind.Question)
                                 R.string.run_summary_answer_question else R.string.run_summary_view_request),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
                         )
                     }

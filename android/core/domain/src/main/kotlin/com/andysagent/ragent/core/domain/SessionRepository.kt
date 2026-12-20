@@ -202,6 +202,11 @@ interface SessionRepository {
     suspend fun setSessionPinned(sessionId: String, pinned: Boolean) {
         error("Pinning sessions is not supported by this repository")
     }
+    suspend fun readArchivedSessions(): List<Session> =
+        error("Archived sessions are not supported by this repository")
+    suspend fun setSessionArchived(sessionId: String, archived: Boolean) {
+        error("Archiving sessions is not supported by this repository")
+    }
     /** Stamps the owner review cursor that focus/attention lists use as the read marker. */
     suspend fun markSessionReviewed(sessionId: String) {}
     suspend fun compactSession(sessionId: String) {

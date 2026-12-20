@@ -1,0 +1,24 @@
+<resources>
+    <string name="ragent_home_title">想先瞭解什麼？</string>
+    <string name="ragent_home_ask">問問 Ragent</string>
+    <string name="ragent_home_send">傳送</string>
+    <string name="ragent_home_voice">開始語音對話</string>
+    <string name="ragent_home_pause">暫停語音對話</string>
+    <string name="ragent_home_resume">重新開始語音對話</string>
+    <string name="ragent_home_keyboard">切換為文字輸入</string>
+    <string name="ragent_home_expand">全螢幕編輯</string>
+    <string name="ragent_home_shrink">收合編輯器</string>
+    <string name="ragent_home_running">思考中…</string>
+    <string name="ragent_home_listen">請說…</string>
+    <string name="ragent_home_setup">連接 AI</string>
+    <string name="ragent_home_guide">選擇執行工具，然後登入或新增 API 金鑰。</string>
+    <string name="ragent_home_unavailable">此電腦尚未驗證擁有者身分，因此暫時無法使用助理。你仍可開始一般對話。</string>
+    <string name="ragent_home_host">執行電腦</string>
+    <string name="ragent_home_connect">連接電腦</string>
+    <string name="ragent_home_host_note">對話會儲存在這台電腦上。切換電腦後，會開啟儲存在那台電腦上的對話。</string>
+    <string name="ragent_home_read_aloud">朗讀語音對話中的回覆</string>
+    <string name="ragent_home_prompt1">哪些事需要我決定？</string>
+    <string name="ragent_home_prompt2">目前進度如何？</string>
+    <string name="ragent_home_prompt3">哪些檔案可以查看？</string>
+    <string name="ragent_home_retry">重試</string>
+</resources>

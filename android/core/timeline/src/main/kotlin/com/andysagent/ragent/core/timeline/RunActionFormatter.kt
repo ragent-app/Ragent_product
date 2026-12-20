@@ -190,11 +190,24 @@ object RunActionFormatter {
         val localizable = modelDescription == null && !waiting &&
             lifecycle in setOf("running", "working", "started", "in_progress")
         val webAction = value("webAction").takeIf { it in setOf("search", "open", "find", "mixed", "generic") }
-        val presentationVerb = if (!localizable) null else if (webAction != null) "web_$webAction" else if (groupedExploration) "exploring" else if (isGenericTool) "working" else if (subject.isBlank() && kind !in setOf("command", "execute", "execute_composite", "question")) null else when (kind) {
-            "command", "execute", "execute_composite" -> "execute"
-            "question" -> "question"
-            "file_edit", "edit" -> "edit"
-            "read", "list", "inspect", "search", "delete" -> kind
+        val presentationVerb = when {
+            // The local optimistic start precedes the host's first running event.
+            kind == "starting" && lifecycle == "starting" && !waiting && sentence == "Starting" -> "starting"
+            !localizable -> null
+            webAction != null -> "web_$webAction"
+            groupedExploration -> "exploring"
+            isGenericTool -> "working"
+            kind in setOf("command", "execute", "execute_composite") -> "execute"
+            kind == "question" -> "question"
+            subject.isBlank() -> when (kind) {
+                "think", "thinking" -> "thinking"
+                "planning" -> "planning"
+                "starting" -> if (action == "Starting") "starting" else null
+                "working" -> if (action == "Working") "working" else null
+                else -> null
+            }
+            kind == "file_edit" || kind == "edit" -> "edit"
+            kind in setOf("read", "list", "inspect", "search", "delete") -> kind
             else -> null
         }
         return RunActionUiState(kind, sentence.safeDisplay(), detail.safeDisplay(), value("operationId").takeIf { it.isNotBlank() }, count,

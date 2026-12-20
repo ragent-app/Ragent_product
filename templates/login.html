@@ -17,7 +17,6 @@
   <link rel="icon" href="icon.svg?v={{ASSET_VERSION}}" type="image/svg+xml">
   <link rel="apple-touch-icon" href="apple-touch-icon.png?v={{ASSET_VERSION}}">
   <title>Ragent — Sign In</title>
-  <link rel="stylesheet" href="m3-pages.css?v={{ASSET_VERSION}}">
   <style nonce="{{NONCE}}">
     :root {
       color-scheme: light;
@@ -184,11 +183,32 @@
       color: var(--text-muted);
       user-select: text;
     }
+    body {background:#fff;color:#14161b;--bg:#f4f4f6;--text:#14161b;--text-secondary:#6c717d;--button-bg:#14161b}
+    .card {background:none;box-shadow:none;padding:0;max-width:360px}
+    .logo,.tagline,.build-stamp {text-align:center}
+    .logo {font-size:32px;font-weight:650;letter-spacing:-1.4px}
+    .logo svg {display:block;margin:0 auto 12px}
+    .tagline {font-size:16px;margin-bottom:34px}
+    label {font-weight:520;font-size:14px;margin-left:6px}
+    input[type=text],input[type=password] {padding:15px 17px;min-height:52px;border-radius:17px;border:0;background:var(--bg);font-size:16px}
+    .btn {min-height:50px;border-radius:30px;font-size:16px;font-weight:560;cursor:pointer}
+    .switch a {color:#275cc9}
+    @media (prefers-color-scheme: dark) {
+      body {background:#09090b;color:#f6f7fa;--bg:#1c1d20;--text:#f6f7fa;--text-secondary:#a1a5b1;--button-bg:#f6f7fa}
+      .switch a {color:#94aff2}
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .card {animation:arrive .32s cubic-bezier(.2,.75,.2,1)}
+      @keyframes arrive {from {opacity:0;transform:translateY(14px)}}
+    }
   </style>
 </head>
 <body>
   <div class="card">
-    <div class="logo">Ragent</div>
+    <div class="logo"><svg viewBox="34 24 46 52" width="52" height="56" aria-hidden="true">
+      <path fill="currentColor" d="M40.93 37.66H67.07V50.75H60.57V44.21H47.48V70.34H40.93Z"/>
+      <path fill="#7895ee" d="M68.36 29.80h6.58v6.58h-6.58z"/>
+    </svg>Ragent</div>
     <div class="tagline" data-i18n="login.tagline">Sign in to continue</div>
 
     <div class="error {{ERROR_CLASS}}" data-i18n="login.error">Invalid credentials. Please try again.</div>

@@ -26,23 +26,22 @@ fun AgentoSettingsHeader(
     onRefresh: (() -> Unit)? = null,
     refreshDescription: String = title,
     refreshing: Boolean = false,
+    refreshGlyph: AgentoWebGlyph = AgentoWebGlyph.Refresh,
 ) {
     val colors = LocalRagentColors.current
     Row(
-        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .padding(horizontal = RagentSpacing.Standard, vertical = 4.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 65.dp)
+            .padding(start = 13.dp, end = 13.dp, top = 10.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
-            AgentoToolbarIconButton(onClick = onBack, contentDescription = backDescription,
-                modifier = backModifier, enabled = backEnabled) {
-                AgentoWebIcon(AgentoWebGlyph.Back, null, tint = colors.primaryContent)
-            }
-        } else Spacer(Modifier.width(RagentSpacing.TouchTarget))
+            MobileList.Action(AgentoWebGlyph.ChevronLeft, backDescription, onBack,
+                modifier = backModifier, detail = true, enabled = backEnabled)
+        } else Spacer(Modifier.width(48.dp))
         Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(title, color = colors.primaryContent,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineBreak = LineBreak.Heading),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp, letterSpacing = (-.45).sp, fontWeight = FontWeight(630), lineBreak = LineBreak.Heading),
                         textAlign = TextAlign.Center)
                     subtitle?.takeIf { it.isNotBlank() }?.let {
                         Text(it, color = colors.secondaryContent, style = MaterialTheme.typography.labelSmall,
@@ -51,10 +50,8 @@ fun AgentoSettingsHeader(
                 }
         }
         if (onRefresh != null) {
-            AgentoToolbarIconButton(onClick = onRefresh, contentDescription = refreshDescription) {
-                if (refreshing) AgentoProgress(modifier = Modifier.size(20.dp))
-                else AgentoWebIcon(AgentoWebGlyph.Refresh, null, tint = colors.floatingControlContent)
-            }
-        } else Spacer(Modifier.width(RagentSpacing.TouchTarget))
+            MobileList.Action(refreshGlyph, refreshDescription, onRefresh,
+                detail = true, enabled = !refreshing, loading = refreshing)
+        } else Spacer(Modifier.width(48.dp))
     }
 }

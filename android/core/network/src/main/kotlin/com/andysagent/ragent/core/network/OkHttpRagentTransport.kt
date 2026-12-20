@@ -268,6 +268,13 @@ class OkHttpRagentTransport(
         refreshActiveCarrier()
     }
 
+    // The host can spend ten minutes in npm. Use the same budget for
+    // initial setup over HTTP and a paired connection, unless the caller
+    // already supplied a tighter deadline.
+    private fun ApiRequest.effectiveTimeoutMs(): Long? = timeoutMs ?: HARNESS_INSTALL_TIMEOUT_MS.takeIf {
+        method.equals("POST", ignoreCase = true) && HARNESS_INSTALL_PATH.matches(path.substringBefore('?'))
+    }
+
     override suspend fun execute(request: ApiRequest): ApiResponse = withContext(Dispatchers.IO) {
         if (requestAdmission?.invoke(request) == false) throw IOException("Local runtime identity has not been verified")
         val endpoint = endpointProvider().trimEnd('/')
@@ -321,7 +328,7 @@ class OkHttpRagentTransport(
             else -> builder.method(request.method.uppercase(), body)
         }
         try {
-            val apiResponse = executeHttpCancellable(builder.build(), request.timeoutMs, request.rawDownload, request.maxResponseBytes)
+            val apiResponse = executeHttpCancellable(builder.build(), request.effectiveTimeoutMs(), request.rawDownload, request.maxResponseBytes)
             if (!apiResponse.isSuccessful && !(request.rawDownload && apiResponse.statusCode in 300..399)) throw apiResponse.toApiException(codec)
             apiResponse
         } catch (error: ApiException) {
@@ -432,6 +439,13 @@ class OkHttpRagentTransport(
                 .apply { if (customTimeoutMs != null) callTimeout(customTimeoutMs, TimeUnit.MILLISECONDS) }
                 .build()
             customTimeoutMs != null -> client.newBuilder()
+                .apply {
+                    val path = request.url.encodedPath
+                    if (request.method == "POST" && (HARNESS_INSTALL_PATH.containsMatchIn(path) ||
+                        (path.endsWith("/turn") && path.contains("/api/responsibilities/voice/sessions/")))) {
+                        readTimeout(customTimeoutMs, TimeUnit.MILLISECONDS)
+                    }
+                }
                 .callTimeout(customTimeoutMs, TimeUnit.MILLISECONDS)
                 .build()
             else -> client
@@ -549,7 +563,7 @@ class OkHttpRagentTransport(
         val hash = request.headers.entries.firstOrNull { it.key.equals("X-Ragent-Upload-Sha256", true) }?.value
         val assetChunk = request.method.equals("PATCH", true) &&
             wire.path.substringBefore('?').matches(Regex("^/api/assets/fasset_[a-f0-9]{24}/upload$"))
-        val timeoutMs = request.timeoutMs?.takeIf { it > 0L }
+        val timeoutMs = request.effectiveTimeoutMs()?.takeIf { it > 0L }
         if (!assetChunk || bytes == null || hash == null || !hash.matches(Regex("^[a-f0-9]{64}$"))) {
             return if (timeoutMs != null) session.request(wire, timeoutMs) else session.request(wire)
         }
@@ -770,6 +784,8 @@ class OkHttpRagentTransport(
     }
 
     companion object {
+        private const val HARNESS_INSTALL_TIMEOUT_MS = 630_000L
+        private val HARNESS_INSTALL_PATH = Regex("/api/harnesses/[^/]+/(?:install|upgrade)$")
         internal const val MAX_HTTP_RESPONSE_BYTES = 64L * 1024L * 1024L
         internal const val MAX_CARRIER_RESPONSE_BYTES = 24 * 1024 * 1024
         private const val UPLOAD_CHUNK_HTTP_TIMEOUT_MS = 165_000L

@@ -15,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.AgentoFrostedModalBottomSheet
 import com.andysagent.ragent.core.designsystem.LocalModalBottomSheetDismiss
@@ -96,7 +97,13 @@ fun OrganizationBottomSheet(
                 if (node.isRootLeader && onSendInstruction != null) {
                     AgentoButton(text = stringResource(R.string.organization_send_instruction), onClick = { dismissSheet(); onSendInstruction() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp))
                 }
-                AgentoButton(text = stringResource(R.string.organization_details), onClick = onViewDetails, modifier = Modifier.weight(1f).heightIn(min = 48.dp), secondary = true)
+                AgentoButton(
+                    text = stringResource(R.string.organization_details),
+                    onClick = onViewDetails,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    actionWidth = if (node.isRootLeader && onSendInstruction != null) null else AgentoActionWidth.Short,
+                    secondary = true,
+                )
             }
         }
     }

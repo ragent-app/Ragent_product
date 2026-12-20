@@ -1970,6 +1970,16 @@ export async function handleControlRoutes({
       writeJson(res, 400, { error: 'Invalid request body' });
       return true;
     }
+    const hasArchivePatch = Object.prototype.hasOwnProperty.call(patch || {}, 'archived');
+    if (hasArchivePatch && (authSession?.role !== 'owner' || authSession.workspaceAccess ||
+        !getGrantedCapability(authSession, 'pinSession'))) {
+      writeJson(res, 403, { error: 'Access denied' });
+      return true;
+    }
+    if (hasArchivePatch && typeof patch.archived !== 'boolean') {
+      writeJson(res, 400, { error: 'archived must be a boolean' });
+      return true;
+    }
     const hasPinnedPatch = Object.prototype.hasOwnProperty.call(patch || {}, 'pinned');
     const hasToolPatch = Object.prototype.hasOwnProperty.call(patch || {}, 'tool');
     const hasProviderProfilePatch = Object.prototype.hasOwnProperty.call(patch || {}, 'providerProfile');
@@ -2169,8 +2179,9 @@ export async function handleControlRoutes({
           if (hasPinnedPatch) {
             session = await setSessionPinned(sessionId, patch.pinned) || session;
           }
-          if (hasGroupPatch || hasDescriptionPatch || hasSidebarOrderPatch) {
+          if (hasArchivePatch || hasGroupPatch || hasDescriptionPatch || hasSidebarOrderPatch) {
             session = await updateSessionGrouping(sessionId, {
+              ...(hasArchivePatch ? { archived: patch.archived } : {}),
               ...(hasGroupPatch ? { group: patch.group ?? '' } : {}),
               ...(hasDescriptionPatch ? { description: patch.description ?? '' } : {}),
               ...(hasSidebarOrderPatch ? { sidebarOrder: patch.sidebarOrder ?? null } : {}),
@@ -2216,7 +2227,9 @@ export async function handleControlRoutes({
           if (!session) {
             return { status: 404, payload: { error: 'Session not found' } };
           }
-          return { status: 200, payload: { session: createClientSessionDetail(session) } };
+          const detail = createClientSessionDetail(session);
+          return { status: 200, payload: { session: hasArchivePatch
+            ? { ...detail, archived: session.libraryArchived === true } : detail } };
         },
       );
       writeJson(res, outcome.status, outcome.payload);

@@ -44,6 +44,7 @@ import com.andysagent.ragent.core.model.RuntimeCatalog
 import com.andysagent.ragent.core.model.RuntimeCatalogMetadata
 import com.andysagent.ragent.core.model.RuntimeCatalogStatus
 import com.andysagent.ragent.core.model.RuntimeModelOption
+import com.andysagent.ragent.core.model.isCodexTextModel
 import com.andysagent.ragent.core.model.RuntimeProviderOption
 import com.andysagent.ragent.core.model.RuntimeToolOption
 import com.andysagent.ragent.core.model.QueuedMessage
@@ -1636,14 +1637,19 @@ class RoomSessionRepository(
     }
 
     override suspend fun createSessionInProject(projectId: String?, name: String, tool: String): Session {
-        return createSessionRequest(name, tool, projectId = projectId?.trim()?.takeIf { it.isNotEmpty() })
+        return createSessionRequest(name, tool, projectId = projectId?.trim()?.takeIf { it.isNotEmpty() }, awaitFirstMessage = true)
     }
 
-    private suspend fun createSessionRequest(name: String, tool: String, projectId: String?): Session {
+    private suspend fun createSessionRequest(
+        name: String,
+        tool: String,
+        projectId: String?,
+        awaitFirstMessage: Boolean? = null,
+    ): Session {
         require(tool.isNotBlank()) { "Runtime tool must not be blank" }
         val body = codec.encode(
             serializer<CreateSessionRequestDto>(),
-            CreateSessionRequestDto(tool = tool, name = name.trim(), projectId = projectId),
+            CreateSessionRequestDto(tool = tool, name = name.trim(), projectId = projectId, awaitFirstMessage = awaitFirstMessage),
         )
         val response = execute(ApiRequest("POST", "/api/sessions", body))
         val payload = codec.decode(serializer<CreateSessionResponseDto>(), response.body)
@@ -1769,6 +1775,54 @@ class RoomSessionRepository(
             try { refreshSessions() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Throwable) {}
+        }
+    }
+
+    // The archive belongs to this device. Never merge its results into the
+    // active Room catalog or overwrite the selected conversation's history.
+    override suspend fun readArchivedSessions(): List<Session> {
+        val response = execute(ApiRequest("GET", "/api/sessions?view=archived"))
+        val payload = codec.decode(serializer<SessionListResponseDto>(), response.body)
+        return payload.sessions.mapNotNull { item ->
+            val id = item.string("id")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            if ((item["archived"] as? JsonPrimitive)?.booleanOrNull != true) return@mapNotNull null
+            Session(
+                id = id,
+                title = item.string("title") ?: item.string("name") ?: id,
+                projectId = item.string("projectId"),
+                updatedAt = parseTimestamp(item.string("archivedAt") ?: item.string("updatedAt")) ?: 0L,
+            )
+        }
+    }
+
+    override suspend fun setSessionArchived(sessionId: String, archived: Boolean) {
+        require(sessionId.isNotBlank())
+        sessionMutationMutex(sessionId).withLock {
+            val response = execute(ApiRequest(
+                method = "PATCH",
+                path = "/api/sessions/${encode(sessionId)}",
+                body = buildJsonObject { put("archived", JsonPrimitive(archived)) }.toString(),
+                idempotencyKey = java.util.UUID.randomUUID().toString(),
+                timeoutMs = INTERACTIVE_CRUD_TIMEOUT_MS,
+            ))
+            val item = codec.decode(serializer<JsonObject>(), response.body)["session"] as? JsonObject
+            require(item != null && item.string("id") == sessionId &&
+                (item["archived"] as? JsonPrimitive)?.booleanOrNull == archived) {
+                "The computer did not confirm the requested archive state"
+            }
+            // Serialize with list refreshes. Retain transcript, run history and
+            // attachments. Only the active-list projection changes membership.
+            sessionListRefreshMutex.withLock {
+                if (archived) {
+                    firstTurnCandidates.remove(sessionId)
+                    acceptedFirstTurnSnapshots.remove(sessionId)
+                    acceptedFirstTurnSessionIds.update { it - sessionId }
+                    dao.deleteSession(sessionId)
+                } else {
+                    val restored = sessionEntityFromClientJson(item, dao.getSession(sessionId), authoritative = true)
+                    dao.upsertSessions(listOf(restored))
+                }
+            }
         }
     }
 
@@ -3780,10 +3834,11 @@ class RoomSessionRepository(
         return "message-attachment:$digest"
     }
 
-    private fun parseRuntimeModels(modelsJson: JsonObject?): List<RuntimeModelOption> =
+    private fun parseRuntimeModels(tool: String, modelsJson: JsonObject?): List<RuntimeModelOption> =
         (modelsJson?.get("models") as? JsonArray).orEmpty().mapNotNull { modelElement ->
             val model = modelElement as? JsonObject ?: return@mapNotNull null
             val modelId = model.string("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if ((tool == "codex" || tool == "codex-cli") && !isCodexTextModel(modelId)) return@mapNotNull null
             val provider = modelId.substringAfterLast('@', "").takeIf { it.isNotBlank() }
             val serviceTiers = model["serviceTiers"] as? JsonArray
             val capabilities = model["capabilities"] as? JsonObject
@@ -3872,7 +3927,7 @@ class RoomSessionRepository(
             "/api/models?tool=${encode(tool)}&provider=${encode(providerProfile)}",
         ))
         val root = codec.decode(serializer<JsonObject>(), response.body)
-        val models = parseRuntimeModels(root)
+        val models = parseRuntimeModels(tool, root)
         if (models.isEmpty() && (root["catalog"] as? JsonObject)?.string("status") == "unavailable") {
             throw IllegalStateException("Model catalog unavailable")
         }
@@ -3955,7 +4010,7 @@ class RoomSessionRepository(
                     val models = if (providerFamily == null && providers.isEmpty()) {
                         runCatching {
                             val response = execute(ApiRequest("GET", "/api/models?tool=${encode(id)}"))
-                            parseRuntimeModels(codec.decode(serializer<JsonObject>(), response.body))
+                            parseRuntimeModels(id, codec.decode(serializer<JsonObject>(), response.body))
                         }.getOrDefault(emptyList())
                     } else {
                         emptyList()

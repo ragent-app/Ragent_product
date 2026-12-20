@@ -267,7 +267,7 @@
     <string name="sign_in_guide_title">Usa la misma cuenta\npara encontrar tu equipo</string>
     <string name="sign_in_guide_continue_with_google">Continuar con Google</string>
     <string name="sign_in_guide_google_account">Cuenta de\nGoogle</string>
-    <string name="sign_in_guide_connection_path_description">Conecta este teléfono y tu equipo con tu cuenta de Google.</string>
+    <string name="sign_in_guide_connection_path_description">Un teléfono vinculado a un ordenador.</string>
     <string name="welcome_connection_methods_title">Configura un enlace\nen tu equipo.</string>
     <string name="welcome_connection_methods_detail">Inicia sesión con la misma cuenta de Google en ambos dispositivos y toca «Probar conexión directa». Para conectarte sin iniciar sesión, escanea un código temporal de Ragent en tu equipo.</string>
     <string name="welcome_try_direct_connection">Probar conexión directa</string>

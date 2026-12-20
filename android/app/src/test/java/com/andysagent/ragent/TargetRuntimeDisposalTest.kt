@@ -146,10 +146,10 @@ class TargetRuntimeDisposalTest {
             override fun applyVerifiedBootstrap(plan: BootstrapConnectionPlan) = Unit
             override fun refresh() = Unit
         }
-        val target = TargetRuntime("fixture-target", "", "", transport, repository, controller, scope) {
+        val target = TargetRuntime("fixture-target", "", "", transport, repository, controller, scope, disposeStorage = {
             events += "storage-closed"
             storageCloses.incrementAndGet()
-        }
+        })
 
         init {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {

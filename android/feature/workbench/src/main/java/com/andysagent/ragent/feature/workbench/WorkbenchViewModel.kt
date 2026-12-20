@@ -115,6 +115,17 @@ private val RECOVERABLE_CONNECTION_ERROR_MESSAGES = listOf(
     "reconnecting",
 )
 
+@Immutable
+data class ArchiveUiState(
+    val enabled: Boolean = true,
+    val targetId: String? = null,
+    val sessions: List<Session> = emptyList(),
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val pendingId: String? = null,
+    val archivedId: String? = null,
+)
+
 /** Pure render aggregate used by previews and the current Workbench composable. */
 @Immutable
 data class WorkbenchUiState(
@@ -178,6 +189,7 @@ data class WorkbenchUiState(
     /** User-initiated catalog refresh; cached content stays visible beneath it. */
     val projectCatalogRefreshing: Boolean = false,
     val selectedProjectId: String? = null,
+    val draftProjectId: String? = null,
     val projectSessionsOpen: Boolean = false,
     val browsingProjectId: String? = null,
     val projectOrigin: AgentoDestination? = null,
@@ -245,6 +257,7 @@ data class WorkbenchUiState(
     val appVersion: String = "Unknown",
     val appBuild: String = "Unknown",
     val voice: VoiceUiState = VoiceUiState(),
+    val archive: ArchiveUiState = ArchiveUiState(),
 )
 
 enum class SettingsPage {
@@ -261,6 +274,8 @@ enum class SettingsPage {
     Triggers,
     Usage,
     ComputerManagement,
+    ConnectionHelp,
+    IconLicenses,
     Voice,
     Version,
 }
@@ -268,10 +283,15 @@ enum class SettingsPage {
 sealed interface WorkbenchEvent {
     data object RefreshSessionDeliverables : WorkbenchEvent
     data object OpenComputerSetup : WorkbenchEvent
+    data object OpenWelcomeGuide : WorkbenchEvent
+    data object OpenSubscriptionInfo : WorkbenchEvent
     data class SelectDestination(val destination: AgentoDestination) : WorkbenchEvent
     data class OpenSettingsPage(val page: SettingsPage, val returnToOrigin: Boolean = false) : WorkbenchEvent
     data object CloseSettingsPage : WorkbenchEvent
     data object OpenAppApiSettings : WorkbenchEvent
+    data object OpenDraftInbox : WorkbenchEvent
+    data class LoadArchive(val targetId: String?) : WorkbenchEvent
+    data class ArchiveListedSession(val targetId: String?, val sessionId: String, val archived: Boolean) : WorkbenchEvent
     data object OpenPushDiagnostics : WorkbenchEvent
     data object ToggleVoiceInput : WorkbenchEvent
     data object CancelVoiceInput : WorkbenchEvent
@@ -289,6 +309,7 @@ sealed interface WorkbenchEvent {
     data object OpenAgents : WorkbenchEvent
     data object CloseAgents : WorkbenchEvent
     data class OpenNewSession(val projectId: String? = null) : WorkbenchEvent
+    data class ChooseDraftProject(val projectId: String?) : WorkbenchEvent
     data object CloseChat : WorkbenchEvent
     data class SessionSearchChanged(val value: String) : WorkbenchEvent
     data class ComposerChanged(val text: String) : WorkbenchEvent
@@ -400,13 +421,12 @@ sealed interface WorkbenchEvent {
 
 @Immutable
 data class AppShellUiState(
-    // Home is the notification-driven entry surface. Project browsing and an
-    // individual conversation are intentional next steps, not the cold-start
-    // destination. First-run pairing can still intercept before this shell.
+    // The assistant is the default destination after pairing.
     val destination: AgentoDestination = AgentoDestination.Home,
     val settingsPage: SettingsPage = SettingsPage.Overview,
     val settingsBackStack: List<SettingsPage> = emptyList(),
     val settingsReturnDestination: AgentoDestination? = null,
+    val resumeChatAfterSettings: Boolean = false,
     val chatOpen: Boolean = false,
     val agentOpen: Boolean = false,
     val sessionSearchQuery: String = "",
@@ -506,6 +526,7 @@ class AppShellViewModel(
                     settingsPage = SettingsPage.Overview,
                     settingsBackStack = emptyList(),
                     settingsReturnDestination = null,
+                    resumeChatAfterSettings = false,
                     chatOpen = chatOpen && event.keepChat,
                     agentOpen = false,
                     projectSessionsOpen = false,
@@ -514,7 +535,8 @@ class AppShellViewModel(
                 )
             }
             is AppShellEvent.OpenSettingsPage -> updateState {
-                val nextReturnDestination = if (event.returnToOrigin) {
+                val resumeChat = resumeChatAfterSettings || (event.returnToOrigin && chatOpen && !event.keepChat)
+                val nextReturnDestination = if (event.returnToOrigin || resumeChat) {
                     settingsReturnDestination ?: destination.takeUnless { it == AgentoDestination.Settings }
                 } else {
                     null
@@ -526,11 +548,12 @@ class AppShellViewModel(
                         else if (event.page == SettingsPage.Overview) emptyList()
                         else settingsBackStack + settingsPage,
                     settingsReturnDestination = nextReturnDestination,
+                    resumeChatAfterSettings = resumeChat,
                     chatOpen = chatOpen && event.keepChat,
                     agentOpen = false,
-                    projectSessionsOpen = false,
-                    browsingProjectId = null,
-                    projectOrigin = null,
+                    projectSessionsOpen = resumeChat && projectSessionsOpen,
+                    browsingProjectId = browsingProjectId.takeIf { resumeChat },
+                    projectOrigin = projectOrigin.takeIf { resumeChat },
                 )
             }
             AppShellEvent.CloseSettingsPage -> updateState {
@@ -546,6 +569,8 @@ class AppShellViewModel(
                         settingsPage = SettingsPage.Overview,
                         settingsBackStack = emptyList(),
                         settingsReturnDestination = null,
+                        chatOpen = resumeChatAfterSettings || chatOpen,
+                        resumeChatAfterSettings = false,
                     )
                 } else {
                     copy(
@@ -558,7 +583,7 @@ class AppShellViewModel(
             is AppShellEvent.SelectLanguage -> updateState { copy(appLanguage = event.language) }
             is AppShellEvent.SetLinkPreviewEnabled -> updateState { copy(linkPreviewEnabled = event.enabled) }
             AppShellEvent.OpenChat -> updateState { copy(chatOpen = true) }
-            AppShellEvent.CloseChat -> updateState { copy(chatOpen = false) }
+            AppShellEvent.CloseChat -> updateState { copy(chatOpen = false, resumeChatAfterSettings = false) }
             is AppShellEvent.OpenAgents -> updateState { copy(agentOpen = true, chatOpen = chatOpen && event.keepChat) }
             AppShellEvent.CloseAgents -> updateState { copy(agentOpen = false) }
             is AppShellEvent.SessionSearchChanged -> updateState { copy(sessionSearchQuery = event.value) }
@@ -619,6 +644,8 @@ data class ChatUiState(
     val messageCount: Int = 0,
     val unseenCount: Int = 0,
     val sessionId: String? = null,
+    val draftProjectId: String? = null,
+    val provisionalSessionIds: Set<String> = emptySet(),
     /** True while the selected session's durable timeline is being replaced. */
     val historyLoading: Boolean = false,
     val visibleHistoryLoaded: Boolean = false,
@@ -644,6 +671,7 @@ data class ChatUiState(
     val listActionError: String? = null,
     val pendingProjectActionId: String? = null,
     val pendingSessionActionId: String? = null,
+    val archive: ArchiveUiState = ArchiveUiState(),
     /** A transient carrier error disappears as soon as the carrier is healthy again. */
     val clearErrorWhenConnected: Boolean = false,
     val runtimeTool: String = "codex",
@@ -728,6 +756,7 @@ sealed interface ChatEvent {
     data class SelectSession(val sessionId: String) : ChatEvent
     data object LoadOlderTimeline : ChatEvent
     data class CreateSession(val projectId: String? = null) : ChatEvent
+    data class ChooseDraftProject(val projectId: String?) : ChatEvent
     data object Retry : ChatEvent
     data object RetryHistory : ChatEvent
     data object DismissError : ChatEvent
@@ -758,6 +787,9 @@ sealed interface ChatEvent {
     data class RenameSession(val name: String) : ChatEvent
     data object DeleteSession : ChatEvent
     data class PrepareListedSessionAction(val sessionId: String) : ChatEvent
+    data class LoadArchive(val targetId: String?) : ChatEvent
+    data class SetArchived(val targetId: String?, val sessionId: String, val archived: Boolean) : ChatEvent
+    data object ArchiveHandled : ChatEvent
     data class RenameListedSession(val sessionId: String, val name: String) : ChatEvent
     data class DeleteListedSession(val sessionId: String) : ChatEvent
     data class PinListedSession(val sessionId: String, val pinned: Boolean) : ChatEvent
@@ -919,6 +951,8 @@ class ChatViewModel(
     private val discardedInitialTurnRequests = mutableSetOf<String>()
     private val provisionalCleanupJobs = mutableMapOf<Pair<SessionRepository, String>, Job>()
     private var listedSessionActionTarget: Pair<SessionRepository, String>? = null
+    private var archiveRepository: SessionRepository? = null
+    private var archiveRevision = 0L
     private var listedProjectActionTarget: Pair<SessionRepository, String>? = null
     private var listedActionGeneration = 0L
     private val pendingListActionGenerations = mutableMapOf<String, Long>()
@@ -1061,6 +1095,11 @@ class ChatViewModel(
         viewModelScope.launch {
             scopedSessions().collectLatest { (fixed, sessions) ->
                 if (fixed !== activeRepository()) return@collectLatest
+                if (archiveRepository != null && archiveRepository !== fixed) {
+                    archiveRevision++
+                    archiveRepository = null
+                    updateState { copy(archive = ArchiveUiState()) }
+                }
                 knownSessions = sessions
                 knownSessionsRepository = fixed
                 val currentId = mutableState.value.sessionId
@@ -1327,6 +1366,15 @@ class ChatViewModel(
             is ChatEvent.SelectSession -> selectSession(event.sessionId)
             ChatEvent.LoadOlderTimeline -> loadOlderTimeline()
             is ChatEvent.CreateSession -> createSession(event.projectId)
+            is ChatEvent.ChooseDraftProject -> {
+                val current = mutableState.value
+                if (newSessionRequested && selectedRepository === activeRepository() &&
+                    current.sessionId == null && current.pendingTurn == null
+                ) {
+                    newSessionProjectId = event.projectId?.takeIf { it.isNotBlank() }
+                    updateState { copy(draftProjectId = newSessionProjectId) }
+                }
+            }
             ChatEvent.Retry -> retry()
             ChatEvent.RetryHistory -> mutableState.value.sessionId?.let { id ->
                 val generation = sessionGeneration
@@ -1575,6 +1623,9 @@ class ChatViewModel(
             ChatEvent.DeleteSession -> runSessionAction("Session could not be deleted") {
                 repository.deleteSession(requireSessionId())
             }
+            is ChatEvent.LoadArchive -> loadArchive(event.targetId)
+            is ChatEvent.SetArchived -> setArchived(event)
+            ChatEvent.ArchiveHandled -> updateState { copy(archive = archive.copy(archivedId = null)) }
             is ChatEvent.PrepareListedSessionAction -> {
                 val fixed = activeRepository()
                 val valid = fixed != null && knownSessionsRepository === fixed && knownSessions.any { it.id == event.sessionId }
@@ -1680,6 +1731,68 @@ class ChatViewModel(
 
     private fun requireSessionId(): String = mutableState.value.sessionId
         ?: error("Open a session before using session actions")
+
+    private fun loadArchive(targetId: String?) {
+        val fixed = activeRepository()
+        if (fixed == null || (fixed.runtimeTargetId != null && targetId != fixed.runtimeTargetId)) {
+            updateState { copy(archive = ArchiveUiState(targetId = targetId, failed = true)) }
+            return
+        }
+        if (archiveRepository === fixed && mutableState.value.archive.pendingId != null) return
+        val revision = ++archiveRevision
+        archiveRepository = fixed
+        updateState { copy(archive = ArchiveUiState(targetId = targetId, loading = true)) }
+        viewModelScope.launch {
+            try {
+                val rows = fixed.readArchivedSessions()
+                if (revision == archiveRevision && fixed === activeRepository()) {
+                    updateState { copy(archive = ArchiveUiState(targetId = targetId, sessions = rows)) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (revision == archiveRevision && fixed === activeRepository()) {
+                    updateState { copy(archive = ArchiveUiState(targetId = targetId, failed = true)) }
+                }
+            }
+        }
+    }
+
+    private fun setArchived(event: ChatEvent.SetArchived) {
+        val id = event.sessionId
+        val view = mutableState.value.archive
+        val fixed = activeRepository()
+        val valid = fixed != null && (fixed.runtimeTargetId == null || fixed.runtimeTargetId == event.targetId) &&
+            if (event.archived) knownSessionsRepository === fixed && knownSessions.any { it.id == id }
+            else archiveRepository === fixed && view.targetId == event.targetId && view.sessions.any { it.id == id }
+        listedSessionActionTarget = null
+        if (fixed == null || !valid) {
+            onEvent(ChatEvent.ReportListActionError("The session or computer changed. Reopen the list and try again."))
+            return
+        }
+        if (view.pendingId != null || mutableState.value.pendingSessionActionId != null) return
+        val revision = ++archiveRevision
+        archiveRepository = fixed
+        executeListedAction(
+            kind = "archive", actionName = if (event.archived) "archive" else "restore",
+            entityId = id, fallback = "Could not update the session archive",
+            mismatchMessage = "The session or computer changed. Reopen the list and try again.",
+            isPending = { it.pendingSessionActionId != null },
+            resolveTarget = { fixed to null },
+            setPending = { pending ->
+                if (revision != archiveRevision || activeRepository() !== fixed) this
+                else copy(archive = archive.copy(targetId = event.targetId, pendingId = pending, loading = false))
+            },
+        ) { source ->
+            source.setSessionArchived(id, event.archived)
+            if (revision == archiveRevision && source === activeRepository()) {
+                updateState { copy(archive = archive.copy(
+                    sessions = archive.sessions.filterNot { it.id == id },
+                    archivedId = if (event.archived) id else null,
+                )) }
+            }
+        }
+    }
 
     private fun runListedSessionAction(actionName: String, sessionId: String, fallback: String, action: suspend (SessionRepository) -> Unit) {
         val captured = listedSessionActionTarget
@@ -2002,10 +2115,13 @@ class ChatViewModel(
     private fun sendMessage() {
         val current = mutableState.value
         if (current.runtimeResolving) return
-        if (current.sessionId != null && selectedRepository !== activeRepository()) return
-        val fixed = activeRepository() ?: return
         val rawText = current.composerText.trim()
         if (rawText.isBlank() && current.attachments.isEmpty()) return
+        val fixed = activeRepository()
+        if (fixed == null || ((current.sessionId != null || newSessionRequested) && selectedRepository !== fixed)) {
+            publishError("Connect a computer before sending a message.", clearWhenConnected = true)
+            return
+        }
         // Keep one in-flight optimistic turn per session. For an active run,
         // the server owns the durable follow-up queue. A follow-up composed
         // before the first POST returns is retained and submitted immediately
@@ -2016,7 +2132,7 @@ class ChatViewModel(
             }
             return
         }
-        if (current.connection != AgentConnectionStatus.Connected) {
+        if (current.connection != AgentConnectionStatus.Connected || fixed.connectionState.value != RuntimeConnectionState.Connected) {
             publishError("Connect a computer before sending a message.", clearWhenConnected = true)
             return
         }
@@ -2117,6 +2233,8 @@ class ChatViewModel(
                     ?: fixed.createSessionInProject(initialProjectId, name = "", tool = pendingTurn.selection.tool).id.also {
                         uncommittedNewSessions[fixed to it] = pendingTurn.requestId
                         sessionPendingTurns[fixed to it] = pendingTurn
+                        // Reserving an id for upload does not publish a conversation.
+                        if (selectedRepository === fixed) updateState { this }
                         val initialRiskMode = normalizeSelectableRiskMode(pendingTurn.riskMode)
                         val persistedRiskMode = if (initialRiskMode != null) {
                             runCatching { fixed.updateSessionRiskMode(it, initialRiskMode) }.getOrNull() ?: initialRiskMode
@@ -2189,7 +2307,9 @@ class ChatViewModel(
                     attachments = outboundAttachments,
                     harnessCapabilityIds = pendingTurn.harnessCapabilityIds,
                 )
-                uncommittedNewSessions.remove(fixed to resolvedSessionId, pendingTurn.requestId)
+                if (uncommittedNewSessions.remove(fixed to resolvedSessionId, pendingTurn.requestId) &&
+                    selectedRepository === fixed
+                ) updateState { this }
                 discardedInitialTurnRequests.remove(pendingTurn.requestId)
                 // Once the POST succeeds, this one-shot guard has completed
                 // its job. Keeping it through an active run hides Stop and
@@ -2704,6 +2824,18 @@ class ChatViewModel(
         }
     }
 
+    /** Bind the newly created project only if the same unsent draft is still active. */
+    fun projectSelectionForDraft(): ((String) -> Unit)? {
+        if (!newSessionRequested || mutableState.value.pendingTurn != null || mutableState.value.sessionId != null) return null
+        val generation = sessionGeneration
+        val owner = selectedRepository ?: return null
+        return { id ->
+            if (sessionGeneration == generation && selectedRepository === owner) {
+                onEvent(ChatEvent.ChooseDraftProject(id))
+            }
+        }
+    }
+
     private fun createSession(projectId: String?) {
         val fixed = activeRepository() ?: return
         saveSelectedDraft()
@@ -2713,7 +2845,7 @@ class ChatViewModel(
         asyncReplyRetries.clear()
         selectedRepository = fixed
         newSessionRequested = true
-        newSessionProjectId = projectId
+        newSessionProjectId = projectId?.takeIf { it.isNotBlank() }
         sendAfterPendingTurn = false
         updateState {
             copy(
@@ -4508,7 +4640,11 @@ class ChatViewModel(
         transform: ChatUiState.() -> ChatUiState,
     ) {
         val previous = mutableState.value
-        val transformed = previous.transform()
+        val transformed = previous.transform().copy(
+            draftProjectId = newSessionProjectId,
+            provisionalSessionIds = uncommittedNewSessions.keys
+                .filter { it.first === selectedRepository }.mapTo(mutableSetOf()) { it.second },
+        )
         val next = transformed.copy(stopRequest = transformed.sessionId?.let { id ->
             selectedRepository?.let { fixed ->
                 currentStopRunId(transformed, fixed, id)?.let { runId -> stopRequests[Triple(fixed, id, runId)]?.state }
@@ -4743,15 +4879,16 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
         }
     }
 
-    private fun createProject() {
+    fun createProject(onCreated: ((String) -> Unit)? = null) {
         val current = mutableState.value
         val rootPath = current.projectRootPath.trim()
         if (rootPath.isBlank()) { updateState { copy(error = "Enter a project folder before creating it.") }; return }
         updateState { copy(projectInProgress = true, error = null) }
         viewModelScope.launch {
             try {
-                repository.createProject(current.projectName.trim(), rootPath)
+                val created = repository.createProject(current.projectName.trim(), rootPath)
                 updateState { copy(projectDialogOpen = false, projectName = "", projectRootPath = "", projectInProgress = false) }
+                onCreated?.invoke(created.id)
                 refresh()
             } catch (error: Throwable) {
                 updateState { copy(projectInProgress = false, error = error.message ?: "Project could not be created") }

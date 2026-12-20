@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.designsystem.AgentoIconButton
 import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
 import com.andysagent.ragent.core.designsystem.AgentoWebIcon
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.AgentoDivider
 import com.andysagent.ragent.core.designsystem.RagentTheme
@@ -138,7 +139,7 @@ fun SubscriptionInfoScreen(
             AgentoButton(
                 text = "Back to connection",
                 onClick = onBack,
-                modifier = Modifier.fillMaxWidth(),
+                actionWidth = AgentoActionWidth.Primary,
                 secondary = true,
                 leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Back, contentDescription = null) },
             )

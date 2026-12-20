@@ -9,6 +9,7 @@ import com.andysagent.ragent.feature.organization.data.ButlerRepository
 import com.andysagent.ragent.feature.organization.data.CreateVoiceSessionRequestDto
 import com.andysagent.ragent.feature.organization.data.ResponsibilitySnapshotDto
 import com.andysagent.ragent.feature.organization.data.VoiceAdaptersResponseDto
+import com.andysagent.ragent.feature.organization.data.AssistantRuntime
 import com.andysagent.ragent.feature.organization.data.VoiceApprovalCardDto
 import com.andysagent.ragent.feature.organization.data.VoiceAsrInputDto
 import com.andysagent.ragent.feature.organization.data.VoiceHandoffDto
@@ -54,6 +55,10 @@ enum class ButlerVoicePhase {
 }
 
 data class ButlerUiState(
+    val assistantAvailable: Boolean? = null,
+    val assistantRuntimeSupported: Boolean = false,
+    val pendingAssistantRuntime: AssistantRuntime? = null,
+    val needsProvider: Boolean = false,
     val organizationId: String = "",
     val rootSessionId: String = "",
     val overviewLoading: Boolean = false,
@@ -95,6 +100,8 @@ class ButlerViewModel(
     private val asrAdapter: ButlerAsrAdapter,
     private val ttsAdapter: ButlerTtsAdapter,
     private val deviceIdentity: ButlerDeviceIdentity,
+    private val assistantHome: Boolean = false,
+    private val readReplies: () -> Boolean = { true },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ButlerUiState())
@@ -111,6 +118,43 @@ class ButlerViewModel(
                 _uiState.update { it.copy(rmsLevel = level) }
             }
         }
+    }
+
+    private var loadingHome: Job? = null
+
+    fun refreshHome() {
+        if (!assistantHome || loadingHome?.isActive == true) return
+        loadingHome = viewModelScope.launch {
+            repository.assistantConnection().onSuccess { connection ->
+                val idle = _uiState.value.voicePhase == ButlerVoicePhase.IDLE
+                if (connection.sessionId != null && idle) resumeVoiceSessionInternal(connection.sessionId)
+                _uiState.update {
+                    it.copy(assistantAvailable = connection.available, needsProvider = connection.needsProvider,
+                        assistantRuntimeSupported = connection.supportsRuntime,
+                        pendingAssistantRuntime = it.pendingAssistantRuntime.takeIf { connection.supportsRuntime })
+                }
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                _uiState.update { it.copy(voiceError = error.message, assistantAvailable = false, assistantRuntimeSupported = false) }
+            }
+        }
+    }
+
+    fun selectAssistantRuntime(runtime: AssistantRuntime) {
+        if (!assistantHome || !_uiState.value.assistantRuntimeSupported) return
+        _uiState.update { it.copy(pendingAssistantRuntime = runtime) }
+    }
+
+    fun pauseHomeVoice() {
+        if (!assistantHome) return
+        closeVoiceButler()
+        _uiState.update { it.copy(voiceSheetOpen = true, voicePhase = ButlerVoicePhase.INTERRUPTED) }
+    }
+
+    fun listenOnHome() {
+        if (!assistantHome || _uiState.value.assistantAvailable != true) return
+        _uiState.update { it.copy(voiceSheetOpen = true, continuousMode = false) }
+        startListeningOrBargeIn()
     }
 
     fun initialize(organizationId: String, rootSessionId: String) {
@@ -510,6 +554,8 @@ class ButlerViewModel(
         val state = _uiState.value
         repository.createVoiceSession(
             CreateVoiceSessionRequestDto(
+                assistantHome = true.takeIf { assistantHome },
+                language = java.util.Locale.getDefault().toLanguageTag().takeIf { assistantHome },
                 responsibilityId = responsibilityId?.takeIf { it.isNotBlank() },
                 rootSessionId = state.rootSessionId.takeIf { it.isNotBlank() },
                 deviceId = deviceIdentity.deviceId,
@@ -694,6 +740,9 @@ class ButlerViewModel(
         allowContinuousRestart: Boolean,
         fallbackRetryPrompt: String? = null,
     ) {
+        val selection = _uiState.value.pendingAssistantRuntime.takeIf {
+            assistantHome && _uiState.value.assistantRuntimeSupported
+        }
         val result: Result<VoiceTurnResponseDto> = voiceMutex.withLock {
             val state = _uiState.value
             val session = state.voiceSession ?: return@withLock Result.failure(IllegalStateException("No active voice session"))
@@ -722,6 +771,7 @@ class ButlerViewModel(
                     asrEngineId = state.selectedAsrEngineId,
                     reasonerEngineId = state.selectedReasonerEngineId,
                     ttsEngineId = state.selectedTtsEngineId,
+                    runtime = selection?.payload(),
                     idempotencyKey = UUID.randomUUID().toString(),
                 ),
             )
@@ -760,6 +810,7 @@ class ButlerViewModel(
 
             current.copy(
                 voiceSession = response.session,
+                pendingAssistantRuntime = current.pendingAssistantRuntime.takeUnless { it == selection && !isAsrRejected },
                 turns = nextTurns,
                 responsibilitySnapshot = response.responsibilitySnapshot ?: current.responsibilitySnapshot,
                 boundResponsibilityId = response.session.responsibilityId ?: current.boundResponsibilityId,
@@ -775,6 +826,14 @@ class ButlerViewModel(
                     else -> ButlerVoicePhase.SPEAKING
                 },
             )
+        }
+
+        // Text turns are silent. A reply that arrives after closing voice stays in the transcript.
+        if (assistantHome && (!_uiState.value.voiceSheetOpen || !readReplies())) {
+            _uiState.update { state ->
+                if (state.voicePhase == ButlerVoicePhase.SPEAKING) state.copy(voicePhase = ButlerVoicePhase.IDLE) else state
+            }
+            return
         }
 
         // Strict safety: never auto-execute and never loop on ASR error or pending approval.

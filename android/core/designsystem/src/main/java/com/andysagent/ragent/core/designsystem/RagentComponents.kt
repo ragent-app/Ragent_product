@@ -15,6 +15,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
@@ -133,6 +134,7 @@ fun AgentoButton(
     labelStyle: TextStyle = MaterialTheme.typography.labelLarge,
     hapticFeedback: Boolean = true,
     labelMaxLines: Int = 1,
+    actionWidth: AgentoActionWidth? = null,
 ) {
     val colors = LocalRagentColors.current
     val pressInteractionSource = remember { MutableInteractionSource() }
@@ -156,7 +158,7 @@ fun AgentoButton(
         else -> colors.disabledContent
     }
 
-    val actionModifier = modifier
+    val actionModifier = (if (actionWidth == null) modifier else modifier.agentoActionWidth(actionWidth))
         .defaultMinSize(
             minHeight = if (decision) RagentSpacing.DecisionTarget else RagentSpacing.TouchTarget,
         )
@@ -170,10 +172,19 @@ fun AgentoButton(
             role = Role.Button
             if (!enabled) disabled()
         }
+    val padding = if (actionWidth == null) contentPadding else PaddingValues(
+        start = if (actionWidth == AgentoActionWidth.Short) 40.dp else
+            contentPadding.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+        end = if (actionWidth == AgentoActionWidth.Short) 40.dp else
+            contentPadding.calculateRightPadding(androidx.compose.ui.unit.LayoutDirection.Ltr),
+        top = maxOf(10.dp, contentPadding.calculateTopPadding()),
+        bottom = maxOf(10.dp, contentPadding.calculateBottomPadding()),
+    )
+    val lines = if (actionWidth == null) labelMaxLines else Int.MAX_VALUE
     val label: @Composable () -> Unit = {
         CompositionLocalProvider(LocalContentColor provides buttonContent) {
             Row(
-                modifier = Modifier.padding(contentPadding),
+                modifier = Modifier.padding(padding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -184,8 +195,8 @@ fun AgentoButton(
                 Text(
                     text,
                     style = labelStyle,
-                    maxLines = labelMaxLines,
-                    softWrap = labelMaxLines > 1,
+                    maxLines = lines,
+                    softWrap = lines > 1,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     color = buttonContent,
                 )
@@ -359,21 +370,12 @@ fun AgentoToolbarIconButton(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
-    val contentColor = if (isDark) AgentoFrostedTokens.TextPrimary else colors.primaryContent
+    val contentColor = if (enabled) colors.primaryContent else colors.disabledContent
     val backdropModifier = if (hasGlassBackdrop) {
-        val buttonBg = if (isDark) {
-            // Apple System Thin Material for circular action discs:
-            // Translucent silver-white glass disc that separates clearly from dark canvas
-            Color.White.copy(alpha = 0.14f)
-        } else {
-            Color.Black.copy(alpha = 0.06f)
-        }
-        val buttonBorder = if (isDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight
         Modifier
-            .size(36.dp)
+            .size(40.dp)
             .clip(CircleShape)
-            .background(buttonBg)
-            .border(androidx.compose.foundation.BorderStroke(0.6.dp, buttonBorder), CircleShape)
+            .background(colors.quietSurface.copy(alpha = if (isDark) .88f else .92f))
     } else {
         Modifier
     }
@@ -443,13 +445,9 @@ fun AgentoModalBackgroundDim(
 
 val LocalModalBottomSheetDismiss = compositionLocalOf<(() -> Unit)?> { null }
 
-/**
- * A bottom sheet whose surface, rather than the activity behind it, owns the
- * defocus. Callers pass the live page layer, exactly as the floating
- * navigation dock does. This stays in the activity's Compose tree rather
- * than opening a second dialog window, so the sampled content keeps updating
- * while the page scrolls or the composer changes.
- */
+/** Keep the page sharp beneath a dim scrim. The sheet owns its surface and
+ * hit target. The existing backdrop argument is retained for callers. */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun AgentoFrostedModalBottomSheet(
     onDismissRequest: () -> Unit,
@@ -463,32 +461,31 @@ fun AgentoFrostedModalBottomSheet(
     val isDark = colors.canvas.red < 0.5f
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
-    var backdropOffset by remember(backdropLayer) { mutableStateOf(IntOffset.Zero) }
+    val motion = LocalMotionPolicy.current.preference
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     val defaultSlidePx = with(density) { 720.dp.toPx() }
-    val pageBackdropOrigin = LocalAgentoPageBackdropOrigin.current
 
-    val animProgress = remember { Animatable(0f) }
+    val animProgress = remember { Animatable(if (motion == MotionPreference.None) 1f else 0f) }
     var isDismissing by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        animProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = 0.84f,
-                stiffness = 380f,
-            ),
-        )
+    LaunchedEffect(motion) {
+        if (!isDismissing) when (motion) {
+            MotionPreference.None -> animProgress.snapTo(1f)
+            MotionPreference.Reduced -> animProgress.animateTo(1f, tween(RagentMotion.DurationFast))
+            MotionPreference.Full -> animProgress.animateTo(1f, RagentMotion.AppleSpring)
+        }
     }
 
     val dismissSheet: () -> Unit = {
         if (!isDismissing) {
             isDismissing = true
             coroutineScope.launch {
-                animProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                )
+                when (motion) {
+                    MotionPreference.None -> animProgress.snapTo(0f)
+                    MotionPreference.Reduced -> animProgress.animateTo(0f, tween(RagentMotion.DurationFast))
+                    MotionPreference.Full -> animProgress.animateTo(0f,
+                        tween(durationMillis = RagentMotion.DurationStandard, easing = FastOutSlowInEasing))
+                }
                 onDismissRequest()
             }
         }
@@ -511,8 +508,8 @@ fun AgentoFrostedModalBottomSheet(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = animProgress.value }
-                    .background(colors.glassScrim.copy(alpha = if (isDark) 0.36f else 0.25f))
+                    .graphicsLayer { alpha = animProgress.value.coerceIn(0f, 1f) }
+                    .background(colors.glassScrim.copy(alpha = if (isDark) .42f else .30f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -521,38 +518,29 @@ fun AgentoFrostedModalBottomSheet(
                     .semantics { contentDescription = "Close sheet" },
             )
 
-            // Sheet container: full-bottom coverage with GPU translation and rich milky frosted glass
-            AgentoFrostedGlassBox(
+            Box(
                 modifier = modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .heightIn(max = 880.dp)
                     .graphicsLayer {
                         val totalSlide = if (sheetHeightPx > 0f) sheetHeightPx else defaultSlidePx
-                        translationY = (1f - animProgress.value) * totalSlide
+                        val progress = animProgress.value.coerceIn(0f, 1f)
+                        translationY = if (motion == MotionPreference.Full) (1f - progress) * totalSlide else 0f
+                        alpha = if (motion == MotionPreference.Full) 1f else progress
                     }
                     .onSizeChanged { size ->
                         if (size.height > 0) {
                             sheetHeightPx = size.height.toFloat()
                         }
                     }
-                    .onGloballyPositioned { coordinates ->
-                        val position = coordinates.positionInRoot()
-                        backdropOffset = IntOffset(
-                            x = pageBackdropOrigin.x - position.x.roundToInt(),
-                            y = pageBackdropOrigin.y - position.y.roundToInt(),
-                        )
+                    .clip(shape)
+                    .background(colors.canvas)
+                    // Absorb hits in the card's blank spaces without consuming
+                    // descendant scrolls, editor focus or button events.
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope { while (true) awaitPointerEvent() }
                     },
-                shape = shape,
-                surface = AgentoGlassSurface.Neutral,
-                blurRadius = AgentoFrostedTokens.BlurNavigation,
-                showTopHairline = true,
-                backdropLayer = backdropLayer,
-                backdropOffset = backdropOffset,
-                material = AgentoGlassMaterial.LiquidClear,
-                backdropTone = AgentoBackdropTone.QuietHeader,
-                specularBrush = if (isDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
-                hasShadow = false,
             ) {
                 Column(
                     modifier = Modifier
@@ -562,8 +550,8 @@ fun AgentoFrostedModalBottomSheet(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
-                            .padding(top = 10.dp, bottom = 6.dp)
-                            .size(width = 36.dp, height = 4.dp)
+                            .padding(top = 8.dp, bottom = 8.dp)
+                            .size(width = 32.dp, height = 4.dp)
                             .clip(CircleShape)
                             .background(
                                 if (isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f),
@@ -864,11 +852,9 @@ fun RagentCard(
     content: @Composable () -> Unit,
 ) {
     val colors = LocalRagentColors.current
-    // Content groups are not floating cards. The compact contour only
-    // separates genuine objects (approval, device, setting) from the page.
     Box(
         modifier = modifier
-            .clip(AgentoShapes.SurfaceMediumShape)
+            .clip(AgentoShapes.CardLarge)
             .background(colors.surfaceLow)
             .agentoPressScale(pressedScale = 0.985f, onClick = onClick)
             .semantics { if (onClick != null) role = Role.Button },
@@ -1196,8 +1182,7 @@ fun AgentoSettingRow(
     onClick: (() -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    val dividerBg = if (isDark) AgentoFrostedTokens.SubtleHairline else Color(0x12000000)
+    val dividerBg = colors.subtleOutline
     val hasLeadingVisual = leadingIcon != null || icon != null
     Column(
         modifier = modifier
@@ -1224,7 +1209,7 @@ fun AgentoSettingRow(
                         AgentoWebIcon(
                             glyph = icon,
                             contentDescription = null,
-                            tint = colors.accentPrimary,
+                            tint = colors.primaryContent,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1233,7 +1218,7 @@ fun AgentoSettingRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    fontSize = 16.5.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Normal,
                     color = colors.primaryContent,
                 )
@@ -1492,9 +1477,7 @@ fun AgentoRowSurface(
 @Composable
 fun AgentoDivider(modifier: Modifier = Modifier) {
     val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    val dividerColor = if (isDark) Ragentolors.SurfaceLevel2 else Color(0x14000000)
-    HorizontalDivider(modifier = modifier, thickness = 0.5.dp, color = dividerColor)
+    HorizontalDivider(modifier = modifier, thickness = 0.5.dp, color = colors.subtleOutline)
 }
 
 @Composable
@@ -1907,7 +1890,8 @@ fun AgentoDialog(
                                 AgentoButton(
                                     confirmLabel,
                                     onConfirm,
-                                    modifier = Modifier.widthIn(min = 168.dp, max = 224.dp).then(confirmModifier),
+                                    modifier = confirmModifier,
+                                    actionWidth = AgentoActionWidth.Primary,
                                     enabled = confirmEnabled,
                                     decision = true,
                                     destructive = destructive,
@@ -1942,7 +1926,8 @@ fun AgentoDialog(
                                 AgentoButton(
                                     confirmLabel,
                                     onConfirm,
-                                    modifier = Modifier.widthIn(min = 168.dp, max = 224.dp).then(confirmModifier),
+                                    modifier = confirmModifier,
+                                    actionWidth = AgentoActionWidth.Short,
                                     enabled = confirmEnabled,
                                     decision = true,
                                     destructive = destructive,

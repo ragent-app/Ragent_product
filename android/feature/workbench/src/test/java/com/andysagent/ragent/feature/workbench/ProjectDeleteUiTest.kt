@@ -3,6 +3,9 @@ package com.andysagent.ragent.feature.workbench
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -163,7 +166,7 @@ class ProjectDeleteUiTest {
     }
 
     @Test
-    fun l1AndL2RenderConnectionStatusPillForCarriersAndStates() {
+    fun l1AndL2ExposeConnectionStatusOnTheDeviceForCarriersAndStates() {
         var state by mutableStateOf(
             WorkbenchUiState(
                 destination = AgentoDestination.Sessions,
@@ -184,27 +187,34 @@ class ProjectDeleteUiTest {
             }
         }
 
-        // L1 checks across carriers and degraded states.
-        rule.onNodeWithTag("connection-status-pill").assertIsDisplayed()
-        rule.onNodeWithText("P2P").assertIsDisplayed()
+        fun deviceWithStatus(label: String) =
+            rule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label))
+
+        // The device selector announces the carrier without a second floating pill.
+        rule.onNodeWithTag("connection-status-pill").assertDoesNotExist()
+        deviceWithStatus("P2P").assertIsDisplayed().assertHasClickAction()
 
         rule.runOnIdle { state = state.copy(activeCarrier = ActiveCarrier.Turn) }
-        rule.onNodeWithText("TURN").assertIsDisplayed()
+        deviceWithStatus("TURN").assertIsDisplayed().assertHasClickAction()
 
         rule.runOnIdle { state = state.copy(activeCarrier = ActiveCarrier.Direct) }
-        rule.onNodeWithText("Direct").assertIsDisplayed()
+        deviceWithStatus("Direct").assertIsDisplayed().assertHasClickAction()
 
         rule.runOnIdle { state = state.copy(connection = AgentConnectionStatus.Connecting) }
-        rule.onNodeWithText("Connecting").assertIsDisplayed()
+        deviceWithStatus("Connecting").assertIsDisplayed()
+        rule.onNodeWithTag("connection-status-banner").assertIsDisplayed()
 
         rule.runOnIdle { state = state.copy(connection = AgentConnectionStatus.Reconnecting) }
-        rule.onNodeWithText("Reconnecting").assertIsDisplayed()
+        deviceWithStatus("Reconnecting").assertIsDisplayed()
+        rule.onNodeWithTag("connection-status-banner").assertIsDisplayed()
 
         rule.runOnIdle { state = state.copy(connection = AgentConnectionStatus.AuthenticationRequired) }
-        rule.onNodeWithText("Auth Required").assertIsDisplayed()
+        deviceWithStatus("Auth Required").assertIsDisplayed()
+        rule.onNodeWithTag("connection-status-banner").assertIsDisplayed()
 
         rule.runOnIdle { state = state.copy(connection = AgentConnectionStatus.Disconnected) }
-        rule.onNodeWithText("Offline").assertIsDisplayed()
+        deviceWithStatus("Offline").assertIsDisplayed()
+        rule.onNodeWithTag("connection-status-banner").assertIsDisplayed()
 
         // L2 checks.
         rule.runOnIdle {
@@ -215,8 +225,10 @@ class ProjectDeleteUiTest {
                 activeCarrier = ActiveCarrier.Turn,
             )
         }
-        rule.onNodeWithTag("connection-status-pill").assertIsDisplayed()
-        rule.onNodeWithText("TURN").assertIsDisplayed()
+        rule.onNodeWithTag("project-detail-title").assertIsDisplayed()
+        rule.onNodeWithTag("connection-status-pill").assertDoesNotExist()
+        rule.onNodeWithTag("connection-status-banner").assertDoesNotExist()
+        deviceWithStatus("TURN").assertIsDisplayed()
     }
 
     @Test

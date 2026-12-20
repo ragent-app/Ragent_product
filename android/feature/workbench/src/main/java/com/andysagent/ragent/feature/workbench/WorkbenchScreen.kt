@@ -1,5 +1,8 @@
 package com.andysagent.ragent.feature.workbench
 
+import com.andysagent.ragent.core.designsystem.MobileList
+import com.andysagent.ragent.core.designsystem.mobileListEdges
+
 import androidx.compose.material3.ButtonDefaults
 
 import android.content.Context
@@ -39,6 +42,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -167,6 +171,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import com.andysagent.ragent.core.agentui.AgentConnectionStatus
+import com.andysagent.ragent.core.domain.SessionRepository
+import com.andysagent.ragent.feature.organization.presentation.ButlerViewModel
 import com.andysagent.ragent.core.auth.BrokerEnrollmentMaterial
 import com.andysagent.ragent.core.auth.BrokerPendingEnrollment
 import com.andysagent.ragent.core.auth.BrokerApprovalProtocol
@@ -213,6 +219,7 @@ import com.andysagent.ragent.core.agentui.UserMessageAttachment
 import com.andysagent.ragent.core.agentui.R as AgentUiR
 import com.andysagent.ragent.core.designsystem.AgentoArtifactSurface
 import com.andysagent.ragent.core.designsystem.AgentoAuraPhase
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
 import com.andysagent.ragent.core.designsystem.StaticHorizonAura
 import com.andysagent.ragent.core.designsystem.AgentoMotion
@@ -228,11 +235,13 @@ import com.andysagent.ragent.core.designsystem.RagentountBadge
 import com.andysagent.ragent.core.designsystem.AgentoDialog
 import com.andysagent.ragent.core.designsystem.AgentoDialogActionLayout
 import com.andysagent.ragent.core.designsystem.AgentoDropdownMenu
-import com.andysagent.ragent.core.designsystem.AgentoDropdownMenuItem
+import com.andysagent.ragent.core.agentui.DraftConversationContext
+import com.andysagent.ragent.core.agentui.DraftConversationIntro
+import com.andysagent.ragent.core.agentui.DraftConversationTitle
+import com.andysagent.ragent.core.agentui.ConversationSetupChip
 import com.andysagent.ragent.core.designsystem.AgentoErrorText
 import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
 import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
-import com.andysagent.ragent.core.designsystem.AgentoFrostedMenu
 import com.andysagent.ragent.core.designsystem.AgentoGlassMaterial
 import com.andysagent.ragent.core.designsystem.recordToLayer
 import com.andysagent.ragent.core.designsystem.AgentoListItem
@@ -352,6 +361,8 @@ data class ResponsibilityNavigationRequest(
 fun WorkbenchScreen(
     state: WorkbenchUiState,
     organizationTransport: com.andysagent.ragent.core.network.RagentTransport? = null,
+    assistantTransport: com.andysagent.ragent.core.network.RagentTransport? = organizationTransport,
+    assistantSessions: SessionRepository? = null,
     verifiedOrganizationTargetId: String? = null,
     verifiedOrganizationAccountId: String? = null,
     pendingResponsibilityNavigation: ResponsibilityNavigationRequest? = null,
@@ -379,6 +390,7 @@ fun WorkbenchScreen(
     onGoogleSignInSuccessBack: () -> Unit = {},
     startupOnboardingLoading: Boolean = false,
     showWelcomeAtLaunch: Boolean = false,
+    showingWelcomeGuide: Boolean = false,
     welcomeSignedIn: Boolean = false,
     welcomeComputerLookup: AccountComputerLookup? = null,
     connectingTargetId: String? = null,
@@ -442,7 +454,7 @@ fun WorkbenchScreen(
     val temporaryPairingAtWelcome = pairingOnboardingState?.temporaryPairing == true && showWelcomeAtLaunch
     if (fullScreenOnboarding != null || showWelcomeAtLaunch || scannerErrorReturningToWelcome || temporaryPairingAtWelcome) {
         if (fullScreenOnboarding?.step == PairingOnboardingStep.Welcome &&
-            (welcomeSignedIn && welcomeComputerLookup == null || fullScreenOnboarding.mode != PairingOnboardingMode.SignIn)
+            (showingWelcomeGuide || welcomeSignedIn && welcomeComputerLookup == null || fullScreenOnboarding.mode != PairingOnboardingMode.SignIn)
         ) {
             BackHandler { onPairingOnboardingEvent(PairingOnboardingEvent.Dismiss) }
         }
@@ -455,23 +467,18 @@ fun WorkbenchScreen(
             // Only the container may record the sign-in backdrop. Recording it again in
             // the child would start a second recording on the same RenderNode.
             PairingOnboardingStep.Welcome -> Box(modifier = modifier.fillMaxSize()) {
-                if (!welcomeSignedIn) {
-                    WelcomeScreen(
-                        onConnectComputer = { onPairingOnboardingEvent(PairingOnboardingEvent.ContinueFromWelcome) },
-                        onRegisterRagent = onRequestRagentRegistration,
-                        onScanPairing = onScanPairingFromWelcome,
-                        onLearnConnectionMethods = { onPairingOnboardingEvent(PairingOnboardingEvent.LearnConnectionMethods) },
-                        onLocalRuntime = onLocalRuntime,
-                        showLocalRuntime = showLocalRuntime,
-                    )
-                } else if (welcomeComputerLookup != null && welcomeComputerLookup != AccountComputerLookup.Empty) {
+                if (welcomeSignedIn && welcomeComputerLookup != null && welcomeComputerLookup != AccountComputerLookup.Empty) {
                     AccountComputerLookupScreen(welcomeComputerLookup, onRequestComputerDiscovery, Modifier)
                 } else {
                     WelcomeScreen(onConnectComputer = onSetUpComputer,
-                        onScanPairing = onScanPairingFromWelcome, onSetUpComputer = onSetUpComputer,
-                        onLocalRuntime = onLocalRuntime,
-                        showLocalRuntime = showLocalRuntime,
-                        signedIn = true)
+                        onScanPairing = onScanPairingFromWelcome,
+                        onLogin = { onPairingOnboardingEvent(PairingOnboardingEvent.ContinueFromWelcome) },
+                        signedIn = welcomeSignedIn)
+                }
+                if (showingWelcomeGuide) {
+                    MobileList.Action(AgentoWebGlyph.Close, stringResource(R.string.settings_cancel),
+                        { onPairingOnboardingEvent(PairingOnboardingEvent.Dismiss) },
+                        Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 8.dp, end = 12.dp))
                 }
                 if (scannerErrorReturningToWelcome || temporaryPairingAtWelcome) {
                     PairingOnboardingDialog(
@@ -593,8 +600,12 @@ fun WorkbenchScreen(
     // The system picker can outlive a ChatSurface during a session transition.
     // Keep its registry and drafts in the retained workbench, keyed by owner.
     val attachmentDrafts = rememberSaveable(saver = AttachmentDraftStore.Saver) { AttachmentDraftStore() }
-    val attachmentOwner = AttachmentDraftOwner(state.chatTargetId, state.sessionId,
-        state.selectedProjectId.takeIf { state.sessionId == null })
+    // A project change on the same draft should keep the original attachment
+    // owner, including a document picker returning after rotation.
+    val initialDraftProject by rememberSaveable(state.chatTargetId, state.sessionId, state.chatOpen) {
+        mutableStateOf(state.draftProjectId.takeIf { state.sessionId == null })
+    }
+    val attachmentOwner = AttachmentDraftOwner(state.chatTargetId, state.sessionId, initialDraftProject)
     val attachments = attachmentDrafts[attachmentOwner]
     val attachmentContext = LocalContext.current
     var pendingPhoto by rememberSaveable { mutableStateOf(false) }
@@ -765,6 +776,9 @@ fun WorkbenchScreen(
             Row(Modifier.fillMaxSize()) {
                 PrimaryNavigationSurface(
                     state = phoneState,
+                    assistantTransport = assistantTransport,
+                    assistantSessions = assistantSessions,
+                    assistantSettingsSource = webParityViewModel,
                     accountsViewModel = accountsViewModel,
                     brokerEnrollmentController = brokerEnrollmentController,
                     onRequestGoogleSignIn = onRequestGoogleSignIn,
@@ -839,7 +853,10 @@ fun WorkbenchScreen(
                 modifier = Modifier.fillMaxSize(),
                 parentContent = {
                     PrimaryNavigationSurface(
-                        state = navigationState.copy(chatOpen = false),
+                        assistantTransport = assistantTransport,
+                        assistantSessions = assistantSessions,
+                        assistantSettingsSource = webParityViewModel,
+                        state = navigationState.copy(chatOpen = false, projectDialogOpen = !state.chatOpen && state.projectDialogOpen),
                         accountsViewModel = accountsViewModel,
                         brokerEnrollmentController = brokerEnrollmentController,
                         onRequestGoogleSignIn = onRequestGoogleSignIn,
@@ -897,6 +914,9 @@ fun WorkbenchScreen(
             )
             }
         }
+        if (state.chatOpen && state.projectDialogOpen && !isDualPane) {
+            ProjectDialog(state, stableOnEvent, projectFolderBrowser)
+        }
         if (state.chatOpen && state.sessionId != null && organizationTransport != null) {
             if (organizationOpen) {
                 val offlineAccount = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
@@ -940,8 +960,18 @@ fun WorkbenchScreen(
             val isChatTransportError = listActionError == null &&
                 effectiveChatConnection != AgentConnectionStatus.Connected &&
                 isTransportConnectionFailure(error)
+            val failedSend = state.chatOpen && listActionError == null &&
+                state.pendingTurn?.state == PendingTurnState.Failed &&
+                error.startsWith("Message could not be sent:")
             RetryCard(
-                state = if (isListActionTransportError) {
+                state = if (failedSend && effectiveChatConnection == AgentConnectionStatus.Connected) {
+                    RetryUiState(
+                        title = stringResource(R.string.timeline_send_failed),
+                        detail = state.pendingTurn?.error?.takeIf { it.isNotBlank() }
+                            ?: stringResource(R.string.ct_retry_send),
+                        retryLabel = stringResource(R.string.timeline_retry),
+                    )
+                } else if (isListActionTransportError) {
                     RetryUiState(
                         title = stringResource(R.string.workbench_connection_unavailable_title),
                         detail = error,
@@ -957,6 +987,9 @@ fun WorkbenchScreen(
                         // the global overlay cannot cover the device screen.
                         onEvent(WorkbenchEvent.DismissError)
                         onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerManagement))
+                    } else if (failedSend && effectiveChatConnection == AgentConnectionStatus.Connected) {
+                        // Retry the retained request id. Refreshing the catalog alone never delivers it.
+                        onEvent(WorkbenchEvent.RetryPendingTurn)
                     } else {
                         onEvent(WorkbenchEvent.Retry)
                     }
@@ -1175,7 +1208,7 @@ private fun retryPresentation(error: String, isTransportFailure: Boolean): Retry
             detail = stringResource(R.string.workbench_connect_device_detail),
             retryLabel = stringResource(R.string.workbench_connect_device_action),
         )
-        isTransportFailure -> RetryUiState(
+        isTransportFailure || error == "Connect a computer before sending a message." -> RetryUiState(
             title = stringResource(R.string.workbench_connection_unavailable_title),
             detail = stringResource(R.string.workbench_connection_unavailable_detail),
             retryLabel = stringResource(R.string.workbench_reconnect),
@@ -1305,6 +1338,9 @@ private fun TabletEmptyDetail(modifier: Modifier) {
 @Composable
 private fun PrimaryNavigationSurface(
     state: WorkbenchUiState,
+    assistantTransport: com.andysagent.ragent.core.network.RagentTransport?,
+    assistantSessions: SessionRepository?,
+    assistantSettingsSource: WebParityViewModel?,
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
@@ -1319,20 +1355,19 @@ private fun PrimaryNavigationSurface(
     modifier: Modifier,
 ) {
     val destinationState = rememberWorkbenchDestinationState()
+    val behindConversation = com.andysagent.ragent.core.designsystem.LocalAgentoBackgrounded.current
     val projectPresentation = rememberProjectSessionsPresentation(state)
     val projectMotion = rememberWorkbenchBackStackMotion(
         isOpen = state.projectSessionsOpen && projectPresentation.detail != null,
         backProgress = if (state.agentOpen) 0f else backProgress,
     )
-    val onCreateProjectSession = if (
-        state.destination == AgentoDestination.Sessions &&
-        state.projectSessionsOpen
-    ) {
-        state.browsingProjectId?.let { projectId ->
-            { onEvent(WorkbenchEvent.OpenNewSession(projectId)) }
-        }
-    } else {
-        null
+    var assistantEditing by remember { mutableStateOf(false) }
+    var sessionsDetail by remember { mutableStateOf(false) }
+    var assistantSettings by rememberSaveable { mutableStateOf(false) }
+    val account = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
+    val homeModel = androidx.compose.runtime.key(account?.accountId, account?.credentialId, account?.deviceId) {
+        rememberHomeModel(assistantTransport.takeIf { state.connection == AgentConnectionStatus.Connected },
+            state.activeRemoteTargetId)
     }
 
     WorkbenchBackStackTransition(
@@ -1344,17 +1379,22 @@ private fun PrimaryNavigationSurface(
             AgentoAdaptiveScaffold(
                 selected = state.destination,
                 onDestinationSelected = { onEvent(WorkbenchEvent.SelectDestination(it)) },
-                onCreateProject = { onEvent(WorkbenchEvent.OpenProjectDialog) },
-                onCreateSession = onCreateProjectSession,
+                onCreateProject = null,
+                onCreateSession = null,
                 projectActionProgress = projectMotion.presence,
                 windowSizeClass = windowSizeClass,
-                dockVisible = state.settingsPage == SettingsPage.Overview,
+                dockVisible = state.settingsPage == SettingsPage.Overview &&
+                    !(state.destination == AgentoDestination.Sessions && (sessionsDetail || state.projectSessionsOpen)) &&
+                    !(state.destination == AgentoDestination.Home && assistantEditing) &&
+                    !(state.destination == AgentoDestination.Settings && assistantSettings),
                 modifier = Modifier.fillMaxSize(),
             ) { contentModifier, destination, visitId, active ->
                 destinationState.Provider(destination.name, visitId, active) {
                 when (destination) {
                     AgentoDestination.Sessions -> SessionsSurface(
-                        state = state.copy(agentOpen = false, chatOpen = false),
+                        state = state,
+                        onUtilityChanged = { sessionsDetail = it },
+                        acceptsBack = active && !behindConversation,
                         onEvent = onEvent,
                         windowSizeClass = windowSizeClass,
                         folderBrowser = folderBrowser,
@@ -1363,14 +1403,31 @@ private fun PrimaryNavigationSurface(
                         presentation = projectPresentation,
                         motion = projectMotion,
                     )
-                    AgentoDestination.Home -> HomeSurface(
-                        state = state,
-                        onEvent = onEvent,
-                        windowSizeClass = windowSizeClass,
-                        modifier = contentModifier,
-                        isActivePage = active && !state.chatOpen && !state.agentOpen && state.settingsPage == SettingsPage.Overview,
-                    )
+                    AgentoDestination.Home -> androidx.compose.runtime.key(homeModel) {
+                        HomeSurface(
+                            state = state,
+                            transport = assistantTransport,
+                            sharedModel = homeModel,
+                            settingsSource = assistantSettingsSource,
+                            onEditing = { assistantEditing = it },
+                            onSettings = {
+                                assistantSettings = true
+                                onEvent(WorkbenchEvent.SelectDestination(AgentoDestination.Settings))
+                            },
+                            onEvent = onEvent,
+                            windowSizeClass = windowSizeClass,
+                            modifier = contentModifier,
+                            isActivePage = active && !state.chatOpen && !state.agentOpen && state.settingsPage == SettingsPage.Overview,
+                        )
+                    }
                     AgentoDestination.Settings -> SettingsSurface(
+                        assistantSettings = assistantSettings,
+                        assistantModel = homeModel,
+                        assistantTransport = assistantTransport,
+                        assistantSessions = assistantSessions?.takeIf {
+                            it.runtimeTargetId != null && it.runtimeTargetId == state.activeRemoteTargetId
+                        },
+                        onAssistantSettings = { assistantSettings = it },
                         accountsViewModel = accountsViewModel,
                         brokerEnrollmentController = brokerEnrollmentController,
                         onRequestGoogleSignIn = onRequestGoogleSignIn,
@@ -1650,13 +1707,15 @@ private data class TimelineViewportSignal(
     val lastVisibleItemEnd: Int,
     val totalItemsCount: Int,
     val viewportEndOffset: Int,
+    val hasScrollRange: Boolean,
 )
 
 private data class OlderTimelineAnchor(
-    val itemId: String,
+    val itemKey: String,
+    val index: Int,
     val offset: Int,
-    val keepAtBottom: Boolean = false,
-    val userScrollGeneration: Long = 0,
+    // An in-flight fling can move after capture without another drag event.
+    val stationaryGeneration: Long?,
 )
 
 private data class LatestViewportRequest(
@@ -1677,10 +1736,11 @@ internal fun shouldRequestOlderTimelineForViewport(
     lastVisibleItemEnd: Int,
     totalItemsCount: Int,
     viewportEndOffset: Int,
+    hasScrollRange: Boolean = false,
 ): Boolean {
-    if (totalItemsCount <= 0 || lastVisibleItemIndex < 0) return false
+    if (totalItemsCount <= 0 || firstVisibleItemIndex < 0 || lastVisibleItemIndex < 0) return false
     if (firstVisibleItemIndex <= 1) return true
-    return lastVisibleItemIndex >= totalItemsCount - 1
+    return !hasScrollRange && lastVisibleItemIndex >= totalItemsCount - 1
         && lastVisibleItemEnd <= viewportEndOffset
 }
 
@@ -1971,10 +2031,17 @@ private fun ChatSurface(
     val lastAgentEntryIndex = remember(turnGroups) {
         turnGroups.indexOfLast { it.finalAnswer?.completed == true }
     }
-    val entryAnchorIndex = remember(turnGroups, lastAgentEntryIndex) {
-        if (turnGroups.lastOrNull()?.finalAnswer?.completed == true) lastAgentEntryIndex
-        else turnGroups.lastIndex
-    }
+    // Restoring an idle transcript should open the last complete exchange
+    // even when a lone prompt trails it. Live work still opens on its own turn.
+    val lastTurn = turnGroups.lastOrNull()
+    val entryAnchorIndex = if (
+        state.runStatus == AgentRunStatus.Idle && !state.submittingDerivedTurn &&
+        state.pendingTurn == null && state.acceptedTurns.isEmpty() && state.approval == null &&
+        state.queuedMessages.isEmpty() && queuedMessages.isEmpty() &&
+        activeDecision == null && pendingAsyncQuestions.isEmpty() && state.error == null &&
+        lastTurn?.userPrompt?.isPending == false && lastTurn.entries.isEmpty() &&
+        lastAgentEntryIndex >= 0 && lastAgentEntryIndex == turnGroups.lastIndex - 1
+    ) lastAgentEntryIndex else turnGroups.lastIndex
     // An already available history must be measured at its entry anchor, not
     // painted at item zero and corrected after the page has started sliding in.
     val listState = key(state.sessionId) {
@@ -2012,12 +2079,16 @@ private fun ChatSurface(
     var renameText by remember(state.sessionId, state.sessionTitle) { mutableStateOf(state.sessionTitle) }
     var scrollMode by remember(listState) { mutableStateOf(ChatScrollMode.Following) }
     var olderTimelineAnchor by remember(state.sessionId) { mutableStateOf<OlderTimelineAnchor?>(null) }
+    var requestedHistoryHead by remember(listState) { mutableStateOf<String?>(null) }
     var userScrollGeneration by remember(state.sessionId) { mutableLongStateOf(0L) }
     val readerDragging by listState.interactionSource.collectIsDraggedAsState()
     var readerFlingGeneration by remember(listState) { mutableStateOf<Long?>(null) }
     var readerReachedTail by remember(listState) { mutableStateOf(false) }
     var automaticViewportJob by remember(listState) { mutableStateOf<Job?>(null) }
     val currentAttachments = rememberUpdatedState(attachments)
+    val onCapture = rememberConversationCamera(state.chatTargetId, state.sessionId) { image ->
+        onSetAttachments(currentAttachments.value + image)
+    }
 
     fun appendClipboardImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -2038,6 +2109,7 @@ private fun ChatSurface(
         )
     }
     val latestTurnGroups = rememberUpdatedState(turnGroups)
+    val turnRenderKeys = remember(turnGroups) { uniqueTurnRenderKeys(turnGroups) }
     val statusActive = state.submittingDerivedTurn ||
         state.pendingTurn?.state == PendingTurnState.Sending ||
         state.acceptedTurns.isNotEmpty() ||
@@ -2177,7 +2249,7 @@ private fun ChatSurface(
             automaticViewportJob = currentCoroutineContext()[Job]
             try {
                 withFrameNanos { }
-                if (!canFollow()) return@collectLatest
+                if (!canFollow() || listState.isScrollInProgress) return@collectLatest
                 val lastContentIndex = latestContentItemCount.value - 1
                 if (lastContentIndex < 0) return@collectLatest
                 programmaticDockScroll = true
@@ -2220,7 +2292,7 @@ private fun ChatSurface(
     // This presentation survives a partially reversed Back. Do not reset its
     // viewport on Close: the outgoing page must retain exactly what was read.
     // After a completed exit the child unmounts, so a fresh entry starts anew.
-    LaunchedEffect(state.chatOpen, state.sessionId, state.historyLoading, state.timelineSessionId, turnGroups.size, lastAgentEntryIndex, initialLocalTimeline) {
+    LaunchedEffect(state.chatOpen, state.sessionId, state.historyLoading, state.timelineSessionId, turnGroups.size, entryAnchorIndex, initialLocalTimeline) {
         val sessionId = state.sessionId
         if (state.chatOpen && sessionId != null && !state.historyLoading &&
             timelineBelongsToCurrentSession && initiallyPositionedSessionId != sessionId &&
@@ -2266,7 +2338,9 @@ private fun ChatSurface(
             // reached the LazyColumn's composition. Wait for that actual apply
             // before forcing its anchor measurement.
             snapshotFlow { appliedEntryDocuments === entryDocuments }.first { it }
-            listState.scrollToItem(restorationTarget, 0)
+            if (userScrollGeneration == 0L && !listState.isScrollInProgress) {
+                listState.scrollToItem(restorationTarget, 0)
+            }
             // Allow the measured anchor to draw while still unpublished. Short
             // exchanges naturally clamp/backfill; tall replies retain the top.
             withFrameNanos { }
@@ -2299,28 +2373,34 @@ private fun ChatSurface(
     val latestHasOlder = rememberUpdatedState(state.hasOlder)
     val latestLoadingOlder = rememberUpdatedState(state.loadingOlder)
     val latestPositionedSession = rememberUpdatedState(initiallyPositionedSessionId)
+    val historyHead = state.timelineItems.firstOrNull()?.id
     LaunchedEffect(
         state.chatOpen,
         state.sessionId,
         initiallyPositionedSessionId,
         state.loadingOlder,
         state.hasOlder,
-        olderTimelineAnchor?.itemId,
+        historyHead,
+        olderTimelineAnchor?.itemKey,
         organizationCollapsed,
     ) {
-        if (organizationCollapsed) return@LaunchedEffect
+        if (organizationCollapsed || historyHead == null) return@LaunchedEffect
         snapshotFlow {
+            // Paging can finish before its rows arrive. Wait for the new head
+            // or another reader gesture before requesting that page again.
+            if (requestedHistoryHead == historyHead) return@snapshotFlow null
             val layoutInfo = listState.layoutInfo
-            val first = layoutInfo.visibleItemsInfo.firstOrNull()
             val last = layoutInfo.visibleItemsInfo.lastOrNull()
             TimelineViewportSignal(
-                firstVisibleItemIndex = first?.index ?: -1,
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
                 lastVisibleItemIndex = last?.index ?: -1,
                 lastVisibleItemEnd = last?.let { it.offset + it.size } ?: 0,
                 totalItemsCount = layoutInfo.totalItemsCount,
-                viewportEndOffset = layoutInfo.viewportEndOffset,
+                viewportEndOffset = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding,
+                hasScrollRange = listState.canScrollBackward || listState.canScrollForward,
             )
         }.collect { viewport ->
+            if (viewport == null) return@collect
             val sessionId = state.sessionId
             if (
                 !state.chatOpen ||
@@ -2335,23 +2415,22 @@ private fun ChatSurface(
                     lastVisibleItemEnd = viewport.lastVisibleItemEnd,
                     totalItemsCount = viewport.totalItemsCount,
                     viewportEndOffset = viewport.viewportEndOffset,
+                    hasScrollRange = viewport.hasScrollRange,
                 )
             ) return@collect
-            val entry = latestTurnGroups.value.getOrNull(viewport.firstVisibleItemIndex) ?: return@collect
+            if (viewport.firstVisibleItemIndex !in latestTurnGroups.value.indices) return@collect
             val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull {
                 it.index == viewport.firstVisibleItemIndex
-            }
-                ?: return@collect
-            val contentUnderfillsViewport = viewport.lastVisibleItemIndex >= viewport.totalItemsCount - 1
-                && viewport.lastVisibleItemEnd <= viewport.viewportEndOffset
+            } ?: return@collect
+            // Use the same item and coordinate system as LazyColumn. The first
+            // item drawn behind the header can precede the actual reading anchor.
             olderTimelineAnchor = OlderTimelineAnchor(
-                itemId = entry.id,
-                // scrollToItem's offset moves the item upwards from the
-                // padded content start; visible.offset uses viewport coordinates.
-                offset = listState.layoutInfo.beforeContentPadding - visible.offset,
-                keepAtBottom = contentUnderfillsViewport,
-                userScrollGeneration = userScrollGeneration,
+                itemKey = visible.key as? String ?: return@collect,
+                index = visible.index,
+                offset = listState.firstVisibleItemScrollOffset,
+                stationaryGeneration = userScrollGeneration.takeUnless { listState.isScrollInProgress || readerDragging },
             )
+            requestedHistoryHead = historyHead
             onEvent(WorkbenchEvent.LoadOlderTimeline)
         }
     }
@@ -2363,22 +2442,17 @@ private fun ChatSurface(
         }
         val anchor = olderTimelineAnchor ?: return@LaunchedEffect
         if (state.loadingOlder) return@LaunchedEffect
-        val restoredIndex = turnGroups.indexOfFirst { it.id == anchor.itemId }
-        fun canRestore(): Boolean = anchor.userScrollGeneration == userScrollGeneration && !readerDragging &&
-            scrollMode != ChatScrollMode.Returning &&
-            !(scrollMode == ChatScrollMode.Detached && listState.isScrollInProgress)
-
         try {
-            if (canRestore()) {
-                if (anchor.keepAtBottom && scrollMode == ChatScrollMode.Following) {
-                    listState.scrollToTimelineTail(latestContentItemCount.value - 1, animate = false) {
-                        canRestore() && scrollMode == ChatScrollMode.Following
-                    }
-                } else if (restoredIndex >= 0) {
-                    scrollMode = ChatScrollMode.Detached
-                    automaticViewportJob?.cancel()
-                    listState.scrollToItem(restoredIndex, anchor.offset)
-                }
+            // Stable keys normally preserve the reader's position. Only repair a
+            // large prepend that moved the key outside LazyColumn's lookup range.
+            // A loading-state change alone must never start a scroll.
+            val restoredIndex = turnRenderKeys.indexOf(anchor.itemKey)
+            if (restoredIndex <= anchor.index || scrollMode != ChatScrollMode.Detached) return@LaunchedEffect
+            withFrameNanos { }
+            if (anchor.stationaryGeneration == userScrollGeneration && !readerDragging &&
+                !listState.isScrollInProgress && scrollMode == ChatScrollMode.Detached &&
+                listState.firstVisibleItemIndex != restoredIndex) {
+                listState.scrollToItem(restoredIndex, anchor.offset)
             }
         } finally {
             if (olderTimelineAnchor == anchor) olderTimelineAnchor = null
@@ -2396,7 +2470,7 @@ private fun ChatSurface(
         }
     }
 
-    val isAtBottom by remember {
+    val isAtBottom by remember(listState) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val lastContentIndex = latestContentItemCount.value - 1
@@ -2417,7 +2491,7 @@ private fun ChatSurface(
     LaunchedEffect(readerReachedTail, readerDragging, listState.isScrollInProgress, isAtBottom) {
         if (readerReachedTail && !readerDragging && !listState.isScrollInProgress) {
             readerReachedTail = false
-            if (isAtBottom && scrollMode == ChatScrollMode.Detached) {
+            if (isAtBottom && !listState.canScrollForward && scrollMode == ChatScrollMode.Detached) {
                 scrollMode = ChatScrollMode.Following
                 turnDockDetached = false
             }
@@ -2479,17 +2553,14 @@ private fun ChatSurface(
     // The breathing room below the visible shell belongs to the dock, not to
     // a second strip of transcript. Share it with the reading edge; glass keeps
     // sampling the complete pre-mask document underneath.
-    val composerBottomSpacing = 10.dp - 2.dp * composerFullscreenProgress
+    val composerBottomSpacing = 12.dp - 4.dp * composerFullscreenProgress
     LaunchedEffect(state.approval?.id) {
         // A newly raised approval must remain reachable instead of hiding
         // behind an editor whose send action has just become disabled.
         if (state.approval != null) composerFullscreen = false
     }
-    // Dynamic Island for the approval dock: a freshly raised request keys a
-    // new remember scope, so it always opens expanded; tapping outside (or
-    // the collapsed pill) hands control back to the user. The card can be
-    // re-expanded from the pill until an action resolves the request.
-    var approvalDockExpanded by remember(state.approval?.id) { mutableStateOf(true) }
+    // The pending action stays visible next to the queue until explicitly opened.
+    var approvalDockExpanded by remember(state.approval?.id) { mutableStateOf(false) }
     val dockQueuedMessages = remember(queuedMessages, editingQueuedMessageId) {
         queuedMessages.filterNot { it.id == editingQueuedMessageId }
     }
@@ -2555,23 +2626,38 @@ private fun ChatSurface(
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > scrollThresholdPx
         }
     }
+    var targetOpen by rememberSaveable(state.chatTargetId, state.sessionId) { mutableStateOf(false) }
+    var findOpen by rememberSaveable(state.chatTargetId, state.sessionId) { mutableStateOf(false) }
+    val unsubmittedDraft = state.sessionId == null && state.pendingTurn == null
+    val conversationTargetId = state.chatTargetId ?: state.activeRemoteTargetId
+    val hasDraftContent = unsubmittedDraft && (state.composerText.isNotBlank() || attachments.isNotEmpty())
+    val draftPreparing = state.runtimeResolving || state.connection != AgentConnectionStatus.Connected
+    // A reconnect also revalidates the runtime. Keep an explicit, non-sending reminder
+    // until this draft changes, even when the connection banner clears between taps.
+    var draftWaited by remember(conversationTargetId, hasDraftContent, state.composerText, attachments) {
+        mutableStateOf(hasDraftContent && draftPreparing)
+    }
+    LaunchedEffect(hasDraftContent, draftPreparing) {
+        if (hasDraftContent && draftPreparing) draftWaited = true
+    }
+    val canChooseProject = unsubmittedDraft && conversationTargetId == state.activeRemoteTargetId
     val currentProjectName = remember(state.projects, state.sessions, state.sessionId, state.chatTargetId,
-        state.activeRemoteTargetId, state.selectedProjectId, state.projectName) {
+        state.activeRemoteTargetId, state.draftProjectId) {
         if (state.sessionId != null) {
             // The browsed project can differ from the open conversation. The
             // project catalog belongs to the active computer, so do not use it
             // to label a split-view conversation on a different computer.
-            if (state.chatTargetId != state.activeRemoteTargetId) null
+            if (conversationTargetId != state.activeRemoteTargetId) null
             else state.sessions.firstOrNull { it.id == state.sessionId }?.projectId
                 ?.let { id -> state.projects.firstOrNull { it.id == id }?.name }
-        } else {
-            state.projects.find { it.id == state.selectedProjectId }?.name ?: state.projectName.takeIf { it.isNotBlank() }
-        }
+        } else if (conversationTargetId == state.activeRemoteTargetId) {
+            state.projects.find { it.id == state.draftProjectId }?.name
+        } else null
     }
-    val currentDeviceName = remember(state.computers, state.remoteTargets, state.activeRemoteTargetId) {
-        state.remoteTargets.firstOrNull { it.instanceId == state.activeRemoteTargetId }?.label
-            ?: state.computers.firstOrNull { it.id == state.activeRemoteTargetId }?.name
-            ?: state.activeRemoteTargetId
+    val currentDeviceName = remember(state.computers, state.remoteTargets, conversationTargetId) {
+        state.remoteTargets.firstOrNull { it.instanceId == conversationTargetId }?.label
+            ?: state.computers.firstOrNull { it.id == conversationTargetId }?.name
+            ?: conversationTargetId
             ?: state.computers.firstOrNull { it.connected }?.name
             ?: state.remoteTargets.firstOrNull()?.label
             ?: state.computers.firstOrNull()?.name
@@ -2598,8 +2684,9 @@ private fun ChatSurface(
         else -> 0.dp
     }
     val turnDockSpacerDp = with(density) { turnDockSpacerPx.toDp() }
-    val conversationPadding = remember(dockGeometry, density, topControlsHeight, organizationHasCollaborators, organizationCollapsed, chatHeaderExtraTop) {
+    val conversationPadding = remember(dockGeometry, density, topControlsHeight, organizationHasCollaborators, organizationCollapsed, chatHeaderExtraTop, unsubmittedDraft) {
         if (organizationCollapsed) dockGeometry.padding(density, extraBottom = 32.dp)
+        else if (unsubmittedDraft) dockGeometry.padding(density, top = statusBarTop + 69.dp + chatHeaderExtraTop)
         else dockGeometry.padding(
             density,
             top = (if (organizationHasCollaborators) 56.dp else topControlsHeight + 8.dp) + chatHeaderExtraTop,
@@ -2640,6 +2727,9 @@ private fun ChatSurface(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
                     userScrollGeneration++
+                    if (available.y > 0f && olderTimelineAnchor == null && !latestLoadingOlder.value) {
+                        requestedHistoryHead = null
+                    }
                     readerReachedTail = false
                     readerFlingGeneration = null
                     returnToBottomJob?.cancel()
@@ -2658,7 +2748,9 @@ private fun ChatSurface(
                     readerFlingGeneration == userScrollGeneration
                 if (scrollMode == ChatScrollMode.Detached && consumed.y != 0f &&
                     (source == NestedScrollSource.UserInput || readerFling)) {
-                    readerReachedTail = consumed.y < 0f && isAtBottom
+                    // A short reply can be fully visible while the docking spacer
+                    // still leaves most of a screen to scroll. Do not snap across it.
+                    readerReachedTail = consumed.y < 0f && !listState.canScrollForward && isAtBottom
                 }
                 return Offset.Zero
             }
@@ -2880,22 +2972,38 @@ private fun ChatSurface(
         }
     }
 
-    val turnRenderKeys = remember(turnGroups) { uniqueTurnRenderKeys(turnGroups) }
-
-    // Keep the empty-state ideas physically close to the composer. When they
-    // lived in the transcript as full-width rows, they read like a secondary
-    // navigation menu and competed with the one thing an empty chat needs:
-    // writing the first message.
-    val showComposerSuggestions =
-        turnGroups.isEmpty() &&
-            (state.sessionId == null || state.visibleHistoryLoaded) &&
-            !showActiveRunAction && state.stopRequest == StopRequestState.None &&
-            !historyTransitioning &&
-            state.error == null &&
-            !state.voice.recording &&
-            !state.voice.processing &&
-            state.composerText.isBlank() &&
-            attachments.isEmpty()
+    val showComposerSuggestions = turnGroups.isEmpty() &&
+        (state.sessionId == null || state.visibleHistoryLoaded) &&
+        !showActiveRunAction && state.stopRequest == StopRequestState.None &&
+        !historyTransitioning && state.error == null && !state.voice.recording &&
+        !state.voice.processing && (state.activeRemoteTargetId != null || state.connection == AgentConnectionStatus.Connected)
+    val setupRequired = unsubmittedDraft && conversationTargetId == state.activeRemoteTargetId &&
+        state.connection == AgentConnectionStatus.Connected && !state.runtimeResolving &&
+        state.runtimeModelsError == null && (state.runtimeCatalog.tools.isEmpty() || state.runtimeUnavailable)
+    val runtimeIdentity = com.andysagent.ragent.core.agentui.composerRuntimeIdentity(
+        state.runtimeCatalog, state.runtimeTool, state.runtimeProvider, state.runtimeModel, state.runtimeSelectionDisplay,
+    )
+    val runtimeSummary = if (setupRequired) stringResource(R.string.ragent_home_setup)
+    else if (runtimeIdentity.modelLabel.isNullOrBlank()) {
+        val providerLabel = state.runtimeCatalog.tools.firstOrNull { it.id == runtimeIdentity.toolId }
+            ?.providers?.firstOrNull { it.id == runtimeIdentity.providerId }?.label
+        listOfNotNull(runtimeIdentity.toolLabel, providerLabel).joinToString(" · ")
+    } else runtimeIdentity.description
+    var chipBounds by remember(state.chatTargetId) { mutableStateOf(Rect.Zero) }
+    var plusBounds by remember { mutableStateOf(Rect.Zero) }
+    var settingsFromChip by remember { mutableStateOf(false) }
+    fun configureRuntime(fromChip: Boolean) {
+        if (setupRequired) {
+            onEvent(WorkbenchEvent.DismissRuntimeUnavailable)
+            onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ModelProviders, returnToOrigin = true))
+        } else {
+            settingsFromChip = fromChip
+            onEvent(WorkbenchEvent.OpenEffortPicker)
+        }
+    }
+    val chipFlight = remember { Animatable(1f) }
+    var flightStart by remember { mutableStateOf(Rect.Zero) }
+    var flightLabel by remember { mutableStateOf("") }
 
     val latestTurnUserMessageId = remember(turnGroups, state.runStatus) {
         if (state.runStatus == AgentRunStatus.Working) {
@@ -3004,7 +3112,7 @@ private fun ChatSurface(
                 )
                 .zIndex(2.5f),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (unsubmittedDraft) 4.dp else 8.dp),
         ) {
             if (!composerFullscreenActive) {
             if (shouldShowChatStaleHistoryBar(
@@ -3046,27 +3154,6 @@ private fun ChatSurface(
                     secondary = true,
                 )
             }
-            AnimatedVisibility(
-                visible = showComposerSuggestions,
-                enter = fadeIn(tween(motionPolicy().duration(160))) +
-                    slideInVertically(
-                        initialOffsetY = { it / 3 },
-                        animationSpec = AgentoMotion.SpatialOffset,
-                    ),
-                exit = fadeOut(tween(motionPolicy().duration(120))) +
-                    slideOutVertically(
-                        targetOffsetY = { it / 4 },
-                        animationSpec = AgentoMotion.SpatialOffset,
-                    ),
-            ) {
-                EmptyConversationSuggestionRail(
-                    onSuggestion = { suggestion ->
-                        onEvent(WorkbenchEvent.ComposerChanged(suggestion))
-                        composerExpanded = true
-                    },
-                    modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth),
-                )
-            }
 
             // Layer C: approval or the server-owned queued-message island.
             JourneyRunFeedback(state, onReconnect = { onEvent(WorkbenchEvent.Retry) },
@@ -3087,7 +3174,8 @@ private fun ChatSurface(
                     onClick = { scope.launch { listState.scrollToItem(turnGroups.size) } },
                     enabled = !decision.isSubmitting,
                     secondary = true,
-                    modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth().testTag("decision-bottom-entry"),
+                    actionWidth = AgentoActionWidth.Primary,
+                    modifier = Modifier.testTag("decision-bottom-entry"),
                 )
             }
 
@@ -3101,7 +3189,7 @@ private fun ChatSurface(
                     onClick = { onEvent(WorkbenchEvent.Retry) },
                     enabled = state.connection == AgentConnectionStatus.Connected && !state.approvalRechecking,
                     secondary = true,
-                    modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth(),
+                    actionWidth = AgentoActionWidth.Short,
                 )
             }
 
@@ -3115,6 +3203,7 @@ private fun ChatSurface(
                 queueExpanded = queueDockExpanded,
                 onExpandQueue = {
                     queueAutoCollapseGeneration = 0
+                    approvalDockExpanded = false
                     asyncQuestionDockExpanded = false
                     queueDockExpanded = true
                 },
@@ -3171,7 +3260,7 @@ private fun ChatSurface(
                 backdropOrigin = chatBackdropOrigin,
                 approvalResolving = state.approvalResolving,
                 approvalExpanded = approvalDockExpanded,
-                onExpandApproval = { approvalDockExpanded = true },
+                onExpandApproval = { queueDockExpanded = false; approvalDockExpanded = true },
                 onCollapseApproval = { approvalDockExpanded = false },
                 goalMode = state.goalMode,
                 goalText = state.goalText,
@@ -3241,6 +3330,28 @@ private fun ChatSurface(
             }
             }
 
+            if (unsubmittedDraft && !composerFullscreenActive) {
+                if (hasDraftContent && state.connection == AgentConnectionStatus.Connected &&
+                    (state.runtimeResolving || draftWaited && state.runtimeModel != null && state.runtimeModelsError == null)) {
+                    Text(
+                        text = stringResource(if (state.runtimeResolving) R.string.ct_preparing_send else R.string.ct_ready_send),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.secondaryContent,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                DraftConversationContext(
+                    device = currentDeviceName ?: stringResource(R.string.ct_device),
+                    project = currentProjectName,
+                    targetLabel = stringResource(R.string.chat_run_target),
+                    onTarget = if (canChooseProject) ({ targetOpen = true }) else null,
+                    compactSummary = runtimeSummary.takeIf { organizationImeVisible || !showComposerSuggestions },
+                    settingsLabel = stringResource(R.string.chat_runtime_options),
+                    onConfigure = { configureRuntime(fromChip = true) },
+                    onChipBounds = { chipBounds = it },
+                )
+            }
             // Insets are applied during layout. Derive the editor target from
             // those same constraints, not a composition-time IME snapshot
             // that can lag a frame and place the header in the status bar.
@@ -3260,6 +3371,17 @@ private fun ChatSurface(
             ) {
             AgentComposer(
                 value = state.composerText,
+                placeholderOverride = if (unsubmittedDraft) stringResource(R.string.ct_prompt) else null,
+                onAttachmentBounds = { plusBounds = it },
+                runtimeMenuSpec = com.andysagent.ragent.core.agentui.ChatRuntimeMenuSpec(
+                    bounds = if (settingsFromChip && chipBounds.height > 0f) chipBounds else plusBounds,
+                    title = stringResource(R.string.chat_runtime_options),
+                    tool = stringResource(R.string.ct_tool),
+                    inference = stringResource(R.string.ct_inference),
+                    permission = stringResource(R.string.ct_risk),
+                    provider = stringResource(R.string.ct_provider),
+                    close = stringResource(R.string.ct_close),
+                ),
                 onValueChange = { onEvent(WorkbenchEvent.ComposerChanged(it)) },
                 onSend = {
                     val rawText = state.composerText.trim()
@@ -3290,6 +3412,14 @@ private fun ChatSurface(
                     } else {
                         composerExpanded = false
                         armedSendComposerTopPx = composerBounds.top.roundToInt()
+                        if (unsubmittedDraft && chipBounds.width > 0f && plusBounds.width > 0f) {
+                            flightStart = chipBounds
+                            flightLabel = runtimeSummary
+                            scope.launch {
+                                chipFlight.snapTo(0f)
+                                chipFlight.animateTo(1f, tween(dockMotion.duration(360), easing = FastOutSlowInEasing))
+                            }
+                        }
                         attachments.forEach { onEvent(WorkbenchEvent.AddAttachment(it)) }
                         onEvent(WorkbenchEvent.SendMessage)
                         onSetAttachments(emptyList())
@@ -3312,7 +3442,8 @@ private fun ChatSurface(
                 ),
                 actionEnabled = state.connection == AgentConnectionStatus.Connected && state.stopRequest == StopRequestState.None &&
                     (state.approval != null || (activeDecision?.takeUnless { it.isSubmitted }?.isBlocking == true) ||
-                        (!state.approvalResolving && !state.runtimeResolving && state.runtimeModel != null && state.runtimeModelsError == null)),
+                        (state.pendingTurn?.state != PendingTurnState.Failed && !state.approvalResolving &&
+                            !state.runtimeResolving && state.runtimeModel != null && state.runtimeModelsError == null)),
                 attachmentsEnabled = true,
                 runtimeTool = state.runtimeTool,
                 slashSuggestions = state.harnessCapabilities.map { item ->
@@ -3430,15 +3561,7 @@ private fun ChatSurface(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(
-                    brush = if (organizationHasCollaborators) {
-                        Brush.verticalGradient(listOf(colors.canvas, colors.canvas))
-                    } else if (colors.canvas.red < 0.5f) {
-                        com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens.AtmosphericCanvasDark
-                    } else {
-                        com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens.AtmosphericCanvasLight
-                    },
-                )
+                .background(colors.paper)
                 .onGloballyPositioned {
                     chatCoordinates = it
                     organizationHostBounds = it.boundsInRoot()
@@ -3500,8 +3623,53 @@ private fun ChatSurface(
         val hostBounds = organizationHostBounds
         val imeBottom = imeInsets.getBottom(density).toFloat()
         val availableCardHeight = ((hostBounds?.height ?: 0f) - imeBottom).coerceAtLeast(0f)
-        val cardHeight = (availableCardHeight * .27f).coerceIn(with(density) { 208.dp.toPx() }, with(density) { 300.dp.toPx() }).coerceAtMost(availableCardHeight)
+        val cardHeight = if (organizationHasCollaborators) {
+            val preview = with(density) { if (availableCardHeight.toDp() < 590.dp) 62.dp.toPx() else 76.dp.toPx() }
+            (preview + dockGeometry.heightPx).coerceAtMost(availableCardHeight)
+        } else 0f
         val graphCardHeight = with(density) { (imeBottom + cardHeight).toDp() }
+        val edgeAuraController = LocalHorizonEdgeAuraController.current
+        val bottomSafeInsetPx = LocalSystemBottomInsetPx.current
+        val chatAuraPhase = resolveChatAuraPhase(
+            runStatus = state.runStatus,
+            voiceRecording = state.voice.recording,
+            voiceProcessing = state.voice.processing || state.voice.cloudAccessChecking,
+            hasError = state.error != null,
+            hasBlockingApproval = state.approval != null ||
+                (activeDecision?.takeUnless { it.isSubmitted }?.isBlocking == true),
+            hasTurns = turnGroups.isNotEmpty(),
+            hasDraftText = state.composerText.isNotBlank() || attachments.isNotEmpty(),
+        )
+        val navBottomPx = readingNavigationInsets.getBottom(density)
+        val imeVisible = imeBottom > navBottomPx + 4
+        val showChatAura = !composerFullscreenActive && !entryPreparing
+        val chatAura = HorizonEdgeAuraSpec(
+            ownerKey = "chat",
+            phase = chatAuraPhase,
+            heightFraction = if (imeVisible) 0.15f else 0.17f,
+            renderInEdgeStrip = !imeVisible,
+        )
+        SideEffect {
+            val controller = edgeAuraController ?: return@SideEffect
+            if (state.chatOpen && showChatAura) {
+                controller.register(chatAura)
+            } else {
+                controller.clear("chat")
+            }
+        }
+        DisposableEffect(edgeAuraController) {
+            onDispose {
+                edgeAuraController?.clear("chat")
+            }
+        }
+        // Keep the shared edge treatment behind the team graph and its conversation card.
+        if (organizationHasCollaborators && showChatAura) {
+            StaticHorizonAura(
+                spec = chatAura,
+                bottomBleedPx = if (imeVisible) 0f else bottomSafeInsetPx,
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            )
+        }
         if (organizationTransport != null && state.sessionId != null) {
             com.andysagent.ragent.feature.organization.ui.ConnectedOrganizationGraph(
                 transport = organizationTransport,
@@ -3545,13 +3713,12 @@ private fun ChatSurface(
                 onHasCollaboratorsChanged = {},
             )
         }
-        val cardInset = with(density) { 12.dp.toPx() }
         val cardTopInset = with(density) { organizationGraphTop.toPx() }
         val bottomCard = hostBounds?.let {
             val bottom = (it.bottom - imeBottom).coerceAtLeast(it.top)
-            Rect(it.left + cardInset, (bottom - cardHeight).coerceAtLeast(it.top), it.right - cardInset, bottom)
+            Rect(it.left, (bottom - cardHeight).coerceAtLeast(it.top), it.right, bottom)
         }
-        val expandedCard = hostBounds?.let { Rect(it.left + cardInset, (it.top + cardTopInset).coerceAtMost(it.bottom), it.right - cardInset, it.bottom) }
+        val expandedCard = hostBounds?.let { Rect(it.left, (it.top + cardTopInset).coerceAtMost(it.bottom), it.right, it.bottom) }
         val normalCard = hostBounds ?: Rect.Zero
         val sourceCard = if (organizationFromRoot) organizationRootAnchor ?: bottomCard else bottomCard
         com.andysagent.ragent.feature.organization.ui.OrganizationRootShell(
@@ -3560,7 +3727,8 @@ private fun ChatSurface(
             target = if (organizationHasCollaborators && !organizationFirstCollapse) expandedCard ?: normalCard else normalCard,
             sourceIsCircle = organizationHasCollaborators && organizationFromRoot && organizationRootAnchor != null,
             sourceVisual = organizationRootVisual,
-            collapsedSurfaceColor = colors.quietSurface,
+            surfaceColor = colors.paper,
+            collapsedSurfaceColor = colors.paper,
             cardMaterialEnabled = organizationHasCollaborators,
             snapToTarget = organizationHydrating,
             onVisibleSizeChanged = { _, height -> organizationVisibleHeight = height },
@@ -3592,48 +3760,9 @@ private fun ChatSurface(
                 .drawWithContent {
                     recordToLayer(chatModalBackdrop)
                 }
-                 .then(if (organizationHasCollaborators) Modifier else Modifier.background(
-                    brush = if (colors.canvas.red < 0.5f) com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens.AtmosphericCanvasDark
-                    else com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens.AtmosphericCanvasLight,
-                )),
+                .background(colors.paper),
         ) {
         // Layer 1: Conversation Canvas with Edge-to-Edge Frosted Backdrop
-        val edgeAuraController = LocalHorizonEdgeAuraController.current
-        val bottomSafeInsetPx = LocalSystemBottomInsetPx.current
-        val chatAuraPhase = resolveChatAuraPhase(
-            runStatus = state.runStatus,
-            voiceRecording = state.voice.recording,
-            voiceProcessing = state.voice.processing || state.voice.cloudAccessChecking,
-            hasError = state.error != null,
-            hasBlockingApproval = state.approval != null ||
-                (activeDecision?.takeUnless { it.isSubmitted }?.isBlocking == true),
-            hasTurns = turnGroups.isNotEmpty(),
-            hasDraftText = state.composerText.isNotBlank() || attachments.isNotEmpty(),
-        )
-        val imeBottomPx = imeInsets.getBottom(density)
-        val navBottomPx = readingNavigationInsets.getBottom(density)
-        val imeVisible = !organizationCollapsed && (imeBottomPx > navBottomPx + 4)
-        val showChatAura = !organizationHasCollaborators && !composerFullscreenActive && !entryPreparing
-        val chatAura = HorizonEdgeAuraSpec(
-            ownerKey = "chat",
-            phase = chatAuraPhase,
-            heightFraction = if (imeVisible) 0.15f else 0.27f,
-            renderInEdgeStrip = !imeVisible,
-        )
-        SideEffect {
-            val controller = edgeAuraController ?: return@SideEffect
-            if (state.chatOpen && showChatAura) {
-                controller.register(chatAura)
-            } else {
-                controller.clear("chat")
-            }
-        }
-        DisposableEffect(edgeAuraController) {
-            onDispose {
-                edgeAuraController?.clear("chat")
-            }
-        }
-
         val captureFullBackdrop = !organizationHasCollaborators
         Box(
             modifier = Modifier
@@ -3659,19 +3788,13 @@ private fun ChatSurface(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            brush = if (colors.canvas.red < 0.5f) com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens.AtmosphericCanvasDark
-                            else com.andysagent.ragent.core.designsystem.theme.AgentoFrostedTokens.AtmosphericCanvasLight,
-                        ),
+                        .background(colors.paper),
                 )
-                if (!composerFullscreenActive && !entryPreparing) {
+                if (showChatAura) {
                     StaticHorizonAura(
                         spec = chatAura,
                         bottomBleedPx = if (imeVisible) 0f else bottomSafeInsetPx,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .then(if (organizationCollapsed) Modifier else Modifier.imePadding()),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     )
                 }
             }
@@ -3734,9 +3857,11 @@ private fun ChatSurface(
                             .widthIn(max = RagentSizes.ContentMaxWidth)
                             .align(Alignment.CenterHorizontally)
                             .padding(horizontal = AgentoSpacing.ConversationGutter),
-                        verticalArrangement = if (organizationCollapsed)
-                            Arrangement.spacedBy(AgentoSpacing.Block, Alignment.Bottom)
-                        else Arrangement.spacedBy(AgentoSpacing.Block),
+                        verticalArrangement = when {
+                            organizationCollapsed -> Arrangement.spacedBy(AgentoSpacing.Block, Alignment.Bottom)
+                            showComposerSuggestions -> Arrangement.Center
+                            else -> Arrangement.spacedBy(AgentoSpacing.Block)
+                        },
                         contentPadding = conversationPadding,
                     ) {
                 itemsIndexed(
@@ -3898,6 +4023,26 @@ private fun ChatSurface(
 
                 if (turnGroups.isEmpty() && state.timelineItems.isEmpty() && state.error == null) {
                     item(key = "empty") {
+                        if (showComposerSuggestions) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                val prompts = if (currentProjectName != null) listOf(R.string.ct_tree, R.string.ct_changes, R.string.ct_guide)
+                                    else listOf(R.string.ct_files, R.string.ct_changes, R.string.ct_schedule)
+                                DraftConversationIntro(
+                                    heading = stringResource(R.string.chat_first_heading),
+                                    prompts = prompts.map { stringResource(it) },
+                                    settingsLabel = stringResource(R.string.chat_runtime_options),
+                                    readingHeight = with(density) { ((hostBounds?.height ?: 0f) - dockGeometry.heightPx).toDp() } -
+                                        conversationPadding.calculateTopPadding(),
+                                    onSuggestion = { suggestion ->
+                                        onEvent(WorkbenchEvent.ComposerChanged(suggestion))
+                                        composerExpanded = true
+                                    },
+                                    summary = runtimeSummary.takeIf { unsubmittedDraft && !organizationImeVisible },
+                                    onConfigure = { configureRuntime(fromChip = true) },
+                                    onChipBounds = { chipBounds = it },
+                                )
+                            }
+                        }
                         if (showLiveAction && !organizationCollapsed) {
                             ActiveRunActionBar(status = state.runStatus, actionState = state.currentAction,
                                 sending = state.pendingTurn?.state == PendingTurnState.Sending)
@@ -3960,48 +4105,63 @@ private fun ChatSurface(
         }
 
         if (organizationCollapsed) {
-            Box(
-                modifier = Modifier.fillMaxSize()
+            val currentNativeAction = nativeNodes.asSequence()
+                .filter { it.runId == currentRunId && it.completedAt == null &&
+                    it.state in setOf("spawned", "running", "waiting") && !it.currentAction.isNullOrBlank() }
+                .maxByOrNull { it.updatedAt ?: it.startedAt ?: 0L }?.currentAction
+                ?.takeIf { state.runStatus == AgentRunStatus.Working }
+            val preview = turnGroups.lastOrNull()?.let { turn ->
+                turn.streamingAnswer?.text ?: turn.finalAnswer?.text ?: turn.agentMessages.lastOrNull()?.text ?: turn.userPrompt?.text
+            }
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .padding(bottom = with(density) { dockGeometry.heightPx.toDp() })
+                    .height(with(density) { (cardHeight - dockGeometry.heightPx).coerceAtLeast(0f).toDp() })
+                    .background(colors.paper)
                     .clickable {
                         organizationFromRoot = false
                         organizationExpanded = true
-                    },
-            )
-            if (showLiveAction) {
-                val currentNativeAction = nativeNodes.asSequence()
-                    .filter { it.runId == currentRunId && it.completedAt == null &&
-                        it.state in setOf("spawned", "running", "waiting") && !it.currentAction.isNullOrBlank() }
-                    .maxByOrNull { it.updatedAt ?: it.startedAt ?: 0L }?.currentAction
-                    ?.takeIf { state.runStatus == AgentRunStatus.Working }
-                ActiveRunActionBar(
-                    status = state.runStatus,
-                    sending = state.pendingTurn?.state == PendingTurnState.Sending,
-                    actionSummary = currentNativeAction,
-                    actionState = state.currentAction.takeIf { currentNativeAction == null },
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.BottomStart)
-                        .padding(bottom = with(density) { dockGeometry.heightPx.toDp() })
-                        .padding(horizontal = 16.dp),
-                )
+                    }
+                    .padding(horizontal = AgentoSpacing.ConversationGutter),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.ct_main), Modifier.weight(1f), fontWeight = FontWeight.SemiBold,
+                        color = colors.primaryContent, fontSize = 16.sp)
+                    AgentoWebIcon(AgentoWebGlyph.ChevronUp, null, Modifier.size(19.dp), colors.secondaryContent)
+                }
+                if (showLiveAction) {
+                    ActiveRunActionBar(
+                        status = state.runStatus,
+                        sending = state.pendingTurn?.state == PendingTurnState.Sending,
+                        actionSummary = currentNativeAction,
+                        actionState = state.currentAction.takeIf { currentNativeAction == null },
+                        maxLines = 1,
+                    )
+                } else if (!preview.isNullOrBlank()) {
+                    Text(preview, Modifier.padding(top = 4.dp), color = colors.secondaryContent,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                }
             }
         }
         if (organizationHasCollaborators && organizationExpanded) {
-            androidx.compose.material3.IconButton(
-                onClick = {
-                    organizationFocusManager.clearFocus()
-                    if (organizationFromRoot && !organizationRootVisible) organizationRevealRoot = true
-                    else organizationExpanded = false
-                },
-                modifier = Modifier.align(Alignment.TopEnd).size(48.dp).zIndex(4f)
-                    .graphicsLayer { alpha = ((shellProgress - .88f) / .12f).coerceIn(0f, 1f) },
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(48.dp).zIndex(4f)
+                    .graphicsLayer { alpha = ((shellProgress - .88f) / .12f).coerceIn(0f, 1f) }
+                    .background(colors.paper)
+                    .clickable {
+                        organizationFocusManager.clearFocus()
+                        if (organizationFromRoot && !organizationRootVisible) organizationRevealRoot = true
+                        else organizationExpanded = false
+                    },
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                AgentoWebIcon(
-                    AgentoWebGlyph.Close,
-                    contentDescription = stringResource(com.andysagent.ragent.feature.organization.R.string.organization_conversation_close),
-                    modifier = Modifier.size(20.dp),
-                    tint = colors.secondaryContent,
-                )
+                AgentoWebIcon(AgentoWebGlyph.Fork, null, Modifier.size(17.dp), colors.secondaryContent)
+                Text(stringResource(R.string.ct_team), color = colors.secondaryContent, fontSize = 14.sp)
+                AgentoWebIcon(AgentoWebGlyph.ChevronDown,
+                    stringResource(com.andysagent.ragent.feature.organization.R.string.organization_conversation_close),
+                    Modifier.size(16.dp), colors.secondaryContent)
             }
         }
         }
@@ -4023,7 +4183,7 @@ private fun ChatSurface(
         if (!organizationHasCollaborators) {
         ChatTopGradientMask(
             topControlsHeight = topControlsHeight,
-            canvasColor = colors.canvas,
+                canvasColor = colors.paper,
             backdropLayer = chatBackdropForControls,
             backdropOrigin = chatBackdropOrigin,
             presentationAlpha = maskPresentationAlpha,
@@ -4092,7 +4252,11 @@ private fun ChatSurface(
                 Box(modifier = Modifier.fillMaxWidth().onGloballyPositioned {
                     organizationHeaderBottom = it.boundsInRoot().bottom
                 }) {
-                    FloatingTopChrome(
+                    if (state.sessionId == null) DraftConversationTitle(
+                        title = stringResource(R.string.ct_new),
+                        back = stringResource(R.string.ct_back),
+                        onBack = { onEvent(WorkbenchEvent.CloseChat) },
+                    ) else FloatingTopChrome(
                         sessionTitle = state.sessionTitle,
                         projectTitle = currentProjectName,
                         hostTitle = currentDeviceName,
@@ -4123,6 +4287,7 @@ private fun ChatSurface(
                 if (showChatConnectionBanner) {
                     ConnectionStatusBanner(
                         connection = state.connection,
+                        unsentDraft = hasDraftContent,
                         onReconnect = { onEvent(WorkbenchEvent.Retry) },
                         backdropLayer = chatBackdropForControls,
                         backdropOrigin = chatBackdropOrigin,
@@ -4134,52 +4299,6 @@ private fun ChatSurface(
             }
         }
 
-        if (onOpenOrganization != null &&
-            organizationSnapshotReady &&
-            organizationHasCollaborators &&
-            !organizationExpanded &&
-            !runIslandExpanded &&
-            !composerFullscreenActive &&
-            state.approval == null
-        ) {
-            val openOrgLabel = stringResource(com.andysagent.ragent.feature.organization.R.string.organization_open_workspace)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = organizationGraphTop + 2.dp, end = 12.dp)
-                    .zIndex(1.9f)
-                    .heightIn(min = 48.dp)
-                    .clip(AgentoShapes.PillShape)
-                    .clickable(onClick = onOpenOrganization)
-                    .testTag("open-organization-button"),
-                contentAlignment = Alignment.Center,
-            ) {
-                AgentoFrostedGlassBox(
-                    shape = AgentoShapes.PillShape,
-                    backdropLayer = chatBackdropForControls,
-                    hasShadow = false,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        AgentoWebIcon(
-                            glyph = AgentoWebGlyph.Fork,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = colors.primaryContent,
-                        )
-                        Text(
-                            text = openOrgLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.primaryContent,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
 
         // Top run-details Dynamic Island: grows out of the header title
         // capsule in place of the old bottom sheet.
@@ -4188,7 +4307,7 @@ private fun ChatSurface(
         } ?: activeDecision?.takeUnless { it.isSubmitted }?.let {
             RunIslandRequest(RunIslandRequestKind.Question, it.question, it.isSubmitting)
         }
-        key(state.sessionId) {
+        if (state.sessionId != null) key(state.sessionId) {
         RunDetailsIsland(
             onSideControlsSpaceMeasured = topControlGeometry::measureSideControls,
             modifier = Modifier.graphicsLayer { alpha = chatWritingContextAlpha(composerFullscreenProgress) }
@@ -4201,7 +4320,7 @@ private fun ChatSurface(
                 // from the summary. Resolution remains owned by the ViewModel.
                 dismissRunIsland()
                 when (pendingIslandRequest?.kind) {
-                    RunIslandRequestKind.Approval -> approvalDockExpanded = true
+                    RunIslandRequestKind.Approval -> { queueDockExpanded = false; approvalDockExpanded = true }
                     RunIslandRequestKind.Question -> scope.launch {
                         // The question follows the turn groups in the same
                         // LazyColumn. Its content padding clears the header.
@@ -4229,7 +4348,8 @@ private fun ChatSurface(
             onRetryConnection = { onEvent(WorkbenchEvent.Retry) },
             collapsedContent = { showStatusIndicator ->
                 com.andysagent.ragent.core.agentui.ConversationCapsuleLabel(
-                    state.sessionTitle, currentProjectName, currentDeviceName, state.runStatus,
+                    state.sessionTitle,
+                    currentProjectName, currentDeviceName, state.runStatus,
                     hasAttentionOrError = hasChatAttentionOrError,
                     showStatusIndicator = showStatusIndicator,
                 )
@@ -4294,90 +4414,62 @@ private fun ChatSurface(
             )
         }
 
-        // In-tree Frosted Glass Menu Popover (True hardware defocus blur)
-        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-        AgentoFrostedMenu(
-            expanded = state.sessionMenuOpen,
-            onDismissRequest = { onEvent(WorkbenchEvent.CloseSessionMenu) },
-            backdropLayer = chatBackdropForControls,
-            backdropOrigin = chatBackdropOrigin,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 56.dp, end = AgentoSpacing.ComposerMargin)
-                .zIndex(10f),
-        ) {
-            if (onOpenOrganization != null) {
-                AgentoDropdownMenuItem(
-                    text = stringResource(com.andysagent.ragent.feature.organization.R.string.organization_open_workspace),
-                    onClick = {
-                        onEvent(WorkbenchEvent.CloseSessionMenu)
-                        onOpenOrganization()
-                    },
-                    leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Fork, contentDescription = null) },
-                )
-            }
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.collaboration_settings),
-                onClick = {
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
-                    collaborationSettingsOpen = true
-                },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Agent, contentDescription = null) },
+        if (chipFlight.value < 1f && hostBounds != null) {
+            ConversationSetupChip(
+                summary = flightLabel,
+                description = stringResource(R.string.chat_runtime_options),
+                onClick = null,
+                modifier = Modifier.align(Alignment.TopStart).zIndex(8f)
+                    .graphicsLayer {
+                        val progress = chipFlight.value
+                        val center = androidx.compose.ui.geometry.lerp(flightStart.center, plusBounds.center, progress)
+                        translationX = center.x - hostBounds.left - size.width / 2f
+                        translationY = center.y - hostBounds.top - size.height / 2f
+                        scaleX = 1f + (plusBounds.width / size.width.coerceAtLeast(1f) - 1f) * progress
+                        scaleY = 1f - progress * .5f
+                        alpha = (1f - progress * progress).coerceIn(0f, 1f)
+                    }.clearAndSetSemantics {},
             )
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.workbench_session_run_details),
-                onClick = {
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
-                    openRunIsland()
-                },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Info, contentDescription = null) },
-            )
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.workbench_session_rename),
-                onClick = {
+        }
+
+        val sessionId = state.sessionId
+        if (state.sessionMenuOpen && sessionId != null) {
+            val sameTarget = state.chatTargetId == null || state.chatTargetId == state.activeRemoteTargetId
+            ConversationMenu(
+                onDismiss = { onEvent(WorkbenchEvent.CloseSessionMenu) },
+                onNew = if (sameTarget) ({
+                    onEvent(WorkbenchEvent.OpenNewSession(state.sessions.firstOrNull { it.id == sessionId }?.projectId))
+                }) else null,
+                onRename = {
                     renameText = state.sessionTitle
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
                     renameDialogOpen = true
                 },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Edit, contentDescription = null) },
+                onFind = { findOpen = true },
+                onDetails = ::openRunIsland,
+                onTeam = { collaborationSettingsOpen = true },
+                onArchive = if (state.archive.enabled && sameTarget) ({
+                    onEvent(WorkbenchEvent.ArchiveListedSession(state.activeRemoteTargetId, sessionId, true))
+                }) else null,
+                onReport = { onEvent(WorkbenchEvent.ReportAgentContent()) },
             )
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.workbench_session_copy_id),
-                onClick = {
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
-                    state.sessionId?.let { clipboard.setText(androidx.compose.ui.text.AnnotatedString(it)) }
+        }
+
+        if (findOpen && sessionId != null) {
+            ConversationFindSheet(
+                turns = turnGroups,
+                onDismiss = { findOpen = false },
+                onResult = { index ->
+                    if (organizationHasCollaborators) organizationExpanded = true
+                    userScrollGeneration++
+                    scrollMode = ChatScrollMode.Detached
+                    scope.launch {
+                        withFrameNanos { }
+                        listState.animateScrollToItem(index)
+                    }
                 },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Copy, contentDescription = null) },
-            )
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.workbench_session_compact),
-                onClick = {
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
-                    onEvent(WorkbenchEvent.CompactSession)
-                },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Refresh, contentDescription = null) },
-            )
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.workbench_session_clear_tool_results),
-                onClick = {
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
-                    onEvent(WorkbenchEvent.DropTools)
-                },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Terminal, contentDescription = null) },
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                color = colors.subtleOutline.copy(alpha = 0.5f),
-            )
-            AgentoDropdownMenuItem(
-                text = stringResource(R.string.workbench_session_delete),
-                onClick = {
-                    onEvent(WorkbenchEvent.CloseSessionMenu)
-                    deleteDialogOpen = true
-                },
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Close, contentDescription = null, tint = colors.error) },
-                textColor = colors.error,
+                hasOlder = state.hasOlder,
+                loading = state.loadingOlder,
+                onOlder = { onEvent(WorkbenchEvent.LoadOlderTimeline) },
             )
         }
     }
@@ -4419,11 +4511,62 @@ private fun ChatSurface(
 
         // Modals & Bottom Sheets
 
+        if (targetOpen && canChooseProject) {
+            DraftProjectSheet(
+                state = state,
+                device = currentDeviceName,
+                onDismiss = { targetOpen = false },
+                onPick = { id -> onEvent(WorkbenchEvent.ChooseDraftProject(id)) },
+                onCreate = { onEvent(WorkbenchEvent.OpenProjectDialog) },
+            )
+        }
+
         if (composerActionSheetOpen) {
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
             ComposerActionSheet(
                 onDismiss = { onSetComposerActionSheetOpen(false) },
                 onPickImage = onPickPhoto,
                 onPickDocument = onPickDocument,
+                onCapture = onCapture,
+                runtimeSummary = runtimeSummary,
+                onRunSettings = { configureRuntime(fromChip = false) },
+                sessionActions = { dismiss ->
+                    if (state.sessionId != null && !state.sessionActionInProgress) {
+                        com.andysagent.ragent.core.agentui.ConversationSheetGroup {
+                            if (onOpenOrganization != null) com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                                stringResource(com.andysagent.ragent.feature.organization.R.string.organization_open_workspace),
+                                AgentoWebGlyph.Fork, first = true,
+                            ) {
+                                dismiss()
+                                onOpenOrganization()
+                            }
+                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                                stringResource(R.string.workbench_session_copy_id), AgentoWebGlyph.Copy, first = onOpenOrganization == null,
+                            ) {
+                                dismiss()
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.sessionId))
+                            }
+                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                                stringResource(R.string.workbench_session_compact), AgentoWebGlyph.Refresh,
+                            ) {
+                                dismiss()
+                                onEvent(WorkbenchEvent.CompactSession)
+                            }
+                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                                stringResource(R.string.workbench_session_clear_tool_results), AgentoWebGlyph.Terminal,
+                            ) {
+                                dismiss()
+                                onEvent(WorkbenchEvent.DropTools)
+                            }
+                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                                stringResource(R.string.workbench_session_delete), AgentoWebGlyph.Trash,
+                            ) {
+                                dismiss()
+                                deleteDialogOpen = true
+                            }
+                        }
+                    }
+                },
                 planMode = planMode,
                 onTogglePlanMode = { onSetPlanMode(it) },
                 goalMode = state.goalMode,
@@ -4504,7 +4647,7 @@ private fun ChatSurface(
 
     }
 
-    if (state.chatOpen && state.runtimeUnavailable) {
+    if (state.chatOpen && state.runtimeUnavailable && !setupRequired && conversationTargetId == state.activeRemoteTargetId) {
         val needsHarness = state.runtimeCatalog.tools.isEmpty()
         AgentoDialog(
             title = stringResource(if (needsHarness) R.string.runtime_none_title else R.string.runtime_provider_none_title),
@@ -4512,7 +4655,7 @@ private fun ChatSurface(
             dismissLabel = stringResource(R.string.settings_cancel),
             onConfirm = {
                 onEvent(WorkbenchEvent.DismissRuntimeUnavailable)
-                onEvent(WorkbenchEvent.OpenSettingsPage(if (needsHarness) SettingsPage.Harnesses else SettingsPage.ModelProviders))
+                onEvent(WorkbenchEvent.OpenSettingsPage(if (needsHarness) SettingsPage.Harnesses else SettingsPage.ModelProviders, returnToOrigin = true))
             },
             onDismiss = { onEvent(WorkbenchEvent.DismissRuntimeUnavailable) },
             content = { Text(stringResource(if (needsHarness) R.string.runtime_none_detail else R.string.runtime_provider_none_detail)) },
@@ -4598,97 +4741,6 @@ private fun DockCardDismissBarrier(modifier: Modifier, onDismiss: () -> Unit) {
     )
 }
 
-@Composable
-private fun EmptyConversationSuggestionRail(
-    onSuggestion: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRagentColors.current
-    val suggestions = listOf(
-        Triple(stringResource(R.string.workbench_suggestion_organize_project), AgentoWebGlyph.Folder, colors.accentPrimary),
-        Triple(stringResource(R.string.workbench_suggestion_explain_file), AgentoWebGlyph.File, Color(0xFF30D158)),
-        Triple(stringResource(R.string.workbench_suggestion_create_plan), AgentoWebGlyph.TargetArrow, Color(0xFFBF5AF2)),
-    )
-    // These are optional prompts, not a second navigation bar. They remain
-    // available while disconnected because they only populate the local
-    // draft; the normal pending-send path owns delivery after recovery.
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = stringResource(AgentUiR.string.agentui_composer_prompt),
-            style = RagentTextStyles.caption.copy(fontWeight = FontWeight.Medium),
-            color = colors.secondaryContent,
-            modifier = Modifier.padding(bottom = 2.dp),
-        )
-        suggestions.forEach { (text, glyph, glyphTint) ->
-            EmptyConversationSuggestion(
-                text = text,
-                glyph = glyph,
-                glyphTint = glyphTint,
-                onClick = { onSuggestion(text) },
-                modifier = Modifier.widthIn(min = 190.dp, max = 308.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun EmptyConversationSuggestion(
-    text: String,
-    glyph: AgentoWebGlyph,
-    glyphTint: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalRagentColors.current
-    val isDark = colors.canvas.red < 0.5f
-    AgentoFrostedGlassBox(
-        modifier = modifier
-            .heightIn(min = 42.dp)
-            .agentoPressScale(pressedScale = 0.95f, onClick = onClick),
-        shape = AgentoShapes.PillShape,
-        surface = AgentoGlassSurface.Tinted(if (isDark) Color(0x26FFFFFF) else Color(0xF0FFFFFF)),
-        blurRadius = AgentoFrostedTokens.BlurStandard,
-        showTopHairline = true,
-        specularBrush = if (isDark) AgentoFrostedTokens.SpecularBorderDark else AgentoFrostedTokens.SpecularBorderLight,
-        hasShadow = true,
-        shadowElevation = 3.dp,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(glyphTint.copy(alpha = if (isDark) 0.18f else 0.12f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                AgentoWebIcon(
-                    glyph = glyph,
-                    contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = glyphTint,
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                ),
-                color = colors.primaryContent,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
 
 @Composable
 private fun DeviceConnectionPrompt(
@@ -4955,14 +5007,16 @@ private fun PendingTurnItemView(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = state.error ?: "Message was not sent",
+                    text = state.error ?: stringResource(R.string.timeline_send_failed),
                     style = MaterialTheme.typography.labelMedium,
                     color = LocalRagentColors.current.error,
+                    modifier = Modifier.weight(1f, fill = false),
+                    overflow = TextOverflow.Ellipsis,
                     maxLines = 2,
                     textAlign = TextAlign.End,
                 )
                 AgentoButton(
-                    text = "Retry",
+                    text = stringResource(R.string.timeline_retry),
                     onClick = onRetry,
                     secondary = true,
                 )
@@ -5897,7 +5951,8 @@ internal fun PairingOnboardingDialog(
                                 )
                             }
                         }
-                        AgentoButton(stringResource(R.string.pairing_setup_guide_add_another), onScanPairing, secondary = true)
+                        AgentoButton(stringResource(R.string.pairing_setup_guide_add_another), onScanPairing,
+                            actionWidth = AgentoActionWidth.Primary, secondary = true)
                     }
                     PairingOnboardingStep.Verifying -> {
                         Text(if (state.temporaryPairing) stringResource(R.string.temporary_pairing_waiting)
@@ -5968,6 +6023,11 @@ internal fun PairingOnboardingDialog(
 
 @Composable
 private fun SettingsSurface(
+    assistantSettings: Boolean,
+    assistantModel: ButlerViewModel?,
+    assistantTransport: com.andysagent.ragent.core.network.RagentTransport?,
+    assistantSessions: SessionRepository?,
+    onAssistantSettings: (Boolean) -> Unit,
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
@@ -5981,6 +6041,9 @@ private fun SettingsSurface(
     modifier: Modifier,
 ) {
     val pageBackProgress = if (parityState.selectedFile != null) 0f else backProgress
+    BackHandler(enabled = assistantSettings && state.settingsPage == SettingsPage.Overview) {
+        onAssistantSettings(false)
+    }
     val accountState = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
     val accountSessionResolved = accountsViewModel == null || accountState?.accountSessionResolved == true
     var outgoingPage by remember { mutableStateOf<SettingsPage?>(null) }
@@ -5997,13 +6060,41 @@ private fun SettingsSurface(
         parentContent = {
             if (state.settingsParentPage == SettingsPage.ComputerConfiguration) {
                 ComputerConfigurationSurface(state, brokerEnrollmentController, onEvent, Modifier.fillMaxSize())
-            } else SettingsOverviewContent(
-                accountsViewModel = accountsViewModel,
-                brokerEnrollmentController = brokerEnrollmentController,
-                onRequestGoogleSignIn = onRequestGoogleSignIn,
-                state = state.copy(settingsPage = SettingsPage.Overview),
-                onEvent = onEvent,
+            } else WorkbenchBackStackTransition(
+                isOpen = assistantSettings,
+                backProgress = 0f,
                 modifier = Modifier.fillMaxSize(),
+                parentContent = {
+                    SettingsOverviewContent(
+                        accountsViewModel = accountsViewModel,
+                        brokerEnrollmentController = brokerEnrollmentController,
+                        onRequestGoogleSignIn = onRequestGoogleSignIn,
+                        state = state.copy(settingsPage = SettingsPage.Overview),
+                        onEvent = onEvent,
+                        onAssistantSettings = { onAssistantSettings(true) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                },
+                childContent = {
+                    Column(Modifier.fillMaxSize().background(LocalRagentColors.current.canvas),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        SettingsWebHeader(onBack = { onAssistantSettings(false) },
+                            title = stringResource(R.string.setup_assistant_settings))
+                        Column(Modifier.weight(1f).widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()
+                            .mobileListEdges().verticalScroll(rememberScrollState())
+                            .padding(horizontal = MobileList.gutter).padding(top = 22.dp)
+                            .padding(bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars()
+                                .asPaddingValues().calculateBottomPadding() + 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                            AssistantSettingsRows(state, onEvent)
+                            androidx.compose.runtime.key(assistantModel, assistantTransport, assistantSessions) {
+                                AssistantInferenceSettings(assistantModel, assistantTransport, assistantSessions, onEvent)
+                            }
+                            MobileList.Item(AgentoWebGlyph.AudioLines, stringResource(R.string.ml_assistant_voice), assistant = true,
+                                onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Voice)) })
+                        }
+                    }
+                },
             )
         },
         childContent = {
@@ -6057,6 +6148,10 @@ private fun SettingsSurface(
                     targetLabel = state.remoteTargets.firstOrNull { it.instanceId == state.activeRemoteTargetId }?.label,
                     backProgress = backProgress,
                     connectionAvailable = page == SettingsPage.ComputerManagement || state.connection == AgentConnectionStatus.Connected,
+                    onManageHarnesses = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Harnesses, returnToOrigin = true)) },
+                    onConnectionHelp = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ConnectionHelp)) },
+                    onThisPhone = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Account)) },
+                    onMoreDevices = { onEvent(WorkbenchEvent.OpenSubscriptionInfo) },
                     modifier = Modifier.fillMaxSize(),
                 )
             } ?: SettingsDetailSurface(
@@ -6078,121 +6173,125 @@ private fun SettingsOverviewContent(
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
     state: WorkbenchUiState,
     onEvent: (WorkbenchEvent) -> Unit,
+    onAssistantSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val account = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
     val colors = LocalRagentColors.current
     val target = state.remoteTargets.firstOrNull { it.instanceId == state.activeRemoteTargetId }
-    val bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateBottomPadding()
+    val bars = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues()
+    val gutter = MobileList.gutter
+    var searching by rememberDestinationFlag("settings-search-open", false)
+    var query by rememberSaveable { mutableStateOf("") }
+    val open: (SettingsPage) -> Unit = { onEvent(WorkbenchEvent.OpenSettingsPage(it)) }
+    val sections = listOf(
+        R.string.ml_accounts to listOf(
+            if (account?.hasVerifiedAccountSession == true)
+                SettingsRowEntry(AgentoWebGlyph.ShieldSolid, stringResource(R.string.settings_permission_mode),
+                    "settings-permission-mode", stringResource(if (account.accountPermissionPolicySaving)
+                        R.string.journey_settings_saving else permissionModeLabel(account.accountPermissionPolicy?.permissionPolicy))) {
+                    open(SettingsPage.PermissionMode)
+                }
+            else SettingsRowEntry(AgentoWebGlyph.ShieldSolid, stringResource(R.string.account_data_title),
+                "settings-account-data") { open(SettingsPage.Account) },
+            SettingsRowEntry(AgentoWebGlyph.Device, stringResource(R.string.ml_devices),
+                "settings-manage-devices") { open(SettingsPage.ComputerManagement) },
+        ),
+        R.string.ml_workspace to listOf(
+            SettingsRowEntry(AgentoWebGlyph.Sliders, stringResource(R.string.setup_assistant_settings),
+                "settings-assistant", target?.label, onAssistantSettings),
+            SettingsRowEntry(AgentoWebGlyph.Monitor, stringResource(R.string.settings_workspace_tools),
+                "settings-computer-configuration", target?.label) {
+                if (target != null) open(SettingsPage.ComputerConfiguration)
+                else if (state.accountComputers.isNotEmpty() || state.remoteTargets.isNotEmpty()) open(SettingsPage.ComputerManagement)
+                else onEvent(WorkbenchEvent.OpenComputerSetup)
+            },
+            SettingsRowEntry(AgentoWebGlyph.ShareNodes, stringResource(R.string.settings_sharing_agents),
+                "settings-sharing-agents") { onEvent(WorkbenchEvent.OpenAppApiSettings) },
+            SettingsRowEntry(AgentoWebGlyph.Help, stringResource(R.string.journey_connection_help),
+                "settings-connection-help") { open(SettingsPage.ConnectionHelp) },
+        ),
+        R.string.ml_models to listOf(
+            SettingsRowEntry(AgentoWebGlyph.Layer, stringResource(R.string.settings_model_providers),
+                "settings-model-providers") { open(SettingsPage.ModelProviders) },
+            SettingsRowEntry(AgentoWebGlyph.Cpu, stringResource(R.string.settings_harnesses),
+                "settings-harnesses") { open(SettingsPage.Harnesses) },
+            SettingsRowEntry(AgentoWebGlyph.Bot, stringResource(R.string.ml_agents),
+                "settings-agents") { onEvent(WorkbenchEvent.OpenAgents) },
+            SettingsRowEntry(AgentoWebGlyph.Microphone, stringResource(R.string.ml_voice),
+                "settings-voice") { open(SettingsPage.Voice) },
+        ),
+        R.string.ml_preferences to listOf(
+            SettingsRowEntry(AgentoWebGlyph.Moon, stringResource(R.string.settings_theme),
+                "settings-theme", stringResource(appThemeLabelRes(state.appTheme))) { open(SettingsPage.Theme) },
+            SettingsRowEntry(AgentoWebGlyph.Language, stringResource(R.string.settings_language),
+                "settings-language", stringResource(appLanguageLabelRes(state.appLanguage))) { open(SettingsPage.Language) },
+            SettingsRowEntry(AgentoWebGlyph.Bell, stringResource(R.string.ml_notifications),
+                "settings-push-diagnostics") { onEvent(WorkbenchEvent.OpenPushDiagnostics) },
+        ),
+        R.string.ml_support to listOf(
+            SettingsRowEntry(AgentoWebGlyph.Guide, stringResource(R.string.ml_welcome),
+                "settings-welcome") { onEvent(WorkbenchEvent.OpenWelcomeGuide) },
+            SettingsRowEntry(AgentoWebGlyph.Report, stringResource(R.string.ml_report),
+                "settings-content-reports") { onEvent(WorkbenchEvent.ReportAgentContent()) },
+            SettingsRowEntry(AgentoWebGlyph.Info, stringResource(R.string.settings_version),
+                "settings-version", state.appVersion) { open(SettingsPage.Version) },
+        ),
+    )
+    val filter = query.trim().takeIf { searching }.orEmpty()
+    val labels = sections.map { stringResource(it.first) }
+    val results = sections.mapIndexed { i, (_, rows) ->
+        if (labels[i].contains(filter, ignoreCase = true)) rows
+        else rows.filter { it.title.contains(filter, ignoreCase = true) || it.value?.contains(filter, ignoreCase = true) == true }
+    }
+    val showAccount = filter.isBlank() || stringResource(R.string.ml_profile).contains(filter, ignoreCase = true) ||
+        stringResource(R.string.ml_privacy).contains(filter, ignoreCase = true)
     LazyColumn(
         state = rememberDestinationListState("settings-overview-scroll"),
-        modifier = modifier.fillMaxSize().background(colors.canvas),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 20.dp, end = 20.dp,
-            top = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateTopPadding() + 16.dp,
-            bottom = bottom + RagentSizes.BottomNavigationBackdrop),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+        modifier = modifier.fillMaxSize().background(colors.canvas).imePadding()
+            .mobileListEdges(root = true).testTag("settings-list"),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = gutter, end = gutter,
+            top = bars.calculateTopPadding() + 12.dp, bottom = bars.calculateBottomPadding() + 94.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item {
-            Text(stringResource(R.string.settings_title), color = colors.primaryContent,
-                style = MaterialTheme.typography.headlineLarge.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold),
-                modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth().padding(horizontal = 4.dp))
-        }
-        item(key = "account") {
-            SettingsGroup(title = stringResource(R.string.settings_section_account),
-                modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
-                SettingsAccountHeader(accountsViewModel,
-                    { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Account)) }, onRequestGoogleSignIn)
-                if (account?.hasVerifiedAccountSession == true) {
-                    HorizontalDivider(color = colors.primaryContent.copy(alpha = 0.06f), modifier = Modifier.padding(horizontal = 16.dp))
-                    AgentoSettingRow(
-                        leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.ShieldSolid) },
-                        title = stringResource(R.string.settings_permission_mode),
-                        subtitle = stringResource(if (account.accountPermissionPolicySaving) R.string.journey_settings_saving
-                            else permissionModeLabel(account.accountPermissionPolicy?.permissionPolicy)),
-                        showDivider = false, modifier = Modifier.testTag("settings-permission-mode"),
-                        onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.PermissionMode)) })
-                }
-                if (account?.hasVerifiedAccountSession != true) {
-                    AgentoSettingRow(title = stringResource(R.string.account_data_title), showDivider = false,
-                        modifier = Modifier.testTag("settings-account-data"),
-                        onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Account)) })
-                }
-            }
-        }
-        item(key = "computers") {
-            SettingsGroup(title = stringResource(R.string.settings_group_workspace),
-                modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).testTag("settings-list")) {
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Monitor) },
-                    title = stringResource(R.string.settings_manage_devices), modifier = Modifier.testTag("settings-manage-devices"),
-                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerManagement)) })
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Settings) },
-                    title = stringResource(R.string.settings_workspace_tools),
-                    subtitle = if (target != null) stringResource(R.string.settings_computer_summary, target.label,
-                        stringResource(settingsConnectionLabel(state.connection)))
-                        else stringResource(if (state.accountComputers.isNotEmpty() || state.remoteTargets.isNotEmpty())
-                            R.string.settings_choose_computer else R.string.settings_connect_to_configure),
-                    modifier = Modifier.testTag("settings-computer-configuration"),
-                    onClick = {
-                        if (target != null) onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerConfiguration))
-                        else if (state.accountComputers.isNotEmpty() || state.remoteTargets.isNotEmpty())
-                            onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerManagement))
-                        else onEvent(WorkbenchEvent.OpenComputerSetup)
+        item(key = "settings-header") {
+            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
+                MobileList.Header(stringResource(R.string.settings_title)) {
+                    MobileList.Action(AgentoWebGlyph.Search, stringResource(R.string.ml_search), {
+                        if (searching) query = ""
+                        searching = !searching
                     })
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Info) },
-                    title = stringResource(R.string.journey_connection_help),
-                    modifier = Modifier.testTag("settings-connection-help"), onClick = { onEvent(WorkbenchEvent.OpenComputerSetup) })
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Share) },
-                    title = stringResource(R.string.settings_sharing_agents), showDivider = false,
-                    modifier = Modifier.testTag("settings-sharing-agents"), onClick = { onEvent(WorkbenchEvent.OpenAppApiSettings) })
+                }
+                ProjectSearchDisclosure(searching, query, { query = it },
+                    stringResource(R.string.ml_search), "settings-search")
             }
         }
-        item(key = "models-runtime") {
-            SettingsGroup(title = stringResource(R.string.settings_models_runtime),
-                modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
-                AgentoSettingRow(
-                    leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Microphone) },
-                    title = stringResource(R.string.settings_voice),
-                    subtitle = stringResource(R.string.settings_voice_summary),
-                    modifier = Modifier.testTag("settings-voice"),
-                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Voice)) },
-                )
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Terminal) },
-                    title = stringResource(R.string.settings_model_providers),
-                    modifier = Modifier.testTag("settings-model-providers"),
-                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ModelProviders)) })
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Settings) },
-                    title = stringResource(R.string.settings_harnesses), showDivider = false,
-                    modifier = Modifier.testTag("settings-harnesses"),
-                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Harnesses)) })
+        if (showAccount) item(key = "settings-profile") {
+            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).padding(top = 12.dp)) {
+                SettingsAccountHeader(accountsViewModel, { open(SettingsPage.Account) }, onRequestGoogleSignIn)
             }
         }
-        item(key = "preferences") {
-            SettingsGroup(title = stringResource(R.string.settings_group_preferences),
-                modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
-                SettingsValueRow(AgentoWebGlyph.Language, stringResource(R.string.settings_language),
-                    stringResource(appLanguageLabelRes(state.appLanguage)), "settings-language") {
-                    onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Language))
+        results.forEachIndexed { i, rows ->
+            if (rows.isNotEmpty()) item(key = sections[i].first) {
+                Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth().padding(top = 20.dp)) {
+                    MobileList.Label(labels[i])
+                    rows.forEachIndexed { index, row ->
+                        MobileList.Item(row.glyph, row.title, modifier = Modifier.testTag(row.tag), value = row.value,
+                            index = index, count = rows.size, settings = true, workspace = sections[i].first == R.string.ml_workspace,
+                            onClick = row.open)
+                    }
                 }
-                SettingsValueRow(AgentoWebGlyph.Palette, stringResource(R.string.settings_theme),
-                    stringResource(appThemeLabelRes(state.appTheme)), "settings-theme") {
-                    onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Theme))
-                }
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Info) },
-                    title = stringResource(R.string.settings_push_diagnostics),
-                    modifier = Modifier.testTag("settings-push-diagnostics"), onClick = { onEvent(WorkbenchEvent.OpenPushDiagnostics) })
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Report) },
-                    title = stringResource(R.string.content_report_settings), modifier = Modifier.testTag("settings-content-reports"),
-                    onClick = { onEvent(WorkbenchEvent.ReportAgentContent()) })
-                AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Info) },
-                    title = stringResource(R.string.settings_version), subtitle = state.appVersion,
-                    showDivider = false, modifier = Modifier.testTag("settings-version"),
-                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Version)) })
             }
+        }
+        if (!showAccount && results.all { it.isEmpty() }) item {
+            Text(stringResource(R.string.ml_no_results), Modifier.padding(top = 48.dp), color = colors.secondaryContent)
         }
     }
 }
+
+private data class SettingsRowEntry(
+    val glyph: AgentoWebGlyph, val title: String, val tag: String, val value: String? = null, val open: () -> Unit,
+)
 
 private fun permissionModeLabel(value: String?): Int = when (value) {
     "", "full-auto" -> R.string.settings_permission_full_auto
@@ -6207,21 +6306,6 @@ private fun settingsConnectionLabel(connection: AgentConnectionStatus): Int = wh
     else -> R.string.settings_computer_offline
 }
 
-@Composable
-private fun SettingsValueRow(glyph: AgentoWebGlyph, title: String, value: String, tag: String, onClick: () -> Unit) {
-    val colors = LocalRagentColors.current
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.3f || value.length > 18
-        AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(glyph) }, title = title,
-            subtitle = value.takeIf { stacked }, modifier = Modifier.testTag(tag), onClick = onClick,
-            trailing = if (stacked) null else ({
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(value, color = colors.secondaryContent, style = MaterialTheme.typography.bodyMedium)
-                    AgentoWebIcon(AgentoWebGlyph.ChevronRight, null, tint = colors.tertiaryContent, modifier = Modifier.size(15.dp))
-                }
-            }))
-    }
-}
 
 @Composable
 private fun ComputerConfigurationSurface(
@@ -6235,51 +6319,71 @@ private fun ComputerConfigurationSurface(
     var enrollmentTargetId by remember { mutableStateOf<String?>(null) }
     Column(modifier.fillMaxSize().background(colors.canvas)) {
         SettingsWebHeader(title = stringResource(R.string.settings_workspace_tools),
-            onBack = { onEvent(WorkbenchEvent.CloseSettingsPage) },
-            subtitle = target?.let { stringResource(R.string.settings_computer_summary, it.label, stringResource(settingsConnectionLabel(state.connection))) })
+            onBack = { onEvent(WorkbenchEvent.CloseSettingsPage) })
+        val online = state.connection == AgentConnectionStatus.Connected
+        val open: (SettingsPage) -> Unit = { onEvent(WorkbenchEvent.OpenSettingsPage(it)) }
         LazyColumn(state = rememberDestinationListState("settings-computer-configuration-scroll"),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 120.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            modifier = Modifier.weight(1f).fillMaxWidth().mobileListEdges(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = MobileList.gutter, end = MobileList.gutter, top = 12.dp,
+                bottom = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
+            item {
+                MobileList.Item(AgentoWebGlyph.Monitor,
+                    target?.label ?: stringResource(R.string.settings_choose_computer),
+                    modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth),
+                    value = if (target == null) null else stringResource(if (online) R.string.sp_device_connected
+                        else settingsConnectionLabel(state.connection)), positive = online,
+                    onClick = { open(SettingsPage.ComputerManagement) })
+            }
             if (target == null || target.accessState == RemoteTargetAccessState.Revoked) {
                 item {
-                    Text(stringResource(R.string.settings_computer_unavailable), color = colors.secondaryContent)
-                    AgentoButton(stringResource(R.string.settings_manage_devices),
-                        { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerManagement)) }, secondary = true)
+                    MobileList.Hero(AgentoWebGlyph.Monitor, stringResource(R.string.settings_computer_unavailable), null)
+                    AgentoButton(stringResource(R.string.ml_devices), { open(SettingsPage.ComputerManagement) },
+                        modifier = Modifier.padding(top = 16.dp), secondary = true)
                 }
-            } else {
-                if (state.connection != AgentConnectionStatus.Connected) item {
-                    Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(stringResource(R.string.settings_config_offline), color = colors.secondaryContent,
-                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("settings-offline-explanation"))
+            } else if (!online) {
+                item {
+                    Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth().testTag("settings-offline-explanation"),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MobileList.Hero(AgentoWebGlyph.Monitor, stringResource(R.string.settings_computer_offline),
+                            stringResource(R.string.settings_config_offline))
                         if (state.connection != AgentConnectionStatus.Connecting && state.connection != AgentConnectionStatus.Reconnecting) {
                             AgentoButton(stringResource(R.string.settings_connect_computer),
-                                { onEvent(WorkbenchEvent.ConnectRemoteTarget(target.instanceId)) }, secondary = true,
+                                { onEvent(WorkbenchEvent.ConnectRemoteTarget(target.instanceId)) },
                                 modifier = Modifier.widthIn(min = 168.dp, max = 224.dp))
                         }
                     }
                 }
+            } else {
                 item {
-                    SettingsGroup(modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
-                        AgentoSettingRow(title = stringResource(R.string.settings_connectors_mcp), showDivider = false,
-                            onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Connectors)) })
+                    Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()) {
+                        MobileList.Label(stringResource(R.string.ml_tools))
+                        MobileList.Item(AgentoWebGlyph.ShareNodes, stringResource(R.string.settings_connectors_mcp),
+                            count = 4, onClick = { open(SettingsPage.Connectors) })
+                        MobileList.Item(AgentoWebGlyph.Bot, stringResource(R.string.ml_agents),
+                            index = 1, count = 4, onClick = { onEvent(WorkbenchEvent.OpenAgents) })
+                        MobileList.Item(AgentoWebGlyph.Cpu, stringResource(R.string.settings_harnesses),
+                            index = 2, count = 4, onClick = { open(SettingsPage.Harnesses) })
+                        MobileList.Item(AgentoWebGlyph.Layer, stringResource(R.string.settings_model_providers),
+                            index = 3, count = 4, onClick = { open(SettingsPage.ModelProviders) })
                     }
                 }
                 item {
-                    SettingsGroup(title = stringResource(R.string.settings_section_operations), modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
-                        SettingsParityEntry(stringResource(R.string.settings_workspace_files)) { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files)) }
-                        SettingsParityEntry(stringResource(R.string.settings_scheduled_work)) { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Triggers)) }
-                        AgentoSettingRow(title = stringResource(R.string.settings_usage), showDivider = false,
-                            onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Usage)) })
+                    Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()) {
+                        MobileList.Label(stringResource(R.string.ml_workspace))
+                        MobileList.Item(AgentoWebGlyph.Folder, stringResource(R.string.settings_workspace_files),
+                            count = 3, onClick = { open(SettingsPage.Files) })
+                        MobileList.Item(AgentoWebGlyph.Calendar, stringResource(R.string.settings_scheduled_work),
+                            index = 1, count = 3, onClick = { open(SettingsPage.Triggers) })
+                        MobileList.Item(AgentoWebGlyph.UsageStats, stringResource(R.string.settings_usage),
+                            index = 2, count = 3, onClick = { open(SettingsPage.Usage) })
                     }
                 }
                 if (target.platform.equals("windows", ignoreCase = true) && brokerEnrollmentController != null) item {
-                    SettingsGroup(modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth)) {
-                        AgentoSettingRow(leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.ShieldSolid) },
-                            title = stringResource(R.string.windows_broker_enrollment_title),
-                            subtitle = stringResource(R.string.windows_broker_enrollment_subtitle), showDivider = false,
-                            modifier = Modifier.testTag("windows-broker-enrollment"), onClick = { enrollmentTargetId = target.instanceId })
-                    }
+                    MobileList.Item(AgentoWebGlyph.Fingerprint, stringResource(R.string.windows_broker_enrollment_title),
+                        modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).testTag("windows-broker-enrollment"),
+                        subtitle = stringResource(R.string.windows_broker_enrollment_subtitle),
+                        onClick = { enrollmentTargetId = target.instanceId })
                 }
             }
         }
@@ -6438,24 +6542,6 @@ private fun BrokerPhoneEnrollmentDialog(
     )
 }
 
-@Composable
-private fun AccountPermissionPolicyEntry(
-    accountState: com.andysagent.ragent.feature.workbench.accounts.GoogleAccountUiState?,
-    onClick: () -> Unit,
-) {
-    val saving = accountState?.accountPermissionPolicySaving == true
-    SettingsGroup(
-        modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
-    ) {
-        AgentoSettingRow(
-            icon = AgentoWebGlyph.Settings,
-            title = stringResource(R.string.settings_permission_mode),
-            enabled = !saving,
-            showDivider = false,
-            onClick = onClick,
-        )
-    }
-}
 
 @Composable
 private fun AccountPermissionPolicySettings(
@@ -6478,16 +6564,16 @@ private fun AccountPermissionPolicySettings(
     val policyEnabled = loaded && !saving && connected
     val colors = LocalRagentColors.current
     val options = listOf(
-        "full-auto" to R.string.settings_permission_full_auto,
         "approval" to R.string.settings_permission_approval,
+        "full-auto" to R.string.settings_permission_full_auto,
         "conservative-auto" to R.string.settings_permission_conservative_auto,
     )
 
     Column(
         modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
     ) {
-        Text(stringResource(R.string.settings_policy_scope), color = colors.secondaryContent,
-            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 16.dp))
+        MobileList.Hero(AgentoWebGlyph.ShieldSolid, stringResource(permissionModeLabel(policy)),
+            stringResource(R.string.settings_policy_scope), Modifier.padding(bottom = 22.dp))
         if (!connected || !loaded || saving) {
             Text(stringResource(if (!connected) R.string.settings_config_offline
                 else if (saving) R.string.journey_settings_saving else R.string.settings_value_unknown),
@@ -6498,34 +6584,24 @@ private fun AccountPermissionPolicySettings(
             Text(stringResource(R.string.settings_policy_save_error), color = colors.stateError,
                 style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 12.dp))
         }
-        SettingsGroup {
-            options.forEachIndexed { index, (value, titleRes) ->
-                val selected = policy == value || (policy == "" && value == "full-auto")
-                AgentoSettingRow(
-                    leadingIcon = {
-                        RadioButton(
-                            selected = selected,
-                            onClick = null,
-                            enabled = policyEnabled,
-                            colors = RadioButtonDefaults.colors(
-                                selectedColor = colors.accentPrimary,
-                                unselectedColor = colors.tertiaryContent,
-                            ),
-                        )
-                    },
-                    title = stringResource(titleRes),
-                    subtitle = stringResource(when (value) {
-                        "approval" -> R.string.settings_policy_approval_hint
-                        "conservative-auto" -> R.string.settings_policy_guarded_hint
-                        else -> R.string.settings_policy_auto_hint
-                    }),
-                    modifier = Modifier.testTag("account-permission-policy-${value.ifEmpty { "default" }}").semantics {
-                        if (!policyEnabled) disabled()
-                    },
-                    enabled = policyEnabled,
-                    showDivider = index < options.lastIndex,
-                    onClick = { onSelect(value) },
-                )
+        SettingsGroup(title = stringResource(R.string.ml_policy)) {
+            Column(Modifier.selectableGroup()) {
+                options.forEachIndexed { index, (value, titleRes) ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = .65.dp,
+                        color = colors.subtleOutline)
+                    SettingsChoiceRow(
+                        title = stringResource(titleRes),
+                        selected = policy == value || (policy == "" && value == "full-auto"),
+                        subtitle = stringResource(when (value) {
+                            "approval" -> R.string.settings_policy_approval_hint
+                            "conservative-auto" -> R.string.settings_policy_guarded_hint
+                            else -> R.string.settings_policy_auto_hint
+                        }),
+                        modifier = Modifier.testTag("account-permission-policy-" + value),
+                        enabled = policyEnabled,
+                        onClick = { onSelect(value) },
+                    )
+                }
             }
         }
         Text(
@@ -6566,12 +6642,7 @@ private fun AccountPermissionPolicySettings(
             val mcpRules = accountState.mcpApprovalRules
             val revokingId = accountState.revokingMcpRuleId
             Spacer(Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.settings_mcp_rules_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.primaryContent,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
+            MobileList.Label(stringResource(R.string.settings_mcp_rules_title))
             Text(
                 text = stringResource(R.string.settings_mcp_rules_note),
                 style = MaterialTheme.typography.bodySmall,
@@ -6639,7 +6710,9 @@ private fun SettingsDetailSurface(
         SettingsPage.Language -> stringResource(R.string.settings_language)
         SettingsPage.Theme -> stringResource(R.string.settings_theme)
         SettingsPage.ComputerManagement -> stringResource(R.string.settings_manage_devices)
-        SettingsPage.Voice -> stringResource(R.string.settings_voice)
+        SettingsPage.Voice -> stringResource(R.string.ml_voice)
+        SettingsPage.ConnectionHelp -> stringResource(R.string.journey_connection_help)
+        SettingsPage.IconLicenses -> stringResource(R.string.ml_licenses)
         SettingsPage.Version -> stringResource(R.string.settings_version)
         else -> return
     }
@@ -6658,14 +6731,14 @@ private fun SettingsDetailSurface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .testTag("settings-detail-list"),
+                    .mobileListEdges().testTag("settings-detail-list"),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = RagentSpacing.Compact,
-                    bottom = navBottom + 90.dp,
+                    start = MobileList.gutter,
+                    end = MobileList.gutter,
+                    top = 12.dp,
+                    bottom = navBottom + 30.dp,
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 when (page) {
@@ -6679,37 +6752,26 @@ private fun SettingsDetailSurface(
                                 state.voice.cloudAvailable -> stringResource(R.string.voice_cloud_ready, remainingMinutes)
                                 else -> stringResource(R.string.voice_cloud_unavailable)
                             }
-                            SettingsGroup(modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth)) {
-                                AgentoSettingRow(
-                                    leadingIcon = { SettingsOverviewIcon(AgentoWebGlyph.Microphone) },
-                                    title = stringResource(R.string.voice_route_cloud),
-                                    subtitle = cloudStatus,
-                                    showDivider = false,
-                                )
-                                if (state.voice.cloudConsentGranted) {
-                                    androidx.compose.material3.TextButton(
-                                        onClick = { onEvent(WorkbenchEvent.RevokeCloudVoiceConsent) },
-                                        enabled = !state.voice.cloudConsentBusy,
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("voice-consent-revoke"),
-                                    ) { Text(stringResource(R.string.voice_cloud_consent_revoke)) }
-                                }
+                            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()) {
+                                MobileList.Hero(AgentoWebGlyph.AudioLines, stringResource(R.string.voice_route_cloud),
+                                    stringResource(R.string.voice_cloud_upload_disclosure))
+                                MobileList.Label(stringResource(R.string.ml_voice_mode), Modifier.padding(top = 22.dp))
+                                MobileList.Item(AgentoWebGlyph.SiteCloud, stringResource(R.string.voice_route_cloud),
+                                    subtitle = cloudStatus, chevron = false)
                             }
                         }
-                        item(key = "voice-privacy-note") {
-                            Text(
-                                text = stringResource(R.string.voice_cloud_upload_disclosure),
-                                color = colors.secondaryContent,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth).padding(horizontal = 8.dp),
-                            )
-                        }
-                        if (state.voice.cloudAvailable && state.voice.cloudConsentKnown && !state.voice.cloudConsentGranted) {
-                            item(key = "voice-consent-grant") {
-                                androidx.compose.material3.TextButton(
-                                    onClick = { onEvent(WorkbenchEvent.AcceptCloudVoiceConsent) },
-                                    enabled = !state.voice.cloudConsentBusy,
-                                    modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth).testTag("voice-consent-grant"),
-                                ) { Text(stringResource(R.string.voice_cloud_consent_accept)) }
+                        item(key = "voice-read-replies") { AssistantReadReplySetting() }
+                        if (state.voice.cloudConsentGranted ||
+                            (state.voice.cloudAvailable && state.voice.cloudConsentKnown)) {
+                            item(key = "voice-consent-action") {
+                                val revoke = state.voice.cloudConsentGranted
+                                AgentoButton(stringResource(if (revoke) R.string.voice_cloud_consent_revoke
+                                    else R.string.voice_cloud_consent_accept),
+                                    onClick = { onEvent(if (revoke) WorkbenchEvent.RevokeCloudVoiceConsent
+                                        else WorkbenchEvent.AcceptCloudVoiceConsent) },
+                                    enabled = !state.voice.cloudConsentBusy, secondary = revoke,
+                                    actionWidth = AgentoActionWidth.Primary,
+                                    modifier = Modifier.testTag(if (revoke) "voice-consent-revoke" else "voice-consent-grant"))
                             }
                         }
                     }
@@ -6745,109 +6807,47 @@ private fun SettingsDetailSurface(
                         }
                     }
                     SettingsPage.Theme -> {
-                        item(key = "theme_preview_strip") {
-                            val monetAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        item(key = "theme-options") {
                             val themes = listOf(
                                 AppTheme.System to R.string.theme_system,
-                                AppTheme.Dark to R.string.theme_dark,
                                 AppTheme.Light to R.string.theme_light,
+                                AppTheme.Dark to R.string.theme_dark,
                                 AppTheme.Oled to R.string.theme_oled,
                                 AppTheme.Amber to R.string.theme_amber,
                                 AppTheme.Monet to R.string.theme_monet,
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = RagentSizes.ContentMaxWidth)
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                themes.forEach { (theme, titleRes) ->
-                                    val isEnabled = theme != AppTheme.Monet || monetAvailable
-                                    val isSelected = state.appTheme == theme
-                                    val themeColors = LocalRagentColors.current
-                                    Column(
-                                        modifier = Modifier
-                                            .width(106.dp)
-                                            .then(
-                                                if (isEnabled) Modifier.agentoPressScale(
-                                                    pressedScale = 0.96f,
-                                                    onClick = { onEvent(WorkbenchEvent.SelectTheme(theme)) },
-                                                ) else Modifier.alpha(0.45f),
-                                            )
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(
-                                                if (isSelected) themeColors.accentPrimary.copy(alpha = 0.12f)
-                                                else themeColors.quietSurface,
-                                            )
-                                            .border(
-                                                width = if (isSelected) 1.5.dp else 0.75.dp,
-                                                color = if (isSelected) {
-                                                    themeColors.accentPrimary
-                                                } else {
-                                                    themeColors.primaryContent.copy(
-                                                        alpha = if (themeColors.canvas.red < 0.5f) 0.18f else 0.10f,
-                                                    )
-                                                },
-                                                shape = RoundedCornerShape(16.dp),
-                                            )
-                                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        SettingsThemeSwatch(theme)
-                                        Text(
-                                            text = stringResource(titleRes),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                lineHeight = 14.sp,
-                                            ),
-                                            color = if (isSelected) themeColors.accentPrimary else themeColors.primaryContent,
-                                            textAlign = TextAlign.Center,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()
+                                .padding(vertical = 12.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                                themes.chunked(3).forEach { trio ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        trio.forEach { (theme, titleRes) ->
+                                            val enabled = theme != AppTheme.Monet || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                                            val selected = state.appTheme == theme
+                                            val source = remember { MutableInteractionSource() }
+                                            Column(Modifier.weight(1f).alpha(if (enabled) 1f else .45f)
+                                                .testTag("settings-theme-" + theme.name.lowercase())
+                                                .selectable(selected, interactionSource = source, indication = null,
+                                                    enabled = enabled, role = Role.RadioButton,
+                                                    onClick = { onEvent(WorkbenchEvent.SelectTheme(theme)) })
+                                                .agentoPressScale(pressedScale = .965f, interactionSource = source),
+                                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                                SettingsThemeSwatch(theme, selected)
+                                                Text(stringResource(titleRes), Modifier.padding(top = 5.dp),
+                                                    color = if (selected) colors.accentPrimary else colors.primaryContent,
+                                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal))
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                        }
-                        item(key = "theme_group") {
-                            val monetAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-                            SettingsGroup(
-                                modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
-                            ) {
-                                val themes = listOf(
-                                    AppTheme.System to R.string.theme_system,
-                                    AppTheme.Dark to R.string.theme_dark,
-                                    AppTheme.Light to R.string.theme_light,
-                                    AppTheme.Oled to R.string.theme_oled,
-                                    AppTheme.Amber to R.string.theme_amber,
-                                    AppTheme.Monet to R.string.theme_monet,
-                                )
-                                Column(Modifier.selectableGroup().padding(vertical = 6.dp)) {
-                                    themes.forEach { (theme, titleRes) ->
-                                        val isEnabled = theme != AppTheme.Monet || monetAvailable
-                                        SettingsChoiceRow(
-                                            title = stringResource(titleRes),
-                                            subtitle = if (!isEnabled) stringResource(R.string.theme_monet_unavailable)
-                                                else when (theme) {
-                                                    AppTheme.Oled -> stringResource(R.string.settings_theme_black_hint)
-                                                    AppTheme.Amber -> stringResource(R.string.settings_theme_amber_hint)
-                                                    AppTheme.Monet -> stringResource(R.string.settings_theme_dynamic_hint)
-                                                    else -> null
-                                                },
-                                            leading = { SettingsThemeSwatch(theme) },
-                                            selected = state.appTheme == theme,
-                                            enabled = isEnabled,
-                                            modifier = Modifier.testTag("settings-theme-${theme.name.lowercase()}"),
-                                            onClick = { onEvent(WorkbenchEvent.SelectTheme(theme)) },
-                                        )
-                                    }
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                    Text(stringResource(R.string.theme_monet_unavailable), color = colors.secondaryContent,
+                                        style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
                         item(key = "link_preview_group") {
-                            SettingsGroup(
+                            SettingsGroup(title = stringResource(R.string.ml_chat),
                                 modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
                             ) {
                                 val themeColors = LocalRagentColors.current
@@ -6891,7 +6891,7 @@ private fun SettingsDetailSurface(
                     }
                     SettingsPage.Language -> {
                         item(key = "language_group") {
-                            SettingsGroup(
+                            SettingsGroup(title = stringResource(R.string.ml_language),
                                 modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
                             ) {
                                 val languages = listOf(
@@ -6904,8 +6904,9 @@ private fun SettingsDetailSurface(
                                     AppLanguage.French to R.string.language_french_title,
                                     AppLanguage.Spanish to R.string.language_spanish_title,
                                 )
-                                Column(Modifier.selectableGroup().padding(vertical = 6.dp)) {
-                                    languages.forEach { (language, titleRes) ->
+                                Column(Modifier.selectableGroup()) {
+                                    languages.forEachIndexed { index, (language, titleRes) ->
+                                        if (index > 0) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = .65.dp, color = colors.subtleOutline)
                                         SettingsChoiceRow(
                                             title = stringResource(titleRes),
                                             selected = state.appLanguage == language,
@@ -6917,29 +6918,61 @@ private fun SettingsDetailSurface(
                             }
                         }
                     }
+                    SettingsPage.ConnectionHelp -> {
+                        item {
+                            MobileList.Hero(AgentoWebGlyph.Globe, stringResource(R.string.ml_help_prompt),
+                                stringResource(R.string.ml_help_start))
+                        }
+                        item {
+                            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()) {
+                                MobileList.Label(stringResource(R.string.ml_help_check))
+                                MobileList.Item(AgentoWebGlyph.User, stringResource(R.string.ml_help_match), count = 3,
+                                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Account)) })
+                                MobileList.Item(AgentoWebGlyph.Monitor, stringResource(R.string.ml_help_status),
+                                    index = 1, count = 3, onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerManagement)) })
+                                MobileList.Item(AgentoWebGlyph.Refresh, stringResource(R.string.ml_help_pair),
+                                    index = 2, count = 3, onClick = { onEvent(WorkbenchEvent.OpenPairing) })
+                            }
+                        }
+                        item {
+                            Text(stringResource(R.string.ml_help_network), Modifier.widthIn(max = RagentSizes.ContentMaxWidth)
+                                .padding(horizontal = 12.dp), color = colors.secondaryContent,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 24.sp))
+                        }
+                    }
+                    SettingsPage.IconLicenses -> {
+                        item {
+                            val context = LocalContext.current
+                            val notice = remember(context) {
+                                context.assets.open("ICONS-NOTICE.txt").bufferedReader().use { it.readText() }
+                            }
+                            Text(notice, Modifier.widthIn(max = RagentSizes.ContentMaxWidth).padding(horizontal = 8.dp),
+                                color = colors.primaryContent, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                     SettingsPage.Version -> {
+                        item { MobileList.Hero(AgentoWebGlyph.RagentBrand, "Ragent", "Android · " + state.appVersion) }
                         item(key = "version-summary") {
-                            SettingsGroup(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = RagentSizes.ContentMaxWidth)
-                                    .testTag("settings-version-summary"),
-                            ) {
-                                AgentoSettingRow(
-                                    title = stringResource(R.string.settings_app_version),
-                                    subtitle = state.appVersion,
-                                    showDivider = true,
-                                )
-                                AgentoSettingRow(
-                                    title = stringResource(R.string.settings_build),
-                                    subtitle = state.appBuild,
-                                    showDivider = true,
-                                )
-                                AgentoSettingRow(
-                                    title = stringResource(R.string.settings_android),
-                                    subtitle = "SDK ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE.orEmpty()})",
-                                    showDivider = false,
-                                )
+                            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()
+                                .testTag("settings-version-summary")) {
+                                MobileList.Label(stringResource(R.string.ml_version))
+                                MobileList.Item(AgentoWebGlyph.SitePackage, stringResource(R.string.settings_app_version),
+                                    value = state.appVersion, count = 3, chevron = false)
+                                MobileList.Item(AgentoWebGlyph.Cpu, stringResource(R.string.settings_build),
+                                    value = state.appBuild, index = 1, count = 3, chevron = false)
+                                MobileList.Item(AgentoWebGlyph.Device, stringResource(R.string.settings_android),
+                                    value = Build.VERSION.RELEASE.orEmpty() + " · SDK " + Build.VERSION.SDK_INT,
+                                    index = 2, count = 3, chevron = false)
+                            }
+                        }
+                        item {
+                            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()) {
+                                MobileList.Item(AgentoWebGlyph.Guide, stringResource(R.string.ml_licenses), count = 3,
+                                    onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.IconLicenses)) })
+                                MobileList.Item(AgentoWebGlyph.ShieldSolid, stringResource(R.string.account_data_title),
+                                    index = 1, count = 3, onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Account)) })
+                                MobileList.Item(AgentoWebGlyph.Report, stringResource(R.string.ml_report),
+                                    index = 2, count = 3, onClick = { onEvent(WorkbenchEvent.ReportAgentContent()) })
                             }
                         }
                     }
@@ -7019,18 +7052,6 @@ private fun appThemeLabelRes(theme: AppTheme): Int = when (theme) {
     AppTheme.Monet -> R.string.theme_monet
 }
 
-@Composable
-private fun SettingsParityEntry(
-    title: String,
-    contentHorizontalPadding: Dp = 18.dp,
-    onClick: () -> Unit,
-) {
-    AgentoSettingRow(
-        title = title,
-        contentHorizontalPadding = contentHorizontalPadding,
-        onClick = onClick,
-    )
-}
 
 @Composable
 private fun RemoteTargetRow(
@@ -7070,6 +7091,7 @@ internal fun SettingsWebHeader(
     onRefresh: (() -> Unit)? = null,
     refreshDescription: String? = null,
     refreshing: Boolean = false,
+    refreshGlyph: AgentoWebGlyph = AgentoWebGlyph.Refresh,
 ) {
     val resolvedTitle = title ?: stringResource(R.string.settings_title)
     Box(Modifier.fillMaxWidth().statusBarsPadding(), contentAlignment = Alignment.Center) {
@@ -7082,13 +7104,14 @@ internal fun SettingsWebHeader(
             onRefresh = onRefresh,
             refreshDescription = refreshDescription ?: resolvedTitle,
             refreshing = refreshing,
+            refreshGlyph = refreshGlyph,
             modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth),
         )
     }
 }
 
 @Composable
-private fun SettingsGroup(
+internal fun SettingsGroup(
     modifier: Modifier = Modifier,
     title: String? = null,
     footer: String? = null,
@@ -7096,11 +7119,8 @@ private fun SettingsGroup(
 ) {
     val colors = LocalRagentColors.current
     Column(modifier.fillMaxWidth()) {
-        if (title != null) {
-            Text(title, style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = colors.secondaryContent),
-                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp))
-        }
-        Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+        if (title != null) MobileList.Label(title)
+        Surface(modifier = Modifier.fillMaxWidth(), shape = AgentoShapes.CardLarge,
             color = colors.quietSurface, contentColor = colors.primaryContent) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
@@ -7129,17 +7149,14 @@ private fun SettingsChoiceRow(
 ) {
     val colors = LocalRagentColors.current
     val source = remember { MutableInteractionSource() }
-    val isDark = colors.canvas.red < 0.5f
     val accent = colors.accentPrimary
     Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)
+        modifier = modifier.fillMaxWidth()
             .alpha(if (enabled) 1f else 0.52f)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton,
                 interactionSource = source, indication = null, onClick = onClick)
             .agentoPressScale(pressedScale = 0.985f, interactionSource = source)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) accent.copy(alpha = if (isDark) 0.15f else 0.08f) else Color.Transparent)
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -7147,7 +7164,7 @@ private fun SettingsChoiceRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = colors.primaryContent,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp,
-                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal))
+                    lineHeight = 23.sp, letterSpacing = (-.28).sp, fontWeight = FontWeight(450)))
             subtitle?.let { Text(it, color = colors.secondaryContent, style = MaterialTheme.typography.bodySmall) }
         }
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
@@ -7160,22 +7177,32 @@ private fun SettingsChoiceRow(
 }
 
 @Composable
-private fun SettingsThemeSwatch(theme: AppTheme) {
+private fun SettingsThemeSwatch(theme: AppTheme, selected: Boolean) {
     val colors = LocalRagentColors.current
-    val dark = theme == AppTheme.Dark || theme == AppTheme.Oled || theme == AppTheme.Amber
-    val background = when (theme) {
-        AppTheme.Oled -> Color.Black
-        AppTheme.Dark -> Color(0xFF17171B)
-        AppTheme.Amber -> Color(0xFF231D13)
-        AppTheme.System, AppTheme.Monet -> colors.canvas
-        else -> Color(0xFFF1F1F6)
+    val (background, ink) = when (theme) {
+        AppTheme.Dark -> Color(0xFF262836) to Color(0xFFA9BAFF)
+        AppTheme.Oled -> Color.Black to Color(0xFFC1C8DC)
+        AppTheme.Amber -> Color(0xFF231D13) to Color(0xFFE4B462)
+        AppTheme.Monet -> Color(0xFFEEFAF5) to Color(0xFF2D8878)
+        else -> Color.White to Color(0xFF566BD8)
     }
-    val accent = if (theme == AppTheme.Amber) Color(0xFFE4B462) else colors.accentPrimary
-    Column(Modifier.size(width = 40.dp, height = 28.dp).clip(RoundedCornerShape(6.dp))
-        .background(background).padding(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Box(Modifier.width(20.dp).height(3.dp).background(if (background.red < 0.5f) Color.White.copy(alpha = 0.7f) else Color.Black.copy(alpha = 0.45f), CircleShape))
-        Box(Modifier.width(13.dp).height(3.dp).background(accent, CircleShape))
-        Box(Modifier.width(24.dp).height(3.dp).background(accent.copy(alpha = 0.25f), CircleShape))
+    Box(Modifier.widthIn(max = 101.dp).fillMaxWidth()
+        .then(if (selected) Modifier.border(2.dp, colors.accentPrimary, RoundedCornerShape(21.dp)) else Modifier)
+        .padding(5.dp)) {
+        Column(Modifier.fillMaxWidth().height(121.dp).clip(RoundedCornerShape(16.dp))
+            .background(background)
+            .then(if (theme == AppTheme.System) Modifier.background(Brush.linearGradient(
+                .49f to Color.White, .5f to Color(0xFF24262C))) else Modifier)
+            .border(1.dp, Color(0x33848797), RoundedCornerShape(16.dp)).padding(horizontal = 10.dp, vertical = 13.dp)) {
+            Spacer(Modifier.height(3.dp))
+            Box(Modifier.align(Alignment.CenterHorizontally).size(24.dp).background(ink, CircleShape))
+            Spacer(Modifier.height(13.dp))
+            Box(Modifier.fillMaxWidth(.95f).height(4.dp).background(Color(0x538E96A5), CircleShape))
+            Spacer(Modifier.height(7.dp))
+            Box(Modifier.fillMaxWidth(.74f).height(4.dp).background(Color(0x538E96A5), CircleShape))
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.fillMaxWidth().height(13.dp).background(ink, CircleShape))
+        }
     }
 }
 
@@ -7191,82 +7218,34 @@ private fun SettingsAccountHeader(
     onOpenAccountManagement: () -> Unit,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
 ) {
-    val colors = LocalRagentColors.current
     val accountState by accountsViewModel?.state?.collectAsStateWithLifecycle() ?: remember {
         mutableStateOf(com.andysagent.ragent.feature.workbench.accounts.GoogleAccountUiState())
     }
-    LaunchedEffect(accountsViewModel) {
-        accountsViewModel?.onEvent(AccountsEvent.Refresh)
-    }
+    LaunchedEffect(accountsViewModel) { accountsViewModel?.onEvent(AccountsEvent.Refresh) }
     val signedIn = accountState.hasVerifiedAccountSession
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .widthIn(max = RagentSizes.ContentMaxWidth)
-            .padding(vertical = 2.dp),
-    ) {
-        if (signedIn) {
-            // Account is a quiet identity/status line instead of a profile
-            // hero card. This prevents Settings from competing with the
-            // navigation dock or imitating an unrelated mobile settings app.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .agentoPressScale(pressedScale = 0.985f, onClick = onOpenAccountManagement)
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                GoogleAccountAvatar(accountState.accountProfile, size = 40.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                    Text(
-                        text = accountState.accountProfile?.displayName?.ifBlank {
-                            stringResource(R.string.settings_google_account)
-                        } ?: stringResource(R.string.settings_google_account),
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 20.sp),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    accountState.accountProfile?.email?.let { email ->
-                        if (email.isNotBlank()) {
-                            Text(
-                                text = email,
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                color = colors.secondaryContent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
+    val unavailable = accountState.status == GoogleAccountStatus.VerificationUnavailable
+    val checking = accountState.status == GoogleAccountStatus.Checking && accountsViewModel != null
+    Column(Modifier.fillMaxWidth()) {
+        MobileList.Profile(
+            title = stringResource(R.string.ml_profile),
+            subtitle = stringResource(when {
+                signedIn -> R.string.ml_privacy
+                checking -> R.string.settings_account_checking
+                unavailable -> R.string.settings_account_unverified
+                else -> R.string.settings_sign_in
+            }),
+            onClick = {
+                when {
+                    signedIn -> onOpenAccountManagement()
+                    unavailable -> accountsViewModel?.onEvent(AccountsEvent.Refresh)
+                    !checking -> onRequestGoogleSignIn(GoogleSignInRequest.Account)
                 }
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.ChevronRight,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = colors.tertiaryContent,
-                )
-            }
-        }
-        if (!signedIn) {
-            if (accountState.status == GoogleAccountStatus.Checking && accountsViewModel != null) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AgentoProgress(modifier = Modifier.size(20.dp))
-                    Text(stringResource(R.string.settings_account_checking), color = colors.secondaryContent)
-                }
-            } else if (accountState.status == GoogleAccountStatus.VerificationUnavailable) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.settings_account_unverified), color = colors.secondaryContent)
-                    AgentoButton(stringResource(R.string.settings_retry_account_check),
-                        { accountsViewModel?.onEvent(AccountsEvent.Refresh) }, secondary = true,
-                        modifier = Modifier.widthIn(min = 168.dp, max = 224.dp))
-                }
-            } else {
-                AgentoSettingRow(leadingIcon = { GoogleBrandIcon() }, title = stringResource(R.string.settings_google_account),
-                    subtitle = stringResource(R.string.settings_sign_in), showDivider = false,
-                    onClick = { onRequestGoogleSignIn(GoogleSignInRequest.Account) })
-            }
-        }
+            },
+            avatar = if (checking) ({ AgentoProgress(modifier = Modifier.size(20.dp)) }) else null,
+        )
+        if (unavailable && !signedIn) AgentoButton(stringResource(R.string.settings_retry_account_check),
+            { accountsViewModel?.onEvent(AccountsEvent.Refresh) }, secondary = true,
+            modifier = Modifier.padding(top = 8.dp), actionWidth = AgentoActionWidth.Primary)
         accountState.errorMessage?.let { AgentoErrorText(it) }
     }
 }
@@ -7283,31 +7262,18 @@ private fun SettingsGoogleAccountManagement(
     }
     var confirmSignOut by rememberDestinationFlag("settings-confirm-sign-out")
     val profile = accountsState.accountProfile
-    SettingsGroup(
-        modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth),
-    ) {
+    if (accountsState.hasVerifiedAccountSession) {
+        MobileList.Hero(AgentoWebGlyph.User, profile?.displayName?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.ml_profile), profile?.email, Modifier.padding(bottom = 22.dp))
+    }
+    SettingsGroup(modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth)) {
         if (accountsState.hasVerifiedAccountSession) {
-            Row(
-                Modifier.fillMaxWidth().padding(RagentSpacing.Standard),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Standard),
-            ) {
-                GoogleAccountAvatar(profile, size = 48.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        profile?.displayName ?: stringResource(R.string.settings_google_account),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    profile?.email?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colorsForSettings().secondaryContent) }
-                }
-            }
             Box(Modifier.padding(horizontal = 16.dp)) { AccountDataRequests(showTitle = false) }
             Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                 AgentoButton(
                     text = stringResource(R.string.settings_sign_out_phone),
                     onClick = { confirmSignOut = true },
-                    modifier = Modifier.widthIn(min = 200.dp, max = 280.dp),
+                    actionWidth = AgentoActionWidth.Primary,
                     secondary = true,
                     secondaryContainerColor = LocalRagentColors.current.canvas,
                     labelMaxLines = 2,
@@ -7322,7 +7288,7 @@ private fun SettingsGoogleAccountManagement(
                 AgentoButton(
                     text = stringResource(R.string.settings_retry_account_check),
                     onClick = { accountsViewModel.onEvent(AccountsEvent.Refresh) },
-                    modifier = Modifier.widthIn(min = 200.dp, max = 280.dp),
+                    actionWidth = AgentoActionWidth.Primary,
                     secondary = true,
                 )
             }
@@ -7331,7 +7297,7 @@ private fun SettingsGoogleAccountManagement(
                 AgentoButton(
                     text = stringResource(R.string.settings_sign_in),
                     onClick = { onRequestGoogleSignIn(GoogleSignInRequest.Account) },
-                    modifier = Modifier.widthIn(min = 200.dp, max = 280.dp),
+                    actionWidth = AgentoActionWidth.Primary,
                     leadingIcon = { GoogleBrandIcon() },
                 )
             }

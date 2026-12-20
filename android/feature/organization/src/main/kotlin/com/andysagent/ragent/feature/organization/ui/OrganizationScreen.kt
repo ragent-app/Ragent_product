@@ -1,6 +1,10 @@
 package com.andysagent.ragent.feature.organization.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -131,6 +135,8 @@ fun OrganizationScreenContent(
         return
     }
     var selectedId by remember { mutableStateOf<String?>(null) }
+    var rosterOpen by remember(embeddedRootId) { mutableStateOf(false) }
+    BackHandler(enabled = embedded && rosterOpen) { rosterOpen = false }
     var selectedNode by remember { mutableStateOf<com.andysagent.ragent.feature.organization.presentation.RenderedNodeUiState?>(null) }
     var expanded by remember { mutableStateOf(false) }
     var deleted by remember { mutableStateOf(false) }
@@ -141,6 +147,21 @@ fun OrganizationScreenContent(
     val currentCluster = selectedId?.let { id -> uiState.nodes.firstOrNull { it.isCluster && id in it.clusterChildIds } }
     val anchorId = currentNode?.id ?: currentCluster?.id
     val anchor = anchorId?.let { anchors[it] }
+    fun selectNode(id: String) {
+        val node = uiState.nodes.firstOrNull { it.id == id } ?: return
+        rosterOpen = false
+        val point = anchors[id]
+        if (embedded && id == embeddedRootId && point != null) {
+            onRootClick(Rect(point.center.x - point.radius, point.center.y - point.radius,
+                point.center.x + point.radius, point.center.y + point.radius))
+        } else if (node.isCluster) onNodeClick(id)
+        else if (point != null && selectedId == null) {
+            selectedId = id
+            selectedNode = node
+            deleted = false
+            expanded = true
+        }
+    }
     LaunchedEffect(openNodeId, uiState.nodes, anchors, selectedId) {
         val requested = openNodeId ?: return@LaunchedEffect
         val node = uiState.nodes.firstOrNull { it.id == requested }
@@ -163,7 +184,7 @@ fun OrganizationScreenContent(
         var taskHeight by remember { mutableIntStateOf(0) }
         var activityHeight by remember { mutableIntStateOf(0) }
         val usedHeight = with(density) { (navigationHeight + taskHeight + activityHeight).toDp() }
-        val graphHeight = if (embedded) maxHeight else if (maxHeight < 500.dp || density.fontScale >= 1.5f) 300.dp else (maxHeight - usedHeight).coerceIn(280.dp, 460.dp)
+        val graphHeight = if (embedded) (maxHeight - 44.dp).coerceAtLeast(0.dp) else if (maxHeight < 500.dp || density.fontScale >= 1.5f) 300.dp else (maxHeight - usedHeight).coerceIn(280.dp, 460.dp)
         Column(
             Modifier.fillMaxSize().verticalScroll(pageScroll),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -171,6 +192,25 @@ fun OrganizationScreenContent(
             Column(Modifier.fillMaxWidth().then(if (embedded) Modifier else Modifier.widthIn(max = 600.dp).padding(horizontal = 20.dp))) {
                 val members = uiState.nodes.flatMap { if (it.isCluster) it.clusterChildIds else listOf(it.id) }.toSet().size
                 if (!embedded) OrganizationNavigation(onBack, members, onOpenWorkItems, onOpenTeamMessages, onReset, Modifier.onSizeChanged { navigationHeight = it.height })
+                if (embedded) {
+                    Row(Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Row(Modifier.weight(1f, fill = false).fillMaxHeight()
+                            .agentoPressScale(pressedScale = .98f, onClick = { rosterOpen = !rosterOpen }),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AgentoWebIcon(AgentoWebGlyph.Users, null, Modifier.size(17.dp), colors.secondaryContent)
+                            Text(stringResource(R.string.organization_member_count, members), color = colors.secondaryContent,
+                                fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            AgentoWebIcon(if (rosterOpen) AgentoWebGlyph.ChevronDown else AgentoWebGlyph.ChevronRight,
+                                null, Modifier.size(13.dp), colors.tertiaryContent)
+                        }
+                        if (onOpenWorkItems != null) Box(Modifier.size(44.dp).agentoPressScale(pressedScale = .94f, onClick = onOpenWorkItems),
+                            contentAlignment = Alignment.Center) {
+                            AgentoWebIcon(AgentoWebGlyph.Inbox, stringResource(R.string.organization_work),
+                                Modifier.size(21.dp), colors.secondaryContent)
+                        }
+                    }
+                }
                 if (!embedded) Column(Modifier.fillMaxWidth().onSizeChanged { taskHeight = it.height }.padding(top = 20.dp, bottom = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.organization_current_task), color = colors.secondaryContent, fontSize = 12.sp, lineHeight = 18.sp)
@@ -196,14 +236,8 @@ fun OrganizationScreenContent(
                     }
                 }
                 if (embedded || (navigationHeight > 0 && taskHeight > 0 && activityHeight > 0)) {
-                    OrganizationGraph(uiState, onPan, onZoom, { id ->
-                        val node = uiState.nodes.firstOrNull { it.id == id }
-                        if (embedded && embeddedRootId != null && id == embeddedRootId) anchors[id]?.let { onRootClick(Rect(it.center.x - it.radius, it.center.y - it.radius, it.center.x + it.radius, it.center.y + it.radius)) }
-                        else if (node?.isCluster == true) onNodeClick(id)
-                        else if (node != null && anchors[id] != null && selectedId == null) {
-                            selectedId = id; selectedNode = node; deleted = false; expanded = true
-                        }
-                    }, onNodeDoubleTap, onSizeChanged, modifier = Modifier.fillMaxWidth().height(graphHeight).clip(AgentoShapes.SurfaceLargeShape),
+                    OrganizationGraph(uiState, onPan, onZoom, ::selectNode,
+                        onNodeDoubleTap, onSizeChanged, modifier = Modifier.fillMaxWidth().height(graphHeight).clip(AgentoShapes.SurfaceLargeShape),
                         hiddenNodeId = anchorId ?: embeddedRootId?.takeIf { embedded && rootHidden }, onAdvancePhysicsFrame = onAdvancePhysicsFrame, onReportBirthSurfaceGaps = onReportBirthSurfaceGaps, onAnchorsChanged = { latest, bounds ->
                             if (anchors != latest) anchors = latest
                             if (embedded) {
@@ -239,6 +273,34 @@ fun OrganizationScreenContent(
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
+        }
+        if (embedded) {
+            val duration = motionPolicy().duration(190)
+            AnimatedVisibility(visible = rosterOpen, enter = fadeIn(tween(duration)), exit = fadeOut(tween(duration)),
+                modifier = Modifier.fillMaxSize().padding(top = 44.dp)) {
+                Column(Modifier.fillMaxSize().background(colors.canvas).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Column(Modifier.fillMaxWidth().clip(AgentoShapes.SurfaceLargeShape)
+                        .background(if (colors.canvas.luminance() < .5f) colors.quietSurface else colors.paper)) {
+                        uiState.nodes.forEach { node ->
+                            Row(Modifier.fillMaxWidth().heightIn(min = 72.dp)
+                                .agentoPressScale(pressedScale = .98f, onClick = { selectNode(node.id) })
+                                .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AgentoWebIcon(if (node.isCluster) AgentoWebGlyph.Users else AgentoWebGlyph.Agent,
+                                    null, Modifier.size(24.dp), colors.secondaryContent)
+                                Column(Modifier.weight(1f)) {
+                                    Text(node.displayName, fontSize = 15.sp, color = colors.primaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    (node.taskSummary ?: node.professionName)?.takeIf { it.isNotBlank() }?.let {
+                                        Text(it, fontSize = 13.sp, color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                AgentoWebIcon(AgentoWebGlyph.ChevronRight, null, Modifier.size(14.dp), colors.tertiaryContent)
+                            }
+                        }
+                    }
+                }
+            }
         }
         val rootAnchor = anchors[embeddedRootId]
         LaunchedEffect(revealRoot, rootAnchor, viewport) {

@@ -164,6 +164,21 @@ data class RuntimeCatalogMetadata(
     val modelCount: Int = 0,
 )
 
+// Mirrors static/chat/codex-text-model.js for older hosts returning a mixed
+// OpenAI inventory. Keep unknown gateway aliases and the original scoped ID.
+private val codexNonChatModel = Regex(
+    "^(?:tts-1|whisper-1|dall-e-[23]|sora-2|text-embedding|(?:omni|text)-moderation|" +
+        "gpt-(?:image|realtime|audio|live|transcribe)|gpt-4o(?:-mini)?-(?:audio|realtime|transcribe|tts))(?:-|$)",
+    RegexOption.IGNORE_CASE,
+)
+private val codexModelProviderSuffix = Regex("@[A-Za-z0-9_.-]+$")
+
+fun isCodexTextModel(id: String): Boolean {
+    val scoped = id.trim().replace(codexModelProviderSuffix, "")
+    val name = if (scoped.startsWith("openai/", ignoreCase = true)) scoped.drop(7) else scoped
+    return name.isNotEmpty() && !codexNonChatModel.containsMatchIn(name)
+}
+
 data class RuntimeModelOption(
     val id: String,
     val label: String,

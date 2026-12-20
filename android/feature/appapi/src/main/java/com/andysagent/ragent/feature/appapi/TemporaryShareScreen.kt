@@ -16,8 +16,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.andysagent.ragent.core.designsystem.AgentoActionWidth
+import com.andysagent.ragent.core.designsystem.agentoActionWidth
 import com.andysagent.ragent.core.designsystem.RagentSizes
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
 
@@ -194,18 +197,20 @@ fun TemporaryShareScreen(state: TemporaryShareUiState, onInstruction: (String) -
             }
             Button(onClick = onSubmit,
                 enabled = canSubmitTemporaryShare(state),
-                modifier = Modifier.fillMaxWidth().testTag("temporary-share-submit")) {
+                modifier = Modifier.agentoActionWidth(AgentoActionWidth.Primary).testTag("temporary-share-submit")) {
                 Text(stringResource(when {
                     state.busy -> R.string.temporary_share_sending
                     state.operationId != null -> R.string.temporary_share_check
                     else -> R.string.temporary_share_send
-                }))
+                }), textAlign = TextAlign.Center)
             }
             if (state.runId != null && state.ready) OutlinedButton(onClick = onCheckResult,
-                enabled = !state.busy, modifier = Modifier.fillMaxWidth(),
+                enabled = !state.busy,
+                modifier = Modifier.agentoActionWidth(AgentoActionWidth.Short),
+                contentPadding = PaddingValues(horizontal = 40.dp, vertical = 10.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalRagentColors.current.accentPrimary),
             ) {
-                Text(stringResource(R.string.temporary_share_check_result))
+                Text(stringResource(R.string.temporary_share_check_result), textAlign = TextAlign.Center)
             }
         }
     }

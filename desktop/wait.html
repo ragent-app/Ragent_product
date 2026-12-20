@@ -6,23 +6,33 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
   <title>Ragent</title>
   <style>
-    :root { color-scheme: light dark; font: 15px "Segoe UI", sans-serif; }
+    :root {
+      color-scheme: light dark;
+      font: 15px -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      --canvas: #f5f6fa;
+      --paper: #fff;
+      --ink: #191a1e;
+      --muted: #656a76;
+    }
     * { box-sizing: border-box; }
-    body { display: grid; min-height: 100vh; margin: 0; place-items: center; background: #f4f6fa; color: #20242b; }
-    main { width: min(460px, calc(100% - 40px)); padding: 36px; border: 1px solid #dce2ec; border-radius: 20px; background: white; box-shadow: 0 12px 40px #16244714; text-align: center; }
-    img { width: 72px; height: 72px; object-fit: contain; }
-    h1 { margin: 15px 0 7px; font-size: 22px; }
-    p { margin: 0; color: #5b6472; line-height: 1.5; }
-    .detail { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: #f2f4f8; color: #4a5362; font-size: 12.5px; line-height: 1.45; word-break: break-word; text-align: left; }
+    body { display: grid; min-height: 100vh; margin: 0; place-items: center; background: var(--canvas); color: var(--ink); }
+    main { width: min(390px, calc(100% - 40px)); padding-block: 32px; text-align: center; }
+    img { width: 68px; height: 68px; object-fit: contain; border-radius: 17px; }
+    h1 { margin: 20px 0 10px; font-size: 25px; letter-spacing: -.03em; font-weight: 650; }
+    p { margin: 0; color: var(--muted); line-height: 1.55; text-wrap: pretty; }
+    .detail { margin-top: 16px; padding: 14px 16px; border-radius: 16px; background: var(--paper); color: var(--ink); font-size: 13px; word-break: break-word; text-align: left; }
     .detail[hidden] { display: none; }
-    button { min-height: 42px; margin-top: 22px; padding: 0 22px; border: 0; border-radius: 22px; background: #315bd7; color: white; font: inherit; font-weight: 650; cursor: pointer; }
+    button { min-height: 44px; margin-top: 26px; padding: 0 24px; border: 0; border-radius: 22px; background: var(--ink); color: var(--paper); font: inherit; font-weight: 600; cursor: pointer; }
     button:disabled { opacity: 0.6; cursor: default; }
     button:focus-visible { outline: 3px solid #9db3ff; outline-offset: 3px; }
     @media (prefers-color-scheme: dark) {
-      body { background: #161b22; color: #eef1f7; }
-      main { border-color: #394150; background: #202731; }
-      p { color: #b0bac9; }
-      .detail { background: #171d26; color: #b8c2d1; }
+      :root { --canvas: #09090b; --paper: #191a1e; --ink: #f4f5f8; --muted: #a9afb9; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      main { animation: enter .3s cubic-bezier(.2,.75,.22,1); }
+      @keyframes enter { from { opacity: 0; transform: translateY(10px); } }
+      button { transition: transform .2s, opacity .2s; }
+      button:enabled:active { transform: scale(.97); }
     }
   </style>
 </head>

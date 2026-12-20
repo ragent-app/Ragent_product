@@ -496,9 +496,11 @@ private fun CaptureDock(state: CaptureUiState, onEvent: (CaptureEvent) -> Unit, 
                 }),
                     color = colors.secondaryContent, style = MaterialTheme.typography.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-            AgentoButton(stringResource(R.string.api_capture_stop_waiting), { onEvent(CaptureEvent.StopWaiting) }, Modifier.fillMaxWidth(), secondary = true, labelMaxLines = 2)
+            AgentoButton(stringResource(R.string.api_capture_stop_waiting), { onEvent(CaptureEvent.StopWaiting) },
+                secondary = true, actionWidth = AgentoActionWidth.Primary)
         } else if (state.canReturnSelection) {
-            AgentoButton(stringResource(R.string.api_selection_replace), { onEvent(CaptureEvent.ReturnSelection) }, Modifier.fillMaxWidth(), labelMaxLines = 3)
+            AgentoButton(stringResource(R.string.api_selection_replace), { onEvent(CaptureEvent.ReturnSelection) },
+                actionWidth = AgentoActionWidth.Primary)
         } else if (hasSubmit) {
             val intakeStatus = state.intakeObservation?.takeIf {
                 state.requiresIntake && draft.operationId == null && it.targetId == draft.targetInstanceId
@@ -509,20 +511,21 @@ private fun CaptureDock(state: CaptureUiState, onEvent: (CaptureEvent) -> Unit, 
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 AgentoButton(stringResource(R.string.share_intake_retry_check), { onEvent(CaptureEvent.RetryIntakeSupport) },
-                    Modifier.fillMaxWidth(), enabled = state.editable, secondary = true, labelMaxLines = 2)
+                    enabled = state.editable, secondary = true, actionWidth = AgentoActionWidth.Primary)
             }
             if (!compact && intakeStatus !in setOf(CaptureIntakeStatus.UNSUPPORTED, CaptureIntakeStatus.UNAVAILABLE))
                 Text(stringResource(submitHint(state)), color = colors.secondaryContent, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             AgentoButton(stringResource(if (draft.operationId == null) R.string.api_capture_submit else R.string.api_capture_resume),
-                { onEvent(CaptureEvent.Submit) }, Modifier.fillMaxWidth().testTag("capture-submit"), enabled = state.canSubmit, decision = !compact,
-                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.TriangleSend, null, Modifier.size(18.dp)) }, labelMaxLines = 2)
+                { onEvent(CaptureEvent.Submit) }, Modifier.testTag("capture-submit"), enabled = state.canSubmit, decision = !compact,
+                leadingIcon = { AgentoWebIcon(AgentoWebGlyph.TriangleSend, null, Modifier.size(18.dp)) },
+                actionWidth = AgentoActionWidth.Primary)
             if (state.supportsBackgroundDelivery && state.selectionMode == CaptureSelectionMode.NONE) {
                 if (!compact) Text(stringResource(R.string.api_capture_background_hint), color = colors.secondaryContent,
                     style = MaterialTheme.typography.bodySmall)
                 AgentoButton(stringResource(R.string.api_capture_background),
-                    { onEvent(CaptureEvent.SubmitInBackground) }, Modifier.fillMaxWidth().testTag("capture-submit-background"),
-                    enabled = state.canSubmitInBackground, secondary = true, labelMaxLines = 2)
+                    { onEvent(CaptureEvent.SubmitInBackground) }, Modifier.testTag("capture-submit-background"),
+                    enabled = state.canSubmitInBackground, secondary = true, actionWidth = AgentoActionWidth.Primary)
             }
         }
         if (!compact) Text(stringResource(if (state.dirty) R.string.api_saving else R.string.share_saved), color = colors.secondaryContent,

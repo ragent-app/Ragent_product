@@ -41,7 +41,7 @@ function modelsFromResponse(response) {
   return result.length ? result : null;
 }
 
-function isolatedEnvironment(dir, token) {
+export function isolatedHarnessEnvironment(dir) {
   const env = {};
   // PATH is needed by npm's CLI shim; never inherit provider credentials,
   // proxy endpoints, plugin settings or Node startup options.
@@ -49,11 +49,10 @@ function isolatedEnvironment(dir, token) {
     if (process.env[key]) env[key] = process.env[key];
   }
   Object.assign(env, {
-    HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: dir,
+    HOME: dir, USERPROFILE: dir,
     APPDATA: join(dir, 'appdata'), LOCALAPPDATA: join(dir, 'localappdata'),
     XDG_CONFIG_HOME: join(dir, 'config'), XDG_DATA_HOME: join(dir, 'data'),
     XDG_CACHE_HOME: join(dir, 'cache'), TMP: dir, TEMP: dir, TMPDIR: dir,
-    CLAUDE_CODE_OAUTH_TOKEN: token,
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
   });
   return env;
@@ -72,7 +71,7 @@ export async function discoverClaudeSetupTokenModels({ token } = {}) {
     const tempRoot = tmpdir();
     await mkdir(tempRoot, { recursive: true });
     dir = await mkdtemp(join(tempRoot, 'ragent-claude-models-'));
-    const env = isolatedEnvironment(dir, token);
+    const env = { ...isolatedHarnessEnvironment(dir), CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_OAUTH_TOKEN: token };
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--safe-mode', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--setting-sources', '', '--settings', '{"enabledPlugins":{}}'];

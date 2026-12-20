@@ -940,6 +940,17 @@ export class RagentWebRemoteClient {
       if (bearer) requestHeaders.Authorization = `Bearer ${bearer}`;
     }
 
+    // Give these long POSTs their host budget (90s inference or 10min npm)
+    // plus time to deliver the final response. Data-channel drain, heartbeat
+    // and ordinary API requests keep their original deadlines.
+    let responseDeadline = this.requestTimeoutMs;
+    if (method === 'POST') {
+      if (/^\/api\/responsibilities\/voice\/sessions\/[^/?]+\/turn$/.test(path)) {
+        responseDeadline = Math.max(responseDeadline, 120_000);
+      } else if (/^\/api\/harnesses\/[^/?]+\/(?:install|upgrade)$/.test(path)) {
+        responseDeadline = Math.max(responseDeadline, 630_000);
+      }
+    }
     const promise = new Promise((resolve, reject) => {
       const onAbort = () => {
         this._rejectPending(id, new DOMException('Aborted', 'AbortError'));
@@ -947,7 +958,7 @@ export class RagentWebRemoteClient {
       const timer = setTimeout(() => {
         signal?.removeEventListener?.('abort', onAbort);
         this._rejectPending(id, new Error(`P2P request timed out: ${method} ${path}`));
-      }, this.requestTimeoutMs);
+      }, responseDeadline);
       signal?.addEventListener?.('abort', onAbort, { once: true });
       this.pending.set(id, {
         resolve: (value) => { signal?.removeEventListener?.('abort', onAbort); resolve(value); },

@@ -213,6 +213,7 @@ internal fun ConnectionStatusBanner(
     modifier: Modifier = Modifier,
     backdropLayer: GraphicsLayer? = null,
     backdropOrigin: IntOffset = IntOffset.Zero,
+    unsentDraft: Boolean = false,
 ) {
     if (connection == AgentConnectionStatus.Connected) return
     val colors = LocalRagentColors.current
@@ -261,7 +262,9 @@ internal fun ConnectionStatusBanner(
                     tint = accent,
                 )
                 Text(
-                    text = stringResource(messageRes),
+                    text = stringResource(if (unsentDraft && connection in setOf(
+                        AgentConnectionStatus.Connecting, AgentConnectionStatus.Reconnecting
+                    )) R.string.ct_restore_send else messageRes),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.primaryContent,

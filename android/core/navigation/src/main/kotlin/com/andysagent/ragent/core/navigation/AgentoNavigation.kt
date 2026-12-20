@@ -19,22 +19,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.border
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -76,9 +73,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Constraints
@@ -90,8 +84,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.andysagent.ragent.core.designsystem.RagentMotion
 import com.andysagent.ragent.core.designsystem.RagentSizes
-import com.andysagent.ragent.core.designsystem.RagentSpacing
 import com.andysagent.ragent.core.designsystem.AgentoShapes
+import com.andysagent.ragent.core.designsystem.AgentoNavigationGlass
+import com.andysagent.ragent.core.designsystem.agentoDockRefraction
 import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
 import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
 import com.andysagent.ragent.core.designsystem.AgentoGlassMaterial
@@ -111,11 +106,9 @@ enum class ProjectNavLevel {
 }
 
 enum class AgentoDestination(val labelRes: Int, val icon: AgentoWebGlyph) {
-    // Routes remain stable for existing navigation and deep links. Home is the
-    // notification-driven starting surface; device management belongs in
-    // Settings and must not displace it.
+    // Keep route names for deep links. The middle destination opens Ragent.
     Sessions(R.string.navigation_chat, AgentoWebGlyph.ChatBubble),
-    Home(R.string.navigation_home, AgentoWebGlyph.Home),
+    Home(R.string.navigation_home, AgentoWebGlyph.Ragent),
     Settings(R.string.navigation_settings, AgentoWebGlyph.Settings),
 
     ;
@@ -266,16 +259,16 @@ fun AgentoAdaptiveScaffold(
         }
     }
 
-    val isDark = colors.canvas.red < 0.5f
+    val ime = WindowInsets.ime
+    val deviceDensity = LocalDensity.current
+    val keyboardVisible by remember(ime, deviceDensity) { derivedStateOf { ime.getBottom(deviceDensity) > 0 } }
     // Keep the root edge-to-edge. The navigation is an overlay, so destination
     // surfaces can paint and scroll all the way to the bottom behind the dock
     // instead of receiving Scaffold's reserved bottom-bar inset.
     Layout(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                brush = if (isDark) AgentoFrostedTokens.AtmosphericCanvasDark else AgentoFrostedTokens.AtmosphericCanvasLight,
-            ),
+            .background(if (backStackDestination == AgentoDestination.Home) colors.paper else colors.canvas),
         content = {
         Box(
             modifier = Modifier
@@ -429,23 +422,29 @@ fun AgentoAdaptiveScaffold(
         // its relevant page, so the dock never competes with an empty state
         // or appears as an unexplained fourth primary action.
         AnimatedVisibility(
-            visible = dockVisible,
-            enter = fadeIn(RagentMotion.Spatial) + slideInVertically(
-                initialOffsetY = { it / 3 },
-                animationSpec = RagentMotion.SpatialOffset,
-            ),
-            exit = fadeOut(RagentMotion.Spatial) + slideOutVertically(
-                targetOffsetY = { it / 3 },
-                animationSpec = RagentMotion.SpatialOffset,
-            ),
+            visible = dockVisible && !keyboardVisible,
+            enter = when (motionPolicy.preference) {
+                MotionPreference.None -> EnterTransition.None
+                MotionPreference.Reduced -> fadeIn(tween(100))
+                MotionPreference.Full -> fadeIn(RagentMotion.Spatial) + slideInVertically(
+                    initialOffsetY = { it / 3 },
+                    animationSpec = RagentMotion.SpatialOffset,
+                )
+            },
+            exit = when {
+                keyboardVisible || motionPolicy.preference == MotionPreference.None -> ExitTransition.None
+                motionPolicy.preference == MotionPreference.Reduced -> fadeOut(tween(100))
+                else -> fadeOut(RagentMotion.Spatial) + slideOutVertically(
+                    targetOffsetY = { it / 3 },
+                    animationSpec = RagentMotion.SpatialOffset,
+                )
+            },
         ) {
             CompositionLocalProvider(LocalNavigationPeerClockStore provides peerClockStore) {
                 AgentoBottomNavigation(
                     modifier = Modifier
-                        .widthIn(max = 520.dp)
-                        .padding(horizontal = RagentSpacing.Gutter)
                         .navigationBarsPadding()
-                        .padding(bottom = 10.dp),
+                        .padding(bottom = 8.dp),
                     selected = backStackDestination,
                     pendingSelection = pendingSelection,
                     onDestinationSelected = ::navigateTo,
@@ -470,13 +469,7 @@ fun AgentoAdaptiveScaffold(
     }
 }
 
-/**
- * A quiet foreground dock. Labels are retained only when every destination
- * fits comfortably; larger type or constrained space uses icons with full
- * accessibility names instead of truncated labels. The selection is a clear glass
- * lens, not a filled navigation chip: active color belongs to the glyph and
- * label, while the material simply separates controls from page content.
- */
+/** Icon-only tray. Retain the localized TalkBack and keyboard actions. */
 @Composable
 fun AgentoBottomNavigation(
     selected: AgentoDestination,
@@ -489,27 +482,12 @@ fun AgentoBottomNavigation(
     pendingSelection: AgentoDestination? = null,
 ) {
     val policy = LocalMotionPolicy.current
-    val density = LocalDensity.current
-    val largeType = density.fontScale >= 1.6f
-    val dockHeight = if (largeType) RagentSizes.BottomNavigation
-        else maxOf(RagentSizes.BottomNavigation, (30f + 16f * density.fontScale).dp)
-    val selectionHeight = dockHeight - 8.dp
-    val labels = PrimaryDestinations.map { stringResource(it.labelRes) }
-    val labelStyle = androidx.compose.material3.MaterialTheme.typography.labelSmall
-        .copy(fontWeight = FontWeight.SemiBold)
-    val textMeasurer = rememberTextMeasurer()
-    // Measure the widest selected-state label, not only the current selection.
-    // Changing tabs must not unexpectedly bring clipped text back into the dock.
-    val labelSizes = remember(labels, labelStyle, textMeasurer, density) {
-        labels.map { textMeasurer.measure(it, labelStyle, softWrap = false, maxLines = 1).size }
-    }
+    val dockHeight = RagentSizes.BottomNavigation
+    val selectionHeight = RagentSizes.BottomNavigationSelection
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
     val navigationOffset = remember { mutableStateOf(IntOffset.Zero) }
     val pageBackdropOrigin = LocalAgentoPageBackdropOrigin.current
-    // Chat keeps the wide dock because it can carry its contextual creation
-    // action. On the other primary pages the dock contracts to the exact
-    // resting composer silhouette, rather than reading as a full-width bar.
     val peerStore = LocalNavigationPeerClockStore.current
     val peerClock = peerStore?.clock?.takeIf { it.entering() }
     // A direct UDF request can precede NavHost's new child by a frame. Keep
@@ -543,9 +521,7 @@ fun AgentoBottomNavigation(
     var contactDown by remember { mutableStateOf(false) }
     val contactPressure = rememberNavigationContactLoad()
     var contactLoad by contactPressure
-    val physicalContactSlot = (contact.x * 3f).toInt().coerceIn(0, 2)
-    val contactSlot = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 2 - physicalContactSlot else physicalContactSlot
-    val touchingSelection = contactDown && (dragFrame != null || contactSlot == visualDestination.ordinal)
+    val touchingSelection = contactDown || dragFrame != null
     val contactStrength by animateFloatAsState(if (touchingSelection) contactLoad else 0f,
         animationSpec = when (policy.preference) {
             MotionPreference.None -> snap()
@@ -553,7 +529,7 @@ fun AgentoBottomNavigation(
             MotionPreference.Full -> spring(dampingRatio = .85f, stiffness = 700f)
         }, label = "dock-contact")
     val selectionTone by animateFloatAsState(
-        if (touchingSelection) .10f + .05f * contactLoad else .10f,
+        colors.navigationSelection.alpha + if (touchingSelection) (if (isDark) .06f else .045f) * contactLoad else 0f,
         animationSpec = if (policy.preference == MotionPreference.None) snap() else tween(100), label = "dock-contact-tone")
     if (peerStore == null) {
         LaunchedEffect(dockTarget, policy.preference, gestureRevision) { dockMotion.retarget(dockTarget, policy.preference) }
@@ -607,30 +583,21 @@ fun AgentoBottomNavigation(
             .height(dockHeight),
         contentAlignment = Alignment.Center,
     ) {
-        // Decide label visibility from the narrowest resting geometry, so
-        // icon/label layout doesn't switch halfway through the morph.
-        val minimumSlotWidth = minOf(
-            maxWidth * RagentSizes.CollapsedComposerWidthFraction,
-            maxWidth -
-                if (onCreateSession != null || onCreateProject != null) RagentSizes.BottomNavigation + 10.dp else 0.dp,
-        ) / PrimaryDestinations.size
-        val showLabels = !largeType && with(density) {
-            labelSizes.all { size ->
-                size.width.toDp() <= minimumSlotWidth - 16.dp &&
-                    size.height.toDp() + 22.dp <= selectionHeight - 8.dp
-            }
-        }
-        // The shell and action share continuously allocated space; no fixed
-        // AnimatedVisibility slot suddenly appears or disappears.
-        // Read the continuous state only during measure/placement. The outer
-        // constraint scope and label decisions remain stable throughout a morph.
+        // Keep the tray size constant across destinations. A contextual
+        // action, when provided by the host, owns a separate leading slot.
+        val trayWidth = (maxWidth * .60f).coerceIn(202.dp, 240.dp)
+        val slot = { dockFrame().lensSlot }
+        val lift = { if (policy.preference == MotionPreference.Full) contactStrength else 0f }
+        val home = visualDestination == AgentoDestination.Home
         Layout(content = {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(dockHeight)
                 .testTag("bottom-navigation-shell")
-                .agentoAmbientShadow(elevation = 8.dp, shape = AgentoShapes.PillShape, alpha = .035f, spotAlpha = .015f)
+                .then(if (home) Modifier else Modifier.agentoAmbientShadow(
+                    elevation = 10.dp, shape = AgentoShapes.PillShape, alpha = .06f, spotAlpha = .025f,
+                ))
                 .pointerInput(Unit) {
                     // Horizontal drag callbacks omit purely vertical moves. Observe
                     // all positions before release without consuming child taps.
@@ -646,8 +613,8 @@ fun AgentoBottomNavigation(
                                 contactLoad = navigationContactLoad(pointer.pressure)
                             }
                             if (dragFrame != null) event.changes.firstOrNull()?.position?.let { position ->
-                                dragInside = position.y in -24.dp.toPx()..(size.height + 24.dp.toPx()) &&
-                                    position.x in -24.dp.toPx()..(size.width + 24.dp.toPx())
+                                dragInside = position.y in -56.dp.toPx()..(size.height + 56.dp.toPx()) &&
+                                    position.x in -56.dp.toPx()..(size.width + 56.dp.toPx())
                             }
                         }
                     } } finally { contactDown = false }
@@ -666,29 +633,27 @@ fun AgentoBottomNavigation(
                         val correction = if (smoothDragStart) {
                             (if (movement >= 0f) 1f else -1f) * minOf(slop, kotlin.math.abs(movement)) * (1f - catchUp)
                         } else 0f
-                        dragSlot = ((x - correction) / (size.width / 3f) - .5f - dragGrip).coerceIn(0f, 2f)
-                        dragInside = position.y in -24.dp.toPx()..(size.height + 24.dp.toPx()) &&
-                            position.x in -24.dp.toPx()..(size.width + 24.dp.toPx())
+                        val inset = 4.dp.toPx()
+                        val pitch = ((size.width - inset * 2f) / 3f).coerceAtLeast(1f)
+                        dragSlot = ((x - correction - inset) / pitch - .5f - dragGrip).coerceIn(0f, 2f)
+                        dragInside = position.y in -56.dp.toPx()..(size.height + 56.dp.toPx()) &&
+                            position.x in -56.dp.toPx()..(size.width + 56.dp.toPx())
                     }
                     detectHorizontalDragGestures(
                         onDragStart = { position ->
                             val frame = currentFrame()
                             val originX = if (layoutDirection == LayoutDirection.Rtl) 1f - contactOrigin.x else contactOrigin.x
-                            val originSlot = originX * 3f - .5f
                             dragOriginX = originX * size.width
-                            // A drag must start inside the actual capsule, not
-                            // merely somewhere in its tab or on another tab.
-                            val inset = (dockHeight - selectionHeight).toPx() / 2f
-                            val slotWidth = size.width / 3f
-                            val originY = contactOrigin.y * size.height
-                            smoothDragStart = dragOriginX in
-                                (frame.lensSlot * slotWidth + inset)..((frame.lensSlot + 1f) * slotWidth - inset) &&
-                                originY in inset..(size.height - inset)
-                            if (smoothDragStart) {
-                                dragGrip = originSlot - frame.lensSlot
-                                dragFrame = frame
-                                updatePointer(position)
-                            }
+                            val inset = 4.dp.toPx()
+                            val pitch = ((size.width - inset * 2f) / 3f).coerceAtLeast(1f)
+                            val originSlot = (dragOriginX - inset) / pitch - .5f
+                            // Preserve the grip offset even after a long press. The
+                            // user can also grab a different tab and drag from it.
+                            val grabbed = originSlot.roundToInt().coerceIn(0, 2)
+                            smoothDragStart = true
+                            dragGrip = originSlot - grabbed
+                            dragFrame = frame
+                            updatePointer(position)
                         },
                         onHorizontalDrag = { change, _ -> if (dragFrame != null) { change.consume(); updatePointer(change.position) } },
                         onDragEnd = { currentFinish(false) },
@@ -697,7 +662,7 @@ fun AgentoBottomNavigation(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            AgentoFrostedGlassBox(
+            AgentoNavigationGlass(
                 modifier = Modifier
                     .fillMaxSize()
                     .onGloballyPositioned { coordinates ->
@@ -706,69 +671,50 @@ fun AgentoBottomNavigation(
                             pageBackdropOrigin.x - position.x.roundToInt(),
                             pageBackdropOrigin.y - position.y.roundToInt(),
                         )
-                },
-                shape = AgentoShapes.PillShape,
-                surface = AgentoGlassSurface.Neutral,
-                // Match the chat composer and notification substrate. Passing
-                // the Dock brush would paint an extra 35% white layer over the
-                // sampled blur and turn this into a milky opaque bar.
-                blurRadius = AgentoFrostedTokens.BlurNavigation,
-                showTopHairline = true,
-                specularBrush = if (isDark) {
-                    AgentoFrostedTokens.SpecularBorderDark
-                } else {
-                    AgentoFrostedTokens.SpecularBorderLight
-                },
+                    },
                 backdropLayer = backdropLayer,
-                backdropOffsetProvider = { navigationOffset.value },
-                material = AgentoGlassMaterial.LiquidClear,
-                hasShadow = false,
-                textureAlpha = 0f,
+                backdropOffset = { navigationOffset.value },
+                home = home,
+                slot = slot,
+                lift = lift,
             ) {
-                // Equal-width thirds keep every tab an identical touch
-                // target on the full-width dock. One refractive lens stays
-                // mounted and slides between the slots.
-                // The lens has a 4dp vertical clearance inside the 56dp
-                // dock. Mirror that clearance horizontally so the first and
-                // last selected states never visually touch the pill edge.
-                val lensEdgeInset =
-                    (dockHeight - selectionHeight) / 2
+                val lensEdgeInset = (dockHeight - selectionHeight) / 2
                 Layout(modifier = Modifier.fillMaxSize(), content = {
                 Box(
                     modifier = Modifier
                         .height(selectionHeight)
                         .testTag("bottom-navigation-selection")
                         .graphicsLayer {
-                            val slot = dockFrame().lensSlot.let { if (layoutDirection == LayoutDirection.Rtl) 2f - it else it }
-                            val pose = navigationContactPose(Offset(contact.x * 3f - slot, contact.y), contactStrength)
-                            rotationX = pose.rotationX; rotationY = pose.rotationY
-                            scaleX = pose.scale; scaleY = pose.scale
-                            cameraDistance = 6f
+                            // Increase each radius by the same distance so the
+                            // outer arcs stay concentric while held.
+                            val expansion = lift() * 2f * lensEdgeInset.toPx() * .42f
+                            scaleX = 1f + expansion / size.width.coerceAtLeast(1f)
+                            scaleY = 1f + expansion / size.height.coerceAtLeast(1f)
                         }
-                        .background(colors.primaryContent.copy(alpha = selectionTone), AgentoShapes.PillShape)
-                        .border(.5.dp, colors.primaryContent.copy(alpha = .04f), AgentoShapes.PillShape),
+                        .background(colors.navigationSelection.copy(alpha = selectionTone), AgentoShapes.PillShape),
                 ) {}
 
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize()
+                        .agentoDockRefraction(slot, lift, glyphs = true)
+                        .padding(horizontal = lensEdgeInset),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PrimaryDestinations.forEach { destination ->
                         NavigationDockTab(
                             destination = destination,
                             isSelected = visualDestination == destination,
-                            showLabels = showLabels,
-                            height = selectionHeight,
+                            height = dockHeight,
                             emphasis = { dockFrame().emphasis[destination.ordinal] },
                             onClick = { onDestinationSelected(destination) },
                         )
                     }
                 }
                 }) { measurables, constraints ->
-                    val slotWidth = constraints.maxWidth.toFloat() / PrimaryDestinations.size
                     val inset = lensEdgeInset.roundToPx()
+                    val slotWidth = (constraints.maxWidth - inset * 2).coerceAtLeast(0).toFloat() / PrimaryDestinations.size
                     val lens = measurables[0].measure(Constraints.fixed(
-                        (slotWidth - inset * 2).roundToInt().coerceAtLeast(0),
+                        slotWidth.roundToInt(),
                         selectionHeight.roundToPx(),
                     ))
                     val tabs = measurables[1].measure(Constraints.fixed(constraints.maxWidth, constraints.maxHeight))
@@ -795,11 +741,10 @@ fun AgentoBottomNavigation(
         }) { measurables, constraints ->
             val frame = dockFrame()
             dockMotion.presented(frame)
-            val width = (constraints.maxWidth * frame.widthFraction.coerceIn(
-                RagentSizes.CollapsedComposerWidthFraction, 1f,
-            )).roundToInt()
             val actionExtent = ((RagentSizes.BottomNavigation + 10.dp).toPx() *
                 frame.actionPresence).roundToInt()
+            val width = (trayWidth.roundToPx() + actionExtent)
+                .coerceAtMost((constraints.maxWidth - 16.dp.roundToPx()).coerceAtLeast(0))
             val shell = measurables[0].measure(Constraints.fixed((width - actionExtent).coerceAtLeast(0), constraints.maxHeight))
             val action = measurables.getOrNull(1)?.measure(Constraints.fixed(
                 RagentSizes.BottomNavigation.roundToPx(), RagentSizes.BottomNavigation.roundToPx(),
@@ -817,13 +762,12 @@ fun AgentoBottomNavigation(
 private fun RowScope.NavigationDockTab(
     destination: AgentoDestination,
     isSelected: Boolean,
-    showLabels: Boolean,
     height: androidx.compose.ui.unit.Dp,
     emphasis: () -> Float,
     onClick: () -> Unit,
 ) {
     val colors = LocalRagentColors.current
-    val inactiveColor = if (colors.canvas.red < .5f) Color(0x99EBEBF5) else Color(0x993C3C43)
+    val inactiveColor = if (colors.canvas.red < .5f) Color(0xFFA0A2AC) else Color(0xFF74767E)
     val label = stringResource(destination.labelRes)
     val interactionSource = remember { MutableInteractionSource() }
     val foregroundPaint = remember { Paint() }
@@ -834,29 +778,24 @@ private fun RowScope.NavigationDockTab(
             .semantics { selected = isSelected; contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Column(
+        Box(
             modifier = Modifier.padding(horizontal = 4.dp)
                 .testTag("bottom-navigation-foreground-${destination.route}")
                 .drawWithContent {
-                    // Only the glyph/text alpha mask enters this small layer;
+                    // Only the glyph alpha mask enters this small layer;
                     // the glass substrate and selection lens are never tinted.
                     foregroundPaint.colorFilter = ColorFilter.tint(
-                        lerp(inactiveColor, colors.accentPrimary, emphasis()))
+                        lerp(inactiveColor, colors.primaryContent, emphasis()))
                     val canvas = drawContext.canvas
                     canvas.saveLayer(Rect(Offset.Zero, size), foregroundPaint)
                     drawContent()
                     canvas.restore()
                 },
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            contentAlignment = Alignment.Center,
         ) {
             AgentoWebIcon(destination.icon, contentDescription = null,
-                modifier = Modifier.size(if (showLabels) 20.dp else 24.dp), tint = Color.Black)
-            if (showLabels) Text(
-                text = label,
-                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.Black,
+                modifier = Modifier.size(if (destination == AgentoDestination.Home) 27.dp else 24.dp),
+                tint = Color.Black,
             )
         }
     }

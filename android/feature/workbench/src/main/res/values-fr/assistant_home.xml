@@ -1,0 +1,24 @@
+<resources>
+    <string name="ragent_home_title">Que voulez-vous savoir ?</string>
+    <string name="ragent_home_ask">Demander à Ragent</string>
+    <string name="ragent_home_send">Envoyer</string>
+    <string name="ragent_home_voice">Démarrer une discussion vocale</string>
+    <string name="ragent_home_pause">Suspendre la discussion vocale</string>
+    <string name="ragent_home_resume">Reprendre la discussion vocale</string>
+    <string name="ragent_home_keyboard">Passer au clavier</string>
+    <string name="ragent_home_expand">Modifier en plein écran</string>
+    <string name="ragent_home_shrink">Réduire l’éditeur</string>
+    <string name="ragent_home_running">Réflexion en cours…</string>
+    <string name="ragent_home_listen">Je vous écoute…</string>
+    <string name="ragent_home_setup">Connecter une IA</string>
+    <string name="ragent_home_guide">Choisissez un outil, puis connectez-vous ou ajoutez une clé API.</string>
+    <string name="ragent_home_unavailable">Pour utiliser l’assistant, l’identité du propriétaire de cet ordinateur doit être vérifiée. Vous pouvez toujours démarrer une discussion.</string>
+    <string name="ragent_home_host">Ordinateur</string>
+    <string name="ragent_home_connect">Connecter un ordinateur</string>
+    <string name="ragent_home_host_note">La discussion reste sur cet ordinateur. Si vous changez d’ordinateur, vous retrouverez la discussion qui y est enregistrée.</string>
+    <string name="ragent_home_read_aloud">Lire les réponses à voix haute en mode vocal</string>
+    <string name="ragent_home_prompt1">Que dois-je décider ?</string>
+    <string name="ragent_home_prompt2">Où en est le travail ?</string>
+    <string name="ragent_home_prompt3">Quels fichiers puis-je consulter ?</string>
+    <string name="ragent_home_retry">Réessayer</string>
+</resources>

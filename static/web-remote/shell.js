@@ -36,8 +36,11 @@ import {
   renderWorkspaceFilesPage,
 } from './workspace-tools-view.js';
 import { createNativeChatController } from './chat-view.js';
+import { createAssistant, speechEnabled, toggleSpeech } from './assistant.js';
 import { mountHorizonAura } from './horizon-aura.js';
 import { applyStaticI18n, setLocale, t } from './i18n.js';
+import { configureWelcome, openWelcomeGuide } from './onboarding.js';
+import { view, control, group, empty, projectHeader, projectGroup, sessionGroup } from './workbench-ui.js';
 
 const LAST_INSTANCE_KEY = 'ragent.webRemote.lastInstanceId';
 const DESKTOP_BREAKPOINT = 1140;
@@ -99,16 +102,7 @@ const els = {
   tabSettings: document.getElementById('tabSettings'),
 
   // Home
-  homeCollapsedBar: document.getElementById('homeCollapsedBar'),
-  homeCollapsedConnPill: document.getElementById('homeCollapsedConnPill'),
-  homeCollapsedUsageBtn: document.getElementById('homeCollapsedUsageBtn'),
-  homeScrollArea: document.getElementById('homeScrollArea'),
-  homePullIndicator: document.getElementById('homePullIndicator'),
-  homeLargeHeader: document.getElementById('homeLargeHeader'),
-  homeGreetingSub: document.getElementById('homeGreetingSub'),
   homeConnPill: document.getElementById('homeConnPill'),
-  homeRefreshBtn: document.getElementById('homeRefreshBtn'),
-  homeUsageBtn: document.getElementById('homeUsageBtn'),
   homeBodyMount: document.getElementById('homeBodyMount'),
 
   // Sessions & Chat
@@ -130,8 +124,6 @@ const els = {
   chatPane: document.getElementById('chatPane'),
   chatHorizonAura: document.getElementById('chatHorizonAura'),
   chatBackBtn: document.getElementById('chatBackBtn'),
-  chatMenuBackdrop: document.getElementById('chatMenuBackdrop'),
-  chatFrostedMenu: document.getElementById('chatFrostedMenu'),
   runIslandBackdrop: document.getElementById('runIslandBackdrop'),
   runIslandShell: document.getElementById('runIslandShell'),
   runIslandPill: document.getElementById('runIslandPill'),
@@ -166,11 +158,13 @@ const els = {
 
   // Overlays
   sheetOverlay: document.getElementById('sheetOverlay'),
+  sheetSurface: document.getElementById('sheetSurface'),
   sheetBackdrop: document.getElementById('sheetBackdrop'),
   sheetTitle: document.getElementById('sheetTitle'),
   sheetSubtitle: document.getElementById('sheetSubtitle'),
   sheetCloseBtn: document.getElementById('sheetCloseBtn'),
   sheetBody: document.getElementById('sheetBody'),
+  conversationMenu: document.getElementById('chatFrostedMenu'),
 
   connectingOverlay: document.getElementById('connectingOverlay'),
   connectingTitle: document.getElementById('connectingTitle'),
@@ -199,6 +193,7 @@ const state = {
   computers: [],
   clientDevices: [],
   directoryLoaded: false,
+  directoryGeneration: 0,
 
   // Active remote computer state
   activeComputer: null,
@@ -230,9 +225,9 @@ const state = {
   islandExpanded: false,
   islandDetailsExpanded: false,
   islandActiveTab: 'metrics', // metrics | files | trace
-  chatMenuOpen: false,
   voiceListening: false,
-  settingsPage: null, // null | 'account' | 'permission' | 'computers' | 'workspace' | 'theme' | 'language' | 'usage' | 'diagnostics' | 'version'
+  settingsPage: null,
+  settingsTrail: [],
   searchQuery: '',
 
   // Preferences
@@ -252,6 +247,7 @@ const state = {
 let refreshCatalogTimer = null;
 let dockController = null;
 let chatAuraController = null;
+let assistant;
 
 function isDesktop() {
   return window.innerWidth >= DESKTOP_BREAKPOINT;
@@ -336,6 +332,8 @@ function normalizeSession(raw) {
     folder: String(raw.folder || raw.rootPath || raw.cwd || '').trim(),
     pinned: Boolean(raw.pinned),
     status: hasApproval ? 'waiting' : isRunning ? 'running' : isFailed ? 'failed' : 'completed',
+    question: attentionKind === 'question' || attentionKind === 'waiting_user',
+    members: Number(raw.teamMemberCount || raw.team?.members?.length || 0),
     updatedMs,
     reviewedMs,
     unreadAttention: hasApproval || (isFailed && (!reviewedMs || reviewedMs < updatedMs)),
@@ -425,6 +423,10 @@ function ensureChatController() {
   if (chatController) return chatController;
   chatController = createNativeChatController({
     mountEl: els.nativeChatMount,
+    onOpenRunDetails: () => openRunIsland({ expandDetails: true }),
+    onReport: openFeedback,
+    onOpenComputerSwitcher: () => openComputerSwitcherSheet(),
+    onCreateProject: (onCreated) => openCreateProjectSheet(onCreated),
     getTransport: () => state.transport,
     getActiveComputer: () => state.activeComputer,
     getActiveProjectId: () => state.selectedProjectId || '',
@@ -439,6 +441,8 @@ function ensureChatController() {
         }
       }
       if (info.title) state.activeSessionTitle = info.title;
+      if (info.projectId !== undefined) state.activeChatProjectId = info.projectId;
+      if (info.sessionId) state.explicitNewChat = false;
       if (info.projectName !== undefined) state.activeProjectName = info.projectName;
       if (info.runStatus) state.activeRunStatus = info.runStatus;
       updateConnectionIndicators();
@@ -458,6 +462,25 @@ function ensureChatController() {
     onToast: (msg) => showToast(msg),
     onOpenSheet: (cfg) => openSheet(cfg),
     onCloseSheet: () => closeSheet(),
+    onConfigureAI: (family = '') => {
+      // Keep the editor and its draft mounted. The sheet owns one history entry,
+      // so cancelling setup goes straight back to the task being composed.
+      if (state.connStatus !== 'ready' || !state.transport?.isRealtimeConnected?.()) return openComputerSwitcherSheet();
+      const generation = state.connectGeneration;
+      const session = state.activeSessionId;
+      const isCurrent = () => generation === state.connectGeneration && session === state.activeSessionId;
+      renderModelProvidersPage({
+        mount: document.createDocumentFragment(), actionsEl: document.createDocumentFragment(),
+        initialAgentType: family, firstSetup: true, isCurrent,
+        computerName: state.activeComputer?.alias || state.activeComputer?.instanceId || '',
+        transport: state.transport, connected: true, openSheet, closeSheet, showToast,
+        onRuntimeChanged: () => { if (isCurrent()) void chatController?.refreshRuntimeCatalog?.(); },
+        onProviderSaved(saved) {
+          if (!isCurrent()) return;
+          void chatController?.useConfiguredProvider?.(saved);
+        },
+      });
+    },
     onOpenWorkspacePage: () => {
       exitChatOverlay();
       openSettingsSubpage('workspace');
@@ -500,7 +523,6 @@ function formatCompactCount(n) {
 
 // ---- In-Place Morphing RunDetailsIsland (Android RunDetailsIsland.kt + RunSheetTabs.kt Parity) ----
 function openRunIsland({ expandDetails = false } = {}) {
-  closeChatFrostedMenu();
   if (state.islandExpanded && !expandDetails) {
     closeRunIsland();
     return;
@@ -749,7 +771,8 @@ function renderRunIslandBody() {
       bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
       bindBtn.textContent = t('island.bind_new');
       bindBtn.addEventListener('click', () => { closeRunIsland(); openBindNewComputerSheet(); });
-      qRow.append(swBtn, reBtn, bindBtn);
+      qRow.append(swBtn, reBtn);
+      if (!isLocalHostMode) qRow.append(bindBtn);
       panel.appendChild(qRow);
     } else if (state.islandActiveTab === 'files') {
       if (!runDetails.changedFiles.length) {
@@ -780,6 +803,8 @@ function renderRunIslandBody() {
         for (const step of runDetails.stepTraces.slice(-12)) {
           const row = document.createElement('div');
           row.className = 'island-trace-row';
+          row.dataset.type = step.type;
+          row.dataset.state = step.status;
           const sDot = document.createElement('span');
           sDot.className = `status-dot ${step.status === 'failed' ? 'error' : step.status === 'running' ? 'running' : 'ready'}`;
           sDot.style.width = '6px';
@@ -861,14 +886,18 @@ function updateConnectionIndicators() {
     els.railStatusDot.className = `status-dot ${dotClass}`;
   }
 
-  // Exact Android ConversationCapsuleLabel:
-  // Row 1: Title + optional right-side dot ONLY when Working / Waiting / Reconnecting / Error (NEVER when Idle, NEVER when island expanded!)
-  // Row 2: "<projectName> · <computerAlias>" (or subtle reconnecting status while recovering)
+  const draft = !state.activeSessionId;
+  if (els.chatPane.dataset.draft !== String(draft)) {
+    els.chatBackBtn.querySelector('.chat-side-disc').replaceChildren(createIconSvg(draft ? 'chevron-left' : 'arrow-left', 24));
+  }
+  els.chatPane.dataset.draft = String(draft);
+  els.chatQuickActionsBtn.hidden = draft;
+  els.runIslandPill.disabled = draft;
   const rawTitle = (state.activeSessionTitle || '').trim();
   const isNewTitle = !rawTitle || rawTitle === 'New session' || rawTitle === 'Session';
   els.islandTitle.textContent = isNewTitle ? t('chat.new_conversation') : rawTitle;
 
-  const showActiveDot = !state.islandExpanded && (
+  const showActiveDot = !draft && !state.islandExpanded && (
     isReconnecting
     || state.activeRunStatus === 'running'
     || state.activeRunStatus === 'waiting'
@@ -889,7 +918,7 @@ function updateConnectionIndicators() {
   }
 
   const activeSess = state.sessions.find((s) => s.id === state.activeSessionId);
-  const projId = activeSess?.projectId || state.selectedProjectId || '';
+  const projId = activeSess?.projectId ?? state.activeChatProjectId ?? '';
   const projName = state.activeProjectName || state.projects.find((p) => p.id === projId)?.name || '';
   const hostName = comp ? (comp.alias || comp.instanceId) : '';
   const statusSubtitle = isReconnecting
@@ -898,7 +927,7 @@ function updateConnectionIndicators() {
   const subtitleParts = [projName, statusSubtitle].filter(Boolean);
   const subtitleText = subtitleParts.join(' · ');
   els.islandSubtitle.textContent = subtitleText;
-  els.islandSubtitle.hidden = !subtitleText;
+  els.islandSubtitle.hidden = draft || !subtitleText;
 
   // Keep native chat mounted & visible across transient reconnects so the empty connect card never flashes!
   const hasConnectedChat = Boolean(comp)
@@ -929,10 +958,6 @@ window.addEventListener('popstate', () => {
     closeCommandPalette();
     return;
   }
-  if (state.chatMenuOpen) {
-    closeChatFrostedMenu();
-    return;
-  }
   if (state.islandExpanded) {
     closeRunIsland();
     return;
@@ -941,6 +966,8 @@ window.addEventListener('popstate', () => {
     closeSheet();
     return;
   }
+  if (state.tab === 'home' && assistant?.dismiss()) return;
+  if (state.tab === 'sessions' && chatController?.dismissOverlay?.()) return;
   if (state.chatOpen && !isDesktop()) {
     exitChatOverlay({ fromPopstate: true });
     return;
@@ -952,9 +979,7 @@ window.addEventListener('popstate', () => {
     return;
   }
   if (state.tab === 'settings' && state.settingsPage && !isDesktop()) {
-    state.settingsPage = null;
-    renderSettingsSurface();
-    syncAppShellAttributes();
+    leaveSettingsPage();
     return;
   }
   if (state.tab !== 'home') {
@@ -1002,6 +1027,7 @@ function syncAppShellAttributes() {
     const chatOccluded = state.tab !== 'sessions' || (!desktop && !state.chatOpen);
     els.chatPane.inert = chatOccluded;
     els.chatPane.setAttribute('aria-hidden', chatOccluded ? 'true' : 'false');
+    chatController?.setPaneVisible(!chatOccluded);
   }
   if (els.settingsOverviewPane) {
     const overviewOccluded = state.tab !== 'settings' || hasMobileSubpage;
@@ -1024,21 +1050,19 @@ function syncAppShellAttributes() {
 }
 
 function updateDockContextAction() {
-  if (isDesktop() || state.tab !== 'sessions' || state.chatOpen || state.connStatus !== 'ready') {
-    dockController?.setContextAction(null);
-    return;
-  }
-  if (state.selectedProjectId) {
-    dockController?.setContextAction({ icon: 'new-chat', label: t('nav.new_chat') });
-  } else {
-    dockController?.setContextAction({ icon: 'folder-plus', label: t('home.new_project') });
-  }
+  dockController?.setContextAction(null);
 }
 
 function selectTab(nextTab, { pushHistory = true } = {}) {
   const prevRank = TAB_RANK[state.tab] ?? 1;
   const nextRank = TAB_RANK[nextTab] ?? 1;
   const enterOffset = nextRank >= prevRank ? '18px' : '-18px';
+  if (state.tab === 'home' && nextTab !== 'home') assistant?.leave();
+  if (nextTab !== 'settings') {
+    state.settingsPage = null;
+    state.settingsTrail.length = 0;
+    els.settingsDetailMount.dataset.detailToken = String(++state.settingsDetailToken);
+  }
   state.tab = nextTab;
 
   const map = { sessions: els.tabSessions, home: els.tabHome, settings: els.tabSettings };
@@ -1059,8 +1083,10 @@ function selectTab(nextTab, { pushHistory = true } = {}) {
     item.setAttribute('aria-selected', active ? 'true' : 'false');
   }
 
-  if (nextTab === 'home') renderHomeSurface();
-  else if (nextTab === 'sessions') renderSessionsSurface();
+  if (nextTab === 'home') {
+    if (prevRank !== TAB_RANK.home) assistant?.resume();
+    renderHomeSurface();
+  } else if (nextTab === 'sessions') renderSessionsSurface();
   else if (nextTab === 'settings') {
     if (isDesktop() && !state.settingsPage) state.settingsPage = 'account';
     renderSettingsSurface();
@@ -1070,7 +1096,7 @@ function selectTab(nextTab, { pushHistory = true } = {}) {
   if (pushHistory) pushHistoryLayer(`tab:${nextTab}`);
 }
 
-function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, projectId = '' } = {}) {
+function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, projectId = '', runtime = null, initialText = '' } = {}) {
   const ctrl = ensureChatController();
   if (state.tab !== 'sessions') selectTab('sessions', { pushHistory: false });
   if (projectId) state.selectedProjectId = projectId;
@@ -1085,7 +1111,7 @@ function openChatOverlay({ sessionId = '', sessionTitle = '', startNew = false, 
     state.activeSessionId = '';
     state.activeSessionTitle = t('chat.new_conversation');
     syncUrlSessionState('');
-    ctrl.startNewSession();
+    ctrl.startNewSession(projectId || '', { ...runtime, initialText });
   } else if (!state.activeSessionId && !state.explicitNewChat && state.sessions.length > 0) {
     const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
     if (latest) {
@@ -1115,16 +1141,39 @@ function exitChatOverlay({ fromPopstate = false } = {}) {
   }
 }
 
-function openSettingsSubpage(pageId, { pushHistory = true } = {}) {
-  if (state.tab !== 'settings') selectTab('settings', { pushHistory: false });
-  state.settingsPage = pageId;
+function leaveSettingsPage() {
+  const back = state.settingsTrail.pop();
+  state.settingsPage = back?.page || null;
+  els.settingsDetailMount.dataset.detailToken = String(++state.settingsDetailToken);
+  if (back?.origin && back.origin !== 'settings') {
+    selectTab(back.origin, { pushHistory: false });
+    return;
+  }
   renderSettingsSurface();
-  syncAppShellAttributes();
-  if (pushHistory && !isDesktop()) pushHistoryLayer(`settings:${pageId}`);
+  const page = state.settingsPage ? els.settingsDetailPane : document.getElementById('settingsOverviewPane');
+  if (back?.scroll) document.getElementById('settingsDetailScroll').scrollTop = back.scroll;
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    page.animate([{ transform: 'translateX(-18px)', opacity: .62 }, { transform: 'none', opacity: 1 }],
+      { duration: 270, easing: 'cubic-bezier(.2,.75,.2,1)' });
+  }
+}
+
+function openSettingsSubpage(pageId, { pushHistory = true } = {}) {
+  const scroll = document.getElementById('settingsDetailScroll');
+  if (!isDesktop() && pageId !== state.settingsPage) {
+    state.settingsTrail.push({ origin: state.tab, page: state.settingsPage, scroll: scroll.scrollTop });
+  }
+  state.settingsPage = pageId;
+  if (state.tab !== 'settings') selectTab('settings', { pushHistory: false });
+  else renderSettingsSurface();
+  scroll.scrollTop = 0;
+  if (pushHistory && !isDesktop()) pushHistoryLayer('settings:' + pageId);
 }
 
 // ---- Sheet / Modal Helper ----
-function openSheet({ title, subtitle = '', renderBody, onClose = null }) {
+function openSheet({ title, subtitle = '', renderBody, content = els.sheetBody, onClose = null }) {
+  els.sheetOverlay.getAnimations().forEach(animation => animation.cancel());
+  els.sheetSurface.getAnimations().forEach(animation => animation.cancel());
   if (state.sheetOpen && typeof state.sheetOnClose === 'function') {
     const prevOnClose = state.sheetOnClose;
     state.sheetOnClose = null;
@@ -1134,10 +1183,15 @@ function openSheet({ title, subtitle = '', renderBody, onClose = null }) {
   els.sheetTitle.textContent = title || '';
   els.sheetSubtitle.textContent = subtitle || '';
   els.sheetSubtitle.hidden = !subtitle;
-  els.sheetBody.replaceChildren();
+  for (const container of [els.sheetBody, els.conversationMenu]) {
+    container.replaceChildren();
+    container.hidden = container !== content;
+    container.scrollTop = 0;
+  }
+  els.chatQuickActionsBtn.setAttribute('aria-expanded', String(content === els.conversationMenu));
   state.sheetOnClose = typeof onClose === 'function' ? onClose : null;
-  if (typeof renderBody === 'function') renderBody(els.sheetBody);
-  hydrateIcons(els.sheetBody);
+  if (typeof renderBody === 'function') renderBody(content);
+  hydrateIcons(content);
   els.sheetOverlay.hidden = false;
   state.sheetOpen = true;
   syncAppShellAttributes();
@@ -1152,15 +1206,23 @@ function closeSheet() {
     try { onClose(); } catch {}
   }
   if (!state.sheetOpen) return;
-  els.sheetOverlay.hidden = true;
   state.sheetOpen = false;
+  els.chatQuickActionsBtn.setAttribute('aria-expanded', 'false');
+  const done = () => { if (!state.sheetOpen) els.sheetOverlay.hidden = true; };
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) done();
+  else {
+    els.sheetSurface.animate([{ transform: 'translateY(0)' }, { transform: 'translateY(32px)' }], {duration: 180, easing: 'ease-in', fill: 'forwards'});
+    els.sheetOverlay.animate([{ opacity: 1 }, { opacity: 0 }], 180).onfinish = done;
+  }
   syncAppShellAttributes();
 }
 
 // ---- Remote Catalog & Policy Fetching ----
 async function refreshDirectory({ silent = false } = {}) {
+  const generation = ++state.directoryGeneration;
   try {
     const dir = await cloudAuth.listDevices();
+    if (generation !== state.directoryGeneration) return;
     const all = Array.isArray(dir?.devices) ? dir.devices : [];
     state.allDevices = all;
     state.computers = all
@@ -1173,9 +1235,12 @@ async function refreshDirectory({ silent = false } = {}) {
       if (updated) state.activeComputer = updated;
     }
     updateConnectionIndicators();
-    renderCurrentTab();
+    if (silent && state.tab === 'settings' && state.settingsPage && state.settingsPage !== 'computers') renderSettingsOverview();
+    else renderCurrentTab();
   } catch (err) {
+    if (generation !== state.directoryGeneration) return;
     if (err?.status === 401) {
+      clearSignedInState();
       await showLoginView(t('login.expired'));
       return;
     }
@@ -1205,7 +1270,10 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
     if (sessRes?.ok) {
       const data = await sessRes.json().catch(() => ({}));
       const list = Array.isArray(data?.sessions) ? data.sessions : (Array.isArray(data) ? data : []);
-      state.sessions = list.map(normalizeSession).filter(Boolean);
+      if (typeof data?.hasArchived === 'boolean') state.hasArchived = data.hasArchived;
+      state.sessions = list
+        .filter((session) => !chatController?.isDraftSession(session?.id || session?.sessionId, targetInstanceId, session?.latestSeq))
+        .map(normalizeSession).filter(Boolean);
     }
   } catch (err) {
     if (gen !== state.catalogGeneration) return;
@@ -1214,7 +1282,9 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
     if (gen === state.catalogGeneration) {
       state.catalogLoading = false;
       updateHorizonAura();
-      renderCurrentTab();
+      // Session invalidations must not reset an open provider form or folder.
+      if (silent && state.tab === 'settings' && state.settingsPage) renderSettingsOverview();
+      else renderCurrentTab();
     }
   }
 }
@@ -1229,19 +1299,17 @@ function scheduleRemoteCatalogRefresh() {
 
 async function loadAccountPolicy() {
   if (!state.transport?.isRealtimeConnected?.()) return;
+  const generation = state.connectGeneration;
   try {
     const [polRes, rulesRes] = await Promise.all([
       state.transport.fetch('/api/account-policy', { method: 'GET', lane: 'bg' }).catch(() => null),
       state.transport.fetch('/api/account-policy/mcp-rules', { method: 'GET', lane: 'bg' }).catch(() => null),
     ]);
-    if (polRes?.ok) {
-      const data = await polRes.json().catch(() => ({}));
-      state.accountPolicy = data?.policy?.permissionPolicy || 'full-auto';
-    }
-    if (rulesRes?.ok) {
-      const data = await rulesRes.json().catch(() => ({}));
-      state.accountPolicyMcpRules = Array.isArray(data?.rules) ? data.rules : [];
-    }
+    const policy = polRes?.ok && await polRes.json().catch(() => ({}));
+    const rules = rulesRes?.ok && await rulesRes.json().catch(() => ({}));
+    if (generation !== state.connectGeneration) return;
+    if (policy) state.accountPolicy = policy.policy?.permissionPolicy || 'full-auto';
+    if (rules) state.accountPolicyMcpRules = Array.isArray(rules.rules) ? rules.rules : [];
     state.accountPolicyLoaded = true;
     chatController?.onAccountPolicyChanged?.();
     if (state.tab === 'settings') renderSettingsOverview();
@@ -1270,10 +1338,7 @@ async function ensureTransport() {
   }
   if (!state.transport) {
     const onAuthRequired = () => {
-      state.transport?.disconnect?.({ releaseTurn: true, silent: true });
-      chatController?.destroy?.();
-      chatController = null;
-      els.nativeChatMount.replaceChildren();
+      clearSignedInState();
       void showLoginView(t('login.auth_invalid'));
     };
     const onConnectionStateChange = (event) => {
@@ -1287,7 +1352,7 @@ async function ensureTransport() {
         state.hasConnectedChatInstanceId = state.activeComputer.instanceId;
         state.connOffline = false;
         state.connReconnectAttempt = 0;
-        if (event.recovered) {
+        if (event.recovered || event.renewed) {
           void chatController?.refresh?.();
           scheduleRemoteCatalogRefresh();
         }
@@ -1337,10 +1402,17 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
   const switchingInstance = Boolean(prevInstanceId && prevInstanceId !== computer.instanceId);
   if (switchingInstance) {
     state.hasConnectedChatInstanceId = '';
+    assistant?.reset();
+    state.hasArchived = false;
+    state.accountPolicy = null;
+    state.accountPolicyMcpRules = [];
+    state.accountPolicyLoaded = false;
     state.projects = [];
     state.sessions = [];
     state.selectedProjectId = null;
     state.activeProjectName = '';
+    state.activeChatProjectId = '';
+    syncUrlSessionState('');
     state.activeSessionId = '';
     state.activeSessionTitle = '';
     state.explicitNewChat = Boolean(startNew);
@@ -1350,6 +1422,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
   }
 
   state.activeComputer = computer;
+  state.capabilities = null;
   state.connStatus = 'connecting';
   state.connDetail = '';
   updateConnectionIndicators();
@@ -1396,6 +1469,9 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
     void refreshRemoteCatalog({ silent: false }).then(() => {
       if (connGen !== state.connectGeneration) return;
       if (explicitInitialSessionId) return;
+      // Switching a device from Home, Settings or the mobile list must not
+      // load a private conversation into a hidden pane.
+      if (!state.chatOpen && !isDesktop()) return;
       if (!state.activeSessionId && !state.explicitNewChat && state.sessions.length > 0) {
         const latest = [...state.sessions].sort((a, b) => b.updatedMs - a.updatedMs)[0];
         if (latest) {
@@ -1404,7 +1480,7 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
           void ctrl.openSession(latest.id);
           updateConnectionIndicators();
         }
-      } else if ((!state.activeSessionId && !state.sessions.length) || state.explicitNewChat) {
+      } else if (!state.activeSessionId && !state.sessions.length && !state.explicitNewChat) {
         ctrl.startNewSession();
       }
     });
@@ -1438,391 +1514,36 @@ async function connectToComputer(computer, { silent = false, openChatAfter = fal
   }
 }
 
-// ---- HomeSurface Renderer (HomeSurface.kt Parity + 2-Col Desktop) ----
+// One assistant per host. Catalog/connection events must not replace a live editor.
+function ensureAssistant() {
+  return assistant ??= createAssistant({
+    mount: els.homeBodyMount, state, showToast, pushHistoryLayer,
+    startChat: (runtime, initialText) => openChatOverlay({ startNew: true, runtime, initialText }),
+    connect: () => !isLocalHostMode && !state.computers.length ? openBindNewComputerSheet() : openComputerSwitcherSheet(),
+    configure: () => openSettingsSubpage('assistant'),
+    openTools: () => openSettingsSubpage('harnesses'),
+    newProject: () => openCreateProjectSheet(),
+    openSheet, closeSheet,
+  });
+}
+
 function renderHomeSurface() {
-  const { name } = getAccountDisplay();
-  els.homeGreetingSub.textContent = t('greet.line', { greeting: getTimeGreeting(), name });
-  els.homeBodyMount.replaceChildren();
+  ensureAssistant().update();
+}
 
-  // Loading Skeleton
-  if (!state.directoryLoaded || (state.catalogLoading && !state.sessions.length && !state.projects.length)) {
-    const skelCard = document.createElement('div');
-    skelCard.className = 'grouped-card quiet-card-body';
-    for (let i = 0; i < 4; i += 1) {
-      const line = document.createElement('div');
-      line.className = 'skeleton-line';
-      line.style.width = `${82 - i * 11}%`;
-      skelCard.appendChild(line);
-    }
-    els.homeBodyMount.appendChild(skelCard);
-    return;
-  }
-
-  const leftCol = document.createElement('div');
-  leftCol.className = 'home-col';
-  const rightCol = document.createElement('div');
-  rightCol.className = 'home-col';
-
-  const { focus, running, continueItem } = summarizeHomeSessions();
-
-  // 1. Recoverable Connection Notice Banner
-  if (state.connStatus === 'error' && state.activeComputer) {
-    const banner = document.createElement('div');
-    banner.className = 'grouped-card attention-ring quiet-card-body';
-    const msg = document.createElement('p');
-    msg.className = 'muted-copy';
-    msg.textContent = t('home.reconnect_banner', {
-      name: state.activeComputer.alias || state.activeComputer.instanceId,
-      detail: state.connDetail || t('connect.path.retry'),
-    });
-    const act = document.createElement('div');
-    act.className = 'quiet-card-actions';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-    btn.textContent = t('home.reconnect');
-    btn.addEventListener('click', () => {
-      if (state.hasConnectedChatInstanceId === state.activeComputer?.instanceId && state.transport?.reconnectNow) {
-        void state.transport.reconnectNow();
-      } else {
-        void connectToComputer(state.activeComputer);
-      }
-    });
-    act.appendChild(btn);
-    banner.append(msg, act);
-    leftCol.appendChild(banner);
-  }
-
-  // 2. Needs Attention OR Quiet Hero Card
-  if (focus.length > 0) {
-    const sec = document.createElement('div');
-    sec.className = 'section-block';
-    const head = document.createElement('div');
-    head.className = 'section-header-row';
-    const h = document.createElement('h2');
-    h.className = 'section-heading';
-    h.textContent = t('home.needs_attention', { n: focus.length });
-    head.appendChild(h);
-    if (focus.length > 2) {
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'text-action-btn';
-      toggle.textContent = state.attentionExpanded ? t('home.collapse') : t('home.show_all');
-      toggle.addEventListener('click', () => {
-        state.attentionExpanded = !state.attentionExpanded;
-        renderHomeSurface();
-      });
-      head.appendChild(toggle);
-    }
-    const card = document.createElement('div');
-    card.className = 'grouped-card attention-ring';
-    const visible = state.attentionExpanded ? focus : focus.slice(0, 2);
-    visible.forEach((sess, idx) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'session-row-wrap';
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'list-row-btn';
-      const badge = document.createElement('span');
-      badge.className = 'row-icon-badge attention';
-      badge.appendChild(createIconSvg('bell', 18));
-      const copy = document.createElement('span');
-      copy.className = 'row-copy';
-      const tEl = document.createElement('span');
-      tEl.className = 'row-title';
-      tEl.textContent = sess.title;
-      const sub = document.createElement('span');
-      sub.className = 'row-subtitle';
-      sub.textContent = `${sess.status === 'waiting' ? t('home.waiting_approval') : t('home.failed_task')} · ${formatRelativeTime(sess.updatedMs)}`;
-      copy.append(tEl, sub);
-      row.append(badge, copy);
-      row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
-      wrap.appendChild(row);
-
-      if (sess.status !== 'waiting') {
-        const readBtn = document.createElement('button');
-        readBtn.type = 'button';
-        readBtn.className = 'session-row-more';
-        readBtn.title = t('home.mark_read');
-        readBtn.setAttribute('aria-label', t('home.mark_read'));
-        readBtn.appendChild(createIconSvg('check', 17));
-        readBtn.addEventListener('click', () => { void markSessionReviewed(sess.id); });
-        wrap.appendChild(readBtn);
-      }
-      card.appendChild(wrap);
-      if (idx < visible.length - 1) {
-        const div = document.createElement('div');
-        div.className = 'row-divider';
-        card.appendChild(div);
-      }
-    });
-    sec.append(head, card);
-    leftCol.appendChild(sec);
-  } else {
-    const quietCard = document.createElement('div');
-    quietCard.className = 'grouped-card quiet-card-body';
-    const p = document.createElement('p');
-    p.className = 'muted-copy';
-    p.textContent = state.connStatus === 'ready'
-      ? t('home.quiet_ready', { name: state.activeComputer?.alias || state.activeComputer?.instanceId || '' })
-      : (state.computers.some((c) => c.online) ? t('home.quiet_choose') : t('home.quiet_none'));
-    const actions = document.createElement('div');
-    actions.className = 'quiet-card-actions';
-    if (state.connStatus === 'ready') {
-      const newBtn = document.createElement('button');
-      newBtn.type = 'button';
-      newBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-      newBtn.append(createIconSvg('chat', 15), document.createTextNode(t('home.start_chat')));
-      newBtn.addEventListener('click', () => openChatOverlay({ startNew: true }));
-      const enterBtn = document.createElement('button');
-      enterBtn.type = 'button';
-      enterBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-      enterBtn.textContent = t('home.open_workspace');
-      enterBtn.addEventListener('click', () => openChatOverlay());
-      actions.append(enterBtn, newBtn);
-    } else if (state.computers.some((c) => c.online)) {
-      const firstOnline = state.computers.find((c) => c.online);
-      const connBtn = document.createElement('button');
-      connBtn.type = 'button';
-      connBtn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      connBtn.textContent = t('home.connect_name', { name: firstOnline.alias || firstOnline.instanceId });
-      connBtn.addEventListener('click', () => { void connectToComputer(firstOnline, { openChatAfter: false }); });
-      actions.appendChild(connBtn);
-    }
-    quietCard.append(p, actions);
-    leftCol.appendChild(quietCard);
-  }
-
-  // 3. Active Tasks (Running)
-  if (running.length > 0) {
-    const sec = document.createElement('div');
-    sec.className = 'section-block';
-    const head = document.createElement('div');
-    head.className = 'section-header-row';
-    const h = document.createElement('h2');
-    h.className = 'section-heading';
-    h.textContent = t('home.running', { n: running.length });
-    head.appendChild(h);
-    const card = document.createElement('div');
-    card.className = 'grouped-card';
-    running.slice(0, 4).forEach((sess, idx) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'list-row-btn';
-      const badge = document.createElement('span');
-      badge.className = 'row-icon-badge active';
-      const dot = document.createElement('span');
-      dot.className = 'status-dot running';
-      badge.appendChild(dot);
-      const copy = document.createElement('span');
-      copy.className = 'row-copy';
-      const tEl = document.createElement('span');
-      tEl.className = 'row-title';
-      tEl.textContent = sess.title;
-      const sub = document.createElement('span');
-      sub.className = 'row-subtitle';
-      sub.textContent = t('home.running_sub', { time: formatRelativeTime(sess.updatedMs) });
-      copy.append(tEl, sub);
-      const chev = document.createElement('span');
-      chev.className = 'row-trailing';
-      chev.appendChild(createIconSvg('chevron-right', 18));
-      row.append(badge, copy, chev);
-      row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
-      card.appendChild(row);
-      if (idx < Math.min(4, running.length) - 1) {
-        const div = document.createElement('div');
-        div.className = 'row-divider';
-        card.appendChild(div);
-      }
-    });
-    sec.append(head, card);
-    leftCol.appendChild(sec);
-  }
-
-  // 4. Continue Work
-  if (continueItem) {
-    const sec = document.createElement('div');
-    sec.className = 'section-block';
-    const head = document.createElement('div');
-    head.className = 'section-header-row';
-    const h = document.createElement('h2');
-    h.className = 'section-heading';
-    h.textContent = t('home.continue');
-    head.appendChild(h);
-    const card = document.createElement('div');
-    card.className = 'grouped-card';
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'list-row-btn';
-    const badge = document.createElement('span');
-    badge.className = 'row-icon-badge brand';
-    badge.appendChild(createIconSvg('chat', 18));
-    const copy = document.createElement('span');
-    copy.className = 'row-copy';
-    const tEl = document.createElement('span');
-    tEl.className = 'row-title';
-    tEl.textContent = continueItem.title;
-    const sub = document.createElement('span');
-    sub.className = 'row-subtitle';
-    sub.textContent = t('home.last_active', { time: formatRelativeTime(continueItem.updatedMs) });
-    copy.append(tEl, sub);
-    const chev = document.createElement('span');
-    chev.className = 'row-trailing';
-    chev.appendChild(createIconSvg('chevron-right', 18));
-    row.append(badge, copy, chev);
-    row.addEventListener('click', () => openChatOverlay({ sessionId: continueItem.id, sessionTitle: continueItem.title }));
-    card.appendChild(row);
-    sec.append(head, card);
-    leftCol.appendChild(sec);
-  }
-
-  // 5. Recent Projects (2-Col Tiles, up to 4)
-  if (state.connStatus === 'ready') {
-    const sec = document.createElement('div');
-    sec.className = 'section-block';
-    const head = document.createElement('div');
-    head.className = 'section-header-row';
-    const h = document.createElement('h2');
-    h.className = 'section-heading';
-    h.textContent = t('home.recent_projects');
-    const allBtn = document.createElement('button');
-    allBtn.type = 'button';
-    allBtn.className = 'text-action-btn';
-    allBtn.textContent = t('home.all_projects');
-    allBtn.addEventListener('click', () => {
-      state.selectedProjectId = null;
-      selectTab('sessions');
-    });
-    head.append(h, allBtn);
-
-    const rankedProjects = [...state.projects].sort((a, b) => {
-      const aMax = state.sessions.filter((s) => s.projectId === a.id).reduce((m, s) => Math.max(m, s.updatedMs), 0);
-      const bMax = state.sessions.filter((s) => s.projectId === b.id).reduce((m, s) => Math.max(m, s.updatedMs), 0);
-      return bMax - aMax || a.name.localeCompare(b.name);
-    }).slice(0, 4);
-
-    if (rankedProjects.length > 0) {
-      const grid = document.createElement('div');
-      grid.className = 'tile-grid-2';
-      for (const proj of rankedProjects) {
-        const projSessions = state.sessions.filter((s) => s.projectId === proj.id);
-        const attnCount = projSessions.filter((s) => s.unreadAttention).length;
-        const tile = document.createElement('button');
-        tile.type = 'button';
-        tile.className = 'tile-card';
-        const top = document.createElement('div');
-        top.className = 'tile-top-row';
-        const icon = document.createElement('span');
-        icon.className = 'row-icon-badge brand';
-        icon.appendChild(createIconSvg('folder', 17));
-        top.appendChild(icon);
-        if (attnCount > 0) {
-          const b = document.createElement('span');
-          b.className = 'mini-badge attention';
-          b.textContent = t('home.pending_count', { n: attnCount });
-          top.appendChild(b);
-        }
-        const title = document.createElement('span');
-        title.className = 'tile-title';
-        title.textContent = proj.name;
-        const meta = document.createElement('span');
-        meta.className = 'tile-meta';
-        meta.textContent = t('home.chat_count', { n: projSessions.length });
-        tile.append(top, title, meta);
-        tile.addEventListener('click', () => {
-          state.selectedProjectId = proj.id;
-          selectTab('sessions');
-        });
-        grid.appendChild(tile);
-      }
-      sec.append(head, grid);
-    } else if (!state.catalogLoading) {
-      const emptyCard = document.createElement('div');
-      emptyCard.className = 'grouped-card quiet-card-body';
-      const p = document.createElement('p');
-      p.className = 'muted-copy';
-      p.textContent = t('home.no_projects');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-      btn.textContent = t('home.new_project');
-      btn.addEventListener('click', () => openCreateProjectSheet());
-      emptyCard.append(p, btn);
-      sec.append(head, emptyCard);
-    }
-    rightCol.appendChild(sec);
-  }
-
-  // 6. My Computers (2-Col Tile Matrix)
-  const compSec = document.createElement('div');
-  compSec.className = 'section-block';
-  const compHead = document.createElement('div');
-  compHead.className = 'section-header-row';
-  const compTitle = document.createElement('h2');
-  compTitle.className = 'section-heading';
-  compTitle.textContent = t('home.my_computers', { n: state.computers.length });
-  const compActions = document.createElement('div');
-  compActions.style.display = 'flex';
-  compActions.style.gap = '4px';
-  const bindBtn = document.createElement('button');
-  bindBtn.type = 'button';
-  bindBtn.className = 'text-action-btn';
-  bindBtn.textContent = t('home.bind_computer');
-  bindBtn.addEventListener('click', () => openBindNewComputerSheet());
-  const manageBtn = document.createElement('button');
-  manageBtn.type = 'button';
-  manageBtn.className = 'text-action-btn';
-  manageBtn.textContent = t('nav.manage');
-  manageBtn.addEventListener('click', () => openSettingsSubpage('computers'));
-  compActions.append(bindBtn, manageBtn);
-  compHead.append(compTitle, compActions);
-
-  if (!state.computers.length) {
-    const empty = document.createElement('div');
-    empty.className = 'grouped-card quiet-card-body';
-    const p = document.createElement('p');
-    p.className = 'muted-copy';
-    p.textContent = t('home.no_computers');
-    empty.appendChild(p);
-    compSec.append(compHead, empty);
-  } else {
-    const grid = document.createElement('div');
-    grid.className = 'tile-grid-2';
-    for (const comp of state.computers) {
-      const isActive = state.activeComputer?.instanceId === comp.instanceId && state.connStatus === 'ready';
-      const tile = document.createElement('button');
-      tile.type = 'button';
-      tile.className = `tile-card${isActive ? ' active-target' : ''}`;
-      const top = document.createElement('div');
-      top.className = 'tile-top-row';
-      const dot = document.createElement('span');
-      dot.className = `status-dot ${isActive ? 'ready' : comp.online ? 'online' : 'idle'}`;
-      const badge = document.createElement('span');
-      badge.className = `mini-badge ${isActive ? 'brand' : comp.online ? 'online' : ''}`;
-      badge.textContent = isActive ? t('home.badge.active') : comp.online ? t('home.badge.online') : t('home.badge.offline');
-      top.append(dot, badge);
-
-      const title = document.createElement('span');
-      title.className = 'tile-title';
-      title.textContent = comp.alias || comp.instanceId;
-      const meta = document.createElement('span');
-      meta.className = 'tile-meta';
-      meta.textContent = `${comp.accessKind === 'workspace' ? 'Shared · ' : ''}${formatRelativeTime(comp.lastSeenAt)}`;
-      tile.append(top, title, meta);
-      tile.addEventListener('click', () => {
-        if (isActive) {
-          selectTab('sessions');
-        } else {
-          void connectToComputer(comp, { openChatAfter: false });
-        }
-      });
-      grid.appendChild(tile);
-    }
-    compSec.append(compHead, grid);
-  }
-  rightCol.appendChild(compSec);
-
-  els.homeBodyMount.append(leftCol, rightCol);
+function showCreateMenu() {
+  if (state.connStatus !== 'ready') return openComputerSwitcherSheet();
+  const action = (icon, title, run) => ({ icon, title: t(title), onClick() { closeSheet(); run(); } });
+  openSheet({
+    title: t('sessions.create'),
+    renderBody(body) {
+      body.append(createSettingsGroup('', [
+        action('square-pen', 'nav.new_chat', () => openChatOverlay({ startNew: true })),
+        action('folder-plus', 'sessions.project', () => openCreateProjectSheet()),
+        ...(!isLocalHostMode ? [action('scan-line', 'assistant.connect', openBindNewComputerSheet)] : []),
+      ]));
+    },
+  });
 }
 
 // ---- SessionsSurface Renderer (Two-Level Projects -> Project Sessions + Search) ----
@@ -1842,27 +1563,15 @@ function renderSessionsSurface() {
   els.projectsHeaderRow.hidden = Boolean(selectedProject);
   els.projectDrillHeaderRow.hidden = !selectedProject;
   if (selectedProject) {
-    els.projectDrillTitle.textContent = selectedProject.name;
-    els.projectDrillSubtitle.textContent = selectedProject.folder || `${state.activeComputer?.alias || ''}`;
+    els.projectDrillTitle.textContent = t('sessions.project');
+    els.projectDrillSubtitle.hidden = true;
   }
   updateDockContextAction();
 
-  // Disconnected state
   if (state.connStatus !== 'ready') {
-    const card = document.createElement('div');
-    card.className = 'grouped-card quiet-card-body';
-    const p = document.createElement('p');
-    p.className = 'muted-copy';
-    p.textContent = state.connStatus === 'connecting'
-      ? t('connect.path.negotiating')
-      : t('sessions.connect_prompt');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-    btn.textContent = t('sessions.select_computer');
-    btn.addEventListener('click', () => openComputerSwitcherSheet());
-    card.append(p, btn);
-    els.sessionsContentMount.appendChild(card);
+    els.sessionsContentMount.append(empty('monitor', t('assistant.connect'),
+      t(state.connStatus === 'connecting' ? 'connect.path.negotiating' : 'sessions.connect_prompt'),
+      [[t('sessions.select_computer'), () => openComputerSwitcherSheet()]]));
     return;
   }
 
@@ -1892,202 +1601,121 @@ function renderSessionsSurface() {
     return;
   }
 
-  // Level 2: Inside a specific Project -> Sessions List
+  const mount = els.sessionsContentMount;
+  const sorted = [...state.sessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedMs - a.updatedMs);
   if (selectedProject) {
-    const projectSessions = state.sessions
-      .filter((s) => s.projectId === selectedProject.id)
-      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedMs - a.updatedMs);
-
-    if (!projectSessions.length) {
-      const empty = document.createElement('div');
-      empty.className = 'grouped-card quiet-card-body';
-      const p = document.createElement('p');
-      p.className = 'muted-copy';
-      p.textContent = t('sessions.empty_project', { name: selectedProject.name });
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      btn.textContent = t('sessions.start_in_project');
-      btn.addEventListener('click', () => openChatOverlay({ startNew: true, projectId: selectedProject.id }));
-      empty.append(p, btn);
-      els.sessionsContentMount.appendChild(empty);
-      return;
-    }
-
-    const pinned = projectSessions.filter((s) => s.pinned);
-    const regular = projectSessions.filter((s) => !s.pinned);
-    if (pinned.length) els.sessionsContentMount.appendChild(buildSessionsGroup(t('sessions.pinned'), pinned));
-    if (regular.length) els.sessionsContentMount.appendChild(buildSessionsGroup(t('sessions.all_chats'), regular));
+    const projectId = selectedProject.id;
+    const chats = sorted.filter(s => s.projectId === projectId);
+    mount.append(projectHeader(selectedProject, state.activeComputer?.alias,
+      () => openChatOverlay({ startNew: true, projectId }),
+      () => { state.filesInitialWorkspace = selectedProject.folder; openSettingsSubpage('files'); }));
+    if (chats.length) mount.append(buildSessionsGroup(t('library.chats'), chats));
+    else mount.append(empty('messages-square', t('sessions.empty_project', { name: selectedProject.name })));
     return;
   }
 
-  // Level 1: Projects Overview + Unassigned / Recent Sessions
-  if (state.projects.length > 0) {
-    els.sessionsContentMount.appendChild(buildProjectsGroup(t('sessions.projects_count', { n: state.projects.length }), state.projects));
+  const direct = sorted.filter(s => !s.projectId);
+  const linked = sorted.filter(s => s.projectId);
+  const all = () => openSheet({ title: t('library.chats'), renderBody(body) {
+    body.append(buildSessionsGroup('', sorted));
+  } });
+  if (direct.length) mount.append(buildSessionsGroup(t('library.chats'), direct, all));
+  if (linked.length) mount.append(buildSessionsGroup(
+    t(direct.length ? 'library.recent' : 'library.recent_all'), linked.slice(0, 3), direct.length ? null : all));
+  const add = () => openCreateProjectSheet();
+  if (state.projects.length) mount.append(buildProjectsGroup(t('sessions.project'), state.projects, add));
+  else if (sorted.length) mount.append(group('', [{ title: t('library.project'), icon: 'folder-plus', onClick: add }]));
+  else if (assistant?.needsSetup()) {
+    mount.append(empty('sparkles', t('library.no_ai'), t('library.setup_info'),
+      [[t('library.continue'), () => selectTab('home')]]));
+    if (!state.hasArchived) return;
+  } else {
+    mount.append(empty('messages-square', t('library.start'), t('library.default'),
+      [[t('nav.new_chat'), () => openChatOverlay({ startNew: true })], [t('library.project'), add]]));
   }
-  const recentSessions = [...state.sessions]
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedMs - a.updatedMs)
-    .slice(0, 15);
-  if (recentSessions.length > 0) {
-    els.sessionsContentMount.appendChild(buildSessionsGroup(t('sessions.recent_chats'), recentSessions));
-  } else if (!state.projects.length) {
-    const empty = document.createElement('div');
-    empty.className = 'grouped-card quiet-card-body';
-    const p = document.createElement('p');
-    p.className = 'muted-copy';
-    p.textContent = t('sessions.empty_all');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-    btn.textContent = t('home.start_chat');
-    btn.addEventListener('click', () => openChatOverlay({ startNew: true }));
-    empty.append(p, btn);
-    els.sessionsContentMount.appendChild(empty);
-  }
+  mount.append(createSettingsGroup('', [
+    { title: t('library.drafts'), icon: 'inbox', onClick: openTaskList },
+    { title: t('library.archived'), icon: 'archive', onClick: openArchive },
+    { title: t('library.agents'), icon: 'bot', id: 'agents' },
+  ]));
 }
 
-function buildProjectsGroup(titleText, projects) {
-  const sec = document.createElement('div');
-  sec.className = 'section-block';
-  const head = document.createElement('div');
-  head.className = 'section-header-row';
-  const h = document.createElement('h3');
-  h.className = 'section-overline';
-  h.textContent = titleText;
-  const createBtn = document.createElement('button');
-  createBtn.type = 'button';
-  createBtn.className = 'text-action-btn';
-  createBtn.textContent = t('sessions.new_project_inline');
-  createBtn.addEventListener('click', () => openCreateProjectSheet());
-  head.append(h, createBtn);
-
-  const card = document.createElement('div');
-  card.className = 'grouped-card';
-  projects.forEach((proj, idx) => {
-    const count = state.sessions.filter((s) => s.projectId === proj.id).length;
-    const attn = state.sessions.filter((s) => s.projectId === proj.id && s.unreadAttention).length;
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'list-row-btn';
-    const badge = document.createElement('span');
-    badge.className = 'row-icon-badge brand';
-    badge.appendChild(createIconSvg('folder', 18));
-    const copy = document.createElement('span');
-    copy.className = 'row-copy';
-    const tEl = document.createElement('span');
-    tEl.className = 'row-title';
-    tEl.textContent = proj.name;
-    const sub = document.createElement('span');
-    sub.className = 'row-subtitle';
-    sub.textContent = `${t('home.chat_count', { n: count })}${proj.folder ? ` · ${proj.folder}` : ''}`;
-    copy.append(tEl, sub);
-    const trail = document.createElement('span');
-    trail.className = 'row-trailing';
-    if (attn > 0) {
-      const b = document.createElement('span');
-      b.className = 'mini-badge attention';
-      b.textContent = String(attn);
-      trail.appendChild(b);
-    }
-    trail.appendChild(createIconSvg('chevron-right', 17));
-    row.append(badge, copy, trail);
-    row.addEventListener('click', () => {
-      state.selectedProjectId = proj.id;
-      pushHistoryLayer(`project:${proj.id}`);
-      renderSessionsSurface();
-    });
-    card.appendChild(row);
-    if (idx < projects.length - 1) {
-      const div = document.createElement('div');
-      div.className = 'row-divider';
-      card.appendChild(div);
-    }
-  });
-  sec.append(head, card);
-  return sec;
+function buildProjectsGroup(title, projects, add) {
+  return projectGroup(title, projects, project => {
+    state.selectedProjectId = project.id;
+    state.searchQuery = els.sessionsSearchInput.value = '';
+    pushHistoryLayer('project:' + project.id);
+    renderSessionsSurface();
+  }, add);
 }
 
-function buildSessionsGroup(titleText, sessions) {
-  const sec = document.createElement('div');
-  sec.className = 'section-block';
-  const h = document.createElement('h3');
-  h.className = 'section-overline';
-  h.textContent = titleText;
-  const card = document.createElement('div');
-  card.className = 'grouped-card';
-
-  sessions.forEach((sess, idx) => {
-    const wrap = document.createElement('div');
-    wrap.className = `session-row-wrap${sess.id === state.activeSessionId ? ' active-session' : ''}`;
-
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'list-row-btn';
-    const badge = document.createElement('span');
-    badge.className = `row-icon-badge${sess.status === 'waiting' ? ' attention' : sess.status === 'running' ? ' active' : ''}`;
-    if (sess.status === 'running') {
-      const dot = document.createElement('span');
-      dot.className = 'status-dot running';
-      badge.appendChild(dot);
-    } else if (sess.status === 'waiting') {
-      badge.appendChild(createIconSvg('bell', 17));
-    } else if (sess.pinned) {
-      badge.appendChild(createIconSvg('pin', 16));
-    } else {
-      badge.appendChild(createIconSvg('chat', 17));
-    }
-    const copy = document.createElement('span');
-    copy.className = 'row-copy';
-    const titleEl = document.createElement('span');
-    titleEl.className = 'row-title';
-    titleEl.textContent = sess.title;
-    const sub = document.createElement('span');
-    sub.className = 'row-subtitle';
-    const statusText = sess.status === 'waiting'
-      ? t('sessions.status.waiting')
-      : sess.status === 'running'
-        ? t('sessions.status.running')
-        : sess.status === 'failed'
-          ? t('sessions.status.failed')
-          : '';
-    sub.textContent = `${statusText}${formatRelativeTime(sess.updatedMs)}`;
-    copy.append(titleEl, sub);
-    row.append(badge, copy);
-    row.addEventListener('click', () => openChatOverlay({ sessionId: sess.id, sessionTitle: sess.title }));
-
-    // Long-press on mobile triggers Session Action Sheet
-    let holdTimer = null;
-    row.addEventListener('touchstart', () => {
-      holdTimer = setTimeout(() => {
-        holdTimer = null;
-        openSessionActionsSheet(sess);
-      }, 520);
-    }, { passive: true });
-    row.addEventListener('touchend', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
-    row.addEventListener('touchcancel', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
-    row.addEventListener('touchmove', () => { if (holdTimer) clearTimeout(holdTimer); }, { passive: true });
-
-    const moreBtn = document.createElement('button');
-    moreBtn.type = 'button';
-    moreBtn.className = 'session-row-more';
-    moreBtn.title = t('quick.more_actions');
-    moreBtn.setAttribute('aria-label', t('quick.title'));
-    moreBtn.appendChild(createIconSvg('more', 18));
-    moreBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openSessionActionsSheet(sess);
-    });
-
-    wrap.append(row, moreBtn);
-    card.appendChild(wrap);
-    if (idx < sessions.length - 1) {
-      const div = document.createElement('div');
-      div.className = 'row-divider';
-      card.appendChild(div);
-    }
+function buildSessionsGroup(title, sessions, all) {
+  return sessionGroup(title, sessions, {
+    active: isDesktop() && state.activeSessionId, projects: state.projects, more: openSessionActionsSheet, all,
+    open(session) {
+      if (state.sheetOpen) closeSheet();
+      openChatOverlay({ sessionId: session.id, sessionTitle: session.title });
+    },
   });
-  sec.append(h, card);
-  return sec;
+}
+
+function openTaskList() {
+  const pending = state.sessions.filter(s => s.status === 'running' || s.status === 'waiting');
+  const draft = chatController?.getDraftSummary?.();
+  openSheet({ title: t('library.drafts'), renderBody(body) {
+    if (draft) body.append(group('', [{ icon: 'edit', title: draft, onClick() {
+      closeSheet();
+      openChatOverlay();
+    } }]));
+    if (pending.length) body.append(buildSessionsGroup('', pending));
+    else if (!draft) body.append(empty('inbox', t('library.none_drafts')));
+  } });
+}
+
+async function setArchived(session, archived) {
+  const transport = state.transport;
+  if (!transport || !session.id) return;
+  try {
+    const res = await transport.fetch('/api/sessions/' + encodeURIComponent(session.id), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ archived }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (transport !== state.transport) return;
+    if (!res.ok || data.session?.archived !== archived) {
+      showToast(data.error?.message || t('library.unsupported'));
+      return;
+    }
+    if (archived) state.hasArchived = true;
+    if (archived && session.id === state.activeSessionId) {
+      state.activeSessionId = state.activeSessionTitle = '';
+      chatController?.startNewSession();
+      exitChatOverlay();
+    }
+    await refreshRemoteCatalog({ silent: true });
+    if (transport === state.transport) showToast(t(archived ? 'library.archived' : 'library.restore'));
+  } catch (err) { showToast(err.message); }
+}
+
+function openArchive() {
+  const transport = state.transport;
+  openSheet({ title: t('library.archived'), renderBody(body) {
+    const list = view('div', 'rg-archives');
+    body.append(list);
+    void (async () => {
+      try {
+        const res = await transport.fetch('/api/sessions?view=archived', { method: 'GET', lane: 'bulk' });
+        const data = await res.json();
+        if (!list.isConnected || transport !== state.transport) return;
+        if (!res.ok) throw new Error(data.error?.message || 'HTTP ' + res.status);
+        const archived = (data.sessions || []).filter(s => s.archived === true).map(normalizeSession).filter(Boolean);
+        state.hasArchived = archived.length > 0;
+        list.append(archived.length ? group('', archived.map(s => ({
+          title: s.title, icon: 'archive', value: t('library.restore'),
+          onClick() { closeSheet(); void setArchived(s, false); },
+        }))) : empty('archive', t('library.none_archived')));
+      } catch (err) { list.textContent = err.message; }
+    })();
+  } });
 }
 
 // ---- Session Mutations ----
@@ -2162,6 +1790,10 @@ function openSessionActionsSheet(sess) {
             try { await navigator.clipboard.writeText(sess.id); showToast(t('sessions.copied_id')); } catch {}
           },
         },
+        { icon: 'archive', label: t('library.archive'), action() { closeSheet(); void setArchived(sess, true); } },
+        ...(sess.id === state.activeSessionId ? [{
+          icon: 'refresh', label: t('quick.compact'), action() { closeSheet(); void chatController?.compactSession?.(); },
+        }] : []),
         {
           icon: 'trash',
           label: t('sessions.action.delete'),
@@ -2214,7 +1846,7 @@ function openRenameSessionSheet(sess) {
       input.required = true;
       const btn = document.createElement('button');
       btn.type = 'submit';
-      btn.className = 'pill-btn pill-btn-primary full-width';
+      btn.className = 'pill-btn pill-btn-primary rg-action';
       btn.textContent = t('sessions.save_name');
       form.append(input, btn);
       form.addEventListener('submit', async (e) => {
@@ -2368,7 +2000,7 @@ function openRenameProjectSheet(proj) {
       input.required = true;
       const btn = document.createElement('button');
       btn.type = 'submit';
-      btn.className = 'pill-btn pill-btn-primary full-width';
+      btn.className = 'pill-btn pill-btn-primary rg-action';
       btn.textContent = t('sessions.save_name');
       form.append(input, btn);
       form.addEventListener('submit', async (e) => {
@@ -2412,12 +2044,12 @@ function confirmDeleteProjectSheet(proj) {
       row.className = 'sheet-actions-row';
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
-      cancelBtn.className = 'pill-btn pill-btn-ghost full-width';
+      cancelBtn.className = 'pill-btn pill-btn-ghost';
       cancelBtn.textContent = t('chat.cancel');
       cancelBtn.addEventListener('click', closeSheet);
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
-      delBtn.className = 'pill-btn pill-btn-danger full-width';
+      delBtn.className = 'pill-btn pill-btn-danger';
       delBtn.textContent = t('projects.action.delete');
       delBtn.addEventListener('click', async () => {
         delBtn.disabled = true;
@@ -2446,7 +2078,7 @@ function confirmDeleteProjectSheet(proj) {
   });
 }
 
-function openCreateProjectSheet() {
+function openCreateProjectSheet(onCreated) {
   if (state.connStatus !== 'ready') {
     showToast(t('chat.connect_first'));
     return;
@@ -2560,7 +2192,7 @@ function openCreateProjectSheet() {
 
       const submitBtn = document.createElement('button');
       submitBtn.type = 'submit';
-      submitBtn.className = 'pill-btn pill-btn-primary full-width';
+      submitBtn.className = 'pill-btn pill-btn-primary rg-action';
       submitBtn.textContent = t('projects.create.submit');
 
       form.append(nameField, pathField, rootsRow, browserList, submitBtn);
@@ -2585,7 +2217,8 @@ function openCreateProjectSheet() {
           showToast(t('projects.created', { name }));
           await refreshRemoteCatalog({ silent: true });
           const newId = created?.project?.id || created?.id;
-          if (newId) {
+          if (newId && typeof onCreated === 'function') onCreated(newId);
+          else if (newId) {
             state.selectedProjectId = newId;
             selectTab('sessions');
           }
@@ -2623,174 +2256,64 @@ function renderSettingsSurface() {
 }
 
 function renderSettingsOverview() {
-  els.settingsOverviewMount.replaceChildren();
-  const acct = getAccountDisplay();
+  const name = state.activeComputer?.alias || state.activeComputer?.instanceId || '';
+  const row = (id, icon, key, value = '') => ({ id, icon, title: t(key), value });
+  els.settingsOverviewMount.replaceChildren(
+    createSettingsGroup('', [
+      { id: 'account', customHero: true, title: t('prefs.account'), subtitle: t('prefs.privacy') },
+    ]),
+    createSettingsGroup(t('settings.account_access'), [
+      row('permission', 'shield-check', 'settings.policy', state.accountPolicy ? t('settings.perm.' + state.accountPolicy) : ''),
+      row('computers', 'smartphone', 'settings.computers'),
+    ]),
+    createSettingsGroup(t('settings.work'), [
+      row('assistant', 'sliders-horizontal', 'assistant.settings', name),
+      row('workspace', 'monitor', 'settings.workspace', name),
+      row('connectors', 'share-2', 'prefs.share'),
+      row('diagnostics', 'circle-help', 'prefs.help'),
+    ]),
+    createSettingsGroup(t('settings.tools'), [
+      row('providers', 'layers', 'settings.models_row'),
+      row('harnesses', 'cpu', 'settings.harnesses_row'),
+      row('agents', 'bot', 'sessions.tools'),
+      row('voice', 'mic', 'prefs.voice'),
+    ]),
+    createSettingsGroup(t('prefs.preferences'), [
+      row('theme', 'moon', 'prefs.appearance', t('theme.' + state.theme)),
+      row('language', 'languages', 'settings.language', state.language === 'auto' ? t('settings.language_auto') : getLanguageLabel(state.language)),
+      row('notifications', 'bell', 'prefs.notifications'),
+    ]),
+    createSettingsGroup(t('prefs.support'), [
+      { icon: 'book-open', title: t('prefs.guide'), onClick: openWelcomeGuide },
+      { icon: 'flag', title: t('prefs.report'), onClick: openFeedback },
+      row('version', 'info', 'settings.about'),
+    ]),
+  );
+  filterSettings();
+}
 
-  // Group 1: Account & Security
-  const g1 = createSettingsGroup(t('settings.group.account'), [
-    {
-      id: 'account',
-      customHero: true,
-      title: acct.name,
-      subtitle: acct.sub || t('settings.account_sub'),
-    },
-    {
-      id: 'permission',
-      icon: 'shield',
-      title: t('settings.permission'),
-      value: state.accountPolicy
-        ? t(`settings.perm.${state.accountPolicy}`)
-        : (state.connStatus === 'ready' ? t('settings.permission_loading') : t('settings.permission_need_conn')),
-    },
-  ]);
+function openFeedback() {
+  openSheet({ title: t('prefs.report'), renderBody(body) {
+    body.append(group('', [{ icon: 'mail', title: 'support@agentoncloud.com',
+      onClick: () => { window.location.href = 'mailto:support@agentoncloud.com'; } }]));
+  } });
+}
 
-  // Group 2: Devices & Workspace
-  const compSub = state.activeComputer
-    ? `${state.activeComputer.alias || state.activeComputer.instanceId} · ${state.connStatus === 'ready' ? t('connect.connected') : t('connect.status.disconnected')}`
-    : t('devices.bound_computers', { n: state.computers.length });
-  const g2 = createSettingsGroup(t('settings.group.devices'), [
-    {
-      id: 'computers',
-      icon: 'monitor',
-      title: t('settings.computers'),
-      subtitle: t('settings.computers_sub', { c: state.computers.length, d: state.clientDevices.length }),
-    },
-    {
-      id: 'workspace',
-      icon: 'sliders',
-      title: t('settings.workspace'),
-      subtitle: compSub,
-    },
-    {
-      id: 'diagnostics',
-      icon: 'globe',
-      title: t('settings.diagnostics'),
-      value: state.connPathInfo?.mode === 'direct' ? t('connect.mode.direct') : state.connPathInfo?.mode === 'turn' ? t('connect.mode.turn') : '',
-    },
-  ]);
-
-  // Group 3: Models & Runtime
-  const g3 = createSettingsGroup(t('settings.group.models'), [
-    {
-      id: 'providers',
-      icon: 'sparkle',
-      title: t('settings.models_row'),
-      subtitle: t('settings.models_sub'),
-    },
-    {
-      id: 'harnesses',
-      icon: 'terminal',
-      title: t('settings.harnesses_row'),
-      subtitle: t('settings.harnesses_sub'),
-    },
-  ]);
-
-  // Group 4: Appearance & System
-  const g4 = createSettingsGroup(t('settings.group.appearance'), [
-    {
-      id: 'theme',
-      icon: 'palette',
-      title: t('settings.theme'),
-      value: t(`theme.${state.theme}`),
-    },
-    {
-      id: 'language',
-      icon: 'language',
-      title: t('settings.language'),
-      value: state.language === 'auto' ? t('settings.language_auto') : getLanguageLabel(state.language),
-    },
-    {
-      id: 'usage',
-      icon: 'usage',
-      title: t('settings.usage'),
-      subtitle: t('settings.usage_sub'),
-    },
-    {
-      id: 'version',
-      icon: 'info',
-      title: t('settings.about'),
-      value: isLocalHostMode ? 'Local Web UI' : 'Web Remote',
-    },
-  ]);
-
-  els.settingsOverviewMount.append(g1, g2, g3, g4);
+function filterSettings() {
+  const field = document.getElementById('settingsSearch');
+  const query = field.hidden ? '' : field.value.trim().toLocaleLowerCase();
+  for (const group of els.settingsOverviewMount.children) {
+    let count = 0;
+    for (const row of group.querySelectorAll('button')) {
+      row.hidden = !row.textContent.toLocaleLowerCase().includes(query);
+      if (!row.hidden) count++;
+    }
+    group.hidden = !count;
+  }
 }
 
 function createSettingsGroup(title, rows) {
-  const sec = document.createElement('section');
-  sec.className = 'settings-group';
-  const h = document.createElement('h2');
-  h.className = 'section-overline';
-  h.textContent = title;
-  const card = document.createElement('div');
-  card.className = 'grouped-card';
-
-  rows.forEach((item, idx) => {
-    const selected = isDesktop() && state.settingsPage === item.id;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `list-row-btn${selected ? ' settings-row-selected' : ''}`;
-
-    if (item.customHero) {
-      const acct = getAccountDisplay();
-      const avatar = document.createElement('span');
-      avatar.className = 'avatar-badge';
-      avatar.textContent = acct.initial;
-      const copy = document.createElement('span');
-      copy.className = 'row-copy';
-      const titleEl = document.createElement('span');
-      titleEl.className = 'row-title';
-      titleEl.textContent = item.title;
-      const s = document.createElement('span');
-      s.className = 'row-subtitle';
-      s.textContent = item.subtitle;
-      copy.append(titleEl, s);
-      const trail = document.createElement('span');
-      trail.className = 'row-trailing';
-      trail.appendChild(createIconSvg('chevron-right', 17));
-      btn.append(avatar, copy, trail);
-    } else {
-      const badge = document.createElement('span');
-      badge.className = 'row-icon-badge';
-      badge.appendChild(createIconSvg(item.icon, 18));
-      const copy = document.createElement('span');
-      copy.className = 'row-copy';
-      const titleEl = document.createElement('span');
-      titleEl.className = 'row-title';
-      titleEl.textContent = item.title;
-      copy.appendChild(titleEl);
-      if (item.subtitle) {
-        const s = document.createElement('span');
-        s.className = 'row-subtitle';
-        s.textContent = item.subtitle;
-        copy.appendChild(s);
-      }
-      const trail = document.createElement('span');
-      trail.className = 'row-trailing';
-      if (item.value) {
-        const v = document.createElement('span');
-        v.className = 'row-trailing-val';
-        v.textContent = item.value;
-        trail.appendChild(v);
-      }
-      trail.appendChild(createIconSvg('chevron-right', 17));
-      btn.append(badge, copy, trail);
-    }
-
-    btn.addEventListener('click', () => {
-      if (item.onClick) item.onClick();
-      else openSettingsSubpage(item.id);
-    });
-    card.appendChild(btn);
-    if (idx < rows.length - 1) {
-      const div = document.createElement('div');
-      div.className = 'row-divider';
-      card.appendChild(div);
-    }
-  });
-
-  sec.append(h, card);
-  return sec;
+  return group(title, rows, openSettingsSubpage, isDesktop() ? state.settingsPage : null);
 }
 
 function openNativeTaskSettingsFromMenu() {
@@ -2817,7 +2340,7 @@ function openRenameDeviceSheet(deviceId, currentAlias, isComputer = true) {
       input.required = true;
       const btn = document.createElement('button');
       btn.type = 'submit';
-      btn.className = 'pill-btn pill-btn-primary full-width';
+      btn.className = 'pill-btn pill-btn-primary rg-action';
       btn.textContent = t('sessions.save_name');
       form.append(input, btn);
       form.addEventListener('submit', async (e) => {
@@ -2858,13 +2381,13 @@ function confirmUnbindComputerSheet(comp) {
       actions.className = 'sheet-actions-row';
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
-      cancelBtn.className = 'pill-btn pill-btn-ghost full-width';
+      cancelBtn.className = 'pill-btn pill-btn-ghost';
       cancelBtn.textContent = t('chat.cancel');
       cancelBtn.addEventListener('click', () => closeSheet());
 
       const confirmBtn = document.createElement('button');
       confirmBtn.type = 'button';
-      confirmBtn.className = 'pill-btn pill-btn-danger full-width';
+      confirmBtn.className = 'pill-btn pill-btn-danger';
       confirmBtn.textContent = t('devices.unbind_confirm');
       confirmBtn.addEventListener('click', async () => {
         confirmBtn.disabled = true;
@@ -3072,7 +2595,7 @@ function openBindNewComputerSheet() {
 
       const submitBtn = document.createElement('button');
       submitBtn.type = 'submit';
-      submitBtn.className = 'pill-btn pill-btn-tinted full-width';
+      submitBtn.className = 'pill-btn pill-btn-tinted rg-action';
       submitBtn.textContent = t('devices.open_auth');
       form.append(field, submitBtn);
       form.addEventListener('submit', (e) => {
@@ -3082,9 +2605,10 @@ function openBindNewComputerSheet() {
 
       const refreshDoneBtn = document.createElement('button');
       refreshDoneBtn.type = 'button';
-      refreshDoneBtn.className = 'pill-btn pill-btn-ghost full-width';
+      refreshDoneBtn.className = 'pill-btn pill-btn-ghost rg-action';
       refreshDoneBtn.textContent = t('devices.done_refresh');
       refreshDoneBtn.addEventListener('click', async () => {
+        if (!els.loginView.hidden) { closeSheet(); await showLoginView(); return; }
         refreshDoneBtn.disabled = true;
         await refreshDirectory({ silent: false });
         closeSheet();
@@ -3096,87 +2620,91 @@ function openBindNewComputerSheet() {
   });
 }
 
+function settingsHero(glyph, title, description) {
+  return view('div', 'st-hero', view('span', '', createIconSvg(glyph, 28)),
+    view('strong', '', title), description && view('div', '', description));
+}
+
 function renderSettingsDetail(pageId) {
   const mount = els.settingsDetailMount;
   mount.dataset.detailToken = String(++state.settingsDetailToken);
+  mount.dataset.page = pageId;
   mount.replaceChildren();
   els.settingsSubpageActions.replaceChildren();
   els.settingsSubpageSubtitle.textContent = '';
+  if (pageId === 'voice') {
+    els.settingsSubpageTitle.textContent = t('prefs.voice');
+    mount.append(group('', [
+      { icon: 'audio-lines', title: t('assistant.speech'), checked: speechEnabled(),
+        onClick() { toggleSpeech(); renderSettingsDetail('voice'); } },
+      { icon: 'languages', title: t('settings.language'), value: state.language === 'auto' ? t('settings.language_auto') : getLanguageLabel(state.language),
+        onClick: () => openSettingsSubpage('language') },
+    ]));
+    return;
+  }
+  if (pageId === 'notifications') {
+    els.settingsSubpageTitle.textContent = t('prefs.notifications');
+    const available = 'Notification' in window;
+    const status = available ? Notification.permission : 'unsupported';
+    mount.append(group('', [
+      { icon: 'bell', title: t('prefs.notifications'), value: t('prefs.' + status),
+        onClick: status === 'default' ? async () => {
+          await Notification.requestPermission();
+          if (state.settingsPage === 'notifications') renderSettingsDetail('notifications');
+        } : null },
+      { icon: 'circle-help', title: t('prefs.help'), onClick: () => openSettingsSubpage('diagnostics') },
+    ]));
+    return;
+  }
+  if (pageId === 'assistant') {
+    els.settingsSubpageTitle.textContent = t('assistant.settings');
+    const computer = state.activeComputer;
+    const host = computer?.alias || computer?.instanceId || t('assistant.connect');
+    if (state.connStatus === 'ready' && state.capabilities?.assistantHome === true && state.capabilities.assistantRuntime === true) {
+      ensureAssistant().settings(mount, {
+        voice: () => openSettingsSubpage('voice'),
+        home: () => selectTab('home'),
+      });
+      return;
+    }
+    const note = state.connStatus !== 'ready' ? t('sessions.connect_prompt') :
+      state.capabilities?.assistantHome === true ? t('assistant.builtin') : t('assistant.offline');
+    mount.append(group('', [{
+      icon: 'laptop', title: t('assistant.device'), value: host, onClick: () => openComputerSwitcherSheet(),
+    }]), view('p', 'rg-field-note', note), createSettingsGroup('', [
+      { id: 'voice', icon: 'audio-lines', title: t('assistant.voice_settings') },
+    ]));
+    return;
+  }
 
   if (pageId === 'account') {
     const acct = getAccountDisplay();
-    els.settingsSubpageTitle.textContent = t('settings.group.account');
-    els.settingsSubpageSubtitle.textContent = acct.sub;
-
-    const hero = document.createElement('div');
-    hero.className = 'grouped-card account-hero-row';
-    const av = document.createElement('span');
-    av.className = 'avatar-badge';
-    av.textContent = acct.initial;
-    const copy = document.createElement('div');
-    copy.className = 'row-copy';
-    const titleEl = document.createElement('strong');
-    titleEl.className = 'row-title';
-    titleEl.textContent = acct.name;
-    const s = document.createElement('span');
-    s.className = 'row-subtitle';
-    s.textContent = acct.sub || t('settings.account_sub');
-    copy.append(titleEl, s);
-    hero.append(av, copy);
-
-    const logoutBtn = document.createElement('button');
-    logoutBtn.type = 'button';
-    logoutBtn.className = 'pill-btn pill-btn-danger full-width';
-    logoutBtn.append(createIconSvg('sign-out', 18), document.createTextNode(t('settings.sign_out')));
-    logoutBtn.addEventListener('click', () => { void handleLogout(); });
-
-    if (state.deviceIdentity) {
-      const keyCard = document.createElement('div');
-      keyCard.className = 'grouped-card';
-      const fp = state.deviceIdentity?.publicKeyFingerprint || '';
-      const keyRows = [
-        [t('settings.browser_device'), state.deviceIdentity?.alias || 'Web Browser'],
-        [t('settings.key_storage'), state.deviceIdentity?.persistent ? t('settings.key_persistent') : t('settings.key_ephemeral')],
-        [t('settings.key_fp'), fp ? `${fp.slice(0, 14)}…${fp.slice(-8)}` : '—'],
-      ];
-      keyRows.forEach(([k, v], idx) => {
-        const row = document.createElement('div');
-        row.className = 'list-row-static';
-        const c = document.createElement('div');
-        c.className = 'row-copy';
-        const kt = document.createElement('span');
-        kt.className = 'row-subtitle';
-        kt.textContent = k;
-        const vt = document.createElement('span');
-        vt.className = 'row-title';
-        vt.textContent = v;
-        c.append(kt, vt);
-        row.appendChild(c);
-        keyCard.appendChild(row);
-        if (idx < keyRows.length - 1) {
-          const d = document.createElement('div');
-          d.className = 'row-divider full';
-          keyCard.appendChild(d);
-        }
-      });
-      mount.append(hero, keyCard, logoutBtn);
-    } else {
-      mount.append(hero, logoutBtn);
+    els.settingsSubpageTitle.textContent = t('prefs.account_title');
+    mount.append(settingsHero('user-round', acct.name, acct.sub));
+    const device = state.deviceIdentity;
+    if (device) {
+      const fp = device.publicKeyFingerprint;
+      mount.append(group('', [
+        { title: t('settings.browser_device'), value: device.alias || 'Web Browser' },
+        { title: t('settings.key_storage'), value: t(device.persistent ? 'settings.key_persistent' : 'settings.key_ephemeral') },
+        fp && { title: t('settings.key_fp'), value: fp.slice(0, 14) + '…' + fp.slice(-8) },
+      ]));
     }
+    mount.append(createSettingsGroup('', [
+      { id: 'computers', icon: 'smartphone', title: t('settings.computers') },
+      { id: 'permission', icon: 'shield-check', title: t('settings.policy') },
+    ]));
+    if (!isLocalHostMode) mount.append(group('', [
+      { icon: 'sign-out', title: t('settings.sign_out'), danger: true, onClick: () => void handleLogout() },
+    ]));
     return;
   }
 
   if (pageId === 'permission') {
-    els.settingsSubpageTitle.textContent = t('settings.permission');
-    els.settingsSubpageSubtitle.textContent = t('settings.permission_sub');
+    els.settingsSubpageTitle.textContent = t('settings.policy');
     if (state.connStatus !== 'ready') {
-      const c = document.createElement('div');
-      c.className = 'grouped-card quiet-card-body';
-      const p = document.createElement('p');
-      p.className = 'muted-copy';
-      p.textContent = t('settings.permission_need_conn');
-      c.appendChild(p);
-      mount.appendChild(c);
+      mount.append(empty('shield-check', t('settings.policy'), t('settings.permission_need_conn'),
+        [[t('assistant.connect'), () => openComputerSwitcherSheet()]]));
       return;
     }
     if (!state.accountPolicyLoaded) {
@@ -3189,60 +2717,36 @@ function renderSettingsDetail(pageId) {
       title: t(`settings.perm.${id}`),
       desc: t(`settings.perm.${id}.desc`),
     }));
-    const card = document.createElement('div');
-    card.className = 'grouped-card';
-    opts.forEach((opt, idx) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'list-row-btn';
-      const copy = document.createElement('span');
-      copy.className = 'row-copy';
-      const titleEl = document.createElement('span');
-      titleEl.className = 'row-title';
-      titleEl.textContent = opt.title;
-      const d = document.createElement('span');
-      d.className = 'row-subtitle';
-      d.style.whiteSpace = 'normal';
-      d.textContent = opt.desc;
-      copy.append(titleEl, d);
-      const trail = document.createElement('span');
-      trail.className = 'row-trailing';
-      if ((state.accountPolicy || 'full-auto') === opt.id) {
-        trail.style.color = 'var(--brand-accent)';
-        trail.appendChild(createIconSvg('check', 20));
-      }
-      row.append(copy, trail);
-      row.addEventListener('click', async () => {
-        try {
-          const res = await state.transport.fetch('/api/account-policy', {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'Idempotency-Key': crypto.randomUUID?.() || `pol-${Date.now()}`,
-            },
-            body: JSON.stringify({ permissionPolicy: opt.id }),
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          state.accountPolicy = opt.id;
-          chatController?.onAccountPolicyChanged?.();
-          showToast(opt.title);
-          renderSettingsSurface();
-        } catch (err) {
-          showToast(err?.message || 'Error');
-        }
-      });
-      card.appendChild(row);
-      if (idx < opts.length - 1) {
-        const div = document.createElement('div');
-        div.className = 'row-divider full';
-        card.appendChild(div);
-      }
-    });
-
-    const note = document.createElement('p');
-    note.className = 'muted-copy';
-    note.textContent = t('settings.perm.note');
-    mount.append(card, note);
+    const transport = state.transport;
+    const policy = opts.find(item => item.id === state.accountPolicy);
+    mount.append(settingsHero('shield-check', policy?.title || t('settings.policy'), t('settings.permission_sub')),
+      group(t('prefs.defaults'), opts.map(opt => ({
+        title: opt.title, subtitle: opt.desc, checked: opt.id === state.accountPolicy,
+        onClick() {
+          if (opt.id === state.accountPolicy) return;
+          openSheet({ title: opt.title, renderBody(body) {
+            const confirm = control('rg-btn', async () => {
+              if (transport !== state.transport) return closeSheet();
+              confirm.disabled = true;
+              try {
+                const res = await transport.fetch('/api/account-policy', {
+                  method: 'PATCH', headers: { 'Content-Type': 'application/json',
+                    'Idempotency-Key': crypto.randomUUID?.() || 'pol-' + Date.now() },
+                  body: JSON.stringify({ permissionPolicy: opt.id }),
+                });
+                if (transport !== state.transport) return;
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                state.accountPolicy = opt.id;
+                chatController?.onAccountPolicyChanged?.();
+                if (confirm.isConnected) closeSheet();
+                showToast(opt.title);
+                if (state.tab === 'settings') renderSettingsSurface();
+              } catch (err) { showToast(err.message); confirm.disabled = false; }
+            }, t('prefs.save'));
+            body.append(view('p', 'st-note', opt.desc), confirm);
+          } });
+        },
+      }))), view('p', 'rg-field-note', t('settings.perm.note')));
 
     if (state.accountPolicyMcpRules.length > 0) {
       const ruleHead = document.createElement('h3');
@@ -3290,210 +2794,87 @@ function renderSettingsDetail(pageId) {
 
   if (pageId === 'computers') {
     els.settingsSubpageTitle.textContent = t('settings.computers');
-    const bindBtn = document.createElement('button');
-    bindBtn.type = 'button';
-    bindBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-    bindBtn.append(createIconSvg('qr', 15), document.createTextNode(t('devices.bind_btn')));
-    bindBtn.addEventListener('click', () => openBindNewComputerSheet());
-    const refBtn = document.createElement('button');
-    refBtn.type = 'button';
-    refBtn.className = 'icon-circle-btn';
-    refBtn.title = t('nav.refresh');
-    refBtn.appendChild(createIconSvg('refresh', 18));
-    refBtn.addEventListener('click', () => { void refreshDirectory(); });
-    els.settingsSubpageActions.append(bindBtn, refBtn);
-
-    const compHead = document.createElement('h3');
-    compHead.className = 'section-overline';
-    compHead.textContent = t('devices.bound_computers', { n: state.computers.length });
-    const compCard = document.createElement('div');
-    compCard.className = 'grouped-card';
-    if (!state.computers.length) {
-      const empty = document.createElement('div');
-      empty.className = 'quiet-card-body muted-copy';
-      empty.textContent = t('home.no_computers');
-      compCard.appendChild(empty);
-    } else {
-      state.computers.forEach((comp, idx) => {
-        const isCurrent = state.activeComputer?.instanceId === comp.instanceId && state.connStatus === 'ready';
-        const row = document.createElement('div');
-        row.className = 'list-row-static';
-        row.style.flexWrap = 'wrap';
-        row.style.gap = '10px';
-        const dot = document.createElement('span');
-        dot.className = `status-dot ${isCurrent ? 'ready' : comp.online ? 'online' : 'idle'}`;
-        const copy = document.createElement('div');
-        copy.className = 'row-copy';
-        const titleEl = document.createElement('span');
-        titleEl.className = 'row-title';
-        titleEl.textContent = comp.alias || comp.instanceId;
-        const s = document.createElement('span');
-        s.className = 'row-subtitle';
-        s.textContent = `${comp.online ? t('home.badge.online') : t('home.badge.offline')} · ${formatRelativeTime(comp.lastSeenAt)}`;
-        copy.append(titleEl, s);
-
-        const btnWrap = document.createElement('div');
-        btnWrap.style.display = 'flex';
-        btnWrap.style.alignItems = 'center';
-        btnWrap.style.gap = '6px';
-        btnWrap.style.flexWrap = 'wrap';
-
-        const connBtn = document.createElement('button');
-        connBtn.type = 'button';
-        connBtn.className = `pill-btn pill-btn-sm ${isCurrent ? 'pill-btn-tinted' : comp.online ? 'pill-btn-primary' : 'pill-btn-ghost'}`;
-        connBtn.textContent = isCurrent ? t('devices.enter') : comp.online ? t('devices.connect') : t('devices.retry');
-        connBtn.addEventListener('click', () => {
-          if (isCurrent) openChatOverlay();
-          else void connectToComputer(comp, { openChatAfter: true });
-        });
-
-        btnWrap.append(connBtn);
-        if (!comp.local) {
-          const renameBtn = document.createElement('button');
-          renameBtn.type = 'button';
-          renameBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-          renameBtn.textContent = t('devices.rename');
-          renameBtn.addEventListener('click', () => openRenameDeviceSheet(comp.instanceId, comp.alias || comp.instanceId, true));
-
-          const unbindBtn = document.createElement('button');
-          unbindBtn.type = 'button';
-          unbindBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
-          unbindBtn.textContent = t('devices.unbind');
-          unbindBtn.addEventListener('click', () => confirmUnbindComputerSheet(comp));
-          btnWrap.append(renameBtn, unbindBtn);
-        }
-        row.append(dot, copy, btnWrap);
-        compCard.appendChild(row);
-        if (idx < state.computers.length - 1) {
-          const d = document.createElement('div');
-          d.className = 'row-divider full';
-          compCard.appendChild(d);
-        }
-      });
-    }
-
-    const cliHead = document.createElement('h3');
-    cliHead.className = 'section-overline';
-    cliHead.textContent = t('devices.authorized_clients', { n: state.clientDevices.length });
-    const cliCard = document.createElement('div');
-    cliCard.className = 'grouped-card';
-    if (!state.clientDevices.length) {
-      const empty = document.createElement('div');
-      empty.className = 'quiet-card-body muted-copy';
-      empty.textContent = '—';
-      cliCard.appendChild(empty);
-    } else {
-      state.clientDevices.forEach((dev, idx) => {
-        const isSelf = dev.deviceId === state.deviceIdentity?.deviceId;
-        const row = document.createElement('div');
-        row.className = 'list-row-static';
-        row.style.flexWrap = 'wrap';
-        row.style.gap = '10px';
-        const badge = document.createElement('span');
-        badge.className = `row-icon-badge${isSelf ? ' brand' : ''}`;
-        badge.appendChild(createIconSvg(dev.clientSurface === 'browser' || dev.platform === 'web' ? 'globe' : 'phone', 18));
-        const copy = document.createElement('div');
-        copy.className = 'row-copy';
-        const titleEl = document.createElement('span');
-        titleEl.className = 'row-title';
-        titleEl.textContent = `${dev.alias || dev.deviceId}${isSelf ? t('devices.this_browser') : ''}`;
-        const s = document.createElement('span');
-        s.className = 'row-subtitle';
-        s.textContent = `${dev.platform || dev.clientSurface || 'client'} · ${formatRelativeTime(dev.lastSeenAt || dev.createdAt)}`;
-        copy.append(titleEl, s);
-        const btnWrap = document.createElement('div');
-        btnWrap.style.display = 'flex';
-        btnWrap.style.gap = '6px';
-        if (dev.deviceId) {
-          const renameBtn = document.createElement('button');
-          renameBtn.type = 'button';
-          renameBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
-          renameBtn.textContent = t('devices.rename');
-          renameBtn.addEventListener('click', () => openRenameDeviceSheet(dev.deviceId, dev.alias || dev.deviceId, false));
-          btnWrap.appendChild(renameBtn);
-        }
-        if (!isSelf && dev.deviceId) {
-          const revBtn = document.createElement('button');
-          revBtn.type = 'button';
-          revBtn.className = 'pill-btn pill-btn-danger pill-btn-sm';
-          revBtn.textContent = t('settings.revoke');
-          revBtn.addEventListener('click', async () => {
-            revBtn.disabled = true;
-            try {
-              await cloudAuth.revokeDevice(dev.deviceId);
-              showToast(t('devices.revoked'));
-              await refreshDirectory();
-            } catch (err) {
-              showToast(err?.message || 'Error');
-              revBtn.disabled = false;
-            }
-          });
-          btnWrap.appendChild(revBtn);
-        }
-        row.append(badge, copy, btnWrap);
-        cliCard.appendChild(row);
-        if (idx < state.clientDevices.length - 1) {
-          const d = document.createElement('div');
-          d.className = 'row-divider full';
-          cliCard.appendChild(d);
-        }
-      });
-    }
-
-    mount.append(compHead, compCard, cliHead, cliCard);
+    const add = control('icon-circle-btn', () => isLocalHostMode ? void refreshDirectory() : openBindNewComputerSheet(),
+      createIconSvg(isLocalHostMode ? 'refresh' : 'plus', 21));
+    add.setAttribute('aria-label', t(isLocalHostMode ? 'nav.refresh' : 'assistant.connect'));
+    els.settingsSubpageActions.append(add);
+    const action = (icon, key, run, danger = false) => ({
+      icon, title: t(key), danger, onClick() { closeSheet(); run(); },
+    });
+    const computers = state.computers.map(comp => {
+      const current = comp.instanceId === state.activeComputer?.instanceId && state.connStatus === 'ready';
+      const title = comp.alias || comp.instanceId;
+      return {
+        title, icon: comp.platform === 'darwin' ? 'laptop' : 'monitor', subtitle: comp.platform || comp.osName, online: current || comp.online,
+        value: t(current || comp.online ? 'home.badge.online' : 'home.badge.offline'),
+        onClick() {
+          openSheet({ title, renderBody(body) {
+            body.append(group('', [
+              action('messages-square', current ? 'devices.enter' : comp.online ? 'devices.connect' : 'devices.retry',
+                () => current ? openChatOverlay() : void connectToComputer(comp, { openChatAfter: true })),
+              !comp.local && action('edit', 'devices.rename', () => openRenameDeviceSheet(comp.instanceId, title, true)),
+              !comp.local && action('trash', 'devices.unbind', () => confirmUnbindComputerSheet(comp), true),
+            ]));
+          } });
+        },
+      };
+    });
+    const clients = state.clientDevices.map(dev => {
+      const self = dev.deviceId === state.deviceIdentity?.deviceId;
+      const alias = dev.alias || dev.deviceId;
+      return {
+        icon: dev.clientSurface === 'browser' || dev.platform === 'web' ? 'globe' : 'smartphone',
+        title: alias + (self ? t('devices.this_browser') : ''), disabled: !dev.deviceId,
+        subtitle: [dev.platform || dev.clientSurface, formatRelativeTime(dev.lastSeenAt || dev.createdAt)].filter(Boolean).join(' · '),
+        onClick() {
+          openSheet({ title: alias, renderBody(body) {
+            body.append(group('', [
+              action('edit', 'devices.rename', () => openRenameDeviceSheet(dev.deviceId, alias, false)),
+              !self && action('trash', 'settings.revoke', async () => {
+                try {
+                  await cloudAuth.revokeDevice(dev.deviceId);
+                  showToast(t('devices.revoked'));
+                  await refreshDirectory();
+                } catch (err) { showToast(err.message); }
+              }, true),
+            ]));
+          } });
+        },
+      };
+    });
+    if (!isLocalHostMode) computers.push({ icon: 'plus', title: t('devices.add_computer'), onClick: () => openBindNewComputerSheet() });
+    if (computers.length) mount.append(group(t('nav.computers'), computers));
+    if (clients.length) mount.append(group(t('devices.authorized_clients', { n: clients.length }), clients));
+    mount.append(group('', [
+      { icon: 'circle-help', title: t('prefs.help'), onClick: () => openSettingsSubpage('diagnostics') },
+      { icon: 'sparkles', title: t('prefs.guide'), onClick: openWelcomeGuide },
+    ]));
     return;
   }
 
   if (pageId === 'workspace') {
     els.settingsSubpageTitle.textContent = t('settings.workspace');
-    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
-    if (state.connStatus !== 'ready') {
-      const card = document.createElement('div');
-      card.className = 'grouped-card quiet-card-body';
-      const p = document.createElement('p');
-      p.className = 'muted-copy';
-      p.textContent = t('sessions.connect_prompt');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pill-btn pill-btn-primary pill-btn-sm';
-      btn.textContent = t('sessions.select_computer');
-      btn.addEventListener('click', () => openComputerSwitcherSheet());
-      card.append(p, btn);
-      mount.appendChild(card);
+    const ready = state.connStatus === 'ready';
+    mount.append(group('', [{
+      icon: 'monitor', title: state.activeComputer?.alias || state.activeComputer?.instanceId || t('sessions.select_computer'),
+      value: t(ready ? 'prefs.connected' : 'connect.status.disconnected'), online: ready,
+      onClick: () => openSettingsSubpage('computers'),
+    }]));
+    if (!ready) {
+      mount.append(empty('wifi', t('connect.status.disconnected'), t('sessions.connect_prompt'),
+        [[t('assistant.connect'), () => openComputerSwitcherSheet()]]));
       return;
     }
-
-    const summaryCard = document.createElement('div');
-    summaryCard.className = 'grouped-card quiet-card-body';
-    const info = document.createElement('p');
-    info.className = 'muted-copy';
-    info.textContent = `${state.activeComputer?.alias || state.activeComputer?.instanceId} · ${t('sessions.projects_count', { n: state.projects.length })} · ${t('home.chat_count', { n: state.sessions.length })}`;
-    const quickActions = document.createElement('div');
-    quickActions.className = 'quiet-card-actions';
-    const newProjBtn = document.createElement('button');
-    newProjBtn.type = 'button';
-    newProjBtn.className = 'pill-btn pill-btn-tinted pill-btn-sm';
-    newProjBtn.textContent = t('home.new_project');
-    newProjBtn.addEventListener('click', () => openCreateProjectSheet());
-    quickActions.appendChild(newProjBtn);
-    summaryCard.append(info, quickActions);
-    if (state.capabilities?.version) {
-      const ver = document.createElement('p');
-      ver.className = 'row-subtitle';
-      ver.textContent = `Protocol ${state.capabilities.version}`;
-      summaryCard.appendChild(ver);
-    }
-
-    const toolsGroup = createSettingsGroup(t('ws.section.integrations'), [
-      { id: 'connectors', icon: 'share', title: t('ws.connectors.title'), subtitle: t('ws.connectors.sub') },
-      { id: 'agents', icon: 'sparkle', title: t('ws.agents.title'), subtitle: t('ws.agents.subtitle') },
-    ]);
-    const opsGroup = createSettingsGroup(t('ws.section.operations'), [
-      { id: 'files', icon: 'folder', title: t('ws.files.title'), subtitle: t('ws.files.sub') },
-      { id: 'triggers', icon: 'clock', title: t('ws.triggers.title'), subtitle: t('ws.triggers.subtitle') },
-      { id: 'usage', icon: 'usage', title: t('settings.usage'), subtitle: t('settings.usage_sub') },
-    ]);
-    mount.append(summaryCard, toolsGroup, opsGroup);
+    mount.append(createSettingsGroup(t('prefs.services'), [
+      { id: 'connectors', icon: 'plug', title: t('ws.connectors.title') },
+      { id: 'agents', icon: 'bot', title: t('sessions.tools') },
+      { id: 'harnesses', icon: 'cpu', title: t('settings.harnesses_row') },
+      { id: 'providers', icon: 'layers', title: t('settings.models_row') },
+    ]), createSettingsGroup(t('settings.work'), [
+      { id: 'files', icon: 'folder', title: t('ws.files.title') },
+      { id: 'triggers', icon: 'calendar-clock', title: t('ws.triggers.title') },
+      { id: 'usage', icon: 'usage', title: t('settings.usage') },
+    ]));
     return;
   }
 
@@ -3501,6 +2882,8 @@ function renderSettingsDetail(pageId) {
     els.settingsSubpageTitle.textContent = t('ws.agents.title');
     els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
     renderAgentsPage({
+      activeSessionId: state.activeSessionId,
+      onStartChat: runtime => openChatOverlay({ startNew: true, runtime }), onNavigate: openSettingsSubpage,
       mount,
       actionsEl: els.settingsSubpageActions,
       transport: state.transport,
@@ -3517,6 +2900,7 @@ function renderSettingsDetail(pageId) {
     els.settingsSubpageTitle.textContent = t('ws.connectors.title');
     els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
     renderConnectorsMcpPage({
+      activeSessionId: state.activeSessionId, computer: state.activeComputer, onNavigate: openSettingsSubpage,
       mount,
       actionsEl: els.settingsSubpageActions,
       transport: state.transport,
@@ -3535,6 +2919,7 @@ function renderSettingsDetail(pageId) {
     const initialWorkspace = state.filesInitialWorkspace || '';
     state.filesInitialWorkspace = '';
     renderWorkspaceFilesPage({
+      onOpenFileInChat: (projectId, initialText) => openChatOverlay({ startNew: true, projectId, initialText }),
       mount,
       actionsEl: els.settingsSubpageActions,
       transport: state.transport,
@@ -3543,6 +2928,7 @@ function renderSettingsDetail(pageId) {
       initialWorkspace,
       onConnectComputer: () => openComputerSwitcherSheet(),
       openSheet,
+      closeSheet,
       showToast,
     });
     return;
@@ -3552,6 +2938,7 @@ function renderSettingsDetail(pageId) {
     els.settingsSubpageTitle.textContent = t('ws.triggers.title');
     els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
     renderTriggersPage({
+      onStartChat: runtime => openChatOverlay({ startNew: true, runtime }),
       mount,
       actionsEl: els.settingsSubpageActions,
       transport: state.transport,
@@ -3568,9 +2955,9 @@ function renderSettingsDetail(pageId) {
 
   if (pageId === 'providers') {
     els.settingsSubpageTitle.textContent = t('settings.models_row');
-    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
     renderModelProvidersPage({
       mount,
+      computerName: state.activeComputer?.alias || state.activeComputer?.instanceId || '',
       actionsEl: els.settingsSubpageActions,
       transport: state.transport,
       connected: state.connStatus === 'ready',
@@ -3580,16 +2967,14 @@ function renderSettingsDetail(pageId) {
       showToast,
       onOpenHarnesses: () => openSettingsSubpage('harnesses'),
       onRuntimeChanged: () => { void chatController?.refreshRuntimeCatalog?.(); },
-      getSessionRuntimeState: () => ensureChatController().getRuntimeState(),
-      onUpdateSessionRuntime: (patch) => ensureChatController().setRuntimeState(patch),
     });
     return;
   }
 
   if (pageId === 'harnesses') {
     els.settingsSubpageTitle.textContent = t('settings.harnesses_row');
-    els.settingsSubpageSubtitle.textContent = state.activeComputer?.alias || t('connect.status.disconnected');
     renderHarnessesPage({
+      computerName: state.activeComputer?.alias || state.activeComputer?.instanceId || '',
       mount,
       actionsEl: els.settingsSubpageActions,
       transport: state.transport,
@@ -3605,48 +2990,18 @@ function renderSettingsDetail(pageId) {
   }
 
   if (pageId === 'theme') {
-    els.settingsSubpageTitle.textContent = t('settings.theme');
-    els.settingsSubpageSubtitle.textContent = t('settings.theme_sub');
-    const grid = document.createElement('div');
-    grid.className = 'theme-swatch-grid';
+    els.settingsSubpageTitle.textContent = t('prefs.appearance');
+    const grid = view('div', 'st-themes');
     for (const preset of THEME_PRESETS) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      const selected = state.theme === preset.id;
-      card.className = `theme-swatch-card${selected ? ' selected' : ''}`;
-
-      const preview = document.createElement('div');
-      preview.className = `swatch-preview${preset.splitPreview ? ' split' : ''}`;
-      if (!preset.splitPreview) {
-        preview.style.background = preset.canvas;
-      }
-      const bar = document.createElement('div');
-      bar.className = 'swatch-bar';
-      bar.style.background = preset.splitPreview ? 'rgba(140,148,164,0.45)' : preset.surface;
-      const pill = document.createElement('div');
-      pill.className = 'swatch-pill';
-      pill.style.background = preset.splitPreview ? preset.accentLight : preset.accent;
-      preview.append(bar, pill);
-
-      const meta = document.createElement('div');
-      meta.className = 'swatch-meta';
-      const lbl = document.createElement('span');
-      lbl.textContent = t(`theme.${preset.id}`);
-      meta.appendChild(lbl);
-      if (selected) {
-        const chk = document.createElement('span');
-        chk.style.color = 'var(--brand-accent)';
-        chk.appendChild(createIconSvg('check', 16));
-        meta.appendChild(chk);
-      }
-      card.append(preview, meta);
-      card.addEventListener('click', () => {
+      const preview = view('span', 'st-demo st-' + preset.id, ...Array.from({length:4}, () => view('i')));
+      const item = control('st-swatch', () => {
         state.theme = applyShellTheme(preset.id, { persist: true });
         renderSettingsSurface();
-      });
-      grid.appendChild(card);
+      }, preview, view('span', '', t('theme.' + preset.id)));
+      item.setAttribute('aria-pressed', String(state.theme === preset.id));
+      grid.append(item);
     }
-    mount.appendChild(grid);
+    mount.append(grid);
 
     const linkPreviewGroup = document.createElement('section');
     linkPreviewGroup.className = 'settings-group';
@@ -3696,42 +3051,14 @@ function renderSettingsDetail(pageId) {
 
   if (pageId === 'language') {
     els.settingsSubpageTitle.textContent = t('settings.language');
-    els.settingsSubpageSubtitle.textContent = t('settings.language_sub');
-    const card = document.createElement('div');
-    card.className = 'grouped-card';
-    LANGUAGE_OPTIONS.forEach((opt, idx) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'list-row-btn';
-      const copy = document.createElement('span');
-      copy.className = 'row-copy';
-      const titleEl = document.createElement('span');
-      titleEl.className = 'row-title';
-      titleEl.textContent = opt.id === 'auto' ? t('settings.language_auto') : opt.label;
-      const s = document.createElement('span');
-      s.className = 'row-subtitle';
-      s.textContent = opt.native;
-      copy.append(titleEl, s);
-      const trail = document.createElement('span');
-      trail.className = 'row-trailing';
-      if (state.language === opt.id) {
-        trail.style.color = 'var(--brand-accent)';
-        trail.appendChild(createIconSvg('check', 19));
-      }
-      row.append(copy, trail);
-      row.addEventListener('click', () => {
+    mount.append(group(t('prefs.languages'), LANGUAGE_OPTIONS.map(opt => ({
+      title: opt.id === 'auto' ? t('settings.language_auto') : opt.native || opt.label,
+      checked: state.language === opt.id,
+      onClick() {
         state.language = applyShellLanguage(opt.id, { persist: true });
         applyLocaleRefresh();
-        showToast(opt.id === 'auto' ? t('settings.language_auto') : opt.label);
-      });
-      card.appendChild(row);
-      if (idx < LANGUAGE_OPTIONS.length - 1) {
-        const div = document.createElement('div');
-        div.className = 'row-divider full';
-        card.appendChild(div);
-      }
-    });
-    mount.appendChild(card);
+      },
+    }))));
     return;
   }
 
@@ -3760,9 +3087,7 @@ function renderSettingsDetail(pageId) {
   }
 
   if (pageId === 'diagnostics') {
-    els.settingsSubpageTitle.textContent = t('settings.diagnostics');
-    const card = document.createElement('div');
-    card.className = 'grouped-card';
+    els.settingsSubpageTitle.textContent = t('prefs.help');
     const pathMode = state.connPathInfo?.mode === 'local'
       ? (state.connPathInfo.label || 'localhost')
       : state.connPathInfo?.mode === 'direct'
@@ -3777,70 +3102,34 @@ function renderSettingsDetail(pageId) {
       [t('diag.rtt'), state.connPathInfo?.rttMs != null ? `${state.connPathInfo.rttMs} ms` : (state.connPathInfo?.mode === 'local' ? '< 1 ms' : '—')],
       [t('diag.crypto'), state.connPathInfo?.mode === 'local' ? 'Localhost HTTP + WebSocket' : 'DTLS 1.2/1.3 DataChannel + AES-256-GCM'],
     ];
-    diagRows.forEach(([k, v], idx) => {
-      const row = document.createElement('div');
-      row.className = 'list-row-static';
-      const c = document.createElement('div');
-      c.className = 'row-copy';
-      const kt = document.createElement('span');
-      kt.className = 'row-subtitle';
-      kt.textContent = k;
-      const vt = document.createElement('span');
-      vt.className = 'row-title';
-      vt.textContent = v;
-      c.append(kt, vt);
-      row.appendChild(c);
-      card.appendChild(row);
-      if (idx < diagRows.length - 1) {
-        const d = document.createElement('div');
-        d.className = 'row-divider full';
-        card.appendChild(d);
-      }
-    });
-
-    const actions = document.createElement('div');
-    actions.className = 'sheet-actions-row';
-    const reconnectBtn = document.createElement('button');
-    reconnectBtn.type = 'button';
-    reconnectBtn.className = 'pill-btn pill-btn-primary full-width';
-    reconnectBtn.textContent = t('diag.rebuild');
-    reconnectBtn.disabled = !state.activeComputer;
-    reconnectBtn.addEventListener('click', () => {
-      if (state.activeComputer) void connectToComputer(state.activeComputer);
-    });
-    const reloadBtn = document.createElement('button');
-    reloadBtn.type = 'button';
-    reloadBtn.className = 'pill-btn pill-btn-ghost full-width';
-    reloadBtn.textContent = t('diag.sync');
-    reloadBtn.disabled = state.connStatus !== 'ready';
-    reloadBtn.addEventListener('click', () => {
-      void chatController?.refresh?.();
-      void refreshRemoteCatalog({ silent: true });
-      showToast(t('nav.refreshed'));
-    });
-    actions.append(reconnectBtn, reloadBtn);
-    mount.append(card, actions);
+    mount.append(settingsHero('wifi', state.activeComputer?.alias || t('prefs.help'), pathMode),
+      createSettingsGroup('', [
+        { id: 'account', icon: 'user-round', title: t('prefs.account') },
+        { id: 'computers', icon: 'monitor', title: t('settings.computers') },
+        { icon: 'refresh', title: t('diag.rebuild'), disabled: !state.activeComputer, onClick: () => {
+          if (state.activeComputer) void connectToComputer(state.activeComputer);
+        } },
+      ]),
+      group(t('settings.diagnostics'), diagRows.map(([title, value]) => ({ title, value }))),
+      group('', [{ icon: 'refresh', title: t('diag.sync'), disabled: state.connStatus !== 'ready',
+        onClick() { void chatController?.refresh?.(); void refreshRemoteCatalog({ silent: true }); showToast(t('nav.refreshed')); } }]),
+    );
     return;
   }
 
   if (pageId === 'version') {
     els.settingsSubpageTitle.textContent = t('settings.about');
-    const card = document.createElement('div');
-    card.className = 'grouped-card quiet-card-body';
-    const titleP = document.createElement('p');
-    titleP.className = 'row-title';
-    titleP.textContent = isLocalHostMode ? 'Ragent Control Plane (Web UI)' : 'Ragent Cloud Web Control Plane';
-    const descP = document.createElement('p');
-    descP.className = 'muted-copy';
     const buildInfo = window.__RAGENT_BUILD__ || {};
     const versionParts = [
       buildInfo.version ? `v${buildInfo.version}` : '',
       buildInfo.buildVersion ? `build ${buildInfo.buildVersion}` : '',
     ].filter(Boolean);
     const buildLabel = versionParts.join(' · ') || buildInfo.title || buildInfo.label || '';
-    descP.textContent = buildLabel ? `${buildLabel} · ${t('settings.about_desc')}` : t('settings.about_desc');
-    card.append(titleP, descP);
-    mount.appendChild(card);
+    mount.append(settingsHero('ragent', 'Ragent', [isLocalHostMode ? 'Web UI' : 'Web Remote', buildLabel].filter(Boolean).join(' · ')),
+      group(t('prefs.version'), [
+        { icon: 'package', title: 'Ragent', value: buildLabel || '—' },
+        { icon: 'book-open', title: t('prefs.guide'), onClick: openWelcomeGuide },
+      ]), view('p', 'rg-field-note', t('settings.about_desc')));
 
     if (window.ragentDesktop) {
       const desktopCard = document.createElement('div');
@@ -3990,7 +3279,8 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
           closeSheet();
           openBindNewComputerSheet();
         });
-        quickRow.append(reconnectBtn, homeBtn, bindBtn);
+        quickRow.append(reconnectBtn, homeBtn);
+        if (!isLocalHostMode) quickRow.append(bindBtn);
         container.appendChild(quickRow);
       }
 
@@ -4047,8 +3337,9 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
           row.append(dot, copy, trail);
           row.addEventListener('click', () => {
             closeSheet();
-            if (isActive) openChatOverlay();
-            else void connectToComputer(c, { openChatAfter: true });
+            if (isActive) return;
+            if (state.chatOpen) exitChatOverlay();
+            void connectToComputer(c);
           });
           card.appendChild(row);
           if (idx < state.computers.length - 1) {
@@ -4063,79 +3354,26 @@ function openComputerSwitcherSheet({ fromIsland = false } = {}) {
   });
 }
 
-// Exact Android AgentoFrostedMenu top-right popover (WorkbenchScreen.kt:4290-4373, RagentComponents.kt:586-679)
-function closeChatFrostedMenu() {
-  if (!state.chatMenuOpen) return;
-  state.chatMenuOpen = false;
-  if (els.chatFrostedMenu) els.chatFrostedMenu.hidden = true;
-  if (els.chatMenuBackdrop) els.chatMenuBackdrop.hidden = true;
-  els.chatQuickActionsBtn?.setAttribute('aria-expanded', 'false');
-}
-
-function openChatFrostedMenu() {
-  if (state.chatMenuOpen) {
-    closeChatFrostedMenu();
-    return;
-  }
+// Conversation actions use the same sheet and dismiss gesture as the add menu.
+function openConversationMenu() {
+  if (!state.activeSessionId) return;
   closeRunIsland();
-  const menu = els.chatFrostedMenu;
-  if (!menu) return;
-  menu.replaceChildren();
-
-  const activeSess = state.sessions.find((s) => s.id === state.activeSessionId)
-    || (state.activeSessionId ? { id: state.activeSessionId, title: state.activeSessionTitle || t('chat.new_conversation') } : null);
-
-  const items = [
-    { icon: 'info', label: t('quick.run_details'), run: () => { closeChatFrostedMenu(); openRunIsland({ expandDetails: true }); } },
-    { icon: 'sliders', label: t('chat.runtime_settings'), run: () => { closeChatFrostedMenu(); openNativeTaskSettingsFromMenu(); } },
-    { icon: 'new-chat', label: t('quick.new_chat'), run: () => { closeChatFrostedMenu(); openChatOverlay({ startNew: true }); } },
-    ...(activeSess ? [
-      { icon: 'edit', label: t('quick.rename_chat'), run: () => { closeChatFrostedMenu(); openRenameSessionSheet(activeSess); } },
-      {
-        icon: 'copy',
-        label: t('quick.copy_id'),
-        run: async () => {
-          closeChatFrostedMenu();
-          try { await navigator.clipboard.writeText(activeSess.id); showToast(t('sessions.copied_id')); } catch {}
-        },
-      },
-      { icon: 'refresh', label: t('quick.compact'), run: () => { closeChatFrostedMenu(); void chatController?.compactSession?.(); } },
-    ] : []),
-    { icon: 'monitor', label: t('quick.switch_computer'), run: () => { closeChatFrostedMenu(); openComputerSwitcherSheet(); } },
-  ];
-
-  const appendMenuRow = (item) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.role = 'menuitem';
-    btn.className = `frosted-menu-item${item.danger ? ' is-danger' : ''}`;
-    btn.append(createIconSvg(item.icon, 18), document.createTextNode(item.label));
-    btn.addEventListener('click', () => { void item.run(); });
-    menu.appendChild(btn);
-  };
-
-  for (const item of items) appendMenuRow(item);
-
-  if (activeSess) {
-    const div = document.createElement('div');
-    div.className = 'frosted-menu-divider';
-    menu.appendChild(div);
-    appendMenuRow({
-      icon: 'trash',
-      label: t('quick.delete_chat'),
-      danger: true,
-      run: async () => {
-        closeChatFrostedMenu();
-        await deleteSessionById(activeSess.id);
-      },
-    });
-  }
-
-  state.chatMenuOpen = true;
-  if (els.chatMenuBackdrop) els.chatMenuBackdrop.hidden = false;
-  menu.hidden = false;
-  els.chatQuickActionsBtn?.setAttribute('aria-expanded', 'true');
-  pushHistoryLayer('chat-menu');
+  const session = state.sessions.find(s => s.id === state.activeSessionId)
+    || { id: state.activeSessionId, title: state.activeSessionTitle };
+  const action = (icon, key, run) => ({ icon, title: t(key), onClick() { closeSheet(); run(); } });
+  openSheet({ title: t('quick.title'), content: els.conversationMenu, renderBody(body) {
+    body.append(group('', [
+      action('square-pen', 'nav.new_chat', () => openChatOverlay({ startNew: true, projectId: state.selectedProjectId || '' })),
+      action('edit', 'quick.rename_chat', () => openRenameSessionSheet(session)),
+      action('search', 'chat.find', () => chatController?.openFind()),
+    ]), group('', [
+      action('activity', 'quick.run_details', () => openRunIsland({ expandDetails: true })),
+      action('users', 'chat.team', () => chatController?.openCollaboration()),
+    ]), group('', [
+      action('archive', 'library.archive', () => void setArchived(session, true)),
+      action('flag', 'library.feedback', openFeedback),
+    ]));
+  } });
 }
 
 // ---- Desktop Command Palette (Ctrl/Cmd + K) ----
@@ -4307,8 +3545,8 @@ function showTopLevelScreen(screen) {
   els.appShell.hidden = screen !== 'app';
 }
 
-function selectRagentAuthMode(mode = 'login') {
-  els.loginError.textContent = '';
+function selectRagentAuthMode(mode = 'login', preserveError = false) {
+  if (!preserveError) els.loginError.textContent = '';
   const hasRegister = Boolean(state.currentChallenge?.registrationEnabled);
   const hasReset = Boolean(state.currentChallenge?.ragentPasswordEnabled && state.currentChallenge?.registrationEnabled);
   const resolvedMode = (mode === 'register' && hasRegister) || (mode === 'reset' && hasReset) ? mode : 'login';
@@ -4324,13 +3562,59 @@ function selectRagentAuthMode(mode = 'login') {
 
 const loginCodeResetHandlers = [];
 
+async function ensureLoginChallenge() {
+  if (state.currentChallenge) return state.currentChallenge;
+  try {
+    state.currentChallenge = await cloudAuth.beginLoginChallenge();
+    return state.currentChallenge;
+  } catch (err) {
+    els.loginError.textContent = err?.message || t('login.service_unavailable');
+    return null;
+  }
+}
+
+let googleButtonObserver;
+let loginGeneration = 0;
+
+// GSI's large button is 40 CSS pixels tall. Fit the whole provider control
+// proportionally to the same action column as the Ragent button.
+function mountGoogleLoginButton() {
+  const slot = els.googleButtonWrap;
+  const column = slot.parentElement;
+  let lastSize = '';
+  const render = () => {
+    const available = column.clientWidth;
+    const height = parseFloat(getComputedStyle(slot).getPropertyValue('--rg-button-height')) || 40;
+    const size = available + ':' + height;
+    if (!available || size === lastSize) return;
+    lastSize = size;
+    const ratio = height / 40;
+    const width = Math.round(available / ratio);
+    slot.style.setProperty('--google-login-scale', String(ratio));
+    slot.replaceChildren();
+    window.google.accounts.id.renderButton(slot, {
+      theme: document.documentElement.dataset.resolvedScheme === 'dark' ? 'filled_black' : 'outline',
+      size: 'large', shape: 'pill', text: width < 195 ? 'signin' : 'continue_with', width,
+    });
+  };
+  googleButtonObserver?.disconnect();
+  googleButtonObserver = new ResizeObserver(() => {
+    try { render(); }
+    catch { els.loginError.textContent = t('login.google_load_failed'); }
+  });
+  googleButtonObserver.observe(column);
+  render();
+}
+
 async function showLoginView(errorMessage = '') {
+  const generation = ++loginGeneration;
   showTopLevelScreen('login');
   for (const resetFn of loginCodeResetHandlers) {
     try { resetFn(); } catch {}
   }
   els.horizonAura.dataset.phase = 'idle';
   els.loginError.textContent = errorMessage;
+  googleButtonObserver?.disconnect();
   els.googleButtonWrap.replaceChildren();
   els.togglePasswordLoginBtn.hidden = true;
   els.passwordDivider.hidden = true;
@@ -4344,19 +3628,30 @@ async function showLoginView(errorMessage = '') {
 
   try {
     await ensureTransport();
-    state.currentChallenge = await cloudAuth.beginLoginChallenge();
-    const hasGoogle = Boolean(state.currentChallenge.googleEnabled && state.currentChallenge.googleClientId);
-    let googleLoaded = false;
+    const challenge = await cloudAuth.beginLoginChallenge();
+    if (generation !== loginGeneration) return;
+    state.currentChallenge = challenge;
+    const hasGoogle = Boolean(challenge.googleEnabled && challenge.googleClientId);
+    // The password form and registration must work while Google is loading
+    // (and on networks where GSI is unavailable).
+    if (challenge.passwordEnabled || challenge.registrationEnabled) {
+      els.registerModeTab.hidden = !challenge.registrationEnabled;
+      els.resetModeTab.hidden = !(challenge.ragentPasswordEnabled && challenge.registrationEnabled);
+      els.ragentAuthTabs.hidden = els.registerModeTab.hidden && els.resetModeTab.hidden;
+      els.ragentAuthPanel.hidden = false;
+      selectRagentAuthMode('login', true);
+    }
 
     if (hasGoogle) {
       try {
         await loadGoogleScriptOnce();
+        if (generation !== loginGeneration || challenge !== state.currentChallenge) return;
         window.google.accounts.id.initialize({
           client_id: state.currentChallenge.googleClientId,
           nonce: state.currentChallenge.nonce,
           auto_select: false,
           callback: async (response) => {
-            if (!response?.credential) return;
+            if (generation !== loginGeneration || !response?.credential) return;
             els.loginError.textContent = '';
             try {
               const ch = await ensureLoginChallenge();
@@ -4375,42 +3670,24 @@ async function showLoginView(errorMessage = '') {
             }
           },
         });
-        window.google.accounts.id.renderButton(els.googleButtonWrap, {
-          theme: document.documentElement.dataset.resolvedScheme === 'dark' ? 'filled_black' : 'outline',
-          size: 'large',
-          shape: 'pill',
-          text: 'continue_with',
-          width: 300,
-        });
-        googleLoaded = true;
+        mountGoogleLoginButton();
       } catch (gsiError) {
+        if (generation !== loginGeneration || els.googleButtonWrap.parentElement.hidden) return;
         console.error('[ragent-web-remote] Google Sign-In init failed:', gsiError);
         const detail = gsiError?.message ? ` (${gsiError.message})` : '';
         els.loginError.textContent = t('login.google_load_failed', { detail });
       }
     }
 
-    const hasRagentAuth = Boolean(state.currentChallenge.passwordEnabled || state.currentChallenge.registrationEnabled);
-    if (hasRagentAuth) {
-      const hasRegister = Boolean(state.currentChallenge.registrationEnabled);
-      const hasReset = Boolean(state.currentChallenge.ragentPasswordEnabled && state.currentChallenge.registrationEnabled);
-      els.registerModeTab.hidden = !hasRegister;
-      els.resetModeTab.hidden = !hasReset;
-      els.ragentAuthTabs.hidden = !hasRegister && !hasReset;
-      selectRagentAuthMode('login');
-      if (googleLoaded) {
-        els.togglePasswordLoginBtn.hidden = false;
-        els.togglePasswordLoginBtn.textContent = t('login.use_password');
-      } else {
-        els.ragentAuthPanel.hidden = false;
-      }
-    }
   } catch (error) {
+    if (generation !== loginGeneration) return;
     els.loginError.textContent = error?.message || t('login.service_unavailable');
   }
 }
 
 async function enterSignedInApp({ autoConnectLast = true } = {}) {
+  ++loginGeneration;
+  googleButtonObserver?.disconnect();
   showTopLevelScreen('app');
   selectTab('home', { pushHistory: false });
   await refreshDirectory({ silent: false });
@@ -4436,9 +3713,32 @@ async function enterSignedInApp({ autoConnectLast = true } = {}) {
   }
 }
 
-async function handleLogout() {
+function clearSignedInState() {
+  ++state.directoryGeneration;
+  ++state.connectGeneration;
+  ++state.catalogGeneration;
+  els.settingsDetailMount.dataset.detailToken = String(++state.settingsDetailToken);
+  clearTimeout(refreshCatalogTimer);
   state.connectAbort?.abort();
-  state.transport?.disconnect?.({ releaseTurn: true });
+  assistant?.reset();
+  closeSheet();
+  closeCommandPalette();
+  els.sheetBody.replaceChildren();
+  els.settingsDetailMount.replaceChildren();
+  els.settingsOverviewMount.replaceChildren();
+  state.activeChatProjectId = '';
+  state.transport?.disconnect?.({ releaseTurn: true, silent: true });
+  state.directoryLoaded = state.catalogLoading = false;
+  state.allDevices = [];
+  state.computers = [];
+  state.clientDevices = [];
+  state.accountPolicy = state.capabilities = null;
+  state.accountPolicyMcpRules = [];
+  state.accountPolicyLoaded = false;
+  state.selectedProjectId = null;
+  state.activeProjectName = state.searchQuery = '';
+  state.explicitNewChat = state.islandExpanded = false;
+  state.activeRunStatus = 'idle';
   chatController?.destroy?.();
   chatController = null;
   els.nativeChatMount.replaceChildren();
@@ -4452,7 +3752,13 @@ async function handleLogout() {
   state.chatOpen = false;
   syncUrlSessionState('');
   state.settingsPage = null;
+  state.settingsTrail.length = 0;
+  state.hasArchived = false;
   try { sessionStorage.removeItem(LAST_INSTANCE_KEY); } catch {}
+}
+
+async function handleLogout() {
+  clearSignedInState();
   await cloudAuth.logout().catch(() => {});
   await showLoginView();
 }
@@ -4506,17 +3812,6 @@ function wireEvents() {
     btn.addEventListener('click', () => {
       selectRagentAuthMode(btn.dataset.authTab || 'login');
     });
-  }
-
-  async function ensureLoginChallenge() {
-    if (state.currentChallenge) return state.currentChallenge;
-    try {
-      state.currentChallenge = await cloudAuth.beginLoginChallenge();
-      return state.currentChallenge;
-    } catch (err) {
-      els.loginError.textContent = err?.message || t('login.service_unavailable');
-      return null;
-    }
   }
 
   function wireWebCodeButton(buttonEl, emailInputEl, sendFn) {
@@ -4654,29 +3949,37 @@ function wireEvents() {
     }
   });
 
-  // Home Controls + One UI Scroll Collapsing Header + Pull-to-Refresh
-  els.homeScrollArea.addEventListener('scroll', () => {
-    const collapsed = els.homeScrollArea.scrollTop > 54;
-    els.homeCollapsedBar.classList.toggle('visible', collapsed);
-    els.homeCollapsedBar.setAttribute('aria-hidden', collapsed ? 'false' : 'true');
-  }, { passive: true });
-
-  const refreshHomeAll = async () => {
-    await refreshDirectory({ silent: true });
-    await refreshRemoteCatalog({ silent: true });
-    showToast(t('nav.refreshed'));
-  };
-  bindPullToRefresh(els.homeScrollArea, els.homePullIndicator, refreshHomeAll);
-  els.homeRefreshBtn.addEventListener('click', () => { void refreshHomeAll(); });
   els.homeConnPill.addEventListener('click', () => openComputerSwitcherSheet());
-  els.homeCollapsedConnPill.addEventListener('click', () => openComputerSwitcherSheet());
-  els.homeUsageBtn.addEventListener('click', () => openSettingsSubpage('usage'));
-  els.homeCollapsedUsageBtn.addEventListener('click', () => openSettingsSubpage('usage'));
+  document.getElementById('assistantOptions').addEventListener('click', () => openSettingsSubpage('assistant'));
+
+  configureWelcome({
+    scan: () => openBindNewComputerSheet(), retry: () => showLoginView(),
+    signedIn: () => !els.appShell.hidden, connect: () => openComputerSwitcherSheet(),
+  });
+  function bindSearch(buttonId, input, container, refresh) {
+    const button = document.getElementById(buttonId);
+    button.onclick = () => {
+      container.hidden = !container.hidden;
+      button.setAttribute('aria-expanded', String(!container.hidden));
+      if (container.hidden) { input.value = ''; refresh(); }
+      else input.focus();
+    };
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.stopPropagation(); button.click(); button.focus(); }
+    });
+  }
+  const filter = document.getElementById('settingsSearch');
+  bindSearch('settingsSearchBtn', filter, filter, filterSettings);
+  filter.addEventListener('input', filterSettings);
+  bindSearch('showSessionsSearch', els.sessionsSearchInput, els.sessionsSearchInput.parentElement, () => {
+    state.searchQuery = '';
+    renderSessionsSurface();
+  });
 
   // Sessions Controls + Pull-to-Refresh
   bindPullToRefresh(els.sessionsScrollArea, els.sessionsPullIndicator, () => refreshRemoteCatalog({ silent: true }));
   els.sessionsComputerPill.addEventListener('click', () => openComputerSwitcherSheet());
-  els.desktopNewChatBtn.addEventListener('click', () => openChatOverlay({ startNew: true }));
+  els.desktopNewChatBtn.addEventListener('click', showCreateMenu);
   els.projectBackBtn.addEventListener('click', () => {
     state.selectedProjectId = null;
     renderSessionsSurface();
@@ -4697,16 +4000,18 @@ function wireEvents() {
     els.sessionsSearchInput.focus();
   });
 
-  // Chat Overlay, In-Place Morphing RunDetailsIsland & Anchored AgentoFrostedMenu
+  // The live progress island and the conversation action sheet are independent.
   els.chatBackBtn.addEventListener('click', () => {
-    closeChatFrostedMenu();
+    if (chatController?.dismissOverlay?.()) return;
     closeRunIsland();
     exitChatOverlay();
   });
-  els.runIslandPill.addEventListener('click', () => openRunIsland());
+  els.runIslandPill.addEventListener('click', () => {
+    if (!state.activeSessionId && state.connStatus === 'ready') ensureChatController().openTargetPicker();
+    else openRunIsland();
+  });
   els.runIslandBackdrop.addEventListener('click', () => closeRunIsland());
-  els.chatQuickActionsBtn.addEventListener('click', () => openChatFrostedMenu());
-  els.chatMenuBackdrop?.addEventListener('click', () => closeChatFrostedMenu());
+  els.chatQuickActionsBtn.addEventListener('click', openConversationMenu);
   els.chatEmptyPrimaryBtn.addEventListener('click', () => {
     const first = state.computers.find((c) => c.online);
     if (first) void connectToComputer(first, { openChatAfter: true });
@@ -4714,12 +4019,7 @@ function wireEvents() {
   els.chatEmptySecondaryBtn.addEventListener('click', () => openComputerSwitcherSheet());
 
   // Settings Subpage Back
-  els.settingsSubpageBackBtn.addEventListener('click', () => {
-    state.settingsPage = null;
-    els.settingsDetailMount.dataset.detailToken = String(++state.settingsDetailToken);
-    renderSettingsSurface();
-    syncAppShellAttributes();
-  });
+  els.settingsSubpageBackBtn.addEventListener('click', leaveSettingsPage);
 
   // Sheets & Connecting Overlay
   els.sheetBackdrop.addEventListener('click', () => closeSheet());
@@ -4752,7 +4052,6 @@ function wireEvents() {
       openChatOverlay({ startNew: true });
     } else if (e.key === 'Escape') {
       if (state.cmdOpen) closeCommandPalette();
-      else if (state.chatMenuOpen) closeChatFrostedMenu();
       else if (state.islandExpanded) closeRunIsland();
       else if (state.sheetOpen) closeSheet();
     }
@@ -4771,7 +4070,7 @@ function wireEvents() {
 
   // System color-scheme changes & Responsive breakpoint transitions
   window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
-    if (state.theme === 'system') applyShellTheme('system', { persist: false });
+    if (state.theme === 'system' || state.theme === 'monet') applyShellTheme(state.theme, { persist: false });
   });
   let wasDesktop = isDesktop();
   window.addEventListener('resize', () => {
@@ -4793,7 +4092,6 @@ function applyLocaleRefresh() {
   updateConnectionIndicators();
   chatController?.rerenderLocale?.();
   if (state.islandExpanded) renderRunIslandBody();
-  if (state.chatMenuOpen) closeChatFrostedMenu();
   renderCurrentTab();
 }
 

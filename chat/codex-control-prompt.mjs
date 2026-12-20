@@ -2,7 +2,10 @@
 // never start Codex under the control service identity or copy its credentials.
 import { connect } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
-import { codexAppServerBrokerSocketPath, codexBrokerAccountDigest, isCodexAppServerBrokerReady } from './codex-app-server-broker.mjs';
+import {
+  codexAppServerBrokerSocketPath, codexBrokerAccountDigest, codexBrokerPolicyBindingDigest,
+  isCodexAppServerBrokerReady,
+} from './codex-app-server-broker.mjs';
 import {
   buildCodexAppServerInitializeMessage, buildCodexAppServerInitializedNotification,
   buildCodexAppServerThreadMessage, buildCodexAppServerTurnStartMessage,
@@ -15,19 +18,38 @@ const MAX_OUTPUT_CHARS = 1024 * 1024;
 
 export async function runCodexControlPrompt({
   codexHomeDir, prompt, cwd, model = '', effort = '', developerInstructions = '', expectedAccountId = '',
-  timeoutMs = 180_000,
+  timeoutMs = 180_000, isolatedConversation = false, providerProfile = '',
 } = {}) {
-  const socketPath = codexAppServerBrokerSocketPath(codexHomeDir);
   const started = Date.now();
-  // Only the ordinary execution boundary may create the authenticated owner.
-  // No CLI fallback when it is absent or recovering.
-  if (!socketPath || !await isCodexAppServerBrokerReady(socketPath, Math.min(1500, timeoutMs))) {
+  let socketPath = codexAppServerBrokerSocketPath(codexHomeDir);
+  // Prepare the selected account before opening the one prompt connection.
+  // Background tasks remain existing-broker only. Never replay an exchange.
+  if (isolatedConversation) {
+    const { ensureAssistantCodexBroker } = await import('./codex-app-server-client.mjs');
+    socketPath = await ensureAssistantCodexBroker({
+      providerProfile, codexHomeDir, expectedAccountId, model, timeoutMs: Math.min(20_000, timeoutMs),
+    }).catch(() => '');
+  }
+  if (!socketPath || (!isolatedConversation && !await isCodexAppServerBrokerReady(socketPath, Math.min(1500, timeoutMs)))) {
     throw Object.assign(new Error('Codex background task requires the active managed provider broker'), {
       code: 'CODEX_CONTROL_BROKER_REQUIRED',
     });
   }
+  return exchangePrompt({ socket: connect(socketPath), prompt, cwd, model, effort, developerInstructions,
+    expectedAccountId, started, timeoutMs, isolatedConversation });
+}
+
+// A static API key uses a one-request, managed app-server. OAuth never takes
+// this path and always retains its broker account check above.
+export function runIsolatedCodexProcessPrompt(child, options) {
+  return exchangePrompt({ ...options, child, started: Date.now(), isolatedConversation: true });
+}
+
+function exchangePrompt({ socket, child, prompt, cwd, model, effort, developerInstructions,
+  expectedAccountId = '', started, timeoutMs, isolatedConversation }) {
   return new Promise((resolve, reject) => {
-    const socket = connect(socketPath);
+    const input = socket || child.stdin;
+    const output = socket || child.stdout;
     const decoder = new StringDecoder('utf8');
     const adapter = createCodexAppServerAdapter();
     let buffer = '';
@@ -42,7 +64,7 @@ export async function runCodexControlPrompt({
     let wireBytes = 0;
     const parts = [];
     const write = (message) => {
-      if (!socket.destroyed && socket.writable) socket.write(`${JSON.stringify(message)}\n`);
+      if (!input.destroyed && input.writable) input.write(`${JSON.stringify(message)}\n`);
     };
     const finish = (error) => {
       if (settled) return;
@@ -53,26 +75,39 @@ export async function runCodexControlPrompt({
       if (error && threadId && turnId) {
         write(buildCodexAppServerTurnInterruptMessage({ id: 9, threadId, turnId }));
       }
-      socket.end();
-      const closeTimer = setTimeout(() => socket.destroy(), 250);
-      closeTimer.unref?.();
-      socket.once('close', () => clearTimeout(closeTimer));
+      // Our IPC connection ends here, but the shared upstream stays alive.
+      // Release just this fresh thread, even if it refused isolation.
+      if (isolatedConversation && threadId) {
+        write({ id: 10, method: 'thread/unsubscribe', params: { threadId } });
+      }
+      input.end();
+      if (socket) {
+        const closeTimer = setTimeout(() => socket.destroy(), 250);
+        closeTimer.unref?.();
+        socket.once('close', () => clearTimeout(closeTimer));
+      }
       if (error) reject(error);
       else resolve({ text: parts.join('\n').trim(), usage });
     };
     const timer = setTimeout(() => finish(new Error('Codex background task timed out')),
       Math.max(1, timeoutMs - (Date.now() - started)));
     timer.unref?.();
-    socket.on('error', () => finish(new Error('Codex background broker connection failed')));
-    socket.on('end', () => finish(new Error('Codex background broker closed before completion')));
-    socket.on('close', () => finish(new Error('Codex background broker disconnected')));
-    socket.once('connect', () => write(checkingAccount
+    output.on('error', () => finish(new Error('Codex background connection failed')));
+    output.on('end', () => finish(new Error('Codex background connection closed before completion')));
+    output.on('close', () => finish(new Error('Codex background connection disconnected')));
+    if (child) {
+      child.stderr.resume();
+      child.on('error', () => finish(new Error('Codex background process failed')));
+      input.on('error', () => finish(new Error('Codex background process input failed')));
+    }
+    const initialize = () => write(checkingAccount
       ? { type:'ragent-codex-broker-ping', expectedAccountDigest }
-      : buildCodexAppServerInitializeMessage()));
+      : buildCodexAppServerInitializeMessage());
     const consume = (message, line) => {
       if (settled) return;
       if (checkingAccount) {
-        if (message?.type !== 'ragent-codex-broker-pong' || message.ready !== true || message.accountMatches !== true) {
+        if (message?.type !== 'ragent-codex-broker-pong' || message.ready !== true || message.accountMatches !== true
+            || (isolatedConversation && message.policyDigest !== codexBrokerPolicyBindingDigest())) {
           return finish(Object.assign(new Error('The shared Codex broker could not verify the selected account'), { code:'CODEX_CONTROL_ACCOUNT_UNVERIFIED' }));
         }
         checkingAccount = false;
@@ -83,14 +118,28 @@ export async function runCodexControlPrompt({
       if (message.id === 0 && !message.method) {
         if (message.error) return finish(new Error('Codex background initialize failed'));
         write(buildCodexAppServerInitializedNotification());
-        write(buildCodexAppServerThreadMessage({
+        const thread = buildCodexAppServerThreadMessage({
           cwd, model, developerInstructions, permissionMode: 'never-read-only',
-        }));
+        });
+        if (isolatedConversation) {
+          Object.assign(thread.params, {
+            ephemeral: true, environments: [], isolatedDynamicTools: true, dynamicTools: [],
+            baseInstructions: 'Answer in plain language using only the conversation supplied by the user.',
+          });
+        }
+        write(thread);
         return;
       }
       if (message.id === 1 && !message.method) {
         if (message.error || !message.result?.thread?.id) return finish(new Error('Codex background thread could not start'));
         threadId = String(message.result.thread.id);
+        // Older servers can silently ignore isolation. Never send a user
+        // message or prior turns until this exact thread confirms the policy.
+        if (isolatedConversation && (message.result.isolatedDynamicTools !== true || message.result.thread.ephemeral !== true)) {
+          return finish(Object.assign(new Error('The selected Codex cannot isolate assistant conversations'), {
+            code: 'ASSISTANT_RUNTIME_UNAVAILABLE',
+          }));
+        }
         turnSent = true;
         write(buildCodexAppServerTurnStartMessage({
           threadId, text: prompt, cwd, model, reasoningEffort: effort, permissionMode: 'never-read-only',
@@ -126,7 +175,7 @@ export async function runCodexControlPrompt({
         finish(status === 'completed' ? null : new Error('Codex background turn did not complete'));
       }
     };
-    socket.on('data', (chunk) => {
+    output.on('data', (chunk) => {
       if (settled) return;
       wireBytes += chunk.length;
       if (wireBytes > 8 * MAX_OUTPUT_CHARS) return finish(new Error('Codex background stream exceeded limit'));
@@ -141,5 +190,7 @@ export async function runCodexControlPrompt({
       }
       if (Buffer.byteLength(buffer) > MAX_LINE_BYTES) finish(new Error('Codex background frame exceeded limit'));
     });
+    if (socket) socket.once('connect', initialize);
+    else initialize();
   });
 }

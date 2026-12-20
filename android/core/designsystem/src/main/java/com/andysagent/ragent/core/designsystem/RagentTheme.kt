@@ -267,16 +267,16 @@ private val LightColors = lightColorScheme(
     onSecondary = Color.White,
     secondaryContainer = AgentoFrostedTokens.BrandContainerLight,
     onSecondaryContainer = Color(0xFF273769),
-    background = Color(0xFFF4F4F7),
-    onBackground = Color(0xFF1C1C1E),
+    background = Color(0xFFF5F6FA),
+    onBackground = Color(0xFF14161B),
     surface = Color(0xFFFFFFFF),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFFFF),
     surfaceContainer = Color(0xFFFFFFFF),
     surfaceContainerHigh = Color(0xFFE8E9F0),
     surfaceContainerHighest = Color(0xFFDEE0E8),
-    onSurface = Color(0xFF1C1C1E),
-    onSurfaceVariant = Color(0xFF6D6D72),
+    onSurface = Color(0xFF14161B),
+    onSurfaceVariant = Color(0xFF6C717D),
     outline = Color.Transparent,
     outlineVariant = Color.Transparent,
     error = Color(0xFFFF3B30),
@@ -293,16 +293,16 @@ private val DarkColors = darkColorScheme(
     onSecondary = AgentoFrostedTokens.OnBrandAccentDark,
     secondaryContainer = AgentoFrostedTokens.BrandContainerDark,
     onSecondaryContainer = Color(0xFFDDE4FF),
-    background = Color(0xFF000000),
-    onBackground = Color(0xFFF5F5F7),
-    surface = Color(0xFF1C1C1E),
-    surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF141416),
-    surfaceContainer = Color(0xFF1C1C1E),
-    surfaceContainerHigh = Color(0xFF2C2C2E),
-    surfaceContainerHighest = Color(0xFF3A3A3C),
-    onSurface = Color(0xFFF5F5F7),
-    onSurfaceVariant = Color.White.copy(alpha = 0.60f),
+    background = Color(0xFF0D0E12),
+    onBackground = Color(0xFFF6F7FA),
+    surface = Color(0xFF1B1D23),
+    surfaceContainerLowest = Color(0xFF0D0E12),
+    surfaceContainerLow = Color(0xFF1B1D23),
+    surfaceContainer = Color(0xFF1B1D23),
+    surfaceContainerHigh = Color(0xFF25262B),
+    surfaceContainerHighest = Color(0xFF32333A),
+    onSurface = Color(0xFFF6F7FA),
+    onSurfaceVariant = Color(0xFFADB1BE),
     outline = Color.Transparent,
     outlineVariant = Color.Transparent,
     error = Color(0xFFFF453A),
@@ -393,6 +393,12 @@ data class RagentColors(
     val stateWarning: Color = waiting,
     val stateError: Color = error,
 ) {
+    /** Flat home and conversation background, distinct from grouped list chrome. */
+    val paper: Color get() = when (canvas) {
+        Color(0xFFF5F6FA) -> Color.White
+        Color(0xFF0D0E12) -> Color(0xFF070708)
+        else -> canvas
+    }
     val surfaceQuiet: Color get() = quietSurface
     val surfaceStrong: Color get() = strongSurface
     val lineSubtle: Color get() = subtleOutline
@@ -411,41 +417,38 @@ private val LightRagentColors = RagentColors(
     // The page is one quiet, neutral content plane. A cool blue wash across
     // the entire screen made the dock and every empty state read as Material
     // navigation chrome rather than a control layer above the content.
-    canvas = Color(0xFFF4F4F7),
+    canvas = Color(0xFFF5F6FA),
     quietSurface = Color(0xFFFFFFFF),
     // Glass belongs to foreground controls, never to content lists. Keep it
     // neutral so the brand color identifies the active action instead of
     // tinting the entire navigation system blue.
     glassSurface = Color(0xCFFFFFFF),
-    // The dock is a translucent cool-neutral material, not a white container.
-    // Its page sample is blurred underneath; this tint keeps that depth legible
-    // when the page below happens to be visually quiet.
-    navigationSurface = Color(0xCCE8ECF2),
+    navigationSurface = Color(0x99FFFFFF),
     navigationSelection = AgentoFrostedTokens.LightLensGlassColor,
-    strongSurface = Color(0xFFECECF0),
-    subtleOutline = Color(0x173C3C43),
-    primaryContent = Color(0xFF1C1C1E),
-    secondaryContent = Color(0xFF6D6D72),
-    tertiaryContent = Color(0xFF8E8E93),
+    strongSurface = Color(0xFFF2F2F5),
+    subtleOutline = Color(0x17152642),
+    primaryContent = Color(0xFF14161B),
+    secondaryContent = Color(0xFF6C717D),
+    tertiaryContent = Color(0xFF828692),
     disabledContent = Color(0xFFAEAEB2),
     actionPrimary = AgentoFrostedTokens.BrandPrimary,
     actionPrimaryContent = AgentoFrostedTokens.OnBrandPrimary,
     floatingControl = Color(0xE6FFFFFF),
-    floatingControlContent = Color(0xFF1C1C1E),
+    floatingControlContent = Color(0xFF14161B),
     running = AgentoFrostedTokens.AppleGreenLight,
     waiting = AgentoFrostedTokens.AppleOrangeLight,
     success = AgentoFrostedTokens.AppleGreenLight,
     error = AgentoFrostedTokens.AppleRedLight,
     surfaceLow = Color(0xFFFFFFFF),
-    surfaceHigh = Color(0xFFE9EBF1),
+    surfaceHigh = Color(0xFFF0F1F5),
     surfaceHighest = Color(0xFFDFE2EA),
     glassBackground = Color(0xE6FFFFFF),
-    glassScrim = Color(0x33000000),
-    textPrimary = Color(0xFF1C1C1E),
-    textSecondary = Color(0xFF6D6D72),
-    textTertiary = Color(0xFF8E8E93),
-    iconPrimary = Color(0xFF1C1C1E),
-    iconSecondary = Color(0xFF6D6D72),
+    glassScrim = Color(0x4A05080F),
+    textPrimary = Color(0xFF14161B),
+    textSecondary = Color(0xFF6C717D),
+    textTertiary = Color(0xFF828692),
+    iconPrimary = Color(0xFF14161B),
+    iconSecondary = Color(0xFF6C717D),
     accentPrimary = AgentoFrostedTokens.BrandAccentLight,
     onAccentPrimary = Color.White,
     linkContent = AgentoFrostedTokens.LinkLight,
@@ -456,35 +459,35 @@ private val LightRagentColors = RagentColors(
 )
 
 private val DarkRagentColors = RagentColors(
-    canvas = Color(0xFF000000),
-    quietSurface = Color(0xFF1C1C1E),
-    glassSurface = Color(0xFF1C1C1E).copy(alpha = 0.82f),
-    navigationSurface = Color(0xCC181B22),
+    canvas = Color(0xFF0D0E12),
+    quietSurface = Color(0xFF1B1D23),
+    glassSurface = Color(0xFF1B1D23).copy(alpha = 0.82f),
+    navigationSurface = Color(0x9923252A),
     navigationSelection = AgentoFrostedTokens.DarkLensGlassColor,
-    strongSurface = Color(0xFF2C2C2E),
-    subtleOutline = Color.White.copy(alpha = 0.12f),
-    primaryContent = Color(0xFFF5F5F7),
-    secondaryContent = Color.White.copy(alpha = 0.60f),
+    strongSurface = Color(0xFF25262B),
+    subtleOutline = Color(0x1BD9E2FF),
+    primaryContent = Color(0xFFF6F7FA),
+    secondaryContent = Color(0xFFADB1BE),
     tertiaryContent = Color.White.copy(alpha = 0.35f),
     disabledContent = Color.White.copy(alpha = 0.22f),
     actionPrimary = AgentoFrostedTokens.BrandPrimary,
     actionPrimaryContent = AgentoFrostedTokens.OnBrandPrimary,
-    floatingControl = Color(0xFF2C2C2E),
-    floatingControlContent = Color(0xFFF5F5F7),
+    floatingControl = Color(0xFF25262B),
+    floatingControlContent = Color(0xFFF6F7FA),
     running = AgentoFrostedTokens.AppleGreenDark,
     waiting = AgentoFrostedTokens.AppleOrangeDark,
     success = AgentoFrostedTokens.AppleGreenDark,
     error = AgentoFrostedTokens.AppleRedDark,
-    surfaceLow = Color(0xFF141416),
-    surfaceHigh = Color(0xFF1C1C1E),
-    surfaceHighest = Color(0xFF2C2C2E),
-    glassBackground = Color(0xFF1C1C1E).copy(alpha = 0.85f),
-    glassScrim = Color(0x66000000),
-    textPrimary = Color(0xFFF5F5F7),
-    textSecondary = Color.White.copy(alpha = 0.60f),
+    surfaceLow = Color(0xFF1B1D23),
+    surfaceHigh = Color(0xFF1B1D23),
+    surfaceHighest = Color(0xFF25262B),
+    glassBackground = Color(0xFF1B1D23).copy(alpha = 0.85f),
+    glassScrim = Color(0x87000000),
+    textPrimary = Color(0xFFF6F7FA),
+    textSecondary = Color(0xFFADB1BE),
     textTertiary = Color.White.copy(alpha = 0.35f),
-    iconPrimary = Color(0xFFF5F5F7),
-    iconSecondary = Color.White.copy(alpha = 0.60f),
+    iconPrimary = Color(0xFFF6F7FA),
+    iconSecondary = Color(0xFFADB1BE),
     accentPrimary = AgentoFrostedTokens.BrandAccentDark,
     onAccentPrimary = AgentoFrostedTokens.OnBrandAccentDark,
     linkContent = AgentoFrostedTokens.LinkDark,
@@ -709,7 +712,7 @@ object AgentoRadius {
     val XS = 6.dp   // 微型标签、角标
     val S = 10.dp   // 小图标背景、单行输入框内嵌元素
     val M = 12.dp   // 次级容器与工具卡片
-    val L = 16.dp   // 独立卡片与对话框；避免过度玩具化
+    val L = 20.dp   // 分组卡片
     val Pill = 26.dp// 底部输入框 (Composer)、Floating Dock (完全半圆胶囊)
 }
 
@@ -781,14 +784,12 @@ object RagentSizes {
     // A stable 56dp collapsed rail gives attachment, typing, and send equal
     // tap targets without letting the composer visually outweigh the chat.
     val ComposerActionsHeight = 56.dp
-    // A compact 56dp glass rail leaves visual space around the selected
-    // 46dp capsule, so navigation reads as a control layer rather than a
-    // persistent Material bottom bar.
+    // A 4dp rim surrounds the selected capsule on all sides.
     val BottomNavigation = 56.dp
     val BottomNavigationSelection = 48.dp
-    val BottomNavigationClearance = 98.dp
-    val BottomNavigationBackdrop = 120.dp
-    val ChatEdgeFade = 88.dp
+    val BottomNavigationClearance = 72.dp
+    val BottomNavigationBackdrop = 96.dp
+    val ChatEdgeFade = 64.dp
     // Compact reference canvas used as the fixed phone shell on Expanded
     // windows. The remaining width belongs to the list/detail surface.
     val PhoneShell = 360.dp
@@ -963,17 +964,18 @@ object AgentoShapes {
     val SquircleM = RoundedCornerShape(10.dp)
     val SurfaceSmall = RoundedCornerShape(10.dp)
     val SurfaceSmallShape = RoundedCornerShape(10.dp)
-    val SurfaceMedium = RoundedCornerShape(10.dp)
-    val SurfaceMediumShape = RoundedCornerShape(10.dp)
+    val SurfaceMedium = RoundedCornerShape(16.dp)
+    val SurfaceMediumShape = SurfaceMedium
     val SquircleIcon = RoundedCornerShape(10.dp)
 
     val Large = 26.dp
     val SquircleL = RoundedCornerShape(26.dp)
     val SquircleXL = RoundedCornerShape(26.dp)
-    val CardLarge = RoundedCornerShape(26.dp)
+    val CardLarge = RoundedCornerShape(22.dp)
+    val CatalogGroup = RoundedCornerShape(24.dp)
     val SurfaceLarge = 26.dp
     val SurfaceLargeShape = RoundedCornerShape(26.dp)
-    val UserBubble = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+    val UserBubble = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 7.dp)
     val AgentBubble = RoundedCornerShape(topStart = 4.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
     val AssistantBubble = RoundedCornerShape(20.dp)
 
@@ -982,20 +984,20 @@ object AgentoShapes {
     val PillShape = RoundedCornerShape(999.dp)
     val SquirclePill = RoundedCornerShape(percent = 50)
 
-    val BottomSheet = 20.dp
-    val BottomSheetShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+    val BottomSheet = 26.dp
+    val BottomSheetShape = RoundedCornerShape(topStart = BottomSheet, topEnd = BottomSheet)
 
     val ExtraSmall = 6.dp
     val Code = 12.dp
     val Tool = 12.dp
-    val Control = 12.dp
+    val Control = 14.dp
     val Selector = 12.dp
-    val Row = 12.dp
-    val Bubble = 18.dp
+    val Row = 16.dp
+    val Bubble = 20.dp
     val Approval = 20.dp
     val Card = 20.dp
-    val Composer = 20.dp
-    val Sheet = 24.dp
+    val Composer = 26.dp
+    val Sheet = BottomSheet
 }
 
 val RagentShapes = AgentoShapes
@@ -1008,7 +1010,7 @@ object AgentoSurfaces {
 }
 
 object AgentoTypography {
-    val displayLarge = TextStyle(fontFamily = RagentUiFont, fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold)
+    val displayLarge = TextStyle(fontFamily = RagentUiFont, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
     val titleLarge = TextStyle(fontFamily = RagentUiFont, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
     val titleMedium = TextStyle(fontFamily = RagentUiFont, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
     val bodyLarge = TextStyle(fontFamily = RagentUiFont, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal)
@@ -1931,6 +1933,8 @@ object AgentoMotion {
 val RagentMotion = AgentoMotion
 
 val RagentTypography = Typography(
+    headlineLarge = AgentoTypography.displayLarge,
+    headlineMedium = AgentoTypography.displayLarge.copy(fontSize = 26.sp, lineHeight = 32.sp),
     displaySmall = Typography().displaySmall.copy(
         fontFamily = RagentUiFont,
         fontWeight = FontWeight.Bold,
@@ -1970,8 +1974,8 @@ val RagentTypography = Typography(
     titleMedium = Typography().titleMedium.copy(
         fontFamily = RagentUiFont,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 20.sp,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
     ),
     titleSmall = Typography().titleSmall.copy(
         fontFamily = RagentUiFont,
@@ -1995,9 +1999,9 @@ object RagentTextStyles {
     val titleProject = projectTitle
     val sessionTitle = TextStyle(fontFamily = RagentUiFont, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
     val titleSession = sessionTitle
-    val agentBody = TextStyle(fontFamily = RagentUiFont, fontSize = 16.sp, fontWeight = FontWeight(500), lineHeight = 27.5.sp)
+    val agentBody = TextStyle(fontFamily = RagentUiFont, fontSize = 16.sp, fontWeight = FontWeight(450), lineHeight = 25.sp)
     val bodyAgent = agentBody
-    val userBody = TextStyle(fontFamily = RagentUiFont, fontSize = 16.sp, fontWeight = FontWeight(500), lineHeight = 27.5.sp)
+    val userBody = TextStyle(fontFamily = RagentUiFont, fontSize = 16.sp, fontWeight = FontWeight(450), lineHeight = 25.sp)
     val bodyUser = userBody
     val caption = TextStyle(fontFamily = RagentUiFont, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp)
     val captionMeta = caption

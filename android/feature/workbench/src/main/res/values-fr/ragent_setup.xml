@@ -1,0 +1,18 @@
+<resources>
+    <string name="setup_assistant_settings">Réglages de l’assistant Ragent</string>
+    <string name="setup_front_title">Pilotez votre ordinateur depuis votre téléphone</string>
+    <string name="setup_front_summary">Laissez l’IA travailler sur votre ordinateur. Suivez sa progression, validez les actions et consultez les résultats.</string>
+    <string name="setup_login_entry">Se connecter ou créer un compte</string>
+    <string name="setup_install_entry">Installer Ragent sur votre ordinateur</string>
+    <string name="setup_choose_tool">Choisir un outil IA</string>
+    <string name="setup_choose_method">Choisir un mode de connexion</string>
+    <string name="setup_protocol">Protocole API</string>
+    <string name="setup_service_url">URL du service</string>
+    <string name="setup_add_key">Ajouter une clé API</string>
+    <string name="setup_add_token">Ajouter un Setup Token</string>
+    <string name="setup_service_compatibility">%1$s ou un service compatible</string>
+    <string name="setup_model_default">Par défaut</string>
+    <string name="setup_keep_existing">Laissez ce champ vide pour conserver les identifiants.</string>
+    <string name="setup_more_tools">Autres outils</string>
+    <string name="setup_clear_input">Effacer le champ</string>
+</resources>

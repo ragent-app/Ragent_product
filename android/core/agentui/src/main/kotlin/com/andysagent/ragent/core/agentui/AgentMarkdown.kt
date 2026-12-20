@@ -326,6 +326,7 @@ fun AgentMarkdown(
     isStreaming: Boolean = false,
     latestGraphemeColor: Color? = null,
     linkMetadata: Map<String, WebLinkMeta> = emptyMap(),
+    fillWidth: Boolean = true,
 ) {
     // Match the Web renderer: ordinary live prose paints directly. Parsing the
     // entire growing document on every delta delays otherwise available text.
@@ -335,7 +336,7 @@ fun AgentMarkdown(
             text = markdown,
             style = markdownBodyStyle(),
             color = LocalRagentColors.current.primaryContent,
-            modifier = modifier.fillMaxWidth(),
+            modifier = if (fillWidth) modifier.fillMaxWidth() else modifier,
         )
         return
     }
@@ -380,6 +381,7 @@ fun AgentMarkdown(
         latestGraphemeColor = latestGraphemeColor,
         linkMetadata = linkMetadata,
         modifier = modifier,
+        fillWidth = fillWidth,
     )
 }
 
@@ -898,14 +900,17 @@ fun MarkdownBlockRenderer(
     latestGraphemeColor: Color? = null,
     linkMetadata: Map<String, WebLinkMeta> = emptyMap(),
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = true,
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
     val inlineCodeBg = if (isDark) AgentoMarkdownTokens.InlineCodeBgDark else AgentoMarkdownTokens.InlineCodeBgLight
     val inlineCodeText = if (isDark) AgentoMarkdownTokens.InlineCodeTextDark else AgentoMarkdownTokens.InlineCodeTextLight
 
-    Box(modifier = modifier.fillMaxWidth()) {
-      Column(Modifier.fillMaxWidth()) {
+    // User bubbles size to the widest block within the available width.
+    val blockWidth = if (fillWidth) Modifier.fillMaxWidth() else Modifier
+    Box(modifier = modifier.then(blockWidth)) {
+      Column(blockWidth) {
         blocks.forEachIndexed { index, block ->
             val nextBlock = blocks.getOrNull(index + 1)
             val bottomSpacing = calculateBlockSpacing(block, nextBlock)
@@ -917,7 +922,7 @@ fun MarkdownBlockRenderer(
                 val fallbackDirection = LocalLayoutDirection.current
                 val blockDirection = remember(block, fallbackDirection) { markdownBlockDirection(block, fallbackDirection) }
                 CompositionLocalProvider(LocalLayoutDirection provides blockDirection) {
-                Column(Modifier.fillMaxWidth()) {
+                Column(blockWidth) {
                 when (block) {
                 is MarkdownBlock.Paragraph -> {
                     val standaloneUrl = if (!isStreaming) extractStandaloneWebUrl(block.text) else null
@@ -929,9 +934,7 @@ fun MarkdownBlockRenderer(
                         )
                     } else {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = bottomSpacing),
+                            modifier = blockWidth.padding(bottom = bottomSpacing),
                             verticalAlignment = Alignment.Bottom,
                         ) {
                             AgentoMarkdownText(
@@ -965,18 +968,14 @@ fun MarkdownBlockRenderer(
                 is MarkdownBlock.ListBlock -> {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(AgentoMarkdownTokens.ListItemToListItem),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = bottomSpacing),
+                        modifier = blockWidth.padding(bottom = bottomSpacing),
                     ) {
                         block.items.forEach { item ->
                             val indentPadding = (item.indentLevel * AgentoMarkdownTokens.ListIndentStep.value)
                                 .coerceAtMost(AgentoMarkdownTokens.ListIndentStep.value * 2)
                                 .dp
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = indentPadding),
+                                modifier = blockWidth.padding(start = indentPadding),
                                 horizontalArrangement = Arrangement.spacedBy(AgentoMarkdownTokens.ListMarkerGap),
                                 verticalAlignment = Alignment.Top,
                             ) {
@@ -1054,7 +1053,7 @@ fun MarkdownBlockRenderer(
                                     latestGraphemeColor = latestGraphemeColor.takeIf { isFrontierBlock && item == block.items.lastOrNull() },
                                     linkMetadata = linkMetadata,
                                     enhanceBareUrls = !isStreaming,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f, fill = fillWidth),
                                 )
                             }
                         }
@@ -1066,8 +1065,7 @@ fun MarkdownBlockRenderer(
                     val accentColor = colors.accentPrimary.copy(alpha = if (isDark) 0.45f else 0.38f)
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
+                        modifier = blockWidth
                             .height(IntrinsicSize.Min)
                             .padding(bottom = bottomSpacing)
                             .clip(RoundedCornerShape(topStart = 0.dp, bottomStart = 0.dp, topEnd = 8.dp, bottomEnd = 8.dp))
@@ -1091,7 +1089,7 @@ fun MarkdownBlockRenderer(
                             latestGraphemeColor = latestGraphemeColor.takeIf { isFrontierBlock },
                             linkMetadata = linkMetadata,
                             enhanceBareUrls = !isStreaming,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f, fill = fillWidth),
                         )
                     }
                 }
