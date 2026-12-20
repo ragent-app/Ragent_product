@@ -6,6 +6,12 @@ const systemRoot = process.platform === 'win32' ? resolveWindowsSystemPaths()?.r
 assert.ok(systemRoot, 'Windows system root must be available');
 const executable = `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
 const standardRoots = { systemRoot, programFiles: 'C:\\Program Files' };
+// The gate resolves its own roots. Use the fixture's roots on non-Windows
+// hosts so a valid invocation reaches the analyzer under test.
+if (process.platform !== 'win32') {
+  process.env.SystemRoot = standardRoots.systemRoot;
+  process.env.ProgramFiles = standardRoots.programFiles;
+}
 const command = { approvalId: 'command-1', kind: 'command', params: {
   command: [executable, '-NoProfile', '-Command', 'Get-Content readme.txt'],
 } };

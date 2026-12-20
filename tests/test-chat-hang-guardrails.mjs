@@ -16,7 +16,7 @@ const push = readFileSync(join(repoRoot, 'chat/push.mjs'), 'utf8');
 
 assert.match(server, /monitorEventLoopDelay/, 'chat server should expose event-loop health metrics');
 assert.match(server, /req\.method === 'GET' && req\.url === '\/healthz'/, 'chat server should expose a lightweight /healthz endpoint');
-assert.match(server, /server\.requestTimeout = 30000/, 'chat server should bound ordinary HTTP request runtime');
+assert.match(server, /server\.requestTimeout = 65000;/, 'chat server should bound ordinary HTTP request runtime');
 assert.match(server, /server\.headersTimeout = 10000/, 'chat server should bound header stalls');
 assert.match(server, /const chatWebSocketServer = ws\.attachWebSocket\(server\)/, 'chat server should retain the WebSocket server for bounded shutdown');
 assert.match(server, /ws\.closeWebSocketServer\(chatWebSocketServer\)/, 'chat server should close WebSocket clients before HTTP drain');
@@ -56,7 +56,7 @@ const observerStart = sessionManager.indexOf('export async function startDetache
 const observerEnd = sessionManager.indexOf('export async function listSessions(', observerStart);
 assert.ok(observerStart >= 0 && observerEnd > observerStart, 'detached-run observer startup should remain an inspectable block');
 const observerSource = sessionManager.slice(observerStart, observerEnd);
-assert.match(observerSource, /const allSessions = await loadSessionsMeta\(\)/, 'observer startup should use compact session metadata');
+assert.match(observerSource, /\b(?:const|let) allSessions = await loadSessionsMeta\(\)/, 'observer startup should use compact session metadata');
 assert.match(observerSource, /const sessions = allSessions\.filter\(\(meta\) => \([\s\S]*?!!meta\?\.activeRunId[\s\S]*?getPendingPlanningQueueCount\(meta\)[\s\S]*?getFollowUpQueueCount\(meta\)/, 'observer startup should select only recovery candidates');
 assert.match(observerSource, /resumePendingCompletionTargets\(\{ targetSessionIds: completionTargetSessionIds \}\)/, 'completion recovery should be restricted to advertised target sessions');
 

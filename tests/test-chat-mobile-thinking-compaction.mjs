@@ -189,7 +189,8 @@ try {
     message.textContent = 'First visible paragraph';
     document.getElementById('messages').appendChild(message);
     window.mobileThinkingTest.renderOperation({
-      type: 'operation', seq: 6, endSeq: 6, kind: 'search', state: 'running', detail: 'thinking row',
+      type: 'operation', seq: 6, startSeq: 6, endSeq: 6, operationId: 'op-2',
+      kind: 'search', state: 'running', detail: 'thinking row',
     });
   });
   assert.equal(await mobilePage.locator('#messages > .mobile-live-activity-line').count(), 1);

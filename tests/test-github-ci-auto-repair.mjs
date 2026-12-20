@@ -11,17 +11,14 @@ import { buildSessionMessage, selectLatestFailureCandidates, truncateLogText } f
 const testsRoot = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(testsRoot, '..');
 const tempHome = mkdtempSync(join(tmpdir(), 'ragent-github-ci-auto-repair-'));
-const configDir = join(tempHome, '.config', 'ragent');
+const responsibilityId = 'github-ci';
+const owner = 'owner';
+const loginSecret = 'abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234';
 const binDir = join(tempHome, 'bin');
 const stateFile = join(tempHome, 'state.json');
 const snapshotDir = join(tempHome, 'snapshots');
 
-mkdirSync(configDir, { recursive: true });
 mkdirSync(binDir, { recursive: true });
-
-writeFileSync(join(configDir, 'auth.json'), JSON.stringify({
-  token: 'abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234',
-}, null, 2));
 
 const nowMs = Date.now();
 const tenMinutesAgo = new Date(nowMs - (10 * 60 * 1000)).toISOString();
@@ -243,8 +240,8 @@ function runNode(command, env) {
   });
 }
 
-const sessionCreates = [];
-const messageCreates = [];
+const deliveries = [];
+const receipt = { eventId: 'session_ci_1', wakeId: 'run_ci_1' };
 
 const server = http.createServer(async (req, res) => {
   let body = '';
@@ -252,7 +249,9 @@ const server = http.createServer(async (req, res) => {
     body += chunk.toString();
   }
 
-  if (req.method === 'GET' && req.url?.startsWith('/?token=')) {
+  const form = new URLSearchParams(body);
+  if (req.method === 'POST' && req.url === '/login'
+      && form.get('username') === owner && form.get('password') === loginSecret) {
     res.writeHead(302, {
       Location: '/',
       'Set-Cookie': 'session_token=test-cookie; HttpOnly; Path=/',
@@ -261,17 +260,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (req.method === 'POST' && req.url === '/api/sessions') {
-    sessionCreates.push(JSON.parse(body));
+  if (req.method === 'POST' && req.url === `/api/responsibilities/${responsibilityId}/github-event`
+      && req.headers.cookie === 'session_token=test-cookie') {
+    deliveries.push(JSON.parse(body));
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ session: { id: 'session_ci_1', name: 'CI repair session' } }));
-    return;
-  }
-
-  if (req.method === 'POST' && req.url === '/api/sessions/session_ci_1/messages') {
-    messageCreates.push(JSON.parse(body));
-    res.writeHead(202, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ run: { id: 'run_ci_1' } }));
+    res.end(JSON.stringify({ ...receipt, replayed: deliveries.length > 1 }));
     return;
   }
 
@@ -292,6 +285,7 @@ try {
     '--branch', 'master',
     '--workflow', 'CI',
     '--chat-base-url', baseUrl,
+    '--responsibility-id', responsibilityId,
     '--session-folder', repoRoot,
     '--state-file', stateFile,
     '--snapshot-dir', snapshotDir,
@@ -305,6 +299,8 @@ try {
     RAGENT_RUNNER_SUPERVISOR_SOCKET: "",
     RAGENT_RUNNER_SUPERVISOR_REQUIRED: "",
     HOME: tempHome,
+    RAGENT_CI_OWNER_USERNAME: owner,
+    RAGENT_CI_OWNER_PASSWORD: loginSecret,
     PATH: `${binDir}:${process.env.PATH}`,
   };
 
@@ -312,31 +308,30 @@ try {
 
   assert.equal(firstRun.code, 0, `first repair run should exit cleanly: ${firstRun.stderr}`);
   const firstSummary = JSON.parse(firstRun.stdout);
-  assert.equal(firstSummary.triggered.length, 1, 'failed main run should trigger one repair session');
+  assert.equal(firstSummary.triggered.length, 1, 'failed main run should submit one event');
   assert.equal(firstSummary.skipped.some((item) => item.reason === 'latest_run_success'), true, 'successful master run should be skipped as healthy');
-  assert.equal(sessionCreates.length, 1, 'session should be created exactly once');
-  assert.equal(messageCreates.length, 1, 'repair message should be submitted once');
-  assert.equal(sessionCreates[0].sourceId, 'github-ci');
-  assert.equal(sessionCreates[0].sourceName, 'GitHub CI');
-  assert.equal(sessionCreates[0].externalTriggerId, 'github-ci:owner/repo:run/101');
-  assert.match(messageCreates[0].requestId, /^github-ci:owner__repo:main:ci:101$/);
-  assert.match(messageCreates[0].text, /https:\/\/github.com\/owner\/repo\/actions\/runs\/101/);
-  assert.match(messageCreates[0].text, /Run smoke tests/);
+  assert.deepEqual(deliveries, [{ repository: 'owner/repo', runId: '101' }]);
+  assert.match(firstSummary.triggered[0].url, /https:\/\/github.com\/owner\/repo\/actions\/runs\/101/);
+  assert.match(readFileSync(join(snapshotDir, 'main-ci-run-101.md'), 'utf8'), /Run smoke tests/);
   assert.equal(existsSync(join(snapshotDir, 'main-ci-run-101.md')), true, 'snapshot should be written');
   assert.match(readFileSync(join(snapshotDir, 'main-ci-run-101.md'), 'utf8'), /# GitHub CI failure snapshot/);
 
   const storedState = JSON.parse(readFileSync(stateFile, 'utf8'));
-  assert.equal(storedState.handledRuns['101'].sessionId, 'session_ci_1');
-  assert.equal(storedState.handledRuns['101'].ragentRunId, 'run_ci_1');
+  const key = '101:1:abcdef1234567890';
+  assert.equal(storedState.handledRuns[key].responsibilityId, responsibilityId);
+  assert.equal(storedState.handledRuns[key].eventId, receipt.eventId);
+  assert.equal(storedState.handledRuns[key].wakeId, receipt.wakeId);
 
   const secondRun = await runNode(command, childEnv);
 
   assert.equal(secondRun.code, 0, `second repair run should exit cleanly: ${secondRun.stderr}`);
   const secondSummary = JSON.parse(secondRun.stdout);
-  assert.equal(secondSummary.triggered.length, 0, 'already handled run should not retrigger');
-  assert.equal(secondSummary.skipped.some((item) => item.reason === 'already_handled'), true);
-  assert.equal(sessionCreates.length, 1, 'handled state should prevent duplicate sessions');
-  assert.equal(messageCreates.length, 1, 'handled state should prevent duplicate submissions');
+  // The observer rechecks held wakes on each poll. The server owns deduplication.
+  assert.deepEqual(deliveries, [deliveries[0], deliveries[0]]);
+  assert.equal(secondSummary.triggered.length, 1);
+  assert.equal(secondSummary.triggered[0].eventId, receipt.eventId);
+  assert.equal(secondSummary.triggered[0].wakeId, receipt.wakeId);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(stateFile, 'utf8')).handledRuns), [key]);
 } finally {
   await new Promise((resolve) => server.close(resolve));
   rmSync(tempHome, { recursive: true, force: true });

@@ -633,24 +633,30 @@ try {
   );
   assert.ok(privilegedResolveRes.status === 200 || privilegedResolveRes.status === 202, privilegedResolveRes.text);
   assert.equal(privilegedResolveRes.json.approved[0].opId, privilegedOpId);
-  assert.equal(privilegedResolveRes.json.queuedApprovals[0].updatedInput.command, 'echo real-command');
+  // Owner authorization is distinct from permission to run the command twice.
+  const [managed] = privilegedResolveRes.json.queuedApprovals;
+  assert.equal(managed.privilegedOpId, privilegedOpId);
+  assert.equal(managed.privilegedCommand, 'echo real-command');
+  assert.equal(managed.privilegedDecisionSource, 'owner');
+  assert.equal(managed.privilegedDecision, 'approved');
+  assert.equal(managed.decision, 'deny');
+  assert.equal(managed.updatedInput, undefined);
   const privilegedTerminalRun = await waitFor(async () => {
     const res = await request(port, 'GET', `/api/runs/${privilegedRunId}`);
-    return res.json?.run?.state === 'completed' ? res.json.run : false;
+    return res.json?.run?.state === 'failed' ? res.json.run : false;
   }, 'privileged Claude bidi run terminal');
-  assert.equal(privilegedTerminalRun.state, 'completed');
+  // This fixture exits with an error on any provider denial.
+  assert.equal(privilegedTerminalRun.state, 'failed');
   const privilegedRecorded = readRecorded(fixture.recordPath);
   const privilegedReply = privilegedRecorded.find((message) => (
     message.type === 'control_response'
     && message.response?.request_id === 'claude-privileged-1'
   ));
   assert.ok(privilegedReply, `provider should receive privileged approval response; got ${JSON.stringify(privilegedRecorded)}`);
-  assert.equal(privilegedReply.response.response.behavior, 'allow');
-  assert.equal(privilegedReply.response.response.updatedInput.command, 'echo real-command');
-  assert.notEqual(
-    privilegedReply.response.response.updatedInput.command,
-    'ragent-privileged --description "Restart service" --category other -- echo real-command',
-  );
+  assert.equal(privilegedReply.response.response.behavior, 'deny');
+  assert.equal(privilegedReply.response.response.updatedInput, undefined);
+  assert.match(privilegedReply.response.response.message, /prevent duplicate execution/);
+  assert.match(privilegedReply.response.response.message, /owner approved/);
 
   writeFileSync(fixture.recordPath, '', 'utf8');
   const deniedSessionRes = await request(port, 'POST', '/api/sessions', {

@@ -220,7 +220,7 @@ async function createSession(port) {
     folder: repoRoot,
     tool: 'fake-catpaw',
     name: 'Custom prompt shaping',
-    riskMode: 'full-auto',
+    riskMode: 'conservative-auto',
     group: 'Tests',
     description: 'bare user prompt + flatten',
   });

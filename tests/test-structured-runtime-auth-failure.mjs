@@ -149,7 +149,7 @@ async function createSession(port) {
     folder: repoRoot,
     tool: 'fake-catpaw',
     name: 'Structured runtime auth failure',
-    riskMode: 'full-auto',
+    riskMode: 'conservative-auto',
     group: 'Tests',
     description: 'Plain text auth prompt should fail',
   });

@@ -269,7 +269,7 @@ async function createSession(port) {
     folder: repoRoot,
     tool: 'fake-claude-dedup',
     name: 'Claude durable dedup',
-    riskMode: 'full-auto',
+    riskMode: process.platform === 'win32' ? 'full-auto' : 'conservative-auto',
     group: 'Tests',
     description: 'duplicate snapshot dedup at durable write',
   });
