@@ -20,6 +20,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +47,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -161,6 +163,7 @@ fun RunDock(
     onExpandAsyncQuestions: () -> Unit = {},
     onCollapseAsyncQuestions: () -> Unit = {},
     onSubmitAsyncQuestionReplies: (List<AsyncQuestionReply>, String) -> Unit = { _, _ -> },
+    onSelectApprovalAction: (String, String, Boolean) -> Unit = { _, _, _ -> },
 ) {
     val hasPendingAsyncQuestions = pendingAsyncQuestions.isNotEmpty()
     val hasOtherCapsules = approval != null || hasPendingAsyncQuestions || queuedMessages.isNotEmpty()
@@ -199,6 +202,8 @@ fun RunDock(
                         onCollapse = onCollapseApproval,
                         onApprove = { onApprove(approval.id) },
                         onDeny = { onDeny(approval.id) },
+                        onSelectAction = { id, checked -> onSelectApprovalAction(approval.id, id, checked) },
+                        hasChanges = filesChangedCount > 0,
                         onApproveForSession = onApproveForSession?.let { handler -> { handler(approval.id) } },
                         onApproveAlways = onApproveAlways?.let { handler -> { handler(approval.id) } },
                         onSubmitElicitation = { action, contentJson ->
@@ -1163,6 +1168,8 @@ private fun AsyncQuestionIsland(
 @Composable
 private fun ApprovalIsland(
     approval: PermissionRequestUiState,
+    onSelectAction: (String, Boolean) -> Unit,
+    hasChanges: Boolean,
     expanded: Boolean,
     onExpand: () -> Unit,
     onCollapse: () -> Unit,
@@ -1229,6 +1236,8 @@ private fun ApprovalIsland(
             if (isExpanded) {
                 ApprovalCardContent(
                     approval = approval,
+                    onSelectAction = onSelectAction,
+                    hasChanges = hasChanges,
                     onCollapse = onCollapse,
                     onApprove = onApprove,
                     onDeny = onDeny,
@@ -1323,6 +1332,8 @@ internal fun ApprovalCardContent(
         if (action == "accept") onApprove() else onDeny()
     },
     onCollapse: (() -> Unit)? = null,
+    onSelectAction: (String, Boolean) -> Unit = { _, _ -> },
+    hasChanges: Boolean = false,
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
@@ -1414,7 +1425,7 @@ internal fun ApprovalCardContent(
         val providerDescription = approval.reason.takeIf { it.isNotBlank() && it != "The agent is waiting for your decision before continuing." }
         val description = localized?.summary?.takeIf { localized.operation != null && it.isNotBlank() }
             ?: providerDescription ?: localized?.summary?.takeIf(String::isNotBlank)
-            ?: approval.title.ifBlank { "Action requires user confirmation" }
+            ?: approval.title.ifBlank { stringResource(R.string.journey_approval_needed) }
         if (providerDescription != null && description == providerDescription) {
             Text(stringResource(R.string.approval_provider_heading), style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent)
         }
@@ -1449,7 +1460,10 @@ internal fun ApprovalCardContent(
                     else detail.label?.let { stringResource(it, detail.value) } ?: detail.value)
             }
         }.distinct()
-        if (scopeDetails.isNotEmpty() || approval.explanation != null) {
+        val pendingActions = approval.actions.filter { it.state in selectableApprovalActionStates }
+        val isBatch = approval.batchId != null
+        val canApprove = !approval.resolving && (!isBatch || pendingActions.any { it.selected })
+        if (scopeDetails.isNotEmpty() || approval.explanation != null || pendingActions.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 approval.explanation?.let { explanation ->
@@ -1458,12 +1472,36 @@ internal fun ApprovalCardContent(
                 scopeDetails.forEach { detail ->
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.secondaryContent)
                 }
+                pendingActions.forEach { action ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .toggleable(value = action.selected, enabled = !approval.resolving, role = Role.Checkbox) {
+                                onSelectAction(action.id, it)
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = action.selected, onCheckedChange = null, enabled = !approval.resolving)
+                        Column(Modifier.weight(1f)) {
+                            val summary = action.explanation?.summary ?: action.summary ?: action.description
+                            if (summary.isNotBlank() && (action.command.isNullOrBlank() || (summary != description && summary != action.command))) {
+                                Text(summary, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            action.command?.takeIf(String::isNotBlank)?.let {
+                                Text(stringResource(R.string.attention_command, it), style = MaterialTheme.typography.bodySmall)
+                            }
+                            action.cwd?.takeIf(String::isNotBlank)?.let {
+                                Text(stringResource(R.string.attention_directory, it), style = MaterialTheme.typography.bodySmall, color = colors.secondaryContent)
+                            }
+                        }
+                    }
+                }
             }
         }
 
         // Review is a separate, non-decision action. Keeping it above the
         // decision pair leaves both targets usable on narrow/large-text screens.
-        if (approval.actions.isNotEmpty()) {
+        if (hasChanges && approval.actions.isNotEmpty()) {
             Surface(
                 onClick = onReviewChanges,
                 shape = RoundedCornerShape(8.dp),
@@ -1472,7 +1510,7 @@ internal fun ApprovalCardContent(
             ) {
                 Box(Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "Review changes",
+                        text = stringResource(R.string.run_metric_files),
                         style = MaterialTheme.typography.labelLarge,
                         color = colors.accentPrimary,
                     )
@@ -1508,22 +1546,23 @@ internal fun ApprovalCardContent(
 
             if (approval.executorUnavailableReasonCode != "macos_administrator_unavailable") Surface(
                 onClick = onApprove,
-                enabled = !approval.resolving,
+                enabled = canApprove,
                 modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 shape = RoundedCornerShape(50),
-                color = if (approval.resolving) colors.strongSurface else colors.actionPrimary,
+                color = if (canApprove) colors.actionPrimary else colors.strongSurface,
             ) {
                 Box(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = approvalLabel(approval.approveLabel, stringResource(R.string.attention_approve)),
+                        text = if (isBatch) stringResource(R.string.attention_approve_selected)
+                            else approvalLabel(approval.approveLabel, stringResource(R.string.attention_approve)),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.5.sp,
                         ),
-                        color = if (approval.resolving) colors.disabledContent else colors.actionPrimaryContent,
+                        color = if (canApprove) colors.actionPrimaryContent else colors.disabledContent,
                     )
                 }
             }

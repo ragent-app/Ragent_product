@@ -2550,6 +2550,9 @@ private fun ChatSurface(
     }
 
     val dockGeometry = remember { ChatDockGeometry() }
+    // The dismissal layer lives outside the moving conversation shell. Its
+    // hit region must end at the placed dock, even during a capsule resize.
+    var dockTopInRoot by remember { mutableFloatStateOf(0f) }
     val topControlGeometry = remember(state.sessionId) { ChatTopControlGeometry() }
     var composerExpanded by rememberSaveable { mutableStateOf(false) }
     // Queue rows are server-owned. Keep only the edit intent locally so the
@@ -2635,6 +2638,18 @@ private fun ChatSurface(
     val statusBarTop = com.andysagent.ragent.core.designsystem.remainingAppSystemBars().asPaddingValues().calculateTopPadding()
     val topControlsHeight = statusBarTop + 56.dp
     val scrollThresholdPx = with(density) { 24.dp.roundToPx() }
+    val decisionKey = activeDecision?.let { "active_decision_${it.id}" }
+    val showDecisionJump by remember(listState, decisionKey, scrollThresholdPx) {
+        derivedStateOf {
+            if (decisionKey == null) return@derivedStateOf false
+            val info = listState.layoutInfo
+            val question = info.visibleItemsInfo.firstOrNull { it.key == decisionKey }
+            // Reserve the shortcut only when the question is off screen.
+            // A second action over the answer form can cover its last row.
+            question == null || question.offset + scrollThresholdPx >=
+                info.viewportEndOffset - info.afterContentPadding
+        }
+    }
     val isScrolledPastHeader by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > scrollThresholdPx
@@ -3113,6 +3128,7 @@ private fun ChatSurface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .onGloballyPositioned { dockTopInRoot = it.boundsInRoot().top }
                 .then(dockMeasurement)
                 // Paint the overlay before consuming system/IME insets so the
                 // gesture area cannot reveal the transcript below fullscreen.
@@ -3190,12 +3206,13 @@ private fun ChatSurface(
                 else -> null
             }
 
-            activeDecision?.takeUnless { it.isSubmitted }?.let { decision ->
+            activeDecision?.takeIf { !it.isSubmitted && showDecisionJump && dismissDockCard == null }?.let { decision ->
                 AgentoButton(
                     text = stringResource(R.string.approval_answer_question),
                     onClick = { scope.launch { listState.scrollToItem(turnGroups.size) } },
                     enabled = !decision.isSubmitting,
                     secondary = true,
+                    secondaryContainerColor = colors.quietSurface.copy(alpha = 1f),
                     actionWidth = AgentoActionWidth.Primary,
                     modifier = Modifier.testTag("decision-bottom-entry"),
                 )
@@ -3253,6 +3270,9 @@ private fun ChatSurface(
                 onOpenRunDetails = ::openRunIsland,
                 onApprove = { reqId -> onEvent(WorkbenchEvent.Approve(reqId)) },
                 onDeny = { reqId -> onEvent(WorkbenchEvent.Deny(reqId)) },
+                onSelectApprovalAction = { approvalId, actionId, checked ->
+                    onEvent(WorkbenchEvent.SelectApprovalAction(approvalId, actionId, checked))
+                },
                 onApproveForSession = { reqId -> onEvent(WorkbenchEvent.ApproveForSession(reqId)) },
                 onApproveAlways = { reqId -> onEvent(WorkbenchEvent.ApproveAlways(reqId)) },
                 onSubmitElicitation = { approvalId, action, contentJson ->
@@ -4023,7 +4043,7 @@ private fun ChatSurface(
 
                 // Interactive Decision Question Card (Spec-03)
                 activeDecision?.let { decision ->
-                    item(key = "active_decision_${decision.id}") {
+                    item(key = decisionKey) {
                         DecisionQuestionCard(
                             state = decision,
                             onOptionSelected = { optIdx ->
@@ -4383,14 +4403,15 @@ private fun ChatSurface(
         }
 
         // The header and collaboration graph live outside OrganizationRootShell.
-        // Their barrier must stop above the dock, including when the collapsed
-        // shell itself is lifted above the keyboard.
+        // Only cover the area above the dock. The shell's children cannot
+        // out-rank an overlay in this parent, even with a larger zIndex.
         if (dismissDockCard != null) {
+            val outsideHeight = (dockTopInRoot - (hostBounds?.top ?: dockTopInRoot)).coerceAtLeast(0f)
             DockCardDismissBarrier(
                 modifier = Modifier
-                    .matchParentSize()
-                    .then(if (organizationCollapsed) Modifier.imePadding() else Modifier)
-                    .padding(dockGeometry.padding(density)),
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(with(density) { outsideHeight.toDp() }),
                 onDismiss = dismissDockCard,
             )
         }

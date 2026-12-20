@@ -17,6 +17,12 @@ internal fun chooseSessionSummaryStatus(status: String?, workflowState: String?,
     val actionable = setOf("starting", "queued", "accepted", "preparing", "running", "working", "streaming",
         "waiting_approval", "awaiting_approval", "awaiting_decision", "done", "completed", "complete", "failed", "error", "cancelled", "canceled")
     return listOf(status, workflowState).firstOrNull { it != null && it.lowercase() in waiting }
+        // A detail snapshot can still carry the terminal state of the prior
+        // run while the session itself has already started the next turn.
+        ?: status?.takeIf {
+            sessionStatusFromRaw(it) == SessionStatus.Working &&
+                sessionStatusFromRaw(runState.orEmpty()) in setOf(SessionStatus.Completed, SessionStatus.Failed, SessionStatus.Cancelled)
+        }
         ?: runState?.takeIf { it.lowercase() in actionable }
         ?: status ?: workflowState ?: runState ?: fallback
 }

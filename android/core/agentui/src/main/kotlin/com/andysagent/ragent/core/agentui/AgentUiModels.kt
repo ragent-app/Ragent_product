@@ -59,6 +59,7 @@ data class PermissionRequestUiState(
     val elicitation: ElicitationPayload? = null,
     val canApproveForSession: Boolean = false,
     val canApproveAlways: Boolean = false,
+    val runId: String? = null,
 )
 
 @Immutable
@@ -75,6 +76,7 @@ data class ApprovalActionUiState(
     val needsPasskey: Boolean = false,
     val selected: Boolean = true,
     val explanation: ApprovalExplanationUiState? = null,
+    val manifestHash: String? = null,
 )
 
 @Immutable

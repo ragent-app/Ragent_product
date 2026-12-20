@@ -3414,7 +3414,7 @@ class ChatViewModel(
                             decision != null && it.id == decision.id && it.questionGroups == decision.questionGroups && it.question == decision.question && it.options == decision.options
                         }
                         copy(
-                            approval = approval,
+                            approval = approval?.retainBatchSelection(this.approval),
                             activeDecision = decision?.let { next ->
                                 val merged = previous?.let {
                                     next.copy(selectedIndices = it.selectedIndices, writeInText = it.writeInText,
@@ -4251,12 +4251,13 @@ class ChatViewModel(
 
     private fun selectApprovalAction(event: ChatEvent.SelectApprovalAction) {
         val current = mutableState.value.approval ?: return
-        if (current.id != event.approvalId || current.resolving) return
+        if (current.id != event.approvalId || current.resolving || mutableState.value.resolvingApprovalId != null) return
         updateState {
             copy(
                 approval = current.copy(
                     actions = current.actions.map { action ->
-                        if (action.id == event.actionId) action.copy(selected = event.selected) else action
+                        if (action.id == event.actionId && action.state in selectableApprovalActionStates)
+                            action.copy(selected = event.selected) else action
                     },
                 ),
             )
@@ -4451,20 +4452,19 @@ class ChatViewModel(
         val fixed = selectedRepository ?: return
         if (fixed !== activeRepository()) return
         val generation = sessionGeneration
-        val accepted = synchronized(approvalResolutionLock) {
+        val visibleApproval = synchronized(approvalResolutionLock) {
             val current = mutableState.value
             if (current.resolvingApprovalId != null || approvalId in uncertainApprovals[fixed to sessionId].orEmpty() ||
                 (current.approval?.id != approvalId && current.activeDecision?.id != approvalId)) {
-                false
+                return
             } else {
                 mutableState.value = current.copy(resolvingApprovalId = approvalId, error = null,
                     activeDecision = current.activeDecision?.let {
                         if (it.id == approvalId) it.copy(isSubmitting = true, submissionError = null) else it
                     })
-                true
+                current.approval?.takeIf { it.id == approvalId }
             }
         }
-        if (!accepted) return
         viewModelScope.launch {
             var decisionSent = false
             try {
@@ -4474,8 +4474,19 @@ class ChatViewModel(
                     ?.takeIf { it.status == "pending" } ?: error("This request is no longer pending.")
                 val runId = pending.runId
                 val batchId = pending.batchId
+                if (batchId != null || visibleApproval?.batchId != null) {
+                    val latest = pending.toUiState()
+                    require(!runId.isNullOrBlank() && !batchId.isNullOrBlank() && visibleApproval != null &&
+                        latest.retainBatchSelection(visibleApproval) == visibleApproval) {
+                        "The approval changed. Review the current request before deciding."
+                    }
+                    // A category endpoint interprets an empty selection as a denial.
+                    // Structured decisions have a separate intent and are validated by the repository.
+                    if (approve && pending.kind == "privileged_batch_request") {
+                        require(visibleApproval.actions.any { it.selected }) { "Select an operation to approve." }
+                    }
+                }
                 if (runId != null && batchId != null && pending.kind == "approved_action_batch_request") {
-                    val visibleApproval = mutableState.value.approval
                     val decisions = pending.actions.map { action ->
                         ApprovalActionDecision(
                             actionId = action.id,
@@ -4523,7 +4534,6 @@ class ChatViewModel(
                     require(!approve || pending.executorUnavailableReasonCode != "macos_administrator_unavailable") {
                         "Managed administrator execution is not available on this Mac"
                     }
-                    val visibleApproval = mutableState.value.approval
                     val categoryActions = pending.actions.filter { it.state in setOf("proposed", "classified", "waiting_user") }.groupBy { action ->
                         action.category?.takeIf { it.isNotBlank() } ?: "privileged_other"
                     }.filterKeys { it == "privileged_other" || it == "destructive_delete" }
@@ -5440,13 +5450,25 @@ private fun RuntimeConnectionState.toAgentConnectionStatus(): AgentConnectionSta
     RuntimeConnectionState.Disconnected -> AgentConnectionStatus.Disconnected
 }
 
-private val selectableApprovalActionStates = setOf("proposed", "classified", "waiting_user")
+internal val selectableApprovalActionStates = setOf("proposed", "classified", "waiting_user")
+
+// Room can emit the same batch again as run activity changes. Retain choices
+// only for the same operation, including its command, risk and manifest.
+private fun PermissionRequestUiState.retainBatchSelection(previous: PermissionRequestUiState?): PermissionRequestUiState {
+    if (batchId == null || previous == null || previous.id != id || previous.batchId != batchId ||
+        previous.runId != runId || previous.selectionManifestHash != selectionManifestHash) return this
+    val byId = previous.actions.associateBy { it.id }
+    return copy(actions = actions.map { action ->
+        byId[action.id]?.takeIf { it.copy(selected = action.selected) == action } ?: action
+    })
+}
 
 private fun com.andysagent.ragent.core.model.ApprovalExplanation.toUiState() =
     com.andysagent.ragent.core.agentui.ApprovalExplanationUiState(summary, reason, saferAlternative, operation, targets, conditional, partial, riskCode, providerConflict, elevated)
 
 private fun Approval.toUiState(): PermissionRequestUiState = PermissionRequestUiState(
     id = id,
+    runId = runId,
     title = title,
     reason = reason ?: "The agent is waiting for your decision before continuing.",
     saferAlternative = saferAlternative,
@@ -5479,9 +5501,10 @@ private fun Approval.toUiState(): PermissionRequestUiState = PermissionRequestUi
         requestKind !in setOf("question", "plan") &&
         executorUnavailableReasonCode != "macos_administrator_unavailable" &&
         (elicitation?.resolvedKind == null || elicitation?.resolvedKind == com.andysagent.ragent.core.model.ElicitationKind.CompactToolApproval),
-    actions = actions.map { action ->
+    actions = actions.filterNot { kind == "privileged_batch_request" && it.category == "software_install" }.map { action ->
         ApprovalActionUiState(
             id = action.id,
+            manifestHash = action.manifestHash,
             description = action.description,
             explanation = action.explanation?.toUiState(),
             summary = action.summary ?: action.reason,

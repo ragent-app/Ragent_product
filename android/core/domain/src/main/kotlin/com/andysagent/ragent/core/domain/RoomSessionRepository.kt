@@ -5114,6 +5114,7 @@ private class RoomEventSink(
             }
             if (updates.isNotEmpty()) dao.upsertMessages(updates)
         }
+        var completedRequestStreamAt: Long? = null
         if (event.isTimelineMessage()) {
             val id = event.messageProjectionId()
             val existing = dao.getMessage(id)?.takeIf { it.sessionId == scope }
@@ -5122,6 +5123,15 @@ private class RoomEventSink(
                     it.lastEventSeq, it.revision, it.messageState, it.requestId, it.runId, it.messagePhase, it.metadataJson)
             }
             val next = reduceMessage(previous, event, event.boundarySeq())
+            // A request-only stream has no run terminal. Remember the previous
+            // tail for a summary update, never for retiring runs or approvals.
+            if (type == "assistant_completed" && event.runId.isNullOrBlank() &&
+                previous != null && !event.requestId.isNullOrBlank() && previous.requestId == event.requestId &&
+                previous.runId.isNullOrBlank() && !previous.completed &&
+                next.completed && next.role == "assistant" && next.lastEventSeq > previous.lastEventSeq &&
+                next.messagePhase != "commentary") {
+                completedRequestStreamAt = previous.lastEventSeq
+            }
             dao.upsertMessages(listOf(MessageEntity(
                 id = next.id, sessionId = scope, role = next.role, content = next.text,
                 seq = next.firstSeq, requestId = next.requestId, runId = next.runId,
@@ -5154,6 +5164,8 @@ private class RoomEventSink(
                 event.runId != currentRunId
             val status = (if (isOtherRunTerminal) null else terminal)?.let { if (it == "interrupted") "cancelled" else it } ?: when {
                 isOtherRunTerminal -> session.status
+                completedRequestStreamAt == session.latestSeq && currentRunId.isNullOrBlank() &&
+                    session.status == "working" && dao.getPendingApprovals(scope).isEmpty() -> "completed"
                 type.contains("approval_request") -> if (event.isBlocking == false) session.status else "waiting_approval"
                 type.contains("confirmation_request")
                     || type == "privileged_batch_request" || type == "approved_action_batch_request" -> "waiting_approval"
@@ -5493,6 +5505,15 @@ private fun JsonElement?.toApprovalExplanation(): ApprovalExplanation? {
     return explanation.takeIf { it.summary != null || it.reason != null || it.saferAlternative != null || it.operation != null }
 }
 
+// The batch carries a tier string, while an individual operation can carry
+// {tier, signals}. Read both shapes here so a replay also keeps the operation
+// and its provider approval ID instead of dropping it during deserialization.
+private fun JsonElement?.approvalRiskTier(): String? = when (this) {
+    is JsonPrimitive -> contentOrNull
+    is JsonObject -> (get("tier") as? JsonPrimitive)?.contentOrNull
+    else -> null
+}
+
 private fun ApprovalEntity.toDomainApproval(): Approval {
     val details = runCatching { detailsJson?.let { RagentProtocol.json.parseToJsonElement(it).jsonObject } }.getOrNull()
     val optionsList = details?.get("options")?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
@@ -5525,7 +5546,7 @@ private fun ApprovalEntity.toDomainApproval(): Approval {
                 category = action["category"]?.jsonPrimitive?.contentOrNull,
                 executionClass = action["executionClass"]?.jsonPrimitive?.contentOrNull,
                 state = action["state"]?.jsonPrimitive?.contentOrNull ?: "waiting_user",
-                risk = action["risk"]?.jsonPrimitive?.contentOrNull,
+                risk = action["risk"].approvalRiskTier(),
                 needsPasskey = action["needsPasskey"]?.jsonPrimitive?.booleanOrNull ?: false,
                 manifestHash = action["manifestHash"]?.jsonPrimitive?.contentOrNull,
                 expiresAt = action["expiresAt"]?.jsonPrimitive?.contentOrNull,
@@ -5581,16 +5602,22 @@ private fun ApprovalEntity.toDomainApproval(): Approval {
         )
     }
 
+    val privilegedBatch = kind == "privileged_batch_request"
+    val singleOperation = actions.singleOrNull()?.takeIf { privilegedBatch }
+    val explanation = details?.get("explanation").toApprovalExplanation() ?: singleOperation?.explanation
+    val displayTitle = if (privilegedBatch && (title.isBlank() || title == batchId || title == kind)) {
+        explanation?.summary ?: singleOperation?.summary.orEmpty()
+    } else title
     return Approval(
         id = id,
         sessionId = sessionId,
-        title = title,
+        title = displayTitle,
         status = status,
         runId = runId,
         batchId = batchId,
         kind = kind,
         detailsJson = detailsJson,
-        explanation = details?.get("explanation").toApprovalExplanation(),
+        explanation = explanation,
         reason = reason,
         saferAlternative = saferAlternative,
         approveLabel = approveLabel,
@@ -5664,8 +5691,7 @@ private fun buildApprovalDetails(event: SessionEventDto): String? {
         val options = event.options.ifEmpty { event.choices }
         if (options.isNotEmpty()) put("options", buildJsonArray { options.forEach { add(JsonPrimitive(it)) } })
         event.isMultiSelect?.let { put("isMultiSelect", JsonPrimitive(it)) }
-        (event.riskLevel ?: (event.risk as? JsonPrimitive)?.contentOrNull
-            ?: (event.risk as? JsonObject)?.get("tier")?.jsonPrimitive?.contentOrNull)?.let { put("riskLevel", JsonPrimitive(it)) }
+        (event.riskLevel ?: event.risk.approvalRiskTier())?.let { put("riskLevel", JsonPrimitive(it)) }
         event.passkeyRequired?.let { put("passkeyRequired", JsonPrimitive(it)) }
         event.executorUnavailableReasonCode?.let { put("executorUnavailableReasonCode", JsonPrimitive(it)) }
         event.question?.takeIf { it.isNotBlank() }?.let { put("question", JsonPrimitive(it)) }
