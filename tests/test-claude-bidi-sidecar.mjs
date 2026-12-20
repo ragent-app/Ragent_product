@@ -101,6 +101,19 @@ function send(message) {
   process.stdout.write(JSON.stringify(message) + '\\n');
 }
 function result(text, extra = {}) {
+  // The assistant message is the deliverable. A result only closes the turn.
+  if (!extra.is_error && text !== 'interrupted') {
+    send({
+      type: 'assistant',
+      message: {
+        id: 'msg-redirected',
+        role: 'assistant',
+        content: [{ type: 'text', text }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      session_id: 'fake-claude-session',
+    });
+  }
   send({
     type: 'result',
     subtype: 'success',
@@ -222,18 +235,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       return;
     }
     if (userTurn === 1) return;
-    const text = 'redirected reply';
-    send({
-      type: 'assistant',
-      message: {
-        id: 'msg-redirected',
-        role: 'assistant',
-        content: [{ type: 'text', text }],
-        usage: { input_tokens: 1, output_tokens: 1 },
-      },
-      session_id: 'fake-claude-session',
-    });
-    result(text);
+    result('redirected reply');
     setTimeout(() => process.exit(0), 50);
   }
 });

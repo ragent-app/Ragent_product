@@ -571,6 +571,9 @@ function isCatastrophicDeleteTargetValue(rawValue, variablePath, nestedVariables
     }
   }
   if (!s) return false;
+  // A relative command may reach the gate before the request's cwd is
+  // attested. Removing repository metadata is unsafe in any directory.
+  if (s.split(/[\\/]+/).some(part => /^\.git[. ]*$/i.test(part))) return true;
   if (/^[a-z]:[\\/]?$/i.test(s) || /^[a-z]:[\\/]\*$/i.test(s)) return true;
   if (/^\/$/.test(s) || /^\/\*$/.test(s) || /^\/[a-z][\\/]?$/i.test(s)) return true;
   if (/^(?:[a-z]:|\/[a-z])[\\/](?:windows|program files(?: \(x86\))?|users)(?:[\\/]\*?)?$/i.test(s)) return true;
@@ -662,9 +665,15 @@ function evaluateNormalizedCommandRedlines(name, argEntries, redirectionLocation
     }
   }
 
-  if (base === 'msiexec' || base === 'msiexec.exe') {
+  const packageManager = ['winget', 'choco', 'scoop'].includes(withoutExe);
+  if (['uninstall-package', 'uninstall-module'].includes(resolved)
+      || (packageManager && ['uninstall', 'remove'].includes(lowerArgs[0]))
+      || (withoutExe === 'msiexec' && lowerArgs.some(arg => /^\/(?:x(?:$|\{)|uninstall$)/.test(arg)))) {
+    setHard('windows_privileged_install', 'package removal requires owner approval');
+  } else if (withoutExe === 'msiexec') {
     setRecommended('windows_privileged_install', 'installer execution requires owner approval');
-  } else if (['winget', 'winget.exe', 'choco', 'choco.exe', 'scoop'].includes(base) && lowerArgs.includes('install')) {
+  } else if (['install-package', 'install-module'].includes(resolved)
+      || (packageManager && lowerArgs.some(arg => arg === 'install' || arg === 'uninstall'))) {
     setRecommended('windows_privileged_install', 'package installation requires owner approval');
   } else if (['gsudo', 'gsudo.exe', 'sudo', 'sudo.exe', 'runas', 'runas.exe'].includes(base)) {
     setRecommended('windows_privileged_install', 'elevated execution requires owner approval');
@@ -934,7 +943,9 @@ export function scanWindowsPowerShellLexicalRedlines(commandText, context = {}) 
 export async function analyzeWindowsPowerShell(command, context = {}, { parse = parseWindowsPowerShellAst, expandGlob = expandWindowsPowerShellGlob, fsApi = { lstat, realpath, readdir }, executable } = {}) {
   let ast;
   try { ast = await parse(command, { executable }); } catch (error) {
-    return { complete: false, actions: [], reason: 'PowerShell parser unavailable', error: error.message, redline: null };
+    const reason = 'PowerShell parser unavailable';
+    return { complete: false, actions: [], reason, error: error.message,
+      redline: { hardRedline: true, code: 'windows_analysis_incomplete', reason } };
   }
   if (ast.unsafeRequirements === true) {
     return {
@@ -1017,33 +1028,55 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
   // runs. The parser resolves eligible leading literal path assignments;
   // other variables, assignments, script blocks and loops remain unsupported.
   if (ast.errors.length || ast.dynamicNodes.some(node => node !== 'IfStatementAst') || (!ast.commands.length && !expressions.length)) {
-    return { complete: false, actions: [], reason: ast.errors.length ? 'PowerShell syntax error' : 'dynamic or unsupported PowerShell syntax' };
+    return { complete: false, actions: [],
+      reason: ast.errors.length ? 'PowerShell syntax error' : 'dynamic or unsupported PowerShell syntax',
+      allowOrdinaryFallback: !ast.errors.length && ast.safeInventoryDisplay === true };
   }
   const actions = [];
+  // Only a single, static operation can use the ordinary-command policy
+  // when it isn't modeled or needs cwd binding. Leading path assignments
+  // are substituted in the native AST. An unmodeled command (Set-Variable,
+  // for example) could have invalidated a binding used by a later command.
+  const ordinaryFallback = (reason, effects = actions) => ({
+    complete: false, actions: effects, reason,
+    allowOrdinaryFallback: ast.assignmentCount === 0 && !ast.dynamicNodes.length &&
+      ast.commands.length === 1 && !expressions.length &&
+      ast.commands[0].pipelineInput === false && ast.commands[0].redirections === 0 &&
+      !ast.commands[0].elements.some(element => element.kind === 'literal_list'),
+  });
   const appendRedirects = async (entry, program) => {
-    if (!entry.redirections) return '';
-    if (!Array.isArray(entry.redirectFacts) || entry.redirectFacts.length !== entry.redirections || entry.redirectFacts.length > 8) return 'redirection details unavailable';
+    if (!entry.redirections) return null;
+    if (!Array.isArray(entry.redirectFacts) || entry.redirectFacts.length !== entry.redirections || entry.redirectFacts.length > 8) {
+      return { complete: false, actions, reason: 'redirection details unavailable' };
+    }
     for (const redirect of entry.redirectFacts) {
       // PowerShell's merging redirection (for example 2>&1) only combines
       // output streams. It does not open a file; the command and any file
       // redirections are still independently classified below.
       if (redirect.type === 'MergingRedirectionAst') continue;
       if (redirect.type === 'FileRedirectionAst' && redirect.locationType === 'StaticNull') continue;
-      if (redirect.type !== 'FileRedirectionAst' || !['StringConstantExpressionAst', 'ConstantExpressionAst'].includes(redirect.locationType)) return 'dynamic or unsupported redirection';
-      if (lacksAttestedAbsolutePath(redirect.location, context)) return 'working directory is not attested';
+      if (redirect.type !== 'FileRedirectionAst' || !['StringConstantExpressionAst', 'ConstantExpressionAst'].includes(redirect.locationType)) {
+        return { complete: false, actions, reason: 'dynamic or unsupported redirection' };
+      }
+      if (lacksAttestedAbsolutePath(redirect.location, context)) {
+        return { complete: false, actions, reason: 'working directory is not attested',
+          allowOrdinaryFallback: ast.assignmentCount === 0 && !ast.dynamicNodes.length &&
+            ast.commands.length + expressions.length === 1 && entry.redirections === 1 &&
+            (program === 'write-output' || program === 'literal') };
+      }
       const target = await resolveTarget(redirect.location, context.cwd, fsApi, context);
-      if (!target) return 'redirection target cannot be resolved';
+      if (!target) return { complete: false, actions, reason: 'redirection target cannot be resolved' };
       actions.push({ kind: 'write', program, target, protected: isProtected(target, context),
         workspace: inside(target.lexical, context.trustedWorkspaceRoot) && inside(target.actual, context.trustedWorkspaceRoot), recursive: false });
     }
-    return '';
+    return null;
   };
   for (const expression of expressions) {
     if (expression.expressionType === 'ParenExpressionAst' || (expression.expressionType === 'UnaryExpressionAst' && expression.safeLogicalNegation === true)) {
       // The native AST walk also reports commands and expressions inside the
       // parentheses, including those under a logical negation. Check each.
-      const reason = await appendRedirects(expression, 'parenthesized');
-      if (reason) return { complete: false, actions, reason };
+      const failure = await appendRedirects(expression, 'parenthesized');
+      if (failure) return failure;
       continue;
     }
     if (expression.expressionType === 'InvokeMemberExpressionAst' && expression.staticFileCall) {
@@ -1059,13 +1092,13 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       const analyzed = await analyzeWindowsFileChanges([{ path: call.path, kind: call.kind }], context, { fsApi });
       if (!analyzed.complete) return { ...analyzed, actions: [...actions, ...analyzed.actions] };
       actions.push(...analyzed.actions);
-      const reason = await appendRedirects(expression, 'static-file');
-      if (reason) return { complete: false, actions, reason };
+      const failure = await appendRedirects(expression, 'static-file');
+      if (failure) return failure;
       continue;
     }
     if (!['StringConstantExpressionAst', 'ConstantExpressionAst'].includes(expression.expressionType) && !(expression.expressionType === 'ExpandableStringExpressionAst' && expression.safeContextExpansion === true)) return { complete: false, actions, reason: 'dynamic or unsupported expression' };
-    const reason = await appendRedirects(expression, 'literal');
-    if (reason) return { complete: false, actions, reason };
+    const failure = await appendRedirects(expression, 'literal');
+    if (failure) return failure;
     actions.push({ kind: 'read', program: 'literal', target: null });
   }
   // Expand static lists only for cmdlets whose path argument independently
@@ -1115,8 +1148,8 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     if (!program || entry.invocation !== 'Unknown' || entry.elements.some((x) => x.kind === 'dynamic')) {
       return { complete: false, actions, reason: 'dynamic command, invocation, or redirection' };
     }
-    const redirectionReason = await appendRedirects(entry, program);
-    if (redirectionReason) return { complete: false, actions, reason: redirectionReason };
+    const redirectFailure = await appendRedirects(entry, program);
+    if (redirectFailure) return redirectFailure;
     const versionArgs = staticExternalArguments(entry.elements);
     const version = entry.pipelineInput === false && versionArgs && analyzeWindowsVersion(entry.name, versionArgs);
     if (version) { actions.push(version); continue; }
@@ -1156,13 +1189,13 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     }
     const ripgrep = await analyzeRipgrepCommand(entry, context, fsApi);
     if (ripgrep) {
-      if (!ripgrep.complete) return { ...ripgrep, actions: [...actions, ...ripgrep.actions] };
+      if (!ripgrep.complete) return ordinaryFallback(ripgrep.reason, [...actions, ...ripgrep.actions]);
       actions.push(...ripgrep.actions);
       continue;
     }
     const workspaceTask = await analyzeWorkspaceScriptTask(entry, context, fsApi);
     if (workspaceTask) {
-      if (context.requireAbsolutePaths) return { complete: false, actions, reason: 'working directory is not attested' };
+      if (context.requireAbsolutePaths) return ordinaryFallback('working directory is not attested');
       actions.push(workspaceTask); continue;
     }
     if (program === 'git' || program === 'git.exe') {
@@ -1182,9 +1215,9 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       }
       const readonly = args && analyzeWindowsReadOnlyGit([entry.name, ...args]);
       const local = !readonly && args && analyzeWindowsLocalGit([entry.name, ...args]);
-      if (local && context.requireAbsolutePaths) return { complete: false, actions, reason: 'working directory is not attested' };
+      if (local && context.requireAbsolutePaths) return ordinaryFallback('working directory is not attested');
       const git = readonly || local;
-      if (!git) return { complete: false, actions, reason: 'Git command is not on the read-only allowlist' };
+      if (!git) return ordinaryFallback('Git command is not on the read-only allowlist');
       if (git.pathspecs) {
         const files = await analyzeWindowsFileChanges(git.pathspecs.map(value => ({ path: value, kind: 'read', recursive: true })), gitContext, { fsApi });
         if (!files.complete) return { ...files, actions: [...actions, ...git.actions, ...files.actions] };
@@ -1251,7 +1284,14 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       actions.push({ kind: 'read', program, target: null }); continue;
     }
     const kind = FILE_COMMANDS.get(program);
-    if (!kind) return { complete: false, actions, reason: `unrecognized PowerShell command: ${program}` };
+    if (!kind) {
+      const reason = `unrecognized PowerShell command: ${program}`;
+      const { resolved } = normalizePsCommandToken(program);
+      if (FILE_COMMANDS.has(resolved) || resolved === 'get-command' || resolved === 'select-string') {
+        return { complete: false, actions, reason };
+      }
+      return ordinaryFallback(reason);
+    }
     // The built-in mkdir function binds pipeline input and can accept multiple
     // paths. Only a single explicit literal target is statically bound here.
     if (program === 'mkdir' && (ast.commands.length !== 1 || expressions.length || entry.redirections)) return { complete: false, actions, reason: 'mkdir pipeline or redirection needs review' };
@@ -1294,7 +1334,15 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       }
     }
     if (kind === 'rename' && (!destination || destination === '.' || destination === '..' || /[\\/]/.test(destination) || win.basename(destination) !== destination)) return { complete: false, actions, reason: 'rename destination is not a literal file name' };
-    if (lacksAttestedAbsolutePath(source, context) || (destination && kind !== 'rename' && lacksAttestedAbsolutePath(destination, context))) return { complete: false, actions, reason: 'working directory is not attested' };
+    if (lacksAttestedAbsolutePath(source, context) || (destination && kind !== 'rename' && lacksAttestedAbsolutePath(destination, context))) {
+      const reason = 'working directory is not attested';
+      if (!source || args.named.has('recurse') || args.named.has('depth') ||
+          [source, destination].some(value => value && (/[*?\[\]]/.test(value) ||
+            value.split(/[\\/]+/).some(part => SENSITIVE_COMPONENT.test(part))))) {
+        return { complete: false, actions, reason };
+      }
+      return ordinaryFallback(reason);
+    }
     // A standalone trailing * means the immediate children of a literal
     // directory. Inspect every child (including hidden ones) and their full
     // subtrees; never approximate arbitrary PowerShell wildcard patterns.

@@ -189,7 +189,8 @@ function extractFileChangeEntries(approval, toolName) {
   return [{ path: filePath, kind: ['Read', 'Glob', 'Grep', 'LS', 'List'].includes(toolName) ? 'read' : 'write' }];
 }
 
-function fullAutoAllowResult(platform, command = '', reason = 'full-auto: automatic approval') {
+function fullAutoAllowResult(platform, command = '', verifiedActions) {
+  const reason = 'full-auto: automatic approval';
   return {
     decision: 'auto-allow',
     reason,
@@ -201,6 +202,9 @@ function fullAutoAllowResult(platform, command = '', reason = 'full-auto: automa
       confidence: 'high',
       signals: { reasons: [reason] },
       reasons: [{ code: 'full_auto_allow', message: reason }],
+      // Bound search rewrites require evidence for every action. An
+      // ordinary fallback or an incomplete parse must never supply it.
+      ...(verifiedActions?.length ? { actions: verifiedActions } : {}),
     },
   };
 }
@@ -310,6 +314,10 @@ function resolvePsRedline(commandText, analyzed, context, { includeRecommended =
       }
     }
   }
+  if (analyzed?.ast && !analyzed.complete && !analyzed.allowOrdinaryFallback && !redline?.hardRedline) {
+    return { hardRedline: true, code: 'windows_operand_unverified',
+      reason: analyzed.reason || 'PowerShell target could not be verified' };
+  }
   if (!redline) return null;
   if (redline.hardRedline) return redline;
   if (includeRecommended && redline.recommendedRedline) return redline;
@@ -387,6 +395,7 @@ async function decideWindowsFullAuto(approval, state, context, { analyze, analyz
     try {
       analyzed = await analyze(analyzedCommand, context, psInvocation?.executable ? { executable: psInvocation.executable } : {});
     } catch {
+      return promptWindowsApproval('PowerShell analysis failed', 'windows_analysis_incomplete', 'unknown');
     }
     const redline = resolvePsRedline(analyzedCommand, analyzed, context, { includeRecommended: false });
     if (redline) {
@@ -402,6 +411,13 @@ async function decideWindowsFullAuto(approval, state, context, { analyze, analyz
       || isUnderWindowsProtectedRoot(action.target?.actual, protectedRoots)
     ))) {
       return promptWindowsApproval('protected or system path requires owner approval', 'protected_control_path', 'danger');
+    }
+    if (analyzed?.complete && analyzed.actions?.length) {
+      const verdict = decideWindowsPowerShellActions(analyzed);
+      if (verdict.decision === 'review' && verdict.tier === 'danger') {
+        return promptWindowsApproval(verdict.reason, 'windows_high_risk_target', 'danger');
+      }
+      if (verdict.decision === 'allow') return fullAutoAllowResult('powershell', analyzedCommand, analyzed.actions);
     }
     return fullAutoAllowResult('powershell', analyzedCommand);
   }
@@ -433,20 +449,42 @@ async function decideWindowsFullAuto(approval, state, context, { analyze, analyz
     }
   }
 
-  if (protectedRoots.length && analyzedCommand && isBashTool) {
+  if (analyzedCommand && isBashTool) {
     try {
       const analyzed = await analyzeWindowsBash(analyzedCommand, context);
+      const unsafe = unverifiedBashOperation(analyzed);
+      if (unsafe) return unsafe;
       if (analyzed?.actions?.some((action) => (
         isUnderWindowsProtectedRoot(action.target?.lexical, protectedRoots)
         || isUnderWindowsProtectedRoot(action.target?.actual, protectedRoots)
       ))) {
         return promptWindowsApproval('protected control-plane path requires owner approval', 'protected_control_path', 'danger');
       }
+      if (analyzed?.complete && decideWindowsPowerShellActions(analyzed).decision === 'allow') {
+        return fullAutoAllowResult('bash', analyzedCommand, analyzed.actions);
+      }
     } catch {
     }
   }
 
   return fullAutoAllowResult('powershell', analyzedCommand);
+}
+
+// Don't let the ordinary-command fallback override an explicit refusal
+// from the Bash parser or a recursive read whose targets were not verified.
+const UNVERIFIED_BASH_REASONS = new Set([
+  'command execution needs review',
+  'Bash pipeline filter is not a verified stdin-only read',
+  'Bash pipeline source is not read-only',
+]);
+function unverifiedBashOperation(result) {
+  if (!result?.complete && UNVERIFIED_BASH_REASONS.has(result?.reason)) {
+    return promptWindowsApproval(result.reason, 'windows_shell_unverified', 'unknown');
+  }
+  if (result?.actions?.some(action => action.kind === 'read' && action.recursive && !action.recursiveVerified)) {
+    return promptWindowsApproval('recursive file operation needs verification', 'windows_high_risk_target', 'danger');
+  }
+  return null;
 }
 
 const CLAUDE_BRIDGEABLE_REASONS = new Set([
@@ -616,6 +654,8 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
       } else {
         platform = 'bash';
         result = await analyzeWindowsBash(command, context);
+        const unsafe = unverifiedBashOperation(result);
+        if (unsafe) return unsafe;
       }
       if (isRecommended && !result?.complete) {
         const sensitiveBridgeBlock = platform === 'powershell'

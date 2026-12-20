@@ -250,6 +250,46 @@ function Get-SafeWebProbe($root) {
       -not (Test-WebProbeOutput $probe.CatchClauses[0].Body.Statements[0] $variable $true)) { return $null }
   return @{ url = [string]$uri.AbsoluteUri; method = ([string]$options['method']).ToUpperInvariant() }
 }
+# A local inventory may be captured before formatting it. Verify both
+# references in the native tree. Keep the dynamic nodes intact for callers
+# that require literal arguments or a completely bound execution.
+function Test-InventoryDisplay($root) {
+  if ($null -eq $root.EndBlock -or @($root.EndBlock.Statements).Count -ne 2 -or
+      $null -ne $root.ParamBlock -or $null -ne $root.BeginBlock -or $null -ne $root.ProcessBlock -or
+      $null -ne $root.DynamicParamBlock -or $null -ne $root.CleanBlock -or
+      $root.EndBlock.Traps -or $root.UsingStatements -or $root.Attributes -or (Test-UnsafeScriptRequirements $root)) { return $false }
+  $assign = $root.EndBlock.Statements[0]
+  $display = $root.EndBlock.Statements[1]
+  if ($assign -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+      $assign.Operator.ToString() -ne 'Equals' -or $assign.Left -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
+      $assign.Left.Splatted -or $assign.Right -isnot [System.Management.Automation.Language.PipelineAst] -or
+      $assign.Right.Background -or @($assign.Right.PipelineElements).Count -ne 1 -or
+      $display -isnot [System.Management.Automation.Language.PipelineAst] -or $display.Background -or
+      @($display.PipelineElements).Count -ne 2) { return $false }
+  $variable = [string]$assign.Left.VariablePath.UserPath
+  $source = $assign.Right.PipelineElements[0]
+  $reference = $display.PipelineElements[0]
+  $formatter = $display.PipelineElements[1]
+  if ($variable -notmatch '^[a-z][a-z0-9_]*$' -or $variable -iin $reservedVariables -or
+      $variable -imatch '^ps' -or $variable -imatch 'preference$' -or
+      $reference -isnot [System.Management.Automation.Language.CommandExpressionAst] -or @($reference.Redirections).Count -ne 0 -or
+      $reference.Expression -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
+      $reference.Expression.Splatted -or $reference.Expression.VariablePath.UserPath -ine $variable) { return $false }
+  foreach ($cmd in @($source, $formatter)) {
+    if ($cmd -isnot [System.Management.Automation.Language.CommandAst] -or
+        $cmd.InvocationOperator.ToString() -ne 'Unknown' -or @($cmd.Redirections).Count -ne 0) { return $false }
+  }
+  if ($source.GetCommandName() -notin @('Get-Process','Get-Service') -or @($source.CommandElements).Count -ne 1 -or
+      $formatter.GetCommandName() -notin @('Format-Table','Format-List','Format-Wide')) { return $false }
+  $elements = @($formatter.CommandElements)
+  if ($elements.Count -eq 1) { return $true }
+  if ($elements.Count -eq 3) {
+    if ($elements[1] -isnot [System.Management.Automation.Language.CommandParameterAst] -or
+        $elements[1].ParameterName -ine 'Property' -or $null -ne $elements[1].Argument) { return $false }
+  } elseif ($elements.Count -ne 2) { return $false }
+  return $elements[-1] -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+    $elements[-1].Value -match '^[a-z][a-z0-9_]*$'
+}
 function Get-LiteralPathText($node, [int]$depth) {
   if ($null -eq $node -or $depth -gt 8) { return $null }
   if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return [string]$node.Value }
@@ -372,7 +412,7 @@ $dynamicNodes = @($ast.FindAll({ param($n)
   ($n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and @($n.NestedExpressions).Count -gt 0 -and -not (Test-SafeContextExpansion $n)))
 }, $true) | ForEach-Object { $_.GetType().Name })
 $errorMessages = @($errors | ForEach-Object { $_.Message })
-@{ commands = $commands; expressions = $expressions; dynamicNodes = $dynamicNodes; errors = $errorMessages; unsafeRequirements = (Test-UnsafeScriptRequirements $ast); safeWebProbe = (Get-SafeWebProbe $ast); chainOperators = $chainOperators; assignmentCount = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)).Count; psVersion = $PSVersionTable.PSVersion.ToString() } | ConvertTo-Json -Depth 12 -Compress
+@{ commands = $commands; expressions = $expressions; dynamicNodes = $dynamicNodes; errors = $errorMessages; unsafeRequirements = (Test-UnsafeScriptRequirements $ast); safeWebProbe = (Get-SafeWebProbe $ast); safeInventoryDisplay = (Test-InventoryDisplay $ast); chainOperators = $chainOperators; assignmentCount = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)).Count; psVersion = $PSVersionTable.PSVersion.ToString() } | ConvertTo-Json -Depth 12 -Compress
 `;
 
 export const WINDOWS_POWERSHELL_AST_VERSION = 'powershell-native-ast/v1';

@@ -225,7 +225,8 @@ assert.equal((await inspect("Get-ChildItem -Path 'glob-read\\*.md' | Select-Obje
       `$LogCommandHealthEvent=${quote(ordinary)}; Get-Content -LiteralPath $LogCommandHealthEvent`,
     ]) {
       approval.params.input.command = unsafe;
-      assert.equal((await decideWindowsApproval(approval, state)).decision, 'prompt', `${riskMode}: dynamic variable operation is not automatically allowed`);
+      const verdict = await decideWindowsApproval(approval, state);
+      assert.equal(verdict.decision, 'prompt', `${riskMode}: dynamic variable operation is not automatically allowed (${unsafe}, ${verdict.reason})`);
     }
   }
 }

@@ -9,6 +9,9 @@ const configDir = join(home, '.config', 'ragent');
 const memoryDir = join(home, '.ragent', 'memory');
 const workspace = join(home, 'workspace');
 process.env.HOME = home;
+// Windows otherwise infers the instance from dirname(configDir), which
+// excludes the sibling memory and workspace directories of this sandbox.
+if (process.platform === 'win32') process.env.RAGENT_INSTANCE_ROOT = home;
 process.env.RAGENT_CONFIG_DIR = configDir;
 process.env.RAGENT_MEMORY_DIR = memoryDir;
 process.env.RAGENT_WORK_ROOT_DIR = workspace;
