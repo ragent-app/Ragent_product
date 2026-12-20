@@ -357,6 +357,8 @@ function normalizeSession(raw) {
     members: Number(raw.teamMemberCount || raw.team?.members?.length || 0),
     updatedMs,
     activityMs: catalogTime(raw.lastActivityAt) || catalogTime(raw.lastEventAt) || updatedMs,
+    latestSeq: Number(raw.latestSeq) || 0,
+    assistantMs,
     reviewedMs,
     unread,
     unreadAttention: hasApproval || (isFailed && (!reviewedMs || reviewedMs < updatedMs)),
@@ -482,6 +484,7 @@ function ensureChatController() {
       }
     },
     onCatalogDirty: () => scheduleRemoteCatalogRefresh(),
+    onReplySeen: markSessionReviewed,
     onToast: (msg) => showToast(msg),
     onOpenSheet: (cfg) => openSheet(cfg),
     onCloseSheet: () => closeSheet(),
@@ -1051,6 +1054,7 @@ function syncAppShellAttributes() {
     els.chatPane.inert = chatOccluded;
     els.chatPane.setAttribute('aria-hidden', chatOccluded ? 'true' : 'false');
     chatController?.setPaneVisible(!chatOccluded);
+    if (!modalBlocking && !chatOccluded) chatController?.checkVisibleReply();
   }
   if (els.settingsOverviewPane) {
     const overviewOccluded = state.tab !== 'settings' || hasMobileSubpage;
@@ -1297,6 +1301,7 @@ async function refreshRemoteCatalog({ silent = false } = {}) {
       state.sessions = list
         .filter((session) => !chatController?.isDraftSession(session?.id || session?.sessionId, targetInstanceId, session?.latestSeq))
         .map(normalizeSession).filter(Boolean);
+      chatController?.checkVisibleReply();
     }
   } catch (err) {
     if (gen !== state.catalogGeneration) return;
@@ -1787,19 +1792,47 @@ function openArchive() {
 }
 
 // ---- Session Mutations ----
-async function markSessionReviewed(sessionId) {
+const reviewRequests = new Set();
+async function markSessionReviewed({ instanceId, sessionId, latestSeq, messageAt, handoffAt, reviewedAt }) {
+  const transport = state.transport;
+  const generation = state.connectGeneration;
+  const current = () => transport === state.transport && generation === state.connectGeneration
+    && instanceId && instanceId === state.activeComputer?.instanceId;
+  if (!current() || state.connStatus !== 'ready' || !transport?.isRealtimeConnected?.()
+      || state.activeSessionId !== sessionId || state.tab !== 'sessions' || (!isDesktop() && !state.chatOpen)
+      || state.islandExpanded || state.sheetOpen || state.cmdOpen) return;
+  const row = state.sessions.find(s => s.id === sessionId);
+  if (!row?.unread || row.latestSeq > latestSeq || row.assistantMs <= reviewedAt) return;
+  const stamp = row.assistantMs;
+  if (stamp !== messageAt && !(stamp === handoffAt && row.latestSeq === latestSeq)) return;
+  const key = JSON.stringify([generation, instanceId, sessionId, stamp]);
+  if (reviewRequests.has(key)) return;
+  reviewRequests.add(key);
   try {
-    const res = await state.transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+    const res = await transport.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lastReviewedAt: new Date().toISOString() }),
+      body: JSON.stringify({ lastReviewedAt: new Date(stamp).toISOString() }),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    showToast(t('home.marked_read'));
-    await refreshRemoteCatalog({ silent: true });
-  } catch (err) {
-    showToast(err?.message || 'Error');
+    if (!res.ok || !current()) return stamp;
+    const { session } = await res.json();
+    if (!current() || session?.id !== sessionId || catalogTime(session.lastReviewedAt) < stamp) return stamp;
+    // The receipt can race a new turn. Never copy its whole session, reorder
+    // the catalog, or clear a newer unread reply.
+    const latest = state.sessions.find(s => s.id === sessionId);
+    if (latest?.assistantMs === stamp && latest.reviewedMs < stamp) {
+      latest.reviewedMs = stamp;
+      latest.unread = false;
+      if (state.tab === 'sessions') renderSessionsSurface();
+    }
+  } catch {
+    // Optional receipt. A failed write leaves the item unread.
+  } finally {
+    reviewRequests.delete(key);
   }
+  // Suppress retries of this attempt until the session is reopened. Only
+  // a confirmed response above changes the read state in the catalog.
+  return stamp;
 }
 
 async function deleteSessionById(sessionId) {

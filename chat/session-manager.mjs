@@ -13018,7 +13018,9 @@ export async function updateSessionLastReviewedAt(id, lastReviewedAt) {
   const result = await mutateSessionMeta(id, (session) => {
     const currentLastReviewedAt = normalizeSessionReviewedAt(session.lastReviewedAt || '');
     if (nextLastReviewedAt) {
-      if (currentLastReviewedAt !== nextLastReviewedAt) {
+      // A read receipt from another device can arrive out of order. Only an
+      // explicit clear below can move the review marker backwards.
+      if (!currentLastReviewedAt || Date.parse(nextLastReviewedAt) > Date.parse(currentLastReviewedAt)) {
         session.lastReviewedAt = nextLastReviewedAt;
         return true;
       }

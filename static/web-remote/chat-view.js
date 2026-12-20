@@ -947,6 +947,7 @@ export function createNativeChatController({
   onSessionStateChange,
   onSessionError,
   onCatalogDirty,
+  onReplySeen,
   onToast,
   onOpenSheet,
   onCloseSheet,
@@ -1515,6 +1516,47 @@ export function createNativeChatController({
   // Scroll tracking for smart follow-tail + ScrollToBottomFab + load-older
   let autoScrollIgnoreUntil = 0;
   let previousScroll = 0;
+  let reviewTimer = 0, latestSnapshotSeq = 0, reviewAttempt = 0;
+  let reviewReply = null, reviewInstance = '';
+
+  function checkVisibleReply() {
+    clearTimeout(reviewTimer);
+    if (!onReplySeen || !reviewReply || !ctx.paneVisible || !ctx.followTail || document.hidden) return;
+    // Let scrolling, the opening transition and composer measurements settle.
+    // Recheck the actual rendered tail rather than acknowledging an open event.
+    const generation = ctx.openGeneration;
+    reviewTimer = setTimeout(async () => {
+      const reply = reviewReply;
+      if (generation !== ctx.openGeneration || !reply?.node.isConnected || !ctx.sessionId
+          || !ctx.paneVisible || !ctx.followTail || document.visibilityState !== 'visible' || !document.hasFocus()
+          || ctx.loadingInitial || ctx.loadingOlder || ctx.loadError || ctx.deltaInFlight || ctx.deltaQueued
+          || ctx.runStatus === 'running' || ctx.runStatus === 'waiting' || ctx.streamingText || ctx.optimisticTurns.length
+          || ctx.popoverMode || ctx.composerFullscreen || mountEl.closest('[inert]') || mountEl.dataset.team === 'graph'
+          || reviewInstance !== getActiveComputer?.()?.instanceId
+          || timelineScroll.scrollHeight - timelineScroll.scrollTop - timelineScroll.clientHeight > 2) return;
+      const rect = reply.node.getBoundingClientRect();
+      if (rect.height < 1 || rect.width < 1 || !reply.node.contains(
+        document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - Math.min(6, rect.height / 2)))) return;
+
+      const meta = ctx.sessionMeta;
+      const messageAt = updatedMillis(reply.event.timestamp);
+      const boundary = Number(reply.event.lastEventSeq) || eventSeq(reply.event);
+      if (!messageAt || !boundary || boundary > ctx.latestSeq || Number(meta?.latestSeq) > ctx.latestSeq) return;
+      const reviewedAt = updatedMillis(meta?.lastReviewedAt) || 0;
+      // The host may count the invisible compaction handoff as its most
+      // recent assistant message. Only accept it from the same stable tail.
+      const compacted = latestSnapshotSeq === ctx.latestSeq && Number(meta?.latestSeq) === ctx.latestSeq
+        && Number(meta.compactedThroughSeq) >= boundary && updatedMillis(meta.lastAssistantMessageAt) > messageAt
+        && !ctx.events.some(ev => (Number(ev.lastEventSeq) || eventSeq(ev)) > boundary
+          && (isUserEvent(ev) || isAsyncMessageEvent(ev) || isCompletedAssistantMessage(ev)));
+      const handoffAt = compacted ? updatedMillis(meta.lastAssistantMessageAt) : 0;
+      if (Math.max(messageAt, handoffAt) <= Math.max(reviewedAt, reviewAttempt)) return;
+      const stamp = await onReplySeen({ instanceId: reviewInstance, sessionId: ctx.sessionId,
+        latestSeq: ctx.latestSeq, messageAt, handoffAt, reviewedAt });
+      if (stamp && generation === ctx.openGeneration) reviewAttempt = Math.max(reviewAttempt, stamp);
+    }, 320);
+  }
+
   const interruptTail = () => {
     autoScrollIgnoreUntil = 0;
     previousScroll = timelineScroll.scrollTop;
@@ -1532,6 +1574,7 @@ export function createNativeChatController({
     if (isNearBottom) {
       autoScrollIgnoreUntil = 0;
       ctx.followTail = true;
+      checkVisibleReply();
     } else if (Date.now() > autoScrollIgnoreUntil) {
       ctx.followTail = false;
     }
@@ -2231,6 +2274,7 @@ export function createNativeChatController({
       composerHost.classList.remove('has-popover');
       popoverEl.replaceChildren();
       inboxSignature = '';
+      checkVisibleReply();
     };
     const destination = popoverAnchor?.isConnected ? popoverAnchor : plusBtn;
     if (popoverEl.contains(document.activeElement)) destination.focus({ preventScroll: true });
@@ -2933,6 +2977,8 @@ export function createNativeChatController({
 
   function applySnapshot(data, revision) {
     ctx.loadError = '';
+    latestSnapshotSeq = data?.consistency?.stable && data?.pagination?.direction === 'latest'
+      && data.sessionId === ctx.sessionId && Array.isArray(data.events) ? Number(data.latestSeq) : 0;
     syncSessionMeta(data?.session, revision, { preferencesOnly: data?.latestSeq === ctx.latestSeq });
     if (Array.isArray(data?.events)) {
       ctx.events = data.events;
@@ -3066,6 +3112,10 @@ export function createNativeChatController({
   async function openSession(sessionId, projectId = '', initial = null) {
     const transport = getTransport?.();
     const gen = ++ctx.openGeneration;
+    clearTimeout(reviewTimer);
+    reviewReply = null;
+    latestSnapshotSeq = reviewAttempt = 0;
+    reviewInstance = getActiveComputer?.()?.instanceId || '';
     const nextId = String(sessionId || '');
     if (ctx.voiceListening) stopVoiceCapture({ commit: false });
     if (!nextId || nextId !== ctx.sessionId) {
@@ -3453,7 +3503,10 @@ export function createNativeChatController({
         ctx.deltaInFlight = false;
         if (transport.mode === 'remote' && !ctx.pollTimer && ctx.latestSeq !== afterSeq) onCatalogDirty?.();
         if (ctx.deltaQueued) void fetchDelta();
-        else scheduleIdleWait();
+        else {
+          scheduleIdleWait();
+          checkVisibleReply();
+        }
       }
     }
   }
@@ -3514,6 +3567,7 @@ export function createNativeChatController({
 
   function onVisibilityChange() {
     stopIdleWait();
+    checkVisibleReply();
     if (ctx.paneVisible && !document.hidden && !ctx.loadingInitial) {
       ctx.refreshSessionMeta = true;
       void fetchDelta();
@@ -3864,6 +3918,7 @@ export function createNativeChatController({
       if (creating) {
         foldRuntimeChip();
         ctx.sessionId = targetSessionId;
+        reviewInstance = sourceInstance;
         ctx.sessionMeta = ctx.pendingCreation;
         ctx.pendingCreation = null;
       }
@@ -4330,6 +4385,7 @@ export function createNativeChatController({
     team.inert = expand;
     updateTeamBar();
     if (ctx.followTail) scrollToBottom();
+    checkVisibleReply();
   }
 
   function endTeamPane() {
@@ -5091,6 +5147,7 @@ export function createNativeChatController({
   }
 
   function renderTimeline() {
+    reviewReply = null;
     runObserver.disconnect();
     runRows.clear();
     pendingRuns.clear();
@@ -5194,6 +5251,7 @@ export function createNativeChatController({
       }
 
       turn.outsideEntries.forEach((ev, outIdx) => {
+        if (turn.isLastTurn && (isAsyncMessageEvent(ev) || isPlanEvent(ev))) reviewReply = null;
         if (isAsyncMessageEvent(ev)) {
           // Started/completed events share a message id. Only render the latest card.
           const group = questionsByEvent.get(ev);
@@ -5222,7 +5280,7 @@ export function createNativeChatController({
         const settled = !turn.isTurnActive && !ctx.streamingText;
         const showCopyBar = settled && isLastOutside;
         const showRegenerate = showCopyBar && turn.isLastTurn && Boolean(turn.userText);
-        groupEl.appendChild(buildAssistantBlock({
+        const block = buildAssistantBlock({
           text,
           attachments,
           event: ev,
@@ -5230,7 +5288,12 @@ export function createNativeChatController({
           showActionBar: showCopyBar,
           showBranch: showCopyBar && turn.isLastTurn && Boolean(ctx.sessionId),
           lastUserTurn: showRegenerate ? { text: turn.userText, requestId: turn.userRequestId } : null,
-        }));
+        });
+        groupEl.appendChild(block);
+        if (turn.isLastTurn && settled) {
+          const node = block.querySelector('.turn-assistant-prose, .msg-attachments-strip');
+          reviewReply = node && isCompletedAssistantMessage(ev) ? { node, event: ev } : null;
+        }
       });
 
       timelineInner.appendChild(groupEl);
@@ -5276,6 +5339,7 @@ export function createNativeChatController({
       timelineInner.appendChild(live);
     }
 
+    checkVisibleReply();
     if (activeDraftFocus) {
       const target = Array.from(timelineInner.querySelectorAll('[data-draft-focus-key]'))
         .find((el) => el.dataset.draftFocusKey === activeDraftFocus.key);
@@ -6408,10 +6472,12 @@ export function createNativeChatController({
   }
 
   document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('focus', checkVisibleReply);
   renderComposerControls();
 
   return {
     openSession,
+    checkVisibleReply,
     setPaneVisible(visible) {
       if (ctx.paneVisible === visible) return;
       ctx.paneVisible = visible;
@@ -6587,6 +6653,9 @@ export function createNativeChatController({
     },
     destroy() {
       ctx.openGeneration++;
+      clearTimeout(reviewTimer);
+      reviewReply = null;
+      window.removeEventListener('focus', checkVisibleReply);
       clearRunDetails();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       clearTimeout(ctx.teamRefreshTimer);
