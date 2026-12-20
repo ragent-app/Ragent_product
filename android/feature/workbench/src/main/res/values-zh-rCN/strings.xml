@@ -435,7 +435,7 @@
     <string name="composer_actions_close">关闭添加菜单</string>
     <string name="composer_action_images">图片</string>
     <string name="composer_action_files">文件</string>
-    <string name="composer_action_plan">规划模式</string>
+    <string name="composer_action_plan">计划模式</string>
     <string name="composer_action_goal">会话目标</string>
     <string name="composer_action_agents">智能体与应用</string>
     <string name="composer_action_connectors">连接器</string>

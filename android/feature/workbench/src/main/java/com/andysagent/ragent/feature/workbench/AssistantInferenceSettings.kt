@@ -10,7 +10,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.andysagent.ragent.core.agentui.R as AgentUiR
+import com.andysagent.ragent.core.agentui.runtimeEffortLabel
 import com.andysagent.ragent.core.designsystem.*
 import com.andysagent.ragent.core.domain.SessionRepository
 import com.andysagent.ragent.core.model.RuntimeModelOption
@@ -28,13 +28,7 @@ private enum class InferenceField(val title: Int) {
 }
 
 @Composable
-private fun effortName(id: String): String = when (id) {
-    "low" -> stringResource(AgentUiR.string.agentui_effort_low)
-    "medium" -> stringResource(AgentUiR.string.agentui_effort_standard)
-    "high" -> stringResource(AgentUiR.string.agentui_effort_high)
-    "xhigh" -> stringResource(AgentUiR.string.agentui_effort_maximum)
-    else -> id.ifBlank { "—" }
-}
+private fun effortName(id: String): String = runtimeEffortLabel(id).ifBlank { "—" }
 
 private fun assistantToolName(tool: String) = if (tool == "claude") "Claude Code" else providerRuntimeLabel(tool)
 

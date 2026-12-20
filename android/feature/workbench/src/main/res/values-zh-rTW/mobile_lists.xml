@@ -60,6 +60,6 @@
     <string name="ml_assistant_effort">思考強度</string>
     <string name="ml_assistant_note">內建助手不會呼叫外部模型。</string>
     <string name="ml_assistant_voice">語音設定</string>
-    <string name="ml_assistant_runtime_note">從下次提問起，這台電腦會將你的請求傳送給所選的模型供應商。</string>
+    <string name="ml_assistant_runtime_note">從下一則起，助手會將你的問題傳給所選供應商。切換供應商時，不會轉傳先前的對話。</string>
     <string name="ml_assistant_fixed_effort">此模型不支援調整思考強度。</string>
 </resources>

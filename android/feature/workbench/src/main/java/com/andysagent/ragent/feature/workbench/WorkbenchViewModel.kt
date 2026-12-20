@@ -984,6 +984,17 @@ class ChatViewModel(
     private var runtimeModelSelectionGeneration = 0L
     private var riskModeEditGeneration = 0L
     private var sessionRiskModeUpdateJob: Job? = null
+    private var planEditGeneration = 0L
+    private var preferenceSaveJob: Job? = null
+    private var preferenceRevision = 0L
+    private var effortEditGeneration = 0L
+    private var confirmedEffort: String? = null
+    private val sessionPreferenceMutex = Mutex()
+    private var planEdited = false
+    private var sessionPlan: Boolean? = null
+    private var sessionPlanAfterSeq: Long? = null
+    private var projectedPlan: Pair<String, Boolean>? = null
+    private var planHeldThroughRun: String? = null
     private var runtimePickerSnapshot: RuntimeSelection? = null
     private var runtimeCatalogRepository: SessionRepository? = null
     private data class CapabilityCatalogKey(
@@ -1179,6 +1190,7 @@ class ChatViewModel(
                     sessionRiskModeUpdateJob = null
                     riskModeEditGeneration++
                     sessionGeneration++
+                    resetPlanSelection()
                     asyncReplyRetries.clear()
                     if (fixed !== selectedRepository) {
                         newSessionRequested = false
@@ -1189,6 +1201,7 @@ class ChatViewModel(
                     updateState {
                         copy(
                             sessionId = null,
+                            planMode = false,
                             sessionTitle = "New session",
                             sessionRiskMode = null,
                             workbenchExecutionPolicyLocked = false,
@@ -1309,6 +1322,20 @@ class ChatViewModel(
 
     fun onEvent(event: ChatEvent) {
         if ((event is ChatEvent.SendMessage || event is ChatEvent.SubmitEditTurn) && mutableState.value.runtimeResolving) return
+        val saving = preferenceSaveJob
+        if (saving?.isActive == true && (event is ChatEvent.SendMessage || event is ChatEvent.SubmitEditTurn ||
+                event is ChatEvent.SubmitAsyncQuestionReplies || event is ChatEvent.PlanAction)) {
+            val revision = preferenceRevision
+            val draft = mutableState.value
+            viewModelScope.launch {
+                saving.join()
+                val current = mutableState.value
+                if (revision == preferenceRevision && current.sessionId == draft.sessionId &&
+                    current.composerText == draft.composerText && current.attachments == draft.attachments &&
+                    current.editingTurnId == draft.editingTurnId) onEvent(event)
+            }
+            return
+        }
         if (event is ChatEvent.SelectRuntime || event is ChatEvent.SelectProvider || event is ChatEvent.SelectModel ||
             event is ChatEvent.OpenRuntimePicker || event is ChatEvent.EffortChanged || event is ChatEvent.SelectServiceTier || event is ChatEvent.SendMessage ||
             event is ChatEvent.SubmitEditTurn) {
@@ -1467,12 +1494,7 @@ class ChatViewModel(
             is ChatEvent.SetSessionRiskMode -> setSessionRiskMode(event.riskMode)
             ChatEvent.OpenEffortPicker -> updateState { copy(effortPickerOpen = true) }
             ChatEvent.CloseEffortPicker -> updateState { copy(effortPickerOpen = false) }
-            is ChatEvent.EffortChanged -> updateState {
-                val model = currentRuntimeModel()
-                val levels = model?.effortLevels.orEmpty()
-                val index = if (levels.size > 1) kotlin.math.round(event.effort.coerceIn(0f, 1f) * (levels.size - 1)).toInt() else 0
-                copy(thinkingEffort = event.effort, selectedEffort = levels.getOrNull(index))
-            }.also { rememberCurrentRuntime() }
+            is ChatEvent.EffortChanged -> setEffort(event.effort)
             ChatEvent.DismissRuntimeUnavailable -> updateState { copy(runtimeUnavailable = false) }
             is ChatEvent.ToggleGoalMode -> updateState {
                 copy(
@@ -1673,7 +1695,7 @@ class ChatViewModel(
             is ChatEvent.AddAttachment -> updateState { copy(attachments = attachments + event.attachment) }
             is ChatEvent.RemoveAttachment -> updateState { copy(attachments = attachments.filterNot { it.id == event.attachmentId }) }
             ChatEvent.ClearAttachments -> updateState { copy(attachments = emptyList()) }
-            is ChatEvent.TogglePlanMode -> updateState { copy(planMode = event.enabled) }
+            is ChatEvent.TogglePlanMode -> setPlanMode(event.enabled)
 
             // Edit turn
             is ChatEvent.StartEditTurn -> updateState {
@@ -2014,6 +2036,8 @@ class ChatViewModel(
         if (repositoryAtStart !== activeRepository()) return
         val generation = sessionGeneration
         val prompt = editedText.trim()
+        val planRevision = planEditGeneration
+        val previousRun = latestTurnScopedRunId(current.timelineItems)
         if (parentRequestId.isBlank() || prompt.isBlank()) return
         if (current.connection != AgentConnectionStatus.Connected) {
             publishError("Connect a computer before editing a message.", clearWhenConnected = true)
@@ -2083,6 +2107,7 @@ class ChatViewModel(
                     attachments = outboundAttachments,
                 )
                 submitted = true
+                acceptPlanSelection(planRevision, previousRun)
                 if (selectedRepository === repositoryAtStart && isCurrentSession(sessionId, generation)) refreshSession(sessionId, generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -2142,9 +2167,6 @@ class ChatViewModel(
         val effectiveGoalText = if (isPendingGoal) rawText else current.goalText
         val nextAutoContinue = if (isPendingGoal) true else current.autoContinue
 
-        // The Web contract carries plan/interaction modes as structured fields.
-        // Android has no corresponding request state yet, so never smuggle a
-        // fake --plan command into the user's prompt.
         val textToSend = rawText.ifBlank { "(attachment)" }
         val selection = RuntimeSelection(
             tool = current.runtimeTool,
@@ -2222,6 +2244,8 @@ class ChatViewModel(
         // The UI proxy is allowed to change while a goal/upload/POST is awaiting.
         if (initialSessionId != null && fixed !== selectedRepository) return
         val initialGeneration = sessionGeneration
+        var planRevision = planEditGeneration
+        val previousRun = latestTurnScopedRunId(mutableState.value.timelineItems)
         viewModelScope.launch {
             var sessionId = initialSessionId
             var generation = initialGeneration
@@ -2230,7 +2254,8 @@ class ChatViewModel(
                     sessionRiskModeUpdateJob?.join()
                 }
                 val resolvedSessionId = sessionId
-                    ?: fixed.createSessionInProject(initialProjectId, name = "", tool = pendingTurn.selection.tool).id.also {
+                    ?: fixed.createSessionInProject(initialProjectId, name = "", tool = pendingTurn.selection.tool,
+                        interactionMode = pendingTurn.selection.interactionMode).id.also {
                         uncommittedNewSessions[fixed to it] = pendingTurn.requestId
                         sessionPendingTurns[fixed to it] = pendingTurn
                         // Reserving an id for upload does not publish a conversation.
@@ -2243,9 +2268,12 @@ class ChatViewModel(
                         }
                         if (activeRepository() === fixed && sessionGeneration == initialGeneration) {
                             val followUpRequested = sendAfterPendingTurn
+                            val nextPlan = mutableState.value.planMode.takeIf { planRevision != planEditGeneration }
                             selectSession(it)
                             sendAfterPendingTurn = followUpRequested
                             generation = sessionGeneration
+                            planRevision = planEditGeneration
+                            if (nextPlan != null) setPlanMode(nextPlan)
                             if (persistedRiskMode != null) {
                                 updateState { copy(sessionRiskMode = persistedRiskMode) }
                             }
@@ -2267,14 +2295,16 @@ class ChatViewModel(
                 // missing effort as inheritance, so clear the old session value
                 // before sending to avoid applying it to this run.
                 suspend fun persistRuntimeSelection() {
-                    fixed.updateRuntimeSelection(
-                        resolvedSessionId,
-                        pendingTurn.selection.tool,
-                        pendingTurn.selection.providerProfile,
-                        pendingTurn.selection.model,
-                        pendingTurn.selection.effort,
-                        pendingTurn.selection.serviceTier,
-                    )
+                    sessionPreferenceMutex.withLock {
+                        fixed.updateRuntimeSelection(
+                            resolvedSessionId,
+                            pendingTurn.selection.tool,
+                            pendingTurn.selection.providerProfile,
+                            pendingTurn.selection.model,
+                            pendingTurn.selection.effort,
+                            pendingTurn.selection.serviceTier,
+                        )
+                    }
                     fixed.runtimeTargetId?.let { id -> runCatching { writeRuntimeCache(id, resolvedSessionId, pendingTurn.selection) } }
                 }
                 if (pendingTurn.selection.effort == null && pendingTurn.selection.model != null) {
@@ -2329,6 +2359,7 @@ class ChatViewModel(
                     pendingTurnChange.tryEmit(Triple(fixed, resolvedSessionId, acceptedRequestId))
                 }
                 if (isCurrentSession(resolvedSessionId, generation) && selectedRepository === fixed) {
+                    acceptPlanSelection(planRevision, previousRun)
                     updateState {
                         val clearedError = if (clearErrorWhenConnected || error?.startsWith("Message could not be sent:") == true) null else error
                         if (this.pendingTurn?.requestId == acceptedRequestId) {
@@ -2348,7 +2379,7 @@ class ChatViewModel(
                 }
                 if (isCurrentSession(resolvedSessionId, generation) && selectedRepository === fixed && sendAfterPendingTurn) {
                     sendAfterPendingTurn = false
-                    sendMessage()
+                    onEvent(ChatEvent.SendMessage)
                 }
                 // The repository already refreshes session metadata after the
                 // POST. Timeline reconciliation runs off the socket; this
@@ -2782,6 +2813,8 @@ class ChatViewModel(
         if (ids.any { it in current.submittingAsyncQuestionIds || it in current.optimisticallyAnsweredAsyncQuestions }) return
         // Reuse the outbox identity when a transport failure left acceptance uncertain.
         val requestId = asyncReplyRetries[event] ?: newRequestId()
+        val planRevision = planEditGeneration
+        val previousRun = latestTurnScopedRunId(current.timelineItems)
 
         val selection = RuntimeSelection(
             tool = current.runtimeTool,
@@ -2803,6 +2836,7 @@ class ChatViewModel(
                     requestId = requestId,
                 )
                 if (selectedRepository !== fixed || !isCurrentSession(sessionId, generation)) return@launch
+                acceptPlanSelection(planRevision, previousRun)
                 asyncReplyRetries.keys.removeAll { retry ->
                     (retry.followupId != null && retry.followupId in ids) || retry.replies.any { it.questionItemId in ids }
                 }
@@ -2842,6 +2876,7 @@ class ChatViewModel(
         selectedSessionJob?.cancel()
         selectedSessionJob = null
         sessionGeneration++
+        resetPlanSelection()
         asyncReplyRetries.clear()
         selectedRepository = fixed
         newSessionRequested = true
@@ -2850,6 +2885,7 @@ class ChatViewModel(
         updateState {
             copy(
                 sessionId = null,
+                planMode = false,
                 pendingTurn = null,
                 acceptedTurns = emptyList(),
                 composerText = "",
@@ -2945,10 +2981,12 @@ class ChatViewModel(
         selectedSessionJob?.cancel()
         selectedSessionJob = null
         sessionGeneration++
+        resetPlanSelection()
         asyncReplyRetries.clear()
         updateState {
             copy(
                 sessionId = null,
+                planMode = false,
                 pendingTurn = null,
                 acceptedTurns = emptyList(),
                 composerText = "",
@@ -3025,6 +3063,8 @@ class ChatViewModel(
         }
         val restoredDraft = sessionDrafts[fixed to sessionId].orEmpty()
         val restoredPendingTurn = sessionPendingTurns[fixed to sessionId]
+        resetPlanSelection()
+        planEdited = restoredPendingTurn != null
         // Creating the first turn assigns its server session ID while the
         // same message is already visible locally. Do not cover that pending
         // message with the history transition while its initial sync runs.
@@ -3047,6 +3087,7 @@ class ChatViewModel(
         updateState {
             copy(
                 sessionId = sessionId,
+                planMode = restoredPendingTurn?.selection?.interactionMode == "plan",
                 runtimeSelectionDisplay = null,
                 runtimeResolving = true,
                 sessionRiskMode = null,
@@ -3300,6 +3341,11 @@ class ChatViewModel(
                                 filesChangedCount = files.size,
                             ),
                         )
+                    }
+                    // Session metadata and run details can arrive before Room
+                    // has projected the user message that anchors the decision.
+                    if (!planEdited && sessionPlanIsNewer() && sessionPlan != mutableState.value.planMode) {
+                        updateState { copy(planMode = sessionPlan == true) }
                     }
                     fetchHistoricalDurations(fixed, sessionId, generation, items)
                     val activityRunId = mutableState.value.serverRunActivity
@@ -3590,6 +3636,7 @@ class ChatViewModel(
     }
 
     private fun updateRunMetricsFromProjection(projection: JsonObject, runId: String) {
+        applyRunPlan(projection, runId)
         val state = projection.stringValue("state") ?: projection.stringValue("status")
         val started = projection.timestampValue("startedAt") ?: projection.timestampValue("createdAt")
         val finished = projection.timestampValue("finishedAt")
@@ -3911,6 +3958,9 @@ class ChatViewModel(
             val currentSession = currentSessionResult.getOrNull()
             if (currentSession != null && activeRepository() === fixed && generation == sessionGeneration &&
                 riskModeEditGeneration == riskEditGeneration && mutableState.value.sessionId == sessionId) {
+                if (sessionPlan == null && sessionChoice == null && sessionId != null) {
+                    applySessionPlan(currentSession.interactionMode, currentSession.interactionModeAfterSeq)
+                }
                 updateState {
                     copy(
                         sessionRiskMode = normalizeSelectableRiskMode(currentSession.riskMode) ?: sessionRiskMode,
@@ -4045,8 +4095,12 @@ class ChatViewModel(
             try {
                 val result = fixed.refreshTimeline(sessionId)
                 if (!isCurrentSession(sessionId, generation)) return
-                fixed.refreshSessionDetail(sessionId)
+                val planRevision = planEditGeneration
+                val detail = fixed.refreshSessionDetail(sessionId)
                 if (isCurrentSession(sessionId, generation)) {
+                    if (planRevision == planEditGeneration && detail?.id == sessionId) {
+                        applySessionPlan(detail.interactionMode, detail.interactionModeAfterSeq)
+                    }
                     updateState {
                         val clearRecoverable = result !is RefreshResult.ResetRequired && clearErrorWhenConnected
                         copy(
@@ -4204,6 +4258,149 @@ class ChatViewModel(
 
     private fun normalizeSelectableRiskMode(raw: String?): String? =
         raw?.trim()?.takeIf { it in setOf("recommended", "safe", "conservative-auto", "full-auto") }
+
+    private fun resetPlanSelection() {
+        planEditGeneration++
+        preferenceSaveJob = null
+        preferenceRevision++
+        effortEditGeneration++
+        confirmedEffort = null
+        planEdited = false
+        sessionPlan = null
+        sessionPlanAfterSeq = null
+        projectedPlan = null
+        planHeldThroughRun = null
+    }
+
+    private fun planRunId(): String? {
+        val state = mutableState.value
+        return state.serverRunActivity?.takeIf { activeRunActivityStatus(it) != null }?.stringValue("runId")
+            ?: latestTurnScopedRunId(state.timelineItems)
+    }
+
+    private fun acceptPlanSelection(revision: Long, previousRun: String?) {
+        if (revision != planEditGeneration) return
+        planEdited = false
+        planHeldThroughRun = previousRun
+    }
+
+    // A session preference is a fallback for hosts without per-run modes.
+    // An actual change on another device can also select the next turn's mode
+    // while the last run still reports the mode it was started with.
+    private fun sessionPlanIsNewer(): Boolean {
+        val marker = sessionPlanAfterSeq ?: return false
+        val userSeq = mutableState.value.timelineItems.lastOrNull { it is TimelineItem.Message && it.role == TimelineRole.User }?.seq
+            ?: return false
+        return userSeq > 0L && userSeq <= marker
+    }
+
+    private fun applySessionPlan(mode: String?, afterSeq: Long?) {
+        if (planEdited || (mode != "plan" && mode != "agent")) return
+        val enabled = mode == "plan"
+        val runId = planRunId()
+        val changedOnOlderHost = afterSeq == null && sessionPlan != null && sessionPlan != enabled
+        if (changedOnOlderHost) planHeldThroughRun = runId
+        sessionPlan = enabled
+        sessionPlanAfterSeq = afterSeq
+        if (!sessionPlanIsNewer() && !changedOnOlderHost && runId != null &&
+            (projectedPlan?.first == runId || planHeldThroughRun == runId)) return
+        if (mutableState.value.planMode != enabled) updateState { copy(planMode = enabled) }
+    }
+
+    private fun applyRunPlan(projection: JsonObject, runId: String) {
+        val mode = projection.stringValue("interactionMode")
+        if (mode != "agent" && mode != "plan") return
+        if (projection.stringValue("id")?.let { it != runId } == true ||
+            projection.stringValue("sessionId")?.let { it != mutableState.value.sessionId } == true ||
+            planRunId() != runId) return
+        projectedPlan = runId to (mode == "plan")
+        if (planEdited || planHeldThroughRun == runId) return
+        planHeldThroughRun = null
+        val enabled = if (sessionPlanIsNewer()) sessionPlan == true else mode == "plan"
+        if (mutableState.value.planMode != enabled) updateState { copy(planMode = enabled) }
+    }
+
+    private fun saveSessionPreference(
+        interactionMode: String? = null,
+        effort: String? = null,
+        onSuccess: () -> Unit,
+        onFailure: (Throwable) -> Unit,
+    ) {
+        val sessionId = mutableState.value.sessionId ?: return
+        val fixed = selectedRepository ?: return
+        val generation = sessionGeneration
+        val previous = preferenceSaveJob
+        preferenceRevision++
+        // A cancelled write can still reach the computer after the next one.
+        // Serialize user changes and only update the UI of their originating session.
+        preferenceSaveJob = viewModelScope.launch {
+            previous?.join()
+            if (fixed !== activeRepository()) return@launch
+            try {
+                sessionPreferenceMutex.withLock {
+                    fixed.updateSessionPreference(sessionId, interactionMode, effort)
+                }
+                if (isCurrentSession(sessionId, generation)) onSuccess()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (!isCurrentSession(sessionId, generation)) return@launch
+                preferenceRevision++
+                onFailure(error)
+            }
+        }
+    }
+
+    private fun setEffort(position: Float) {
+        val current = mutableState.value
+        val model = current.currentRuntimeModel() ?: return
+        val levels = model.effortLevels
+        val index = kotlin.math.round(position.coerceIn(0f, 1f) * levels.lastIndex.coerceAtLeast(0)).toInt()
+        val selected = levels.getOrNull(index) ?: return
+        if (selected == current.selectedEffort) return
+        val revision = ++effortEditGeneration
+        fun select(value: String?) {
+            updateState { copy(thinkingEffort = model.effortPosition(value), selectedEffort = value) }
+            // Closing the model browser must not undo an explicit effort choice.
+            runtimePickerSnapshot?.takeIf { it.tool == current.runtimeTool &&
+                it.providerProfile == current.runtimeProvider && it.model == current.runtimeModel
+            }?.let { runtimePickerSnapshot = it.copy(effort = value) }
+        }
+        select(selected)
+        rememberCurrentRuntime()
+        if (current.sessionId == null) return
+        if (confirmedEffort == null || preferenceSaveJob?.isActive != true) confirmedEffort = current.selectedEffort
+        saveSessionPreference(effort = selected, onSuccess = {
+            confirmedEffort = selected
+        }, onFailure = { error ->
+            val state = mutableState.value
+            if (revision == effortEditGeneration && state.runtimeTool == current.runtimeTool &&
+                state.runtimeProvider == current.runtimeProvider && state.runtimeModel == current.runtimeModel) {
+                select(confirmedEffort)
+                showError(error, "Reasoning effort could not be updated")
+            }
+        })
+    }
+
+    private fun setPlanMode(enabled: Boolean) {
+        val current = mutableState.value
+        if (current.planMode == enabled) return
+        val revision = ++planEditGeneration
+        planEdited = true
+        updateState { copy(planMode = enabled) }
+        saveSessionPreference(interactionMode = if (enabled) "plan" else "agent", onSuccess = {
+            sessionPlan = enabled
+            sessionPlanAfterSeq = null
+        }, onFailure = { error ->
+            if (revision == planEditGeneration) {
+                planEditGeneration++
+                planEdited = false
+                val fallback = sessionPlan ?: projectedPlan?.takeIf { it.first == planRunId() }?.second ?: current.planMode
+                updateState { copy(planMode = fallback) }
+                showError(error, "Plan mode could not be updated")
+            }
+        })
+    }
 
     private fun setSessionRiskMode(riskMode: String) {
         val normalized = normalizeSelectableRiskMode(riskMode) ?: return
@@ -4550,20 +4747,31 @@ class ChatViewModel(
     private fun submitPlanAction(planId: String, action: String) {
         val sessionId = mutableState.value.sessionId ?: return
         if (action != "revise" && action != "execute") return
+        val fixed = selectedRepository ?: return
+        val generation = sessionGeneration
+        val revision = planEditGeneration
+        val previousRun = planRunId()
         viewModelScope.launch {
             try {
                 updateState { copy(isLoading = true, error = null) }
-                repository.submitPlanAction(
+                fixed.submitPlanAction(
                     sessionId = sessionId,
                     planId = planId,
                     action = action,
                     text = if (action == "revise") mutableState.value.composerText else "",
                 )
-                refreshSession(sessionId)
+                if (!isCurrentSession(sessionId, generation)) return@launch
+                if (revision == planEditGeneration) {
+                    acceptPlanSelection(revision, previousRun)
+                    updateState { copy(planMode = action == "revise") }
+                }
+                refreshSession(sessionId, generation)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) {
-                showError(error, "Plan action could not be submitted")
+                if (isCurrentSession(sessionId, generation)) showError(error, "Plan action could not be submitted")
             } finally {
-                updateState { copy(isLoading = false) }
+                if (isCurrentSession(sessionId, generation)) updateState { copy(isLoading = false) }
             }
         }
     }

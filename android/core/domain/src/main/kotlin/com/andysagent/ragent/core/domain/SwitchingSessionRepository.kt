@@ -108,6 +108,8 @@ class SwitchingSessionRepository(scope: CoroutineScope) : SessionRepository {
     override suspend fun findPendingApproval(sessionId: String, approvalId: String): Approval? = current().findPendingApproval(sessionId, approvalId)
     override suspend fun createSession(name: String, tool: String): Session = current().createSession(name, tool)
     override suspend fun createSessionInProject(projectId: String?, name: String, tool: String): Session = current().createSessionInProject(projectId, name, tool)
+    override suspend fun createSessionInProject(projectId: String?, name: String, tool: String, interactionMode: String): Session =
+        current().createSessionInProject(projectId, name, tool, interactionMode)
     override suspend fun setSessionPinned(sessionId: String, pinned: Boolean) = current().setSessionPinned(sessionId, pinned)
     override suspend fun readArchivedSessions() = current().readArchivedSessions()
     override suspend fun setSessionArchived(sessionId: String, archived: Boolean) =
@@ -187,6 +189,8 @@ class SwitchingSessionRepository(scope: CoroutineScope) : SessionRepository {
     ) = current().updateRuntimeSelection(sessionId, tool, providerProfile, model, effort, serviceTier)
     override suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? =
         current().updateSessionRiskMode(sessionId, riskMode)
+    override suspend fun updateSessionPreference(sessionId: String, interactionMode: String?, effort: String?) =
+        current().updateSessionPreference(sessionId, interactionMode, effort)
     override suspend fun loadRuntimeCatalog(): RuntimeCatalog = current().loadRuntimeCatalog()
     override suspend fun loadHarnessCapabilities(
         sessionId: String,

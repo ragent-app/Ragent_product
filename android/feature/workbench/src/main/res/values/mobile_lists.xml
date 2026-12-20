@@ -60,6 +60,6 @@
     <string name="ml_assistant_effort">Reasoning effort</string>
     <string name="ml_assistant_note">The built-in assistant doesn’t use an external model.</string>
     <string name="ml_assistant_voice">Voice settings</string>
-    <string name="ml_assistant_runtime_note">Starting with your next question, this computer will send your request to the selected model provider.</string>
+    <string name="ml_assistant_runtime_note">Starting with your next question, this computer sends requests to the selected provider. A new provider will not receive your earlier messages.</string>
     <string name="ml_assistant_fixed_effort">This model has no adjustable reasoning effort.</string>
 </resources>

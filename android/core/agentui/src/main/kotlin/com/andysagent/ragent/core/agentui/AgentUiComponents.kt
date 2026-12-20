@@ -110,6 +110,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -2128,7 +2129,10 @@ fun AgentComposer(
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
     val availableWidth = minOf(maxWidth, RagentSizes.ContentMaxWidth).coerceAtLeast(1.dp)
     val textWidth = with(composerDensity) { singleLineWidth.toDp() }
-    val requestedWidth = textWidth + if (planMode) 184.dp else 116.dp
+    // The translated plan badge varies with both locale and font scale.
+    var planBadgeWidth by remember { mutableStateOf(72.dp) }
+    val collapsedLeftInset = if (planMode) 58.dp + planBadgeWidth else 58.dp
+    val requestedWidth = textWidth + collapsedLeftInset + 58.dp
     val isOverVisibleLines = value.contains('\n') || requestedWidth > availableWidth
     val stackEditor = isExpanded && (isOverVisibleLines || fullscreenActive ||
         selectedCapabilities.isNotEmpty() || isCreatingGoal)
@@ -2169,7 +2173,6 @@ fun AgentComposer(
     val composerShape = RoundedCornerShape(composerCornerRadius * (1f - fullscreenProgress))
 
     val composerWidthFraction = if (fullscreenActive) 1f else widthFraction
-    val collapsedLeftInset = if (planMode) 124.dp else 58.dp
     val animatedCollapsedLeftInset by animateDpAsState(
         targetValue = collapsedLeftInset,
         animationSpec = composerMorphSpec(composerMotion),
@@ -2522,6 +2525,9 @@ fun AgentComposer(
                                 PlanModeBadge(
                                     onClose = onClosePlanMode,
                                     enabled = enabled,
+                                    modifier = Modifier.onSizeChanged { size ->
+                                        planBadgeWidth = with(composerDensity) { size.width.toDp() }
+                                    },
                                 )
                                 Spacer(Modifier.width(6.dp))
                             }

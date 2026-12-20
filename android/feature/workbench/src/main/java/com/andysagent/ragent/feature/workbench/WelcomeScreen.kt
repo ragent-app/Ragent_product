@@ -78,34 +78,35 @@ fun WelcomeScreen(
         AgentoSetupBackground {
             BoxWithConstraints(Modifier.align(Alignment.Center).widthIn(max = 480.dp).fillMaxSize()
                 .systemBarsPadding().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
-                val compact = maxHeight < 650.dp
+                val compact = maxHeight <= 650.dp
                 val art = minOf(maxWidth * if (compact) .83f else .9f, maxHeight * if (compact) .39f else .45f, 362.dp)
-                val title = (maxWidth.value * .0795f).coerceIn(25f, 32.5f).sp
+                val title = (maxWidth.value * .0835f).coerceIn(26f, 34f).sp
                 val body = (maxWidth.value * .041f).coerceIn(14f, 17f)
-                val gap = if (compact) 18.dp else (maxHeight * .05f).coerceIn(24.dp, 56.dp)
+                val gap = if (compact) 18.dp else (maxHeight * .05f).coerceIn(18.dp, 50.dp) - 1.5.dp
                 val heroBottom = when {
                     signedIn -> if (compact) 22.dp else (maxHeight * .07f).coerceIn(32.dp, 70.dp)
-                    compact -> 8.dp
-                    else -> (maxHeight * .022f).coerceIn(12.dp, 28.dp)
+                    compact -> 6.dp
+                    else -> (maxHeight * .025f).coerceIn(10.dp, 30.dp)
                 }
                 Column(Modifier.fillMaxWidth().testTag(if (signedIn) "connect-computer-page" else "welcome-entry-page")
                     .verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
                     .padding(top = if (compact) 23.dp else 9.dp + (maxHeight * .036f).coerceIn(14.dp, 38.dp)),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
                     OnboardingWordmark()
-                    Column(Modifier.fillMaxWidth().padding(top = if (compact) 12.dp else 16.dp,
+                    Column(Modifier.fillMaxWidth().padding(top = 16.dp,
                         bottom = heroBottom),
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         AccountConnectionIllustration(compact = false, modifier = Modifier.widthIn(max = art).offset(y = 3.dp))
                         Spacer(Modifier.height(gap))
                         Text(stringResource(if (signedIn) R.string.journey_connect_title else R.string.setup_front_title),
                             style = MaterialTheme.typography.headlineMedium.copy(fontSize = title,
-                                lineHeight = title * 1.5f, fontWeight = FontWeight.Bold, letterSpacing = (-1.45).sp),
+                                lineHeight = title * 1.32f, fontWeight = FontWeight.Bold, letterSpacing = (-1.6).sp),
                             color = colors.primaryContent, textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() })
-                        Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+                        Spacer(Modifier.height(if (compact) 14.dp else 12.dp))
                         Text(stringResource(if (signedIn) R.string.onboarding_connect_summary else R.string.setup_front_summary),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = (body * .95f).sp, letterSpacing = (-.3).sp,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = body.sp,
+                                letterSpacing = if (compact) (-.34).sp else 0.sp,
                                 lineHeight = (body * 1.66f).sp, lineBreak = LineBreak.Heading),
                             color = colors.secondaryContent, textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 20.dp))

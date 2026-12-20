@@ -60,6 +60,6 @@
     <string name="ml_assistant_effort">Effort de raisonnement</string>
     <string name="ml_assistant_note">L’assistant intégré n’utilise pas de modèle externe.</string>
     <string name="ml_assistant_voice">Réglages vocaux</string>
-    <string name="ml_assistant_runtime_note">Dès votre prochaine question, cet ordinateur enverra vos demandes au fournisseur de modèle choisi.</string>
+    <string name="ml_assistant_runtime_note">Dès la prochaine question, cet ordinateur enverra vos demandes au fournisseur choisi. Si vous changez de fournisseur, le nouveau ne recevra pas vos anciens messages.</string>
     <string name="ml_assistant_fixed_effort">Ce modèle ne permet pas de régler le niveau de raisonnement.</string>
 </resources>

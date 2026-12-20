@@ -127,6 +127,9 @@ data class Session(
     val queuedMessages: List<QueuedMessage> = emptyList(),
     /** Server-owned pin, used consistently in both session-list levels. */
     val pinned: Boolean = false,
+    /** Present on session detail responses. Older hosts and list rows may omit it. */
+    val interactionMode: String? = null,
+    val interactionModeAfterSeq: Long? = null,
 )
 
 enum class RuntimeCatalogStatus {

@@ -1637,7 +1637,13 @@ class RoomSessionRepository(
     }
 
     override suspend fun createSessionInProject(projectId: String?, name: String, tool: String): Session {
-        return createSessionRequest(name, tool, projectId = projectId?.trim()?.takeIf { it.isNotEmpty() }, awaitFirstMessage = true)
+        return createSessionInProject(projectId, name, tool, "agent")
+    }
+
+    override suspend fun createSessionInProject(projectId: String?, name: String, tool: String, interactionMode: String): Session {
+        require(interactionMode == "plan" || interactionMode == "agent")
+        return createSessionRequest(name, tool, projectId = projectId?.trim()?.takeIf { it.isNotEmpty() },
+            awaitFirstMessage = true, interactionMode = interactionMode)
     }
 
     private suspend fun createSessionRequest(
@@ -1645,11 +1651,13 @@ class RoomSessionRepository(
         tool: String,
         projectId: String?,
         awaitFirstMessage: Boolean? = null,
+        interactionMode: String? = null,
     ): Session {
         require(tool.isNotBlank()) { "Runtime tool must not be blank" }
         val body = codec.encode(
             serializer<CreateSessionRequestDto>(),
-            CreateSessionRequestDto(tool = tool, name = name.trim(), projectId = projectId, awaitFirstMessage = awaitFirstMessage),
+            CreateSessionRequestDto(tool = tool, name = name.trim(), projectId = projectId,
+                awaitFirstMessage = awaitFirstMessage, interactionMode = interactionMode),
         )
         val response = execute(ApiRequest("POST", "/api/sessions", body))
         val payload = codec.decode(serializer<CreateSessionResponseDto>(), response.body)
@@ -2251,7 +2259,9 @@ class RoomSessionRepository(
         val response = execute(ApiRequest("GET", "/api/sessions/${encode(sessionId)}"))
         val root = codec.decode<JsonObject>(serializer<JsonObject>(), response.body)
         val item = root["session"]?.jsonObject ?: root
-        if (item.string("id").isNullOrBlank()) return null
+        if (item.string("id") != sessionId) return null
+        val interactionMode = item.string("interactionMode")?.takeIf { it == "agent" || it == "plan" }
+        val afterSeq = item.long("interactionModeAfterSeq")?.takeIf { interactionMode != null && it >= 0L }
         val initial = sessionEntityFromClientJson(item, dao.getSession(sessionId), authoritative = true)
         val runId = sessionRunId(item)
         val terminalSession = hasTerminalSessionDetail(item) ||
@@ -2280,7 +2290,7 @@ class RoomSessionRepository(
             val retained = initial.copy(status = previous.status, latestSeq = maxOf(initial.latestSeq, previous.latestSeq),
                 workflowState = previous.workflowState, waitingAction = previous.waitingAction)
             dao.upsertSessions(listOf(retained))
-            return toDomain(retained)
+            return toDomain(retained).copy(interactionMode = interactionMode, interactionModeAfterSeq = afterSeq)
         }
         val activityRunState = (activityRun?.get("state") ?: activityRun?.get("status"))
             ?.let { (it as? JsonPrimitive)?.contentOrNull?.lowercase() }
@@ -2302,7 +2312,7 @@ class RoomSessionRepository(
                 terminalActivityRun -> retirePendingApprovals(sessionId, runId = runId, requestId = activityRequestId)
             }
         }
-        val result = toDomain(entity)
+        val result = toDomain(entity).copy(interactionMode = interactionMode, interactionModeAfterSeq = afterSeq)
         val hasQueuedRuns = queuedMessagesFromJson(entity.queuedMessagesJson).isNotEmpty() ||
             runActivityQueueCount(sessionId, activity) > 0
         val hasActiveRuns = (item["activeRuns"] as? JsonArray)?.isNotEmpty() == true
@@ -3955,12 +3965,15 @@ class RoomSessionRepository(
         val explicitRiskMode = rawRiskMode
         val policyLocked = (session["workbenchExecutionPolicyLocked"] as? JsonPrimitive)?.booleanOrNull == true
             || (effectiveRiskMode == "safe" && explicitRiskMode != null && explicitRiskMode != "safe")
+        val mode = session.string("interactionMode")?.takeIf { it == "agent" || it == "plan" }
         return RuntimeSelection(
             tool = tool,
             providerProfile = session.string("providerProfile"),
             model = session.string("model"),
             effort = session.string("effort"),
             serviceTier = session.string("serviceTier") ?: "standard",
+            interactionMode = mode ?: "agent",
+            interactionModeAfterSeq = session.long("interactionModeAfterSeq")?.takeIf { mode != null && it >= 0L },
             riskMode = effectiveRiskMode,
             workbenchExecutionPolicyLocked = policyLocked,
         )
@@ -4049,6 +4062,23 @@ class RoomSessionRepository(
             put("serviceTier", JsonPrimitive(serviceTier))
         }.toString()
         execute(ApiRequest("PATCH", "/api/sessions/${encode(sessionId)}", payload))
+    }
+
+    override suspend fun updateSessionPreference(sessionId: String, interactionMode: String?, effort: String?) {
+        require(sessionId.isNotBlank() && ((interactionMode != null) != (effort != null)))
+        require(interactionMode == null || interactionMode == "plan" || interactionMode == "agent")
+        val key = if (interactionMode != null) "interactionMode" else "effort"
+        val value = requireNotNull(interactionMode ?: effort).also { require(it.isNotBlank()) }
+        val body = buildJsonObject { put(key, JsonPrimitive(value)) }
+        val response = execute(ApiRequest("PATCH", "/api/sessions/${encode(sessionId)}", body.toString()))
+        check(response.isSuccessful) { "Session setting update failed (HTTP ${response.statusCode})" }
+        if (response.body.isBlank()) return
+        val root = codec.decode(serializer<JsonObject>(), response.body)
+        val session = (root["session"] as? JsonObject) ?: root
+        check(session.string("id")?.let { it == sessionId } != false && root.string("error") == null && root.string("ok") != "false" &&
+            session.string(key)?.let { it == value } != false) {
+            "The computer did not accept the session preference"
+        }
     }
 
     override suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? {

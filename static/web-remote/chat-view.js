@@ -1236,6 +1236,8 @@ export function createNativeChatController({
   };
   const runtimeChip = makeRuntimeChip('ctSetup');
   const compactRuntime = makeRuntimeChip('ctCompact');
+  let sheetRuntimeSummary = null;
+  let retainedModelLabel = null;
   draftContext.append(targetButton, compactRuntime);
 
   // Exact Android Microphone button (AgentUiComponents.kt:2144-2152: 48dp hit target, 20dp solid mic icon)
@@ -1462,6 +1464,7 @@ export function createNativeChatController({
     }
     onOpenSheet({
       title: t(more ? 'chat.actions.more' : 'chat.actions.title'),
+      onClose() { sheetRuntimeSummary = null; },
       renderBody(container) {
         const tileGrid = document.createElement('div');
         tileGrid.className = 'composer-action-tiles';
@@ -1555,6 +1558,7 @@ export function createNativeChatController({
           const summary = document.createElement('span');
           summary.className = 'chat-row-value';
           summary.textContent = runtimeChip.textContent;
+          sheetRuntimeSummary = summary;
           settings.insertBefore(summary, settings.lastElementChild);
           group2.append(settings, makeNavRow('blocks', t('chat.actions.more'), () => openComposerActionSheet(true)));
           container.appendChild(group2);
@@ -1838,6 +1842,27 @@ export function createNativeChatController({
     return (targetId ? models.find((m) => m.id === targetId) : models[0]) || null;
   }
 
+  // Match Android's short composer identity. Keep catalog labels and scoped
+  // IDs intact for model selection and requests, including during a refresh.
+  function compactRuntimeLabels(tool, model) {
+    const toolId = tool?.id || ctx.selectedTool || '';
+    const modelId = model?.id || ctx.selectedModel || '';
+    const providerId = ctx.selectedProvider || /@([\w.-]+)$/.exec(modelId)?.[1] || '';
+    const preset = ctx.setupSelection?.tool === toolId && ctx.setupSelection?.providerProfile === providerId
+      ? ctx.setupSelection : null;
+    const toolLabel = tool?.label || preset?.toolLabel || (/^codex$/i.test(toolId) ? 'Codex' : toolId);
+    const providerLabel = ctx.providers.find(p => p.id === providerId)?.label || preset?.providerLabel || '';
+    const key = JSON.stringify([toolId, providerId, modelId]);
+    if (retainedModelLabel?.key !== key) retainedModelLabel = null;
+    const label = model?.label || (preset?.model === modelId && preset?.modelLabel);
+    if (label) {
+      const suffix = label.lastIndexOf(' · ');
+      const name = (suffix < 0 ? label : label.slice(0, suffix)).trim();
+      retainedModelLabel = { key, text: name.replace(/^gpt-(?=[0-9])/i, 'GPT-') };
+    }
+    return { toolLabel, modelLabel: retainedModelLabel?.text || '', providerLabel };
+  }
+
   function providerFamily() {
     const meta = getSelectedToolMeta();
     return [meta?.id || ctx.selectedTool, meta?.runtimeFamily]
@@ -1928,13 +1953,11 @@ export function createNativeChatController({
 
     const toolMeta = getSelectedToolMeta();
     const modelMeta = getSelectedModelMeta();
-    const runtimeToolText = toolMeta?.label || ctx.selectedTool || '';
-    const runtimeModelText = modelMeta?.label || ctx.selectedModel || '';
-    const preset = draft && ctx.setupSelection?.tool === ctx.selectedTool &&
-      ctx.setupSelection?.providerProfile === ctx.selectedProvider ? ctx.setupSelection : null;
-    const runtimeSummary = [runtimeToolText, preset?.providerLabel || runtimeModelText].filter(Boolean).join(' · ');
+    const labels = compactRuntimeLabels(toolMeta, modelMeta);
+    const runtimeSummary = [labels.toolLabel, labels.modelLabel || labels.providerLabel].filter(Boolean).join(' · ');
     const configure = (ctx.toolsLoaded && !ctx.toolsCatalog.length && onConfigureAI) || needsProvider();
     const chipLabel = configure ? t('prefs.add_provider') : runtimeSummary || t('chat.choose_tool');
+    if (sheetRuntimeSummary && sheetRuntimeSummary.textContent !== chipLabel) sheetRuntimeSummary.textContent = chipLabel;
     for (const chip of [runtimeChip, compactRuntime]) {
       chip.disabled = ctx.sending;
       chip.setAttribute('aria-label', t('chat.runtime_settings') + ' · ' + chipLabel);
@@ -2203,22 +2226,22 @@ export function createNativeChatController({
         if (mode === 'providers') void loadProviders();
         if (mode === 'models') void loadModelsForTool(activeToolId);
       };
-      const provider = ctx.providers.find((item) => item.id === effectiveProvider);
-      if (!ctx.toolsCatalog.length && onConfigureAI) {
+      const labels = compactRuntimeLabels(toolMeta, modelMeta);
+      if (ctx.toolsLoaded && !ctx.toolsCatalog.length && onConfigureAI) {
         pickerRow(t('assistant.configure'), '', () => configureAI());
         pickerRow(t('chat.approval_mode'), t('chat.risk.' + resolveEffectiveRiskMode()), () => navigate('risk'));
         return;
       }
       const setup = needsProvider();
-      const model = setup ? t('prefs.add_provider') : modelMeta?.label || ctx.selectedModel || t('chat.default_model');
+      const model = setup ? t('prefs.add_provider') : labels.modelLabel || t('chat.default_model');
       if (!inference) {
         const family = providerFamily();
         const mark = ['codex', 'claude'].includes(family) ? 'mark-' + family : 'terminal';
-        pickerRow(t('chat.tool'), toolMeta?.label || activeToolId || t('chat.choose_tool'), () => navigate('tools')).prepend(createIconSvg(mark, 21));
+        pickerRow(t('chat.tool'), labels.toolLabel || t('chat.choose_tool'), () => navigate('tools')).prepend(createIconSvg(mark, 21));
         pickerRow(t('chat.inference'), model, () => navigate('inference')).prepend(createIconSvg('box', 19));
         pickerRow(t('chat.approval_mode'), t('chat.risk.' + resolveEffectiveRiskMode()), () => navigate('risk')).prepend(createIconSvg('shield-check', 19));
       } else {
-        if (providerFamily()) pickerRow(t('chat.provider'), setup ? t('prefs.add_provider') : provider?.label || ctx.setupSelection?.providerLabel || ctx.selectedProvider || '—',
+        if (providerFamily()) pickerRow(t('chat.provider'), setup ? t('prefs.add_provider') : labels.providerLabel || effectiveProvider || '—',
           () => setup ? configureAI(providerFamily()) : navigate('providers')).prepend(createIconSvg('layers', 21));
         if (setup) return;
         pickerRow(t('chat.model'), model, () => navigate('models')).prepend(createIconSvg('box', 19));
@@ -2833,6 +2856,7 @@ export function createNativeChatController({
     }
     ctx.sessionId = nextId;
     ctx.sessionMeta = null;
+    retainedModelLabel = null;
     ctx.modeOverride = null;
     clearRunDetails();
     ctx.sending = false;

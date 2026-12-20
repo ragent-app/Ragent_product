@@ -1639,6 +1639,7 @@ class MainActivity : ComponentActivity() {
                     thinkingEffort = chatState.thinkingEffort,
                     selectedEffort = chatState.selectedEffort,
                     effortPickerOpen = chatState.effortPickerOpen,
+                    planMode = chatState.planMode,
                     goalMode = chatState.goalMode,
                     goalText = chatState.goalText,
                     autoContinue = chatState.autoContinue,

@@ -20,6 +20,14 @@ data class ComposerRuntimeIdentity(
 
     val description: String get() = listOfNotNull(toolLabel, modelLabel).joinToString(" · ")
     val label: String get() = modelLabel ?: description
+
+    // The catalog appends a provider tag for disambiguation in model lists.
+    // The composer and the inference summary already expose that separately.
+    val compactModelLabel: String?
+        get() = modelLabel?.substringBeforeLast(" · ")?.trim()?.let { name ->
+            if (name.startsWith("gpt-", ignoreCase = true) && name.getOrNull(4)?.isDigit() == true)
+                "GPT-" + name.drop(4) else name
+        }
 }
 
 fun composerRuntimeIdentity(

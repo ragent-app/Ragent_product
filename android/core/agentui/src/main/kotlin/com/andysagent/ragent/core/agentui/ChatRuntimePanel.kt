@@ -16,11 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -28,15 +26,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.andysagent.ragent.core.designsystem.AgentoModalBackgroundDim
+import com.andysagent.ragent.core.designsystem.AgentoSystemSafeArea
 import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
-import com.andysagent.ragent.core.designsystem.AgentoWebIcon
 import com.andysagent.ragent.core.designsystem.LocalMotionPolicy
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
 import com.andysagent.ragent.core.designsystem.MotionPreference
-import com.andysagent.ragent.core.designsystem.agentoPressScale
 import kotlin.math.roundToInt
 
 data class ChatRuntimeMenuSpec(
@@ -60,9 +57,28 @@ private fun runtimeGlyph(id: String) = when (id) {
 private fun runtimeTitle(id: String, label: String) =
     if (id == "codex" && label.equals("Codex", ignoreCase = true)) "Codex" else label
 
-private object ConversationWindow : PopupPositionProvider {
-    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
-        layoutDirection: LayoutDirection, popupContentSize: IntSize) = IntOffset.Zero
+private data class EffortCopy(val title: String, val subtitle: String?)
+
+@Composable
+fun runtimeEffortLabel(id: String): String = effortCopy(id).title
+
+// Providers can add levels and omit intermediate ones. Never derive a name from the index.
+@Composable
+private fun effortCopy(id: String): EffortCopy {
+    val (title, subtitle) = when (id.trim().lowercase()) {
+        "none" -> R.string.agentui_effort_none to R.string.agentui_effort_none_desc
+        "minimal" -> R.string.agentui_effort_minimal to R.string.agentui_effort_minimal_desc
+        "low" -> R.string.agentui_effort_low to R.string.agentui_effort_low_desc
+        "medium" -> R.string.agentui_effort_medium to R.string.agentui_effort_medium_desc
+        "standard" -> R.string.agentui_effort_standard to R.string.agentui_effort_medium_desc
+        "high" -> R.string.agentui_effort_high to R.string.agentui_effort_high_desc
+        "xhigh" -> R.string.agentui_effort_xhigh to R.string.agentui_effort_xhigh_desc
+        "max" -> R.string.agentui_effort_maximum to R.string.agentui_effort_maximum_desc
+        "ultra" -> R.string.agentui_effort_ultra to R.string.agentui_effort_ultra_desc
+        "persistent" -> R.string.agentui_effort_persistent to R.string.agentui_effort_persistent_desc
+        else -> return EffortCopy(id, null)
+    }
+    return EffortCopy(stringResource(title), stringResource(subtitle))
 }
 
 /** One anchored surface. The VM still owns selection, rollback and catalog loading. */
@@ -135,29 +151,34 @@ internal fun ChatRuntimePanel(
     val stop = (effort.coerceIn(0f,1f) * levels.lastIndex.coerceAtLeast(0)).roundToInt()
     val motion = policy.preference == MotionPreference.Full
     val effortTitle = stringResource(R.string.agentui_thinking_effort)
-    val back = stringResource(R.string.agentui_back)
-    Popup(popupPositionProvider = ConversationWindow, onDismissRequest = { if (open) up() },
-        properties = PopupProperties(focusable = true)) {
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.matchParentSize().graphicsLayer { alpha = presence.value }
+    Dialog(onDismissRequest = { if (open) up() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // A focusable Popup can measure at display height while Android clips its
+        // window to the app area. Give the sheet and its scrim the same safe frame.
+        AgentoModalBackgroundDim(0f)
+        val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        AgentoSystemSafeArea {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = presence.value }
                 .background(colors.glassScrim)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     enabled = open, onClick = onDismiss))
-            Box(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(14.dp)) {
+            Box(Modifier.fillMaxSize().imePadding().padding(14.dp)) {
                 val shape = RoundedCornerShape(24.dp)
                 Column(
                     Modifier.layout { measurable, bounds ->
                         val child = measurable.measure(bounds.copy(minWidth = 0, minHeight = 0))
                         val x = (bounds.maxWidth - child.width) / 2
-                        val y = (origin.center.y.roundToInt() - 14.dp.roundToPx() - child.height / 2)
+                        val insetX = bars.getLeft(this, layoutDirection) + 14.dp.roundToPx()
+                        val insetY = bars.getTop(this) + 14.dp.roundToPx()
+                        val y = (origin.center.y.roundToInt() - insetY - child.height / 2)
                             .coerceIn(0, (bounds.maxHeight - child.height).coerceAtLeast(0))
                         layout(bounds.maxWidth, bounds.maxHeight) {
                             child.placeWithLayer(x, y) {
                                 val progress = presence.value
                                 val t = if (motion) 1f - progress else 0f
                                 transformOrigin = TransformOrigin(0f, 0f)
-                                translationX = (origin.left - 14.dp.toPx() - x) * t
-                                translationY = (origin.top - 14.dp.toPx() - y) * t
+                                translationX = (origin.left - insetX - x) * t
+                                translationY = (origin.top - insetY - y) * t
                                 scaleX = 1f + (origin.width / child.width.coerceAtLeast(1) - 1f) * t
                                 scaleY = 1f + (origin.height / child.height.coerceAtLeast(1) - 1f) * t
                                 alpha = (progress * 3f).coerceIn(0f, 1f)
@@ -165,7 +186,8 @@ internal fun ChatRuntimePanel(
                         }
                     }.widthIn(max = 362.dp).fillMaxWidth().clip(shape).background(colors.canvas)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
-                        .testTag("composer-runtime-picker").padding(12.dp),
+                        .testTag("composer-runtime-picker")
+                        .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 19.dp),
                 ) {
                     AnimatedContent(targetState = route, transitionSpec = {
                         fadeIn(tween(policy.duration(170))) togetherWith fadeOut(tween(policy.duration(120)))
@@ -178,22 +200,15 @@ internal fun ChatRuntimePanel(
                                 RunPage.Permission -> spec.permission
                                 RunPage.Catalog -> page.title
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (view != RunPage.Overview) {
-                                    Box(Modifier.size(44.dp).agentoPressScale(pressedScale = .94f, onClick = ::up),
-                                        contentAlignment = Alignment.Center) {
-                                        AgentoWebIcon(AgentoWebGlyph.ChevronLeft, back, Modifier.size(18.dp), colors.primaryContent)
-                                    }
-                                }
-                                Box(Modifier.weight(1f)) { ConversationSheetTitle(title, spec.close, onDismiss, compact = true) }
-                            }
-                            Spacer(Modifier.height(8.dp))
+                            ConversationSheetTitle(title, spec.close, onDismiss, compact = true,
+                                onBack = if (view == RunPage.Overview) null else ::up)
+                            Spacer(Modifier.height(11.dp))
                             ConversationSheetGroup {
                                 when (view) {
                                     RunPage.Overview -> {
                                         ConversationSheetAction(spec.tool, runtimeGlyph(identity.toolId), runtimeTitle(identity.toolId, identity.toolLabel),
                                             first = true, compact = true) { catalog(RuntimePickerLevel.Tools) }
-                                        ConversationSheetAction(spec.inference, AgentoWebGlyph.Layer, identity.modelLabel,
+                                        ConversationSheetAction(spec.inference, AgentoWebGlyph.Layer, identity.compactModelLabel,
                                             compact = true) { route = RunPage.Inference }
                                         ConversationSheetAction(spec.permission, AgentoWebGlyph.Shield,
                                             modes.firstOrNull { it.first == selectedMode }?.second,
@@ -203,18 +218,19 @@ internal fun ChatRuntimePanel(
                                         if (providersRequired) ConversationSheetAction(spec.provider, AgentoWebGlyph.Layer,
                                             providerLabel, first = true, compact = true) { catalog(RuntimePickerLevel.Providers) }
                                         ConversationSheetAction(stringResource(R.string.agentui_model), AgentoWebGlyph.Cpu,
-                                            identity.modelLabel, first = !providersRequired, compact = true) {
+                                            identity.compactModelLabel, first = !providersRequired, compact = true) {
                                             catalog(if (providersRequired && identity.providerId == null) RuntimePickerLevel.Providers else RuntimePickerLevel.Models)
                                         }
                                         if (levels.isNotEmpty()) ConversationSheetAction(effortTitle, AgentoWebGlyph.Brain,
-                                            levels.getOrNull(stop), compact = true) { route = RunPage.Effort }
+                                            effortCopy(levels[stop]).title, compact = true) { route = RunPage.Effort }
                                         if (identity.supportsFast) ConversationSheetAction(stringResource(R.string.agentui_fast_responses),
                                             AgentoWebGlyph.Bolt, selected = tier == "fast", compact = true) {
                                             onTier(if (tier == "fast") "standard" else "fast")
                                         }
                                     }
-                                    RunPage.Effort -> levels.forEachIndexed { i, label ->
-                                        ConversationSheetAction(label, first = i == 0, selected = i == stop, compact = true) {
+                                    RunPage.Effort -> levels.forEachIndexed { i, id ->
+                                        val copy = effortCopy(id)
+                                        ConversationEffortChoice(copy.title, copy.subtitle, first = i == 0, selected = i == stop) {
                                             onEffort(i.toFloat() / levels.lastIndex.coerceAtLeast(1))
                                             route = RunPage.Inference
                                         }

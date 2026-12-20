@@ -2,7 +2,9 @@ package com.andysagent.ragent.core.agentui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -17,9 +19,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -91,14 +96,16 @@ fun DraftConversationIntro(
     BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = readingHeight.coerceAtLeast(0.dp)).clipToBounds()) {
         val titleSize = if (readingHeight < 445.dp) 23f else ((maxWidth.value + 40f) * .069f).coerceIn(23f, 30f)
         val rowHeight = (readingHeight * .09f).coerceIn(44.dp, 53.dp)
-        Layout(modifier = Modifier.fillMaxWidth().padding(vertical = if (readingHeight < 445.dp) 13.dp else 10.dp), content = {
+        val inset = if (readingHeight < 445.dp) 13.dp else 10.dp
+        // Balance the native text baselines without shrinking the tappable rows.
+        Layout(modifier = Modifier.fillMaxWidth().padding(top = inset - 2.dp, bottom = inset + 2.dp), content = {
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 if (readingHeight >= 355.dp) {
                     AgentoWebIcon(AgentoWebGlyph.RagentBrand, null,
-                        Modifier.offset(x = (-4).dp).size(width = 29.dp, height = 31.dp), Color.Unspecified)
+                        Modifier.offset(x = (-4).dp, y = 3.dp).size(width = 29.dp, height = 31.dp), Color.Unspecified)
                     Spacer(Modifier.height(16.dp))
                 }
-                Text(heading, fontSize = titleSize.sp, lineHeight = (titleSize * 1.24f).sp,
+                Text(heading, fontSize = titleSize.sp, lineHeight = (titleSize * 1.32f).sp,
                     fontWeight = FontWeight(650), letterSpacing = (-1).sp, color = colors.primaryContent)
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -178,15 +185,63 @@ fun DraftConversationContext(
 }
 
 @Composable
-fun ConversationSheetTitle(title: String, close: String, onClose: () -> Unit, compact: Boolean = false) {
+fun ConversationSheetTitle(
+    title: String,
+    close: String,
+    onClose: () -> Unit,
+    compact: Boolean = false,
+    onBack: (() -> Unit)? = null,
+) {
     val colors = LocalRagentColors.current
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f).padding(start = 4.dp), fontSize = if (compact) 18.sp else 20.sp,
-            lineHeight = 26.sp, fontWeight = FontWeight(630), color = colors.primaryContent)
-        Box(Modifier.size(36.dp).clip(CircleShape).background(colors.quietSurface)
-            .agentoPressScale(pressedScale = .93f, onClick = onClose), contentAlignment = Alignment.Center) {
-            AgentoWebIcon(AgentoWebGlyph.Close, close, Modifier.size(18.dp), colors.primaryContent)
+        if (onBack != null) {
+            Box(Modifier.size(44.dp).agentoPressScale(pressedScale = .94f, onClick = onBack),
+                contentAlignment = Alignment.Center) {
+                AgentoWebIcon(AgentoWebGlyph.ChevronLeft, stringResource(R.string.agentui_back),
+                    Modifier.size(19.dp), colors.primaryContent)
+            }
         }
+        Text(title, Modifier.weight(1f).padding(start = 4.dp, end = if (onBack != null) 4.dp else 0.dp),
+            textAlign = if (onBack != null) TextAlign.Center else TextAlign.Start,
+            fontSize = if (onBack != null) 19.sp else if (compact) 18.sp else 20.sp,
+            lineHeight = 26.sp, fontWeight = FontWeight(630), color = colors.primaryContent)
+        Box(Modifier.size(if (compact || onBack != null) 44.dp else 36.dp)
+            .agentoPressScale(pressedScale = .93f, onClick = onClose), contentAlignment = Alignment.CenterEnd) {
+            val fill = if (compact) colors.primaryContent.copy(alpha = .05f) else colors.quietSurface
+            Box(Modifier.size(36.dp).background(fill, CircleShape), contentAlignment = Alignment.Center) {
+                AgentoWebIcon(AgentoWebGlyph.Close, close, Modifier.size(if (compact) 19.dp else 18.dp),
+                    colors.primaryContent)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ConversationEffortChoice(
+    title: String,
+    subtitle: String?,
+    first: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = LocalRagentColors.current
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (subtitle == null) 52.dp else 64.dp)
+                .selectable(selected, role = Role.RadioButton, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight(450),
+                    color = colors.primaryContent)
+                if (subtitle != null) Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp,
+                    fontWeight = FontWeight.Normal, color = colors.secondaryContent)
+            }
+            if (selected) AgentoWebIcon(AgentoWebGlyph.Check, null, Modifier.size(21.dp), colors.accentPrimary)
+        }
+        if (!first) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = .65.dp, color = colors.subtleOutline)
     }
 }
 
@@ -211,7 +266,7 @@ fun ConversationSheetAction(
     if (!first) HorizontalDivider(Modifier.padding(start = if (icon == null) 16.dp else 50.dp), color = colors.subtleOutline)
     Row(
         Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 56.dp)
-            .then(if (onClick == null) Modifier else Modifier.agentoPressScale(pressedScale = .985f, onClick = onClick))
+            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

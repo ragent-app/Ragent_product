@@ -62,6 +62,7 @@ data class RuntimeSelection(
     val planId: String? = null,
     val riskMode: String? = null,
     val workbenchExecutionPolicyLocked: Boolean = false,
+    val interactionModeAfterSeq: Long? = null,
 )
 
 data class TimelinePagingState(
@@ -191,6 +192,8 @@ interface SessionRepository {
         name: String = "New session",
         tool: String = "codex",
     ): Session = createSession(name, tool)
+    suspend fun createSessionInProject(projectId: String?, name: String, tool: String, interactionMode: String): Session =
+        createSessionInProject(projectId, name, tool)
     /** Applies the server-owned Agent/template binding where the Web contract allows it. */
     suspend fun bindAgent(sessionId: String, templateId: String) {}
     suspend fun renameSession(sessionId: String, name: String) {
@@ -383,6 +386,8 @@ interface SessionRepository {
         serviceTier: String,
     ) {}
     suspend fun updateSessionRiskMode(sessionId: String, riskMode: String): String? = riskMode
+    /** Legacy repositories carry these preferences on the message itself. */
+    suspend fun updateSessionPreference(sessionId: String, interactionMode: String? = null, effort: String? = null) {}
     suspend fun cancelSession(sessionId: String)
     suspend fun cancelRun(sessionId: String, runId: String) { error("Run cancellation is not supported") }
     suspend fun decideConfirmation(sessionId: String, confirmationId: String, decision: String, requestId: String = newRequestId())

@@ -60,6 +60,6 @@
     <string name="ml_assistant_effort">추론 수준</string>
     <string name="ml_assistant_note">내장 도우미는 외부 모델을 사용하지 않습니다.</string>
     <string name="ml_assistant_voice">음성 설정</string>
-    <string name="ml_assistant_runtime_note">다음 질문부터 이 컴퓨터에서 선택한 모델 제공업체로 요청을 보냅니다.</string>
+    <string name="ml_assistant_runtime_note">다음 질문부터 선택한 제공업체로 요청을 보냅니다. 제공업체를 바꿔도 이전 대화는 새 제공업체에 전달되지 않습니다.</string>
     <string name="ml_assistant_fixed_effort">이 모델은 추론 강도를 조절할 수 없습니다.</string>
 </resources>

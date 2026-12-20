@@ -345,7 +345,7 @@
     <string name="composer_actions_close">추가 메뉴 닫기</string>
     <string name="composer_action_images">이미지</string>
     <string name="composer_action_files">파일</string>
-    <string name="composer_action_plan">계획 모드</string>
+    <string name="composer_action_plan">플랜 모드</string>
     <string name="composer_action_goal">대화 목표</string>
     <string name="composer_action_agents">에이전트 및 앱</string>
     <string name="composer_action_connectors">커넥터</string>

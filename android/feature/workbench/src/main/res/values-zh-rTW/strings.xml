@@ -418,7 +418,7 @@
     <string name="composer_actions_close">關閉新增選單</string>
     <string name="composer_action_images">圖片</string>
     <string name="composer_action_files">檔案</string>
-    <string name="composer_action_plan">規劃模式</string>
+    <string name="composer_action_plan">計畫模式</string>
     <string name="composer_action_goal">會話目標</string>
     <string name="composer_action_agents">智慧代理與應用</string>
     <string name="composer_action_connectors">連接器</string>

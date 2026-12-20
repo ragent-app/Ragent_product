@@ -982,6 +982,7 @@ data class CreateSessionRequestDto(
     val templateId: String? = null,
     val idempotencyKey: String? = null,
     val awaitFirstMessage: Boolean? = null,
+    val interactionMode: String? = null,
 )
 
 @Serializable

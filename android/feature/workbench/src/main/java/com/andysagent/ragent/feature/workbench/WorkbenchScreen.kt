@@ -669,13 +669,9 @@ fun WorkbenchScreen(
     var activeDecision by remember(state.chatTargetId, state.sessionId) { mutableStateOf<DecisionQuestionUiState?>(null) }
     var runSheetOpen by remember(state.chatTargetId, state.sessionId) { mutableStateOf(false) }
     var selectedDiffFile by remember(state.chatTargetId, state.sessionId) { mutableStateOf<FileDiffDetail?>(null) }
-    var planMode by remember(state.chatTargetId, state.sessionId, state.planMode) { mutableStateOf(state.planMode) }
 
     LaunchedEffect(state.chatTargetId, state.sessionId, state.activeDecision) {
         activeDecision = state.activeDecision
-    }
-    LaunchedEffect(state.chatTargetId, state.sessionId, state.planMode) {
-        planMode = state.planMode
     }
 
     // Streaming changes belong to ChatSurface. Keep the retained navigation
@@ -842,8 +838,8 @@ fun WorkbenchScreen(
                         if (file == null) detailParityEvent(WebParityEvent.CloseFile)
                         else detailParityEvent(WebParityEvent.OpenFile(file.path, state.sessionId))
                     },
-                    planMode = planMode,
-                    onSetPlanMode = { planMode = it },
+                    planMode = state.planMode,
+                    onSetPlanMode = { onEvent(WorkbenchEvent.TogglePlanMode(it)) },
                 )
             }
             } else {
@@ -906,8 +902,8 @@ fun WorkbenchScreen(
                         if (file == null) detailParityEvent(WebParityEvent.CloseFile)
                         else detailParityEvent(WebParityEvent.OpenFile(file.path, state.sessionId))
                     },
-                        planMode = planMode,
-                        onSetPlanMode = { planMode = it },
+                        planMode = state.planMode,
+                        onSetPlanMode = { onEvent(WorkbenchEvent.TogglePlanMode(it)) },
                     )
                     }
                 },
@@ -2686,7 +2682,9 @@ private fun ChatSurface(
     val turnDockSpacerDp = with(density) { turnDockSpacerPx.toDp() }
     val conversationPadding = remember(dockGeometry, density, topControlsHeight, organizationHasCollaborators, organizationCollapsed, chatHeaderExtraTop, unsubmittedDraft) {
         if (organizationCollapsed) dockGeometry.padding(density, extraBottom = 32.dp)
-        else if (unsubmittedDraft) dockGeometry.padding(density, top = statusBarTop + 69.dp + chatHeaderExtraTop)
+        // Keep the same 7 / 9 dp reading insets as the web draft. The suggestion
+        // rows scale with the space inside both insets, including a raised keyboard.
+        else if (unsubmittedDraft) dockGeometry.padding(density, top = statusBarTop + 76.dp + chatHeaderExtraTop, extraBottom = 9.dp)
         else dockGeometry.padding(
             density,
             top = (if (organizationHasCollaborators) 56.dp else topControlsHeight + 8.dp) + chatHeaderExtraTop,
@@ -2988,7 +2986,7 @@ private fun ChatSurface(
         val providerLabel = state.runtimeCatalog.tools.firstOrNull { it.id == runtimeIdentity.toolId }
             ?.providers?.firstOrNull { it.id == runtimeIdentity.providerId }?.label
         listOfNotNull(runtimeIdentity.toolLabel, providerLabel).joinToString(" · ")
-    } else runtimeIdentity.description
+    } else listOfNotNull(runtimeIdentity.toolLabel, runtimeIdentity.compactModelLabel).joinToString(" · ")
     var chipBounds by remember(state.chatTargetId) { mutableStateOf(Rect.Zero) }
     var plusBounds by remember { mutableStateOf(Rect.Zero) }
     var settingsFromChip by remember { mutableStateOf(false) }
@@ -3521,11 +3519,8 @@ private fun ChatSurface(
                     onEvent(WorkbenchEvent.StartAutoContinue(targetText))
                     onEvent(WorkbenchEvent.ComposerChanged(""))
                 },
-                planMode = planMode || state.planMode,
-                onClosePlanMode = {
-                    onSetPlanMode(false)
-                    onEvent(WorkbenchEvent.TogglePlanMode(false))
-                },
+                planMode = planMode,
+                onClosePlanMode = { onSetPlanMode(false) },
                 expanded = composerExpanded,
                 onExpandedChange = { composerExpanded = it },
                 fullscreen = composerFullscreen,
@@ -4031,8 +4026,8 @@ private fun ChatSurface(
                                     heading = stringResource(R.string.chat_first_heading),
                                     prompts = prompts.map { stringResource(it) },
                                     settingsLabel = stringResource(R.string.chat_runtime_options),
-                                    readingHeight = with(density) { ((hostBounds?.height ?: 0f) - dockGeometry.heightPx).toDp() } -
-                                        conversationPadding.calculateTopPadding(),
+                                    readingHeight = with(density) { (hostBounds?.height ?: 0f).toDp() } -
+                                        conversationPadding.calculateTopPadding() - conversationPadding.calculateBottomPadding(),
                                     onSuggestion = { suggestion ->
                                         onEvent(WorkbenchEvent.ComposerChanged(suggestion))
                                         composerExpanded = true
