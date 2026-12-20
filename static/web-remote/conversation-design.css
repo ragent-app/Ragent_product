@@ -166,6 +166,7 @@
 }
 .native-chat-root .agent-composer-shell[data-expanded] {
   --ct-field-inset: 5px;
+  --ct-plan-side: 58px;
   position: relative;
   width: var(--chat-width, 80%);
   max-width: 100%;
@@ -256,7 +257,69 @@
 .native-chat-root .agent-composer-shell[data-tall=true] .composer-body { min-height: 64px; }
 .native-chat-root .agent-composer-shell[data-tall=true] .composer-body .composer-editor-wrap { padding-bottom: 10px; }
 .native-chat-root .composer-attach-strip { padding-inline-end: 50px; }
-.native-chat-root .plan-mode-badge { margin: 8px 12px 0; align-self: flex-start; }
+/* Keep the badge next to +, even when the editor moves above the rail. */
+.native-chat-root .plan-mode-badge {
+  order: -1;
+  margin-inline: 2px auto;
+  padding-inline-start: 12px;
+  max-width: clamp(64px, 80vw - 136px, 128px);
+  color: var(--rg-ink);
+  background: color-mix(in srgb, var(--rg-ink) 7%, transparent);
+}
+.native-chat-root .plan-mode-badge > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.native-chat-root .plan-mode-badge-close {
+  position: relative;
+  flex: none;
+  color: var(--rg-muted);
+  background: color-mix(in srgb, var(--rg-ink) 6%, transparent);
+  touch-action: manipulation;
+}
+.native-chat-root .plan-mode-badge-close::after { content: ""; position: absolute; inset: -8px -5px -8px -8px; }
+.native-chat-root .plan-mode-badge-close:active { transform: scale(.88); }
+.native-chat-root .agent-composer-shell[data-fullscreen=true] .plan-mode-badge { margin-bottom: 5px; }
+.native-chat-root .agent-composer-shell[data-plan-mode=true]:not([data-fullscreen=true],[data-voice-active=true]) .composer-body {
+  padding: 0;
+  min-height: 54px;
+}
+.native-chat-root .agent-composer-shell[data-plan-mode=true]:not([data-fullscreen=true]) .composer-action-rail {
+  display: flex;
+  position: absolute;
+  inset: auto 0 0;
+  height: 54px;
+  padding-inline: 8px;
+  pointer-events: none;
+}
+.native-chat-root .agent-composer-shell[data-plan-mode=true]:not([data-fullscreen=true]) .composer-body .composer-editor-wrap {
+  padding: 15px var(--ct-plan-side);
+  padding-inline-start: calc(var(--ct-plan-side) + var(--ct-badge-width, 72px));
+}
+.native-chat-root .agent-composer-shell[data-plan-mode=true][data-tall=false][data-fullscreen=false] .composer-textarea {
+  /* The mirror controls wrapping at the destination width. */
+  white-space: pre;
+  overflow: hidden;
+}
+.native-chat-root .agent-composer-shell[data-plan-mode=true][data-tall=true]:not([data-fullscreen=true]) .composer-body .composer-editor-wrap {
+  padding-block: 12px 54px;
+  padding-inline-start: 16px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .native-chat-root .agent-composer-shell[data-plan-mode=true]:not([data-fullscreen=true]) .composer-editor-wrap {
+    transition: padding-block 175ms var(--chat-curve) 80ms, padding-inline-start 120ms var(--chat-curve);
+  }
+  .native-chat-root .agent-composer-shell[data-plan-mode=true][data-tall=true]:not([data-fullscreen=true]) .composer-editor-wrap {
+    transition-delay: 185ms, 270ms;
+  }
+  .native-chat-root .agent-composer-shell[data-plan-mode=true][data-tall=true] .composer-textarea { transition-delay: 185ms; }
+  .native-chat-root .agent-composer-shell[data-plan-mode=true][data-tall=true]:not([data-fullscreen=true]) .composer-inline-header {
+    animation: ctPlanExpand 120ms var(--chat-curve) 270ms backwards;
+  }
+}
+@keyframes ctPlanExpand { from { visibility: hidden; opacity: 0; } to { visibility: visible; opacity: 1; } }
 .native-chat-root .agent-composer-shell[data-voice-active=true] .composer-editor-wrap { display: none; }
 .native-chat-root .composer-voice-rail { width: 100%; }
 .native-chat-root .agent-composer-host:has([data-fullscreen=true]) { z-index: 80; }
@@ -288,7 +351,8 @@
 .composer-action-tiles {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  margin-bottom: 20px;
+  /* The sheet body already adds a 16px gap. */
+  margin-bottom: 4px;
 }
 .composer-action-tiles .composer-action-tile {
   flex-direction: column;
@@ -297,12 +361,12 @@
   border-radius: 20px;
   padding: 15px 8px;
   gap: 7px;
-  background: var(--rg-fill);
+  background: rgba(136,143,169,.1);
   text-align: center;
 }
 .composer-action-tiles .composer-tile-icon { background: transparent; color: var(--rg-accent); width: 24px; height: 24px; }
-.composer-action-tiles .composer-tile-icon svg { width: 22px; height: 22px; }
-.composer-action-tiles .composer-tile-label { overflow-wrap: anywhere; }
+.composer-action-tiles .composer-tile-icon svg { width: 24px; height: 24px; }
+.composer-action-tiles .composer-tile-label { font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
 .composer-action-group { background: var(--rg-card); border-radius: 20px; }
 .composer-action-group .composer-action-row { padding-inline: 16px; min-height: 56px; gap: 10px; }
 .composer-action-group .composer-action-row-label { font-size: 16px; font-weight: 490; }
@@ -458,8 +522,8 @@
 }
 .composer-popover[data-mode=inference] .chat-row-value { max-width: 46%; margin-inline-end: -6px; }
 .composer-popover[data-mode=effort] .chat-picker-row { min-height: 64px; }
-.composer-popover[data-mode=effort] .chat-picker-row > span { min-width: 0; }
-.composer-popover[data-mode=effort] .chat-picker-row small {
+.composer-popover:is([data-mode=effort],[data-runtime-sheet][data-mode=risk]) .chat-picker-row > span { min-width: 0; }
+.composer-popover:is([data-mode=effort],[data-runtime-sheet][data-mode=risk]) .chat-picker-row small {
   display: block;
   margin-block-start: 2px;
   color: var(--rg-muted);
@@ -477,6 +541,124 @@
   color: var(--rg-ink);
   font-size: 16px;
   overflow-wrap: anywhere;
+}
+/* The plus menu keeps its bottom sheet through every runtime level.
+   A chip opens the same controls in the smaller, anchored popover. */
+.native-chat-root .composer-popover-backdrop[data-runtime-sheet] {
+  background: rgb(5 8 15 / 29%);
+  background: light-dark(rgb(5 8 15 / 29%), rgb(0 0 0 / 53%));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+.native-chat-root .composer-popover[data-runtime-sheet] {
+  --sheet-left: max(var(--rg-g), env(safe-area-inset-left, 0px));
+  --sheet-right: max(var(--rg-g), env(safe-area-inset-right, 0px));
+  --sheet-bottom: calc(6px + max(21px, var(--safe-bottom)));
+  inset: auto 0 0;
+  width: 100%;
+  max-height: min(94%, 100% - var(--safe-top));
+  padding: 0 var(--sheet-right) var(--sheet-bottom) var(--sheet-left);
+  border-radius: 31px 31px 0 0;
+  box-shadow: 0 -4px 40px #0001;
+  scrollbar-width: none;
+  scroll-padding-block: 79px var(--sheet-bottom);
+}
+.native-chat-root .composer-popover[data-runtime-sheet] > .popover-head:first-child {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  min-height: 79px;
+  margin-inline: calc(-1 * var(--rg-g));
+  padding: 24px 19px 19px 23px;
+  background: var(--rg-bg);
+  font-size: clamp(17px, 5vw, 20px);
+  font-weight: 650;
+  letter-spacing: -.64px;
+}
+.composer-popover[data-runtime-sheet] > .popover-head:first-child::before {
+  content: '';
+  position: absolute;
+  top: 9px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 5px;
+  border-radius: 10px;
+  background: #82889852;
+  pointer-events: none;
+}
+.composer-popover[data-runtime-sheet] > .popover-head:first-child::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 10px;
+  background: linear-gradient(var(--rg-bg), transparent);
+  pointer-events: none;
+}
+.composer-popover[data-runtime-sheet]::after {
+  content: '';
+  position: sticky;
+  bottom: calc(-1 * var(--sheet-bottom));
+  flex: 0 0 18px;
+  margin-block: calc(var(--sheet-bottom) - 18px) calc(-1 * var(--sheet-bottom));
+  background: linear-gradient(transparent, var(--rg-bg));
+  pointer-events: none;
+}
+.composer-popover[data-runtime-sheet] .chat-picker-close svg { width: 19px; height: 19px; }
+.native-chat-root .composer-popover[data-runtime-sheet] :is(.chat-picker-row,.picker-option) {
+  min-height: 56px;
+  gap: 11px;
+  padding: 13px 16px;
+  color: var(--rg-ink);
+  font: 450 16px/1.4375 var(--font-sans);
+}
+.composer-popover[data-runtime-sheet] :not(.chat-picker-row) + .chat-picker-row {
+  border-start-start-radius: 22px;
+  border-start-end-radius: 22px;
+}
+.composer-popover[data-runtime-sheet] .chat-picker-row:not(:has(+ .chat-picker-row)) {
+  border-end-start-radius: 22px;
+  border-end-end-radius: 22px;
+}
+.composer-popover[data-runtime-sheet] .chat-picker-row > svg:first-child {
+  width: 23px;
+  height: 21px;
+  color: color-mix(in srgb, var(--rg-ink) 84%, var(--rg-card));
+}
+.composer-popover[data-runtime-sheet] .chat-row-value { max-width: 46%; margin-inline-end: -6px; }
+.composer-popover[data-runtime-sheet] .risk-mode-btn {
+  display: flex;
+  height: auto;
+  border-radius: 0;
+  background: var(--rg-card);
+}
+.native-chat-root .composer-popover[data-runtime-sheet]:is([data-mode=effort],[data-mode=risk]) .chat-picker-row {
+  min-height: 70px;
+}
+.composer-popover[data-runtime-sheet] .picker-list {
+  max-height: none;
+  gap: 0;
+  background: var(--rg-card);
+  border-radius: 22px;
+  overflow: clip;
+}
+.composer-popover[data-runtime-sheet] .picker-list + * { margin-top: 16px; }
+.composer-popover[data-runtime-sheet] .picker-option + .picker-option { position: relative; }
+.composer-popover[data-runtime-sheet] .picker-option + .picker-option::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 16px;
+  height: 1px;
+  background: var(--rg-hair);
+}
+.composer-popover[data-runtime-sheet] .picker-option-check { color: var(--rg-accent); }
+.composer-popover[data-runtime-sheet] .picker-option-check svg,
+.composer-popover[data-runtime-sheet] .chat-picker-row[aria-pressed=true] > svg { width: 21px; height: 21px; }
+@media (max-width: 359px) {
+  .native-chat-root .composer-popover[data-runtime-sheet] :is(.chat-picker-row,.picker-option) {
+    gap: 9px;
+    padding-inline: 13px;
+    font-size: 15px;
+  }
 }
 .chat-inbox { display: flex; max-width: 94%; align-items: center; justify-content: center; padding: 6px 0 4px; gap: 6px; pointer-events: auto; }
 .chat-inbox-pill {

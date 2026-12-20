@@ -217,19 +217,25 @@ fun ConversationSheetTitle(
 }
 
 @Composable
-internal fun ConversationEffortChoice(
+internal fun ConversationRuntimeChoice(
     title: String,
     subtitle: String?,
     first: Boolean,
     selected: Boolean,
+    compact: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = LocalRagentColors.current
     Box(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = if (subtitle == null) 52.dp else 64.dp)
-                .selectable(selected, role = Role.RadioButton, onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().heightIn(min = when {
+                subtitle == null -> if (compact) 52.dp else 56.dp
+                compact -> 64.dp
+                else -> 70.dp
+            })
+                .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = if (compact) 10.dp else 13.dp),
             horizontalArrangement = Arrangement.spacedBy(11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -263,24 +269,27 @@ fun ConversationSheetAction(
     onClick: (() -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
-    if (!first) HorizontalDivider(Modifier.padding(start = if (icon == null) 16.dp else 50.dp), color = colors.subtleOutline)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 56.dp)
-            .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (icon != null) AgentoWebIcon(icon, null, Modifier.size(20.dp), colors.primaryContent)
-        Text(label, Modifier.weight(1f), fontWeight = FontWeight(490), color = colors.primaryContent,
-            fontSize = if (compact) 15.sp else 16.sp, lineHeight = 22.sp)
-        if (!detail.isNullOrBlank()) {
-            Text(detail, Modifier.widthIn(max = 140.dp), fontSize = 14.sp, lineHeight = 20.sp,
-                color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 56.dp)
+                .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (icon != null) AgentoWebIcon(icon, null, Modifier.size(20.dp), colors.primaryContent)
+            Text(label, Modifier.weight(1f), fontWeight = FontWeight(490), color = colors.primaryContent,
+                fontSize = if (compact) 15.sp else 16.sp, lineHeight = 22.sp)
+            if (!detail.isNullOrBlank()) {
+                Text(detail, Modifier.widthIn(max = 140.dp), fontSize = 14.sp, lineHeight = 20.sp,
+                    color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (selected == true) AgentoWebIcon(AgentoWebGlyph.Check, null, Modifier.size(18.dp), colors.accentPrimary)
+            else if (selected == null && onClick != null) {
+                AgentoWebIcon(AgentoWebGlyph.ChevronRight, null, Modifier.size(14.dp), colors.tertiaryContent)
+            }
         }
-        if (selected == true) AgentoWebIcon(AgentoWebGlyph.Check, null, Modifier.size(18.dp), colors.accentPrimary)
-        else if (selected == null && onClick != null) {
-            AgentoWebIcon(AgentoWebGlyph.ChevronRight, null, Modifier.size(14.dp), colors.tertiaryContent)
-        }
+        if (!first) HorizontalDivider(Modifier.padding(start = if (icon == null) 16.dp else 50.dp),
+            thickness = .65.dp, color = colors.subtleOutline)
     }
 }

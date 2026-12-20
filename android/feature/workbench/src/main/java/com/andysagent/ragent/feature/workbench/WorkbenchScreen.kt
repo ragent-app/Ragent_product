@@ -2203,6 +2203,20 @@ private fun ChatSurface(
     val timelineContentItemCount = turnGroups.size + (if (activeDecision != null) 1 else 0) +
         (if (turnGroups.isEmpty() && state.timelineItems.isEmpty() && state.error == null) 1 else 0)
     val latestContentItemCount = rememberUpdatedState(timelineContentItemCount)
+    val isAtBottom by remember(listState) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastContentIndex = latestContentItemCount.value - 1
+            val tail = layoutInfo.visibleItemsInfo.firstOrNull { it.index == lastContentIndex }
+            isTimelineTailVisible(
+                lastContentIndex = lastContentIndex,
+                visibleContentIndex = tail?.index,
+                visibleContentBottom = tail?.let { it.offset.toLong() + it.size },
+                viewportEnd = layoutInfo.viewportEndOffset,
+                bottomContentPadding = layoutInfo.afterContentPadding,
+            )
+        }
+    }
     LaunchedEffect(organizationCollapsed, state.sessionId, listState) {
         if (organizationCollapsed) {
             snapshotFlow {
@@ -2466,24 +2480,26 @@ private fun ChatSurface(
         }
     }
 
-    val isAtBottom by remember(listState) {
-        derivedStateOf {
-            val layoutInfo = listState.layoutInfo
-            val lastContentIndex = latestContentItemCount.value - 1
-            val tail = layoutInfo.visibleItemsInfo.firstOrNull { it.index == lastContentIndex }
-            isTimelineTailVisible(
-                lastContentIndex = lastContentIndex,
-                visibleContentIndex = tail?.index,
-                visibleContentBottom = tail?.let { it.offset.toLong() + it.size },
-                viewportEnd = layoutInfo.viewportEndOffset,
-                bottomContentPadding = layoutInfo.afterContentPadding,
-            )
+    var imeSettling by remember { mutableStateOf(false) }
+
+    // Markdown, the input dock and a cached conversation can finish measuring
+    // in different frames. Observe the settled end of a short restored turn,
+    // but never attach from a layout change once the reader has scrolled.
+    LaunchedEffect(listState, initiallyPositionedSessionId, userScrollGeneration == 0L) {
+        val sessionId = initiallyPositionedSessionId ?: return@LaunchedEffect
+        if (sessionId != state.sessionId || userScrollGeneration != 0L) return@LaunchedEffect
+        snapshotFlow {
+            latestChatOpen.value && !latestHistoryLoading.value &&
+                userScrollGeneration == 0L && !readerDragging && !listState.isScrollInProgress &&
+                latestContentItemCount.value > 0 && listState.layoutInfo.totalItemsCount >= latestContentItemCount.value &&
+                olderTimelineAnchor == null && isAtBottom && !listState.canScrollForward
+        }.first { it }
+        if (userScrollGeneration == 0L && scrollMode == ChatScrollMode.Detached) {
+            scrollMode = ChatScrollMode.Following
         }
     }
 
-    var imeSettling by remember { mutableStateOf(false) }
-
-    // A layout change can expose the tail, but only reader motion resumes following.
+    // After a gesture, only reader motion can resume following.
     LaunchedEffect(readerReachedTail, readerDragging, listState.isScrollInProgress, isAtBottom) {
         if (readerReachedTail && !readerDragging && !listState.isScrollInProgress) {
             readerReachedTail = false
@@ -2514,7 +2530,10 @@ private fun ChatSurface(
             val layout = listState.layoutInfo
             val tailIndex = latestContentItemCount.value - 1
             val tail = layout.visibleItemsInfo.firstOrNull { it.index == tailIndex }
-            Triple(tailIndex, tail?.size, layout.viewportEndOffset - layout.viewportStartOffset)
+            // Only dispatch for measured content. A new item outside the
+            // visible range has a null size both before and after layout.
+            Triple(if (layout.totalItemsCount > tailIndex) tailIndex else -1,
+                tail?.size, layout.viewportEndOffset - layout.afterContentPadding)
         }.collect { geometry ->
             if (geometry.first >= 0 && state.chatOpen && !state.historyLoading && timelineBelongsToCurrentSession) {
                 requestLatestViewport(sessionId)
@@ -3373,6 +3392,8 @@ private fun ChatSurface(
                 onAttachmentBounds = { plusBounds = it },
                 runtimeMenuSpec = com.andysagent.ragent.core.agentui.ChatRuntimeMenuSpec(
                     bounds = if (settingsFromChip && chipBounds.height > 0f) chipBounds else plusBounds,
+                    fromChip = settingsFromChip && chipBounds.height > 0f,
+                    onBackToAdd = { onSetComposerActionSheetOpen(true) },
                     title = stringResource(R.string.chat_runtime_options),
                     tool = stringResource(R.string.ct_tool),
                     inference = stringResource(R.string.ct_inference),

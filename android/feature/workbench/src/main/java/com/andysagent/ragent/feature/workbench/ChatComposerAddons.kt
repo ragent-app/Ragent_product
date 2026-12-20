@@ -210,8 +210,9 @@ fun ComposerActionSheet(
                 .fillMaxWidth()
                 .testTag("composer-actions-content")
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = AgentoSpacing.ConversationGutter, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = AgentoSpacing.ConversationGutter)
+                .padding(top = if (more) 8.dp else 0.dp, bottom = if (more) 8.dp else 27.dp),
+            verticalArrangement = Arrangement.spacedBy(if (more) 16.dp else 0.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -220,7 +221,7 @@ fun ComposerActionSheet(
             ) {
                 Text(
                     text = stringResource(if (more) R.string.chat_tools_more else R.string.chat_add_title),
-                    modifier = Modifier.weight(1f).testTag("composer-actions-title"),
+                    modifier = Modifier.weight(1f).padding(start = 3.dp).testTag("composer-actions-title"),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 20.sp,
@@ -234,7 +235,7 @@ fun ComposerActionSheet(
                         .clip(CircleShape)
                         .clickable { if (more) more = false else dismissSheet() }
                         .semantics { contentDescription = closeLabel },
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
                     Box(
                         modifier = Modifier
@@ -246,17 +247,18 @@ fun ComposerActionSheet(
                         AgentoWebIcon(
                             glyph = if (more) AgentoWebGlyph.Back else AgentoWebGlyph.Close,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = colors.secondaryContent,
+                            modifier = Modifier.size(19.dp),
+                            tint = colors.primaryContent,
                         )
                     }
                 }
             }
 
             if (!more) {
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ComposerActionQuickTile(
                         title = stringResource(R.string.composer_action_images),
@@ -286,6 +288,7 @@ fun ComposerActionSheet(
                         modifier = Modifier.weight(1f),
                     )
                 }
+                Spacer(Modifier.height(20.dp))
                 com.andysagent.ragent.core.agentui.ConversationSheetGroup {
                     if (onRunSettings != null) {
                         com.andysagent.ragent.core.agentui.ConversationSheetAction(
@@ -400,7 +403,7 @@ fun ComposerActionSheet(
                     ) { commands() }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            if (more) Spacer(Modifier.height(8.dp))
         }
     }
 }
@@ -415,13 +418,12 @@ private fun ComposerActionQuickTile(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
-    val tileShape = AgentoShapes.AssistantBubble
     Surface(
         onClick = onClick,
-        shape = tileShape,
-        color = colors.primaryContent.copy(alpha = if (isDark) 0.055f else 0.032f),
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xFF888FA9).copy(alpha = if (isDark) 0.16f else 0.10f),
         modifier = modifier
-            .heightIn(min = 88.dp)
+            .heightIn(min = 86.dp)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = title
@@ -430,9 +432,9 @@ private fun ComposerActionQuickTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 16.dp),
+                .padding(horizontal = 8.dp, vertical = 15.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
         ) {
             Box(
                 modifier = Modifier
@@ -449,7 +451,7 @@ private fun ComposerActionQuickTile(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 ),
                 color = colors.primaryContent,

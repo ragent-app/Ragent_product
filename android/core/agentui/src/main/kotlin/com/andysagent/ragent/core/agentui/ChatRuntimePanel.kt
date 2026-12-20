@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
@@ -38,6 +39,8 @@ import kotlin.math.roundToInt
 
 data class ChatRuntimeMenuSpec(
     val bounds: Rect,
+    val fromChip: Boolean,
+    val onBackToAdd: () -> Unit,
     val title: String,
     val tool: String,
     val inference: String,
@@ -111,10 +114,12 @@ internal fun ChatRuntimePanel(
     var parent by remember { mutableStateOf(RunPage.Overview) }
     var initialLevel by remember { mutableStateOf(RuntimePickerLevel.Tools) }
     var origin by remember { mutableStateOf(Rect.Zero) }
+    var anchored by remember { mutableStateOf(spec.fromChip) }
     val colors = LocalRagentColors.current
     LaunchedEffect(open) {
         if (open) {
             origin = spec.bounds
+            anchored = spec.fromChip
             route = if (catalogOpen) RunPage.Catalog else RunPage.Overview
         }
         presence.animateTo(if (open) 1f else 0f,
@@ -130,7 +135,10 @@ internal fun ChatRuntimePanel(
     }
     fun up() {
         when (route) {
-            RunPage.Overview -> onDismiss()
+            RunPage.Overview -> {
+                onDismiss()
+                if (!anchored) spec.onBackToAdd()
+            }
             RunPage.Catalog -> {
                 if (page.route.level == initialLevel || page.navigateUp == null) {
                     route = parent
@@ -162,33 +170,43 @@ internal fun ChatRuntimePanel(
                 .background(colors.glassScrim)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     enabled = open, onClick = onDismiss))
-            Box(Modifier.fillMaxSize().imePadding().padding(14.dp)) {
-                val shape = RoundedCornerShape(24.dp)
+            val margin = if (anchored) 14.dp else 0.dp
+            val side = if (anchored) 12.dp else 20.dp
+            Box(Modifier.fillMaxSize().imePadding().padding(margin)) {
+                val shape = if (anchored) RoundedCornerShape(24.dp)
+                    else RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
                 Column(
                     Modifier.layout { measurable, bounds ->
                         val child = measurable.measure(bounds.copy(minWidth = 0, minHeight = 0))
                         val x = (bounds.maxWidth - child.width) / 2
                         val insetX = bars.getLeft(this, layoutDirection) + 14.dp.roundToPx()
                         val insetY = bars.getTop(this) + 14.dp.roundToPx()
-                        val y = (origin.center.y.roundToInt() - insetY - child.height / 2)
-                            .coerceIn(0, (bounds.maxHeight - child.height).coerceAtLeast(0))
+                        val bottom = (bounds.maxHeight - child.height).coerceAtLeast(0)
+                        val y = if (anchored) (origin.center.y.roundToInt() - insetY - child.height / 2)
+                            .coerceIn(0, bottom) else bottom
                         layout(bounds.maxWidth, bounds.maxHeight) {
                             child.placeWithLayer(x, y) {
                                 val progress = presence.value
                                 val t = if (motion) 1f - progress else 0f
                                 transformOrigin = TransformOrigin(0f, 0f)
-                                translationX = (origin.left - insetX - x) * t
-                                translationY = (origin.top - insetY - y) * t
-                                scaleX = 1f + (origin.width / child.width.coerceAtLeast(1) - 1f) * t
-                                scaleY = 1f + (origin.height / child.height.coerceAtLeast(1) - 1f) * t
-                                alpha = (progress * 3f).coerceIn(0f, 1f)
+                                translationX = if (anchored) (origin.left - insetX - x) * t else 0f
+                                translationY = if (anchored) (origin.top - insetY - y) * t else child.height * t
+                                scaleX = if (anchored) 1f + (origin.width / child.width.coerceAtLeast(1) - 1f) * t else 1f
+                                scaleY = if (anchored) 1f + (origin.height / child.height.coerceAtLeast(1) - 1f) * t else 1f
+                                alpha = if (anchored || !motion) (progress * 3f).coerceIn(0f, 1f) else 1f
                             }
                         }
-                    }.widthIn(max = 362.dp).fillMaxWidth().clip(shape).background(colors.canvas)
+                    }.widthIn(max = if (anchored) 362.dp else 540.dp).fillMaxWidth().clip(shape).background(colors.canvas)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
                         .testTag("composer-runtime-picker")
-                        .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 19.dp),
+                        .padding(start = side, top = if (anchored) 8.dp else 0.dp,
+                            end = side, bottom = if (anchored) 19.dp else 27.dp),
                 ) {
+                    if (!anchored) Box(
+                        Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp, bottom = 6.dp)
+                            .size(36.dp, 5.dp).background(colors.secondaryContent.copy(alpha = .28f),
+                                RoundedCornerShape(3.dp)),
+                    )
                     AnimatedContent(targetState = route, transitionSpec = {
                         fadeIn(tween(policy.duration(170))) togetherWith fadeOut(tween(policy.duration(120)))
                     }, label = "conversation-settings") { view ->
@@ -200,47 +218,55 @@ internal fun ChatRuntimePanel(
                                 RunPage.Permission -> spec.permission
                                 RunPage.Catalog -> page.title
                             }
-                            ConversationSheetTitle(title, spec.close, onDismiss, compact = true,
-                                onBack = if (view == RunPage.Overview) null else ::up)
-                            Spacer(Modifier.height(11.dp))
+                            ConversationSheetTitle(title, spec.close, onDismiss, compact = anchored,
+                                onBack = if (anchored && view == RunPage.Overview) null else ::up)
+                            Spacer(Modifier.height(if (anchored) 11.dp else 15.dp))
                             ConversationSheetGroup {
                                 when (view) {
                                     RunPage.Overview -> {
                                         ConversationSheetAction(spec.tool, runtimeGlyph(identity.toolId), runtimeTitle(identity.toolId, identity.toolLabel),
-                                            first = true, compact = true) { catalog(RuntimePickerLevel.Tools) }
-                                        ConversationSheetAction(spec.inference, AgentoWebGlyph.Layer, identity.compactModelLabel,
-                                            compact = true) { route = RunPage.Inference }
+                                            first = true, compact = anchored) { catalog(RuntimePickerLevel.Tools) }
+                                        ConversationSheetAction(spec.inference, AgentoWebGlyph.SitePackage, identity.compactModelLabel,
+                                            compact = anchored) { route = RunPage.Inference }
                                         ConversationSheetAction(spec.permission, AgentoWebGlyph.Shield,
                                             modes.firstOrNull { it.first == selectedMode }?.second,
-                                            compact = true) { route = RunPage.Permission }
+                                            compact = anchored) { route = RunPage.Permission }
                                     }
                                     RunPage.Inference -> {
                                         if (providersRequired) ConversationSheetAction(spec.provider, AgentoWebGlyph.Layer,
-                                            providerLabel, first = true, compact = true) { catalog(RuntimePickerLevel.Providers) }
-                                        ConversationSheetAction(stringResource(R.string.agentui_model), AgentoWebGlyph.Cpu,
-                                            identity.compactModelLabel, first = !providersRequired, compact = true) {
+                                            providerLabel, first = true, compact = anchored) { catalog(RuntimePickerLevel.Providers) }
+                                        ConversationSheetAction(stringResource(R.string.agentui_model), AgentoWebGlyph.SitePackage,
+                                            identity.compactModelLabel, first = !providersRequired, compact = anchored) {
                                             catalog(if (providersRequired && identity.providerId == null) RuntimePickerLevel.Providers else RuntimePickerLevel.Models)
                                         }
                                         if (levels.isNotEmpty()) ConversationSheetAction(effortTitle, AgentoWebGlyph.Brain,
-                                            effortCopy(levels[stop]).title, compact = true) { route = RunPage.Effort }
+                                            effortCopy(levels[stop]).title, compact = anchored) { route = RunPage.Effort }
                                         if (identity.supportsFast) ConversationSheetAction(stringResource(R.string.agentui_fast_responses),
-                                            AgentoWebGlyph.Bolt, selected = tier == "fast", compact = true) {
+                                            AgentoWebGlyph.Bolt, selected = tier == "fast", compact = anchored) {
                                             onTier(if (tier == "fast") "standard" else "fast")
                                         }
                                     }
                                     RunPage.Effort -> levels.forEachIndexed { i, id ->
                                         val copy = effortCopy(id)
-                                        ConversationEffortChoice(copy.title, copy.subtitle, first = i == 0, selected = i == stop) {
+                                        ConversationRuntimeChoice(copy.title, copy.subtitle, first = i == 0, selected = i == stop, compact = anchored) {
                                             onEffort(i.toFloat() / levels.lastIndex.coerceAtLeast(1))
                                             route = RunPage.Inference
                                         }
                                     }
                                     RunPage.Permission -> modes.forEachIndexed { index, (id, label) ->
-                                        ConversationSheetAction(label, first = index == 0, selected = id == selectedMode,
-                                            compact = true, onClick = if (locked || onRisk == null) null else ({
+                                        val hint = stringResource(when (id) {
+                                            "safe" -> R.string.agentui_risk_mode_safe_desc
+                                            "conservative-auto" -> R.string.agentui_risk_mode_conservative_auto_desc
+                                            "full-auto" -> R.string.agentui_risk_mode_full_auto_desc
+                                            else -> R.string.agentui_risk_mode_recommended_desc
+                                        })
+                                        ConversationRuntimeChoice(label, hint, first = index == 0, selected = id == selectedMode,
+                                            compact = anchored, enabled = !locked && onRisk != null) {
+                                            if (!locked && onRisk != null) {
                                                 onRisk(id)
                                                 route = RunPage.Overview
-                                            }))
+                                            }
+                                        }
                                     }
                                     RunPage.Catalog -> {
                                         page.status?.let { Text(it, Modifier.padding(16.dp), color = if (page.statusIsError) colors.error else colors.secondaryContent) }
@@ -249,7 +275,7 @@ internal fun ChatRuntimePanel(
                                             ConversationSheetAction(
                                                 if (isTool) runtimeTitle(option.id, option.label) else option.label,
                                                 if (isTool) runtimeGlyph(option.id) else null, first = i == 0,
-                                                selected = if (option.disclosure) null else option.selected, compact = true) {
+                                                selected = if (option.disclosure) null else option.selected, compact = anchored) {
                                                 if (open && catalogOpen) onChoice(page.route.level, option.id)
                                             }
                                         }
@@ -260,12 +286,6 @@ internal fun ChatRuntimePanel(
                                 Text(stringResource(if (locked) R.string.agentui_approval_mode_locked_hint
                                     else R.string.agentui_approval_mode_next_message_hint), Modifier.padding(12.dp),
                                     color = colors.secondaryContent, fontWeight = FontWeight.Normal, fontSize = 13.sp)
-                                Text(stringResource(when (selectedMode) {
-                                    "safe" -> R.string.agentui_risk_mode_safe_desc
-                                    "conservative-auto" -> R.string.agentui_risk_mode_conservative_auto_desc
-                                    "full-auto" -> R.string.agentui_risk_mode_full_auto_desc
-                                    else -> R.string.agentui_risk_mode_recommended_desc
-                                }), Modifier.padding(horizontal = 12.dp), color = colors.secondaryContent, fontSize = 13.sp)
                             }
                         }
                     }

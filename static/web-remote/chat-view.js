@@ -1195,7 +1195,7 @@ export function createNativeChatController({
   plusBtn.appendChild(createIconSvg('plus', 20));
   plusBtn.addEventListener('click', () => openComposerActionSheet());
 
-  // Exact Android PlanModeBadge (AgentUiComponents.kt:1866-1921: 34dp pill, "Plan" + 24dp circular close)
+  // Plan mode shares the action rail with the attachment button.
   const planBadge = document.createElement('div');
   planBadge.className = 'plan-mode-badge';
   planBadge.hidden = true;
@@ -1204,8 +1204,10 @@ export function createNativeChatController({
   const planBadgeClose = document.createElement('button');
   planBadgeClose.type = 'button';
   planBadgeClose.className = 'plan-mode-badge-close';
-  planBadgeClose.setAttribute('aria-label', t('chat.cancel'));
-  planBadgeClose.appendChild(createIconSvg('close', 12));
+  planBadgeClose.appendChild(createIconSvg('close', 11));
+  planBadgeClose.addEventListener('pointerdown', (event) => {
+    if (document.activeElement === textarea) event.preventDefault();
+  });
   planBadgeClose.addEventListener('click', (e) => {
     e.stopPropagation();
     ctx.planMode = false;
@@ -1262,7 +1264,7 @@ export function createNativeChatController({
   sendHit.appendChild(sendDisc);
   sendHit.addEventListener('click', () => { void handlePrimaryAction(); });
 
-  actionRail.append(plusBtn, micBtn, sendHit);
+  actionRail.append(plusBtn, planBadge, micBtn, sendHit);
 
   // Exact Android VoiceCaptureActionRail (AgentUiComponents.kt:2622-2651)
   const voiceRail = document.createElement('div');
@@ -1320,7 +1322,7 @@ export function createNativeChatController({
   card.className = 'tmCard';
   card.append(teamBar, timelineScroll);
   composerBody.append(editorWrap, actionRail, voiceRail);
-  composerShell.append(inlineHeader, planBadge, attachStrip, composerBody, imageInput, fileInput, captureInput);
+  composerShell.append(inlineHeader, attachStrip, composerBody, imageInput, fileInput, captureInput);
   composerFrame.append(editBanner, composerShell);
   composerHost.append(inbox, draftContext, composerFrame, measure);
   mountEl.append(team, card, bottomGradientMask, scrollBottomFab, composerHost, popoverBackdrop, popoverEl);
@@ -1336,6 +1338,7 @@ export function createNativeChatController({
   });
   composerObserver.observe(composerHost);
   composerObserver.observe(mountEl);
+  composerObserver.observe(planBadge);
 
   timelineScroll.addEventListener('pointerdown', () => {
     dismissContextMenu();
@@ -1554,7 +1557,8 @@ export function createNativeChatController({
         };
 
         if (!more) {
-          const settings = makeNavRow('sliders', t('chat.runtime_settings'), () => openPopover('runtime', plusBtn));
+          const settings = makeNavRow('sliders', t('chat.runtime_settings'), () =>
+            openPopover('runtime', plusBtn, { fromActions: true }));
           const summary = document.createElement('span');
           summary.className = 'chat-row-value';
           summary.textContent = runtimeChip.textContent;
@@ -1615,13 +1619,22 @@ export function createNativeChatController({
   function syncComposerHeight() {
     const maxWidth = composerFrame.clientWidth;
     if (!maxWidth) return;
-    const inset = parseFloat(getComputedStyle(composerShell).getPropertyValue('--ct-field-inset')) || 5;
+    const style = getComputedStyle(composerShell);
+    const inset = parseFloat(style.getPropertyValue('--ct-field-inset')) || 5;
+    const plan = ctx.planMode && !ctx.voiceListening;
+    // Measure the translated badge, independent of the animated shell width.
+    // Once stacked, the text can use the left side above the action rail.
+    const badgeWidth = plan ? planBadge.offsetWidth : 0;
+    const side = parseFloat(style.getPropertyValue('--ct-plan-side')) || 58;
+    const controls = plan ? side * 2 + badgeWidth : 100 + 2 * inset;
+    composerShell.style.setProperty('--ct-badge-width', badgeWidth + 'px');
     const { width, height, tall } = measureComposer(measure, textarea.value, {
-      // Two 44px controls and 6px shell insets, plus the responsive field insets.
-      frame: maxWidth, viewport: mountEl.clientWidth, controls: 100 + 2 * inset,
-      expanded: ctx.planMode || Boolean(ctx.attachments.length),
+      frame: maxWidth, viewport: mountEl.clientWidth, controls,
+      stackedControls: plan ? side + 16 : controls,
+      expanded: Boolean(ctx.attachments.length),
     });
-    composerShell.style.setProperty('--chat-width', (ctx.voiceListening ? maxWidth : width) + 'px');
+    const inlineWidth = plan ? Math.min(maxWidth, Math.max(width, controls + 72)) : width;
+    composerShell.style.setProperty('--chat-width', (ctx.voiceListening ? maxWidth : inlineWidth) + 'px');
     composerShell.dataset.tall = String(tall);
     textarea.style.height = ctx.composerFullscreen ? '' : height + 'px';
     inlineHeader.hidden = (!tall && !ctx.composerFullscreen) || ctx.voiceListening;
@@ -1943,6 +1956,7 @@ export function createNativeChatController({
     editCancelBtn.textContent = t('chat.cancel');
     planBadge.hidden = !ctx.planMode;
     planBadgeLabel.textContent = t('chat.plan');
+    planBadgeClose.setAttribute('aria-label', t('chat.cancel') + ' ' + t('chat.actions.plan_mode'));
     voiceStatusLabel.textContent = t('chat.voice.listening');
     voiceCancelBtn.setAttribute('aria-label', t('chat.voice.cancel'));
     voiceDoneBtn.setAttribute('aria-label', t('chat.voice.stop'));
@@ -1992,6 +2006,8 @@ export function createNativeChatController({
 
   let popoverAnchor;
   let popoverAnimation;
+  let sheetResize;
+  const isRuntimeSheet = () => popoverEl.hasAttribute('data-runtime-sheet');
   let inboxSignature = '';
   const compactMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -2011,10 +2027,25 @@ export function createNativeChatController({
     });
   }
 
-  function openPopover(mode = 'runtime', anchor = plusBtn) {
+  function animatePopover(anchor, reverse = false) {
+    if (!isRuntimeSheet()) return morph(popoverEl, anchor?.getBoundingClientRect(), reverse);
+    if (!popoverEl.animate || compactMotion()) return;
+    const duration = reverse ? 200 : 310;
+    if (reverse) popoverBackdrop.animate([{ opacity: 1 }, { opacity: 0 }], duration);
+    return popoverEl.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], {
+      duration, direction: reverse ? 'reverse' : 'normal',
+      easing: reverse ? 'ease-in' : 'cubic-bezier(.18,.85,.2,1)',
+    });
+  }
+
+  function openPopover(mode = 'runtime', anchor = plusBtn, { fromActions = false } = {}) {
     popoverAnimation?.cancel();
+    sheetResize?.cancel();
     ctx.popoverMode = mode;
     popoverAnchor = anchor;
+    popoverEl.toggleAttribute('data-runtime-sheet', fromActions);
+    popoverBackdrop.toggleAttribute('data-runtime-sheet', fromActions);
+    popoverEl.scrollTop = 0;
     popoverBackdrop.hidden = false;
     popoverEl.hidden = false;
     popoverEl.inert = false;
@@ -2028,7 +2059,7 @@ export function createNativeChatController({
     }
     renderComposerControls();
     renderPopover();
-    popoverAnimation = morph(popoverEl, anchor.getBoundingClientRect());
+    popoverAnimation = animatePopover(anchor);
     popoverEl.querySelector('button')?.focus({ preventScroll: true });
   }
 
@@ -2037,6 +2068,7 @@ export function createNativeChatController({
     if (ctx.popoverMode === 'team') endTeamPane();
     ctx.popoverMode = null;
     popoverAnimation?.cancel();
+    sheetResize?.cancel();
     popoverEl.inert = true;
     runtimeChip.setAttribute('aria-expanded', 'false');
     compactRuntime.setAttribute('aria-expanded', 'false');
@@ -2048,7 +2080,7 @@ export function createNativeChatController({
     };
     const destination = popoverAnchor?.isConnected ? popoverAnchor : plusBtn;
     if (popoverEl.contains(document.activeElement)) destination.focus({ preventScroll: true });
-    popoverAnimation = immediate ? null : morph(popoverEl, destination?.getBoundingClientRect(), true);
+    popoverAnimation = immediate ? null : animatePopover(destination, true);
     if (popoverAnimation) popoverAnimation.onfinish = finish;
     else finish();
   }
@@ -2061,6 +2093,9 @@ export function createNativeChatController({
       } else if (['providers','tools','models','effort','risk','inference'].includes(ctx.popoverMode)) {
         ctx.popoverMode = ['providers','models','effort'].includes(ctx.popoverMode) ? 'inference' : 'runtime';
         renderPopover();
+      } else if (ctx.popoverMode === 'runtime' && isRuntimeSheet()) {
+        closePopover(true);
+        openComposerActionSheet();
       } else closePopover();
       return true;
     }
@@ -2183,8 +2218,22 @@ export function createNativeChatController({
   }
 
   function renderPopover() {
+    const switching = isRuntimeSheet() && ctx.popoverMode && popoverEl.childElementCount &&
+      popoverEl.dataset.mode !== ctx.popoverMode;
+    const oldHeight = switching && popoverEl.animate && !compactMotion() ? popoverEl.offsetHeight : 0;
+    if (switching) sheetResize?.cancel();
     renderPopoverContent();
     placePopover();
+    if (switching) {
+      popoverEl.scrollTop = 0;
+      popoverEl.querySelector('button')?.focus({ preventScroll: true });
+      const height = popoverEl.offsetHeight;
+      if (oldHeight && height !== oldHeight) {
+        sheetResize = popoverEl.animate([{ height: oldHeight + 'px' }, { height: height + 'px' }], {
+          duration: 260, easing: 'cubic-bezier(.18,.85,.2,1)',
+        });
+      }
+    }
   }
 
   function renderPopoverContent() {
@@ -2212,7 +2261,7 @@ export function createNativeChatController({
     const effectiveProvider = ctx.selectedProvider || /@([\w.-]+)$/.exec(modelMeta?.id || '')?.[1] || '';
     if (ctx.popoverMode === 'runtime' || ctx.popoverMode === 'inference') {
       const inference = ctx.popoverMode === 'inference';
-      pickerHeader(t(inference ? 'chat.inference' : 'chat.runtime_settings'), inference);
+      pickerHeader(t(inference ? 'chat.inference' : 'chat.runtime_settings'), inference || isRuntimeSheet());
       if (ctx.runtimeSaveError) {
         pickerRow(t('devices.retry'), t('chat.runtime_settings'), () => {
           ctx.runtimeSaveError = '';
@@ -2309,6 +2358,26 @@ export function createNativeChatController({
 
     if (ctx.popoverMode === 'risk') {
       pickerHeader(t('chat.approval_mode'), true);
+      const activeRiskMode = resolveEffectiveRiskMode();
+      const selectMode = (modeId) => {
+        ctx.selectedRiskMode = modeId;
+        ctx.selectedRiskModeExplicit = true;
+        void persistSessionRuntime({ riskMode: modeId });
+        renderComposerControls();
+        if (isRuntimeSheet()) goBack();
+        else renderPopover();
+      };
+      if (isRuntimeSheet()) {
+        for (const modeId of RISK_MODE_IDS) {
+          const row = pickerRow(t('chat.risk.' + modeId), '', () => selectMode(modeId), activeRiskMode === modeId);
+          row.classList.add('risk-mode-btn');
+          row.dataset.riskMode = modeId;
+          const hint = document.createElement('small');
+          hint.textContent = t('chat.risk.' + modeId + '.desc');
+          row.firstElementChild.append(hint);
+        }
+        return;
+      }
       const riskHead = document.createElement('div');
       riskHead.className = 'popover-head';
       const rTitle = document.createElement('span');
@@ -2322,7 +2391,6 @@ export function createNativeChatController({
 
       const riskGrid = document.createElement('div');
       riskGrid.className = 'risk-mode-grid';
-      const activeRiskMode = resolveEffectiveRiskMode();
       for (const modeId of RISK_MODE_IDS) {
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -2330,13 +2398,7 @@ export function createNativeChatController({
         btn.dataset.riskMode = modeId;
         btn.setAttribute('aria-pressed', String(activeRiskMode === modeId));
         btn.textContent = t(`chat.risk.${modeId}`);
-        btn.addEventListener('click', () => {
-          ctx.selectedRiskMode = modeId;
-          ctx.selectedRiskModeExplicit = true;
-          void persistSessionRuntime({ riskMode: modeId });
-          renderComposerControls();
-          renderPopover();
-        });
+        btn.addEventListener('click', () => selectMode(modeId));
         riskGrid.appendChild(btn);
       }
       popoverEl.appendChild(riskGrid);
@@ -2349,25 +2411,9 @@ export function createNativeChatController({
     }
 
     if (ctx.popoverMode === 'models') {
-      const head = document.createElement('div');
-      head.className = 'popover-head';
-      const backBtn = document.createElement('button');
-      backBtn.type = 'button';
-      backBtn.className = 'text-action-btn';
-      backBtn.style.display = 'inline-flex';
-      backBtn.style.alignItems = 'center';
-      backBtn.style.gap = '4px';
-      backBtn.append(createIconSvg('chevron-left', 14), document.createTextNode(toolMeta?.label || activeToolId || t('chat.choose_model')));
-      backBtn.addEventListener('click', () => {
-        ctx.popoverMode = 'runtime';
-        renderPopover();
-      });
-      const headActions = document.createElement('div');
-      headActions.style.display = 'inline-flex';
-      headActions.style.alignItems = 'center';
-      headActions.style.gap = '10px';
+      let refBtn;
       if (activeToolId) {
-        const refBtn = document.createElement('button');
+        refBtn = document.createElement('button');
         refBtn.type = 'button';
         refBtn.className = 'text-action-btn';
         refBtn.textContent = t('nav.refresh');
@@ -2375,19 +2421,35 @@ export function createNativeChatController({
         refBtn.addEventListener('click', () => {
           void loadModelsForTool(activeToolId, { refresh: true });
         });
-        headActions.appendChild(refBtn);
       }
-      const doneBtn = document.createElement('button');
-      doneBtn.type = 'button';
-      doneBtn.className = 'text-action-btn';
-      doneBtn.textContent = t('chat.done');
-      doneBtn.addEventListener('click', () => {
-        ctx.popoverMode = 'runtime';
-        renderPopover();
-      });
-      headActions.appendChild(doneBtn);
-      head.append(backBtn, headActions);
-      popoverEl.appendChild(head);
+      if (isRuntimeSheet()) {
+        pickerHeader(t('chat.model'), true);
+      } else {
+        const head = document.createElement('div');
+        head.className = 'popover-head';
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.className = 'text-action-btn';
+        backBtn.style.display = 'inline-flex';
+        backBtn.style.alignItems = 'center';
+        backBtn.style.gap = '4px';
+        backBtn.append(createIconSvg('chevron-left', 14), document.createTextNode(toolMeta?.label || activeToolId || t('chat.choose_model')));
+        const toRuntime = () => { ctx.popoverMode = 'runtime'; renderPopover(); };
+        backBtn.addEventListener('click', toRuntime);
+        const headActions = document.createElement('div');
+        headActions.style.display = 'inline-flex';
+        headActions.style.alignItems = 'center';
+        headActions.style.gap = '10px';
+        if (refBtn) headActions.appendChild(refBtn);
+        const doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.className = 'text-action-btn';
+        doneBtn.textContent = t('chat.done');
+        doneBtn.addEventListener('click', toRuntime);
+        headActions.appendChild(doneBtn);
+        head.append(backBtn, headActions);
+        popoverEl.appendChild(head);
+      }
 
       const list = document.createElement('div');
       list.className = 'picker-list';
@@ -2425,7 +2487,7 @@ export function createNativeChatController({
               ...(activeToolId ? { tool: activeToolId } : {}),
               model: m.id,
             });
-          ctx.popoverMode = 'runtime';
+            ctx.popoverMode = isRuntimeSheet() ? 'inference' : 'runtime';
             renderComposerControls();
             renderPopover();
           });
@@ -2433,22 +2495,27 @@ export function createNativeChatController({
         }
       }
       popoverEl.appendChild(list);
+      if (isRuntimeSheet() && refBtn) popoverEl.append(refBtn);
       return;
     }
 
     if (ctx.popoverMode === 'tools') {
-      const head = document.createElement('div');
-      head.className = 'popover-head';
-      const title = document.createElement('span');
-      title.className = 'popover-title';
-      title.textContent = t('chat.choose_tool');
-      const back = document.createElement('button');
-      back.type = 'button';
-      back.className = 'text-action-btn';
-      back.textContent = t('chat.done');
-      back.addEventListener('click', () => { ctx.popoverMode = 'runtime'; renderPopover(); });
-      head.append(title, back);
-      popoverEl.appendChild(head);
+      if (isRuntimeSheet()) {
+        pickerHeader(t('chat.tool'), true);
+      } else {
+        const head = document.createElement('div');
+        head.className = 'popover-head';
+        const title = document.createElement('span');
+        title.className = 'popover-title';
+        title.textContent = t('chat.choose_tool');
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'text-action-btn';
+        back.textContent = t('chat.done');
+        back.addEventListener('click', () => { ctx.popoverMode = 'runtime'; renderPopover(); });
+        head.append(title, back);
+        popoverEl.appendChild(head);
+      }
 
       const list = document.createElement('div');
       list.className = 'picker-list';
