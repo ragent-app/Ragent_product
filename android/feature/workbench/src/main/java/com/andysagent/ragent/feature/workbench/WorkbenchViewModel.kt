@@ -234,6 +234,8 @@ data class WorkbenchUiState(
     val activeDecision: DecisionQuestionUiState? = null,
     val submittingAsyncQuestionIds: Set<String> = emptySet(),
     val optimisticallyAnsweredAsyncQuestions: Map<String, String> = emptyMap(),
+    val pendingPlanId: String? = null,
+    val actionablePlanId: String? = null,
     val runSheetOpen: Boolean = false,
     val selectedDiffFile: FileDiffDetail? = null,
     val planMode: Boolean = false,
@@ -385,7 +387,7 @@ sealed interface WorkbenchEvent {
     data class ApproveForSession(val approvalId: String) : WorkbenchEvent
     data class ApproveAlways(val approvalId: String) : WorkbenchEvent
     data class Deny(val approvalId: String) : WorkbenchEvent
-    data class PlanAction(val planId: String, val action: String) : WorkbenchEvent
+    data class PlanAction(val planId: String, val action: String, val text: String = "") : WorkbenchEvent
     data object OpenPairing : WorkbenchEvent
     data object DismissPairing : WorkbenchEvent
     data class PairingUriChanged(val value: String) : WorkbenchEvent
@@ -704,6 +706,8 @@ data class ChatUiState(
     val activeDecision: DecisionQuestionUiState? = null,
     val submittingAsyncQuestionIds: Set<String> = emptySet(),
     val optimisticallyAnsweredAsyncQuestions: Map<String, String> = emptyMap(),
+    val pendingPlanId: String? = null,
+    val actionablePlanId: String? = null,
     val runSheetOpen: Boolean = false,
     val selectedDiffFile: FileDiffDetail? = null,
     val planMode: Boolean = false,
@@ -751,7 +755,7 @@ sealed interface ChatEvent {
     data class ApproveForSession(val approvalId: String) : ChatEvent
     data class ApproveAlways(val approvalId: String) : ChatEvent
     data class Deny(val approvalId: String) : ChatEvent
-    data class PlanAction(val planId: String, val action: String) : ChatEvent
+    data class PlanAction(val planId: String, val action: String, val text: String = "") : ChatEvent
     data class SelectApprovalAction(val approvalId: String, val actionId: String, val selected: Boolean) : ChatEvent
     data class SelectSession(val sessionId: String) : ChatEvent
     data object LoadOlderTimeline : ChatEvent
@@ -926,6 +930,8 @@ class ChatViewModel(
     // session must not be allowed to repaint the newly selected session.
     private var sessionGeneration = 0L
     private val asyncReplyRetries = mutableMapOf<ChatEvent.SubmitAsyncQuestionReplies, String>()
+    private data class PlanSubmission(val planId: String, val sequence: Long, val accepted: Boolean = false)
+    private val planSubmissions = mutableMapOf<Pair<SessionRepository, String>, PlanSubmission>()
     private var knownSessions: List<Session> = emptyList()
     private var knownSessionsRepository: SessionRepository? = null
     private var selectedRepository: SessionRepository? = null
@@ -1326,13 +1332,14 @@ class ChatViewModel(
         if (saving?.isActive == true && (event is ChatEvent.SendMessage || event is ChatEvent.SubmitEditTurn ||
                 event is ChatEvent.SubmitAsyncQuestionReplies || event is ChatEvent.PlanAction)) {
             val revision = preferenceRevision
+            val generation = sessionGeneration
             val draft = mutableState.value
             viewModelScope.launch {
                 saving.join()
                 val current = mutableState.value
-                if (revision == preferenceRevision && current.sessionId == draft.sessionId &&
-                    current.composerText == draft.composerText && current.attachments == draft.attachments &&
-                    current.editingTurnId == draft.editingTurnId) onEvent(event)
+                if (revision == preferenceRevision && generation == sessionGeneration && current.sessionId == draft.sessionId &&
+                    (event is ChatEvent.PlanAction || (current.composerText == draft.composerText &&
+                        current.attachments == draft.attachments && current.editingTurnId == draft.editingTurnId))) onEvent(event)
             }
             return
         }
@@ -1388,7 +1395,7 @@ class ChatViewModel(
             is ChatEvent.ApproveForSession -> resolveApproval(event.approvalId, approve = true, decisionOverride = "approve_for_session")
             is ChatEvent.ApproveAlways -> resolveApproval(event.approvalId, approve = true, decisionOverride = "approve_always")
             is ChatEvent.Deny -> resolveApproval(event.approvalId, approve = false)
-            is ChatEvent.PlanAction -> submitPlanAction(event.planId, event.action)
+            is ChatEvent.PlanAction -> submitPlanAction(event)
             is ChatEvent.SelectApprovalAction -> selectApprovalAction(event)
             is ChatEvent.SelectSession -> selectSession(event.sessionId)
             ChatEvent.LoadOlderTimeline -> loadOlderTimeline()
@@ -4744,36 +4751,93 @@ class ChatViewModel(
         }
     }
 
-    private fun submitPlanAction(planId: String, action: String) {
-        val sessionId = mutableState.value.sessionId ?: return
-        if (action != "revise" && action != "execute") return
+    private fun submitPlanAction(event: ChatEvent.PlanAction) {
+        val (planId, action, text) = event
+        val feedback = if (action == "revise") text.trim() else ""
+        if (planId.isBlank() || (action != "execute" && (action != "revise" || feedback.isEmpty()))) return
+        val current = mutableState.value
+        val sessionId = current.sessionId ?: return
         val fixed = selectedRepository ?: return
+        val key = fixed to sessionId
+        if (fixed !== activeRepository() || key in planSubmissions) return
+        if (current.connection != AgentConnectionStatus.Connected) {
+            publishError("Connect a computer before submitting a plan.", clearWhenConnected = true)
+            return
+        }
+        val plan = current.planForAction()?.takeIf { it.planId == planId } ?: return
         val generation = sessionGeneration
         val revision = planEditGeneration
         val previousRun = planRunId()
+        // A replay after a lost response (including an outbox retry) must
+        // address the same decision, even after the screen has been reopened.
+        val identity = listOf(sessionId, planId, plan.revision, plan.stateSeq, action, feedback)
+            .joinToString(separator = "") { "${it.toString().length}:$it" }
+        val requestId = "android:${java.util.UUID.nameUUIDFromBytes(identity.toByteArray())}"
+        val submission = PlanSubmission(planId, plan.stateSeq)
+        planSubmissions[key] = submission
+        updateState { copy(error = null) }
         viewModelScope.launch {
             try {
-                updateState { copy(isLoading = true, error = null) }
                 fixed.submitPlanAction(
                     sessionId = sessionId,
                     planId = planId,
                     action = action,
-                    text = if (action == "revise") mutableState.value.composerText else "",
+                    text = feedback,
+                    requestId = requestId,
                 )
+                // Keep the buttons locked through the gap between the POST
+                // acknowledgement and Room projecting the new plan state.
+                planSubmissions[key] = submission.copy(accepted = true)
                 if (!isCurrentSession(sessionId, generation)) return@launch
                 if (revision == planEditGeneration) {
                     acceptPlanSelection(revision, previousRun)
                     updateState { copy(planMode = action == "revise") }
                 }
-                refreshSession(sessionId, generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
                 if (isCurrentSession(sessionId, generation)) showError(error, "Plan action could not be submitted")
+                return@launch
             } finally {
-                if (isCurrentSession(sessionId, generation)) updateState { copy(isLoading = false) }
+                if (planSubmissions[key] === submission) planSubmissions.remove(key)
+                if (selectedRepository === fixed && isCurrentSession(sessionId)) updateState { this }
             }
+            refreshSession(sessionId, generation)
         }
+    }
+
+    private fun ChatUiState.planForAction(): TimelineItem.Plan? {
+        if (sessionId == null || timelineSessionId != sessionId || historyLoading ||
+            connection != AgentConnectionStatus.Connected || pendingPlanId != null ||
+            submittingDerivedTurn || runtimeResolving || pendingTurn?.state == PendingTurnState.Sending ||
+            acceptedTurns.isNotEmpty() || queuedMessages.isNotEmpty() || submittingAsyncQuestionIds.isNotEmpty() ||
+            approval != null || resolvingApprovalId != null || approvalOutcomeUnknownId != null ||
+            activeDecision != null || runStatus == AgentRunStatus.Working) return null
+        val plan = timelineItems.lastOrNull { it is TimelineItem.Plan && !it.planIntent.equals("progress", true) }
+            as? TimelineItem.Plan ?: return null
+        if (!plan.awaitsPlanDecision()) return null
+        // WaitingApproval also represents a plan decision. Only that state
+        // may coexist with an active projection, never a tool approval.
+        val activity = serverRunActivity
+        if (activity != null && activeRunActivityStatus(activity) != null &&
+            (activity.stringValue("state") != "awaiting_decision" ||
+                activity.stringValue("runId")?.let { it != plan.runId } == true ||
+                activity.stringValue("planId")?.let { it != plan.planId } == true)) return null
+        return plan
+    }
+
+    private fun ChatUiState.currentPendingPlanId(): String? {
+        val fixed = selectedRepository ?: return null
+        val id = sessionId ?: return null
+        val key = fixed to id
+        val submission = planSubmissions[key] ?: return null
+        if (submission.accepted && timelineSessionId == id && !historyLoading &&
+            timelineItems.none { it is TimelineItem.Plan && it.planId == submission.planId &&
+                it.stateSeq == submission.sequence && it.awaitsPlanDecision() }) {
+            planSubmissions.remove(key)
+            return null
+        }
+        return submission.planId
     }
 
     private fun updateConnection(connection: RuntimeConnectionState) {
@@ -4853,7 +4917,7 @@ class ChatViewModel(
             provisionalSessionIds = uncommittedNewSessions.keys
                 .filter { it.first === selectedRepository }.mapTo(mutableSetOf()) { it.second },
         )
-        val next = transformed.copy(stopRequest = transformed.sessionId?.let { id ->
+        val next = transformed.copy(pendingPlanId = transformed.currentPendingPlanId(), stopRequest = transformed.sessionId?.let { id ->
             selectedRepository?.let { fixed ->
                 currentStopRunId(transformed, fixed, id)?.let { runId -> stopRequests[Triple(fixed, id, runId)]?.state }
             }
@@ -4885,7 +4949,7 @@ class ChatViewModel(
             latestTurnSettledByIdleCursor(normalized.timelineItems, normalized.authoritativeIdleAtSeq, allowEmpty = true)) {
             normalized.copy(runStatus = AgentRunStatus.Idle)
         } else normalized
-        mutableState.value = settled.projectCurrentAction()
+        mutableState.value = settled.copy(actionablePlanId = settled.planForAction()?.planId).projectCurrentAction()
     }
 
     private fun ChatUiState.projectCurrentAction(): ChatUiState {

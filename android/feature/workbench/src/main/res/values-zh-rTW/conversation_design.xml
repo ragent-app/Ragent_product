@@ -39,4 +39,17 @@
     <string name="ct_preparing_send">正在準備模型，草稿尚未傳送。</string>
     <string name="ct_ready_send">已就緒，請點選傳送。</string>
     <string name="ct_retry_send">請重試以傳送這則訊息。</string>
+    <string name="ct_plan_title">執行計畫</string>
+    <string name="ct_plan_revise">調整計畫</string>
+    <string name="ct_plan_execute">執行計畫</string>
+    <string name="ct_plan_feedback">想如何調整這份計畫？</string>
+    <string name="ct_plan_waiting">待確認</string>
+    <string name="ct_plan_drafting">擬定中</string>
+    <string name="ct_plan_revising">調整中</string>
+    <string name="ct_plan_approved">已確認</string>
+    <string name="ct_plan_executing">執行中</string>
+    <string name="ct_plan_completed">已完成</string>
+    <string name="ct_plan_updated">已更新</string>
+    <string name="ct_plan_cancelled">已取消</string>
+    <string name="ct_plan_failed">執行失敗</string>
 </resources>

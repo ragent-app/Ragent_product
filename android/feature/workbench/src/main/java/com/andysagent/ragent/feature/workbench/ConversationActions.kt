@@ -150,8 +150,21 @@ internal fun ConversationFindSheet(
         val needle = query.trim()
         if (needle.isBlank()) emptyList() else turns.flatMapIndexed { index, turn ->
             val messages = buildList {
-                turn.userPrompt?.let { add(it.text) }
-                turn.agentMessages.forEach { add(it.text) }
+                turn.userPrompt?.let { add(it.text.readablePrompt()) }
+                turn.agentMessages.forEach { message ->
+                    add(message.text)
+                    // A completed question now owns the answer instead of a separate user bubble.
+                    message.asyncQuestions.forEach { question ->
+                        if (question.isAnswered && !question.isSecret) {
+                            question.answeredText?.takeIf { it.isNotBlank() && !message.text.contains(it) }?.let { add(it) }
+                        }
+                    }
+                }
+                turn.plans.forEach { plan ->
+                    add(plan.title)
+                    if (plan.bodyMarkdown.isNotBlank()) add(plan.bodyMarkdown)
+                    else plan.items.forEach { add(it.text) }
+                }
                 turn.finalAnswer?.let { add(it.text) }
                 turn.streamingAnswer?.let { add(it.text) }
             }

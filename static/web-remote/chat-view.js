@@ -484,6 +484,13 @@ function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
           ...prev,
           ...ev,
           seq: prev.seq || ev.seq,
+          // Live decisions can arrive from a later turn. Match the server's
+          // history projection so the original proposal never moves on reload.
+          ...(prev.runId && prev.runId !== ev.runId ? {
+            runId: prev.runId,
+            requestId: prev.requestId,
+            responseId: prev.responseId,
+          } : {}),
           bodyMarkdown: String(ev.bodyMarkdown || '').trim() ? ev.bodyMarkdown : (prev.bodyMarkdown || ''),
           items: Array.isArray(ev.items) && ev.items.length ? ev.items : (prev.items || []),
           title: String(ev.title || '').trim() || prev.title || '',
@@ -5586,9 +5593,12 @@ export function createNativeChatController({
 
   function buildPlanCard(ev) {
     const planId = String(ev?.planId || ev?.artifactId || ev?.id || '').trim();
-    const state = String(ev?.state || ev?.status || 'awaiting_decision').trim().toLowerCase();
+    const rawState = String(ev?.state || ev?.status || 'awaiting_decision').trim().toLowerCase();
+    const state = ({ ready: 'awaiting_decision', running: 'executing', in_progress: 'executing',
+      complete: 'completed', done: 'completed', canceled: 'cancelled' })[rawState] || rawState;
     const intent = String(ev?.planIntent || 'proposal').trim().toLowerCase();
-    const titleText = String(ev?.title || '').trim() || t('chat.plan.title');
+    const rawTitle = String(ev?.title || '').trim();
+    const titleText = !rawTitle || /^(?:Codex|Implementation) plan$/i.test(rawTitle) ? t('chat.plan.title') : rawTitle;
     let bodyText = String(ev?.bodyMarkdown || extractEventText(ev) || '').trim();
     if (!bodyText && Array.isArray(ev?.items) && ev.items.length) {
       bodyText = ev.items.map((item, idx) => {
@@ -5629,7 +5639,7 @@ export function createNativeChatController({
     }
 
     const busy = Boolean(planId && ctx.submittingPlanIds.has(planId));
-    const canAct = Boolean(planId && ctx.sessionId && intent !== 'progress' && ['awaiting_decision', 'ready'].includes(state));
+    const canAct = Boolean(planId && ctx.sessionId && bodyText && intent !== 'progress' && state === 'awaiting_decision');
     const actions = document.createElement('div');
     actions.className = 'plan-card-actions';
 
@@ -5655,26 +5665,35 @@ export function createNativeChatController({
       reviseBtn.disabled = busy || ctx.runStatus === 'running';
       reviseBtn.addEventListener('click', () => {
         if (onOpenSheet) {
+          const generation = ctx.openGeneration;
           onOpenSheet({
             title: t('chat.plan.revise'),
             subtitle: titleText,
             renderBody(container) {
               const form = document.createElement('form');
-              form.className = 'login-form';
+              form.className = 'plan-revision-form';
               const inp = document.createElement('textarea');
               inp.className = 'text-input';
-              inp.rows = 4;
+              // CSS sets the three-line minimum, including the empty hint.
+              inp.rows = 1;
               inp.placeholder = t('chat.plan.revise_prompt');
+              inp.setAttribute('aria-label', inp.placeholder);
               inp.required = true;
               const btn = document.createElement('button');
               btn.type = 'submit';
               btn.className = 'pill-btn pill-btn-primary rg-action';
               btn.textContent = t('chat.plan.revise');
+              btn.disabled = true;
+              inp.addEventListener('input', () => {
+                btn.disabled = !inp.value.trim();
+                inp.style.height = 'auto';
+                inp.style.height = (inp.scrollHeight + inp.offsetHeight - inp.clientHeight) + 'px';
+              });
               form.append(inp, btn);
               form.addEventListener('submit', (e) => {
                 e.preventDefault();
                 const feedback = inp.value.trim();
-                if (!feedback) return;
+                if (!feedback || generation !== ctx.openGeneration || ctx.runStatus === 'running') return;
                 onCloseSheet?.();
                 void submitPlanCardAction(ev, 'revise', feedback);
               });

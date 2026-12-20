@@ -39,4 +39,17 @@
     <string name="ct_preparing_send">Préparation du modèle. Brouillon non envoyé.</string>
     <string name="ct_ready_send">Prêt. Appuyez sur Envoyer pour envoyer le brouillon.</string>
     <string name="ct_retry_send">Réessayez pour envoyer ce message.</string>
+    <string name="ct_plan_title">Plan d’exécution</string>
+    <string name="ct_plan_revise">Modifier le plan</string>
+    <string name="ct_plan_execute">Exécuter le plan</string>
+    <string name="ct_plan_feedback">Que souhaitez-vous modifier dans ce plan ?</string>
+    <string name="ct_plan_waiting">À confirmer</string>
+    <string name="ct_plan_drafting">En préparation</string>
+    <string name="ct_plan_revising">En révision</string>
+    <string name="ct_plan_approved">Approuvé</string>
+    <string name="ct_plan_executing">En cours</string>
+    <string name="ct_plan_completed">Terminé</string>
+    <string name="ct_plan_updated">Mis à jour</string>
+    <string name="ct_plan_cancelled">Annulé</string>
+    <string name="ct_plan_failed">Échec</string>
 </resources>

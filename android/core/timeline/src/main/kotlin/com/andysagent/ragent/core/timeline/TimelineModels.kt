@@ -126,6 +126,8 @@ sealed interface TimelineItem {
         val interactionMode: String? = null,
         val source: String? = null,
         val runId: String? = null,
+        /** State transitions retain the proposal revision and the card's original position. */
+        val stateSeq: Long = seq,
     ) : TimelineItem
 }
 
@@ -446,6 +448,15 @@ class TimelineEngine {
                     else mergeMessageMetadataJson(current.metadataJson, event.metadataJson)
                 latestEventByEntity[entityKey] = if (current == null) {
                     event
+                } else if (event.planId != null && event.planId == current.planId) {
+                    event.copy(
+                        seq = current.seq, lastEventSeq = event.lastEventSeq ?: event.seq, metadataJson = mergedMetadata,
+                        runId = current.runId?.takeIf(String::isNotBlank) ?: event.runId,
+                        planTitle = event.planTitle ?: current.planTitle,
+                        planBodyMarkdown = event.planBodyMarkdown.ifBlank { current.planBodyMarkdown },
+                        planItems = event.planItems.ifEmpty { current.planItems },
+                        planIntent = event.planIntent ?: current.planIntent,
+                    )
                 } else {
                     event.copy(seq = current.seq, metadataJson = mergedMetadata)
                 }
@@ -484,6 +495,8 @@ class TimelineEngine {
         previous == incoming
 
     private fun isNewer(incoming: TimelineEvent, previous: TimelineEvent): Boolean = when {
+        incoming.planId != null && incoming.planId == previous.planId && incoming.revision == previous.revision ->
+            (incoming.lastEventSeq ?: incoming.seq) > (previous.lastEventSeq ?: previous.seq)
         previous.messageState != null && previous.messageState != "streaming" && incoming.messageState == "streaming" -> false
         incoming.messageState != null && incoming.messageState != "streaming" && previous.messageState == "streaming" -> true
         incoming.messageState == "streaming" && previous.messageState == "streaming" &&
@@ -515,6 +528,8 @@ class TimelineEngine {
                 planIntent = event.planIntent,
                 interactionMode = event.interactionMode,
                 source = event.source,
+                runId = event.runId,
+                stateSeq = event.lastEventSeq ?: event.seq,
             )
         }
         val operation = event.operationKind != null
@@ -845,6 +860,7 @@ fun reconcileTimelineAsyncQuestions(items: List<TimelineItem>): List<TimelineIte
 }
 
 private fun timelineMergeKey(item: TimelineItem): String {
+    if (item is TimelineItem.Plan && item.planId.isNotBlank()) return "plan:${item.planId}"
     if (item is TimelineItem.Operation && !item.runId.isNullOrBlank() && (item.durableStartSeq ?: 0L) > 0L) {
         return "operation-start:${item.runId}:${item.durableStartSeq}"
     }
@@ -857,6 +873,26 @@ private fun timelineMergeKey(item: TimelineItem): String {
 }
 
 private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): TimelineItem {
+    if (current is TimelineItem.Plan && incoming is TimelineItem.Plan) {
+        // A page snapshot can still show the proposal while the live overlay
+        // already contains its disposition, often at the very same revision.
+        val takeIncoming = incoming.stateSeq > current.stateSeq ||
+            (incoming.stateSeq == current.stateSeq && incoming.revision > current.revision)
+        val newer = if (takeIncoming) incoming else current
+        val other = if (takeIncoming) current else incoming
+        // The first proposal owns the timeline position, even if the newer
+        // revision was fetched first or came from a different run.
+        val anchor = if (incoming.seq < current.seq ||
+            (incoming.seq == current.seq && incoming.stateSeq < current.stateSeq)) incoming else current
+        return newer.copy(
+            seq = anchor.seq,
+            runId = anchor.runId?.takeIf(String::isNotBlank)
+                ?: current.runId?.takeIf(String::isNotBlank) ?: incoming.runId,
+            bodyMarkdown = newer.bodyMarkdown.ifBlank { other.bodyMarkdown },
+            items = newer.items.ifEmpty { other.items },
+            planIntent = newer.planIntent ?: other.planIntent,
+        )
+    }
     if (current is TimelineItem.Operation && incoming is TimelineItem.Operation && current.isReasoning && incoming.isReasoning) {
         val terminal = setOf(TimelineOperationStatus.Completed, TimelineOperationStatus.Failed)
         val newer = when {

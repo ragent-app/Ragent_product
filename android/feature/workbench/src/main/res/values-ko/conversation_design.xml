@@ -39,4 +39,17 @@
     <string name="ct_preparing_send">모델을 준비하고 있습니다. 초안은 아직 전송되지 않았습니다.</string>
     <string name="ct_ready_send">준비되었습니다. 보내기를 눌러 주세요.</string>
     <string name="ct_retry_send">이 메시지를 보내려면 다시 시도하세요.</string>
+    <string name="ct_plan_title">실행 계획</string>
+    <string name="ct_plan_revise">계획 수정</string>
+    <string name="ct_plan_execute">계획 실행</string>
+    <string name="ct_plan_feedback">계획을 어떻게 수정할까요?</string>
+    <string name="ct_plan_waiting">확인 대기 중</string>
+    <string name="ct_plan_drafting">작성 중</string>
+    <string name="ct_plan_revising">수정 중</string>
+    <string name="ct_plan_approved">승인됨</string>
+    <string name="ct_plan_executing">실행 중</string>
+    <string name="ct_plan_completed">완료됨</string>
+    <string name="ct_plan_updated">업데이트됨</string>
+    <string name="ct_plan_cancelled">취소됨</string>
+    <string name="ct_plan_failed">실행 실패</string>
 </resources>

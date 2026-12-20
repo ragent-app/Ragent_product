@@ -18,10 +18,12 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,27 +54,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.agentui.AgentMarkdown
+import com.andysagent.ragent.core.agentui.AgentoMarkdownTokens
 import com.andysagent.ragent.core.agentui.AgentMessageActionBar
 import com.andysagent.ragent.core.agentui.AgentStreamingMessage
 import com.andysagent.ragent.core.agentui.ClassicForkIcon
@@ -87,6 +97,9 @@ import com.andysagent.ragent.core.agentui.R as AgentUiR
 import com.andysagent.ragent.core.designsystem.AgentoArtifactSurface
 import com.andysagent.ragent.core.designsystem.AgentoBreathingDot
 import com.andysagent.ragent.core.designsystem.AgentoButton
+import com.andysagent.ragent.core.designsystem.AgentoFrostedModalBottomSheet
+import com.andysagent.ragent.core.designsystem.AgentoTextField
+import com.andysagent.ragent.core.designsystem.LocalModalBottomSheetDismiss
 import com.andysagent.ragent.core.designsystem.AgentoProgressBar
 import com.andysagent.ragent.core.designsystem.AgentoFrostedGlassBox
 import com.andysagent.ragent.core.designsystem.AgentoGlassSurface
@@ -149,6 +162,8 @@ fun TurnTimelineView(
     onSubmitAsyncQuestionReplies: ((List<AsyncQuestionReply>, String) -> Unit)? = null,
     answeredAsyncIds: Set<String> = emptySet(),
     onQuickReplyAsyncFollowup: ((String, String) -> Unit)? = null,
+    onRevisePlan: ((TimelineItem.Plan) -> Unit)? = null,
+    actionablePlanId: String? = null,
 ) {
     val timelineUriHandler = LocalTimelineUriHandler.current ?: LocalUriHandler.current
     CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) {
@@ -163,7 +178,7 @@ fun TurnTimelineView(
             UserPromptBlock(
                 prompt = prompt,
                 onBranch = onBranch?.takeIf { prompt.seq > 0L }?.let { branch -> { branch(prompt.seq, "user-continue") } },
-                onEditResend = { onEditResend(QuestionReplyEnvelopeCodec.formatEditableComposerText(prompt.text)) },
+                onEditResend = { onEditResend(prompt.text.editablePrompt()) },
                 onRetry = onRetryPendingTurn,
                 showMessageActions = showMessageActions,
                 showReadOnlyActions = showReadOnlyActions,
@@ -176,7 +191,8 @@ fun TurnTimelineView(
             // Classify replies with the full timeline. Only the live action belongs in the chat.
             val (processEntries, outsideEntries) = if (runActive) {
                 val protected = timelineEntries.filter {
-                    it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || (it is TimelineItem.Message && it.role == TimelineRole.User)
+                    it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || it.isVisiblePlan() ||
+                        (it is TimelineItem.Message && it.role == TimelineRole.User)
                 }
                 val process = timelineEntries.filterNot { it is TimelineItem.Operation || it in protected }
                 process to protected
@@ -207,7 +223,7 @@ fun TurnTimelineView(
                                 onBranch = onBranch?.takeIf { item.seq > 0L }?.let { branch -> { branch(item.seq, "user-continue") } },
                                 onEditResend = {
                                     item.requestId?.let {
-                                        onEditAdditional?.invoke(it, QuestionReplyEnvelopeCodec.formatEditableComposerText(item.text))
+                                        onEditAdditional?.invoke(it, item.text.editablePrompt())
                                     }
                                 },
                                 onRetry = onRetryPendingTurn,
@@ -263,7 +279,10 @@ fun TurnTimelineView(
                                 it is TimelineItem.Message && it.role == TimelineRole.Agent
                             }?.id)
                     }
-                    is TimelineItem.Plan -> PlanBlock(item, onPlanAction)
+                    is TimelineItem.Plan -> PlanBlock(
+                        item, onPlanAction, onRevisePlan = onRevisePlan,
+                        actionsEnabled = actionablePlanId == item.planId,
+                    )
                     is TimelineItem.Operation -> Unit
                     is TimelineItem.Notice -> {
                         val action = collaborationActions[item.id]
@@ -311,6 +330,8 @@ fun TurnTimelineView(
                 PlanBlock(
                     plan = plan,
                     onPlanAction = onPlanAction,
+                    onRevisePlan = onRevisePlan,
+                    actionsEnabled = actionablePlanId == plan.planId,
                 )
             }
         }
@@ -341,6 +362,11 @@ fun TurnTimelineView(
 }
 }
 
+private fun String.editablePrompt(): String {
+    val reply = questionReplyPrefix() ?: return this
+    return reply.trailingText.ifBlank { QuestionReplyEnvelopeCodec.formatEditableComposerText(this) }
+}
+
 /**
  * UserPromptBlock: Right-aligned, capped at 85% of the available width or 520dp.
  * Actions (Copy, Edit, Branch) accessible via long-press menu.
@@ -358,6 +384,13 @@ fun UserPromptBlock(
     canEditResend: Boolean = true,
 ) {
     val colors = LocalRagentColors.current
+    if (prompt.isReplyReceipt) {
+        // History may start after the question. Avoid showing an answer whose secrecy
+        // is unknown until the corresponding question has loaded.
+        Text(stringResource(R.string.async_question_answered_prefix), modifier.fillMaxWidth(),
+            textAlign = TextAlign.End, color = colors.secondaryContent, style = MaterialTheme.typography.bodySmall)
+        return
+    }
     val isDark = colors.canvas.red < 0.5f
     val bubbleColor = if (isDark) {
         if (colors.surfaceHigh.alpha >= 0.99f) colors.surfaceHigh else Color(0xFF1C1C22)
@@ -434,18 +467,18 @@ fun UserPromptBlock(
                     contentColor = colors.primaryContent,
                     shadowElevation = 0.dp,
                 ) {
-                    val parsedEnvelope = remember(prompt.text) { QuestionReplyEnvelopeCodec.parse(prompt.text) }
+                    val parsedEnvelope = remember(prompt.text) { prompt.text.questionReplyPrefix() }
                     Column(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (parsedEnvelope.hasEnvelope) {
+                        if (parsedEnvelope != null) {
                             ReplyEnvelopeChips(
                                 replies = parsedEnvelope.replies,
                                 malformed = parsedEnvelope.isMalformed,
                             )
                         }
-                        val markdownBody = if (parsedEnvelope.hasEnvelope) parsedEnvelope.trailingText else prompt.text
+                        val markdownBody = parsedEnvelope?.trailingText ?: prompt.text
                         if (markdownBody.isNotBlank()) {
                             val linkMetadata = rememberResolvedMessageLinkMetadata(
                                 messageId = prompt.id,
@@ -513,7 +546,7 @@ fun UserPromptBlock(
                         onClick = {
                             menuExpanded = false
                             clipboardManager.setText(
-                                AnnotatedString(QuestionReplyEnvelopeCodec.formatReadableCopyText(prompt.text)),
+                                AnnotatedString(prompt.text.readablePrompt()),
                             )
                         },
                         leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Copy, null) },
@@ -814,93 +847,248 @@ private fun OperationItemRow(operation: TimelineItem.Operation, showTitle: Boole
 }
 
 /**
- * PlanBlock: Collapsible plan steps.
+ * Markdown proposals and step-only trackers share the same timeline card.
  */
+private fun planStateLabel(state: String): Int = when (state.lowercase()) {
+    "awaiting_decision", "ready" -> R.string.ct_plan_waiting
+    "revising" -> R.string.ct_plan_revising
+    "approved" -> R.string.ct_plan_approved
+    "active", "running", "executing", "in_progress" -> R.string.ct_plan_executing
+    "completed", "complete", "done" -> R.string.ct_plan_completed
+    "superseded" -> R.string.ct_plan_updated
+    "cancelled", "canceled" -> R.string.ct_plan_cancelled
+    "failed" -> R.string.ct_plan_failed
+    else -> R.string.ct_plan_drafting
+}
+
+@Composable
+private fun TimelineItem.Plan.displayTitle(): String = title.takeUnless {
+    it.isBlank() || it.equals("Codex plan", true) || it.equals("Implementation plan", true)
+} ?: stringResource(R.string.ct_plan_title)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlanBlock(
     plan: TimelineItem.Plan,
     onPlanAction: (String, String) -> Unit,
     modifier: Modifier = Modifier,
+    onRevisePlan: ((TimelineItem.Plan) -> Unit)? = null,
+    actionsEnabled: Boolean = true,
 ) {
     val colors = LocalRagentColors.current
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    val doneCount = remember(plan.items) { plan.items.count { it.status.equals("completed", ignoreCase = true) } }
-    val totalCount = plan.items.size
+    val clipboard = LocalClipboardManager.current
+    val body = plan.bodyMarkdown.trim()
+    val copyText = remember(body, plan.items) {
+        body.ifBlank {
+            plan.items.mapIndexed { index, step ->
+                val mark = if (step.status.equals("completed", true)) "[x] " else ""
+                "${index + 1}. $mark${step.text}"
+            }.joinToString("\n")
+        }
+    }
+    val title = plan.displayTitle()
+    val stateLabel = planStateLabel(plan.state)
+    val tone = when (stateLabel) {
+        R.string.ct_plan_completed -> colors.success
+        R.string.ct_plan_failed -> colors.error
+        R.string.ct_plan_updated, R.string.ct_plan_cancelled -> colors.secondaryContent
+        else -> colors.accentPrimary
+    }
+    val awaitingDecision = plan.awaitsPlanDecision() && copyText.isNotBlank()
+    var expanded by rememberSaveable(plan.planId) { mutableStateOf(true) }
+    val toggle = stringResource(if (expanded) R.string.timeline_details_hide else R.string.timeline_details_show)
+    val shape = RoundedCornerShape(20.dp)
 
-    AgentoArtifactSurface(
-        title = plan.title.ifBlank { "Task Plan" },
-        subtitle = if (totalCount > 0) "$doneCount / $totalCount" else null,
-        glyph = AgentoWebGlyph.TargetArrow,
-        badge = {
+    Surface(
+        modifier = modifier.fillMaxWidth().ragentComposerShadow(shape),
+        shape = shape,
+        color = if (colors.canvas.red < .5f) colors.surfaceLow else lerp(colors.paper, colors.canvas, .8f),
+        border = BorderStroke(.5.dp, colors.primaryContent.copy(alpha = .16f)),
+    ) {
+        Column {
             Row(
+                Modifier.fillMaxWidth().clickable(enabled = copyText.isNotBlank(), onClickLabel = toggle) {
+                    expanded = !expanded
+                }.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (expanded) 12.dp else 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AgentoWebIcon(
-                    glyph = AgentoWebGlyph.ChevronDown,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(14.dp)
-                        .rotate(if (expanded) 180f else 0f),
-                    tint = colors.secondaryContent,
+                AgentoWebIcon(AgentoWebGlyph.Edit, null, Modifier.size(16.dp), tint = colors.primaryContent)
+                Text(
+                    title, Modifier.weight(1f), color = colors.primaryContent,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(stateLabel),
+                    Modifier.background(tone.copy(alpha = .09f), CircleShape).padding(horizontal = 9.dp, vertical = 3.dp),
+                    color = tone, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (!expanded && copyText.isNotBlank()) AgentoWebIcon(
+                    AgentoWebGlyph.ChevronRight,
+                    null, Modifier.size(14.dp), tint = colors.secondaryContent,
                 )
             }
-        },
-        modifier = modifier.clickable { expanded = !expanded },
-    ) {
-        if (totalCount > 0) {
-            AgentoProgressBar(
-                progress = doneCount.toFloat() / totalCount.toFloat(),
-                accentColor = colors.accentPrimary,
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                plan.items.forEach { step ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+            AnimatedVisibility(visible = expanded && copyText.isNotBlank()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (body.isNotBlank()) {
+                        // Scale the document type hierarchy to the plan card's 14sp body.
+                        // Keep the user's font scaling and the existing dp-based layout.
+                        val density = LocalDensity.current
+                        val cardDensity = remember(density) {
+                            Density(density.density, density.fontScale * 14f / AgentoMarkdownTokens.BodyFontSize.value)
+                        }
+                        CompositionLocalProvider(LocalDensity provides cardDensity) {
+                            SelectionContainer { AgentMarkdown(markdown = body) }
+                        }
+                    } else {
+                        PlanSteps(plan.items)
+                    }
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val isDone = step.status.equals("completed", ignoreCase = true)
-                        val inProgress = step.status.equals("in_progress", ignoreCase = true)
-
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        isDone -> colors.stateRunning
-                                        inProgress -> colors.accentPrimary
-                                        else -> colors.surfaceHigh
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (isDone) {
-                                AgentoWebIcon(
-                                    glyph = AgentoWebGlyph.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(10.dp),
-                                    tint = Color.White,
-                                )
+                        PlanButton(stringResource(R.string.approval_operation_copy)) {
+                            clipboard.setText(AnnotatedString(copyText))
+                        }
+                        if (awaitingDecision) {
+                            if (onRevisePlan != null) {
+                                PlanButton(stringResource(R.string.ct_plan_revise), enabled = actionsEnabled) {
+                                    onRevisePlan(plan)
+                                }
+                            }
+                            PlanButton(stringResource(R.string.ct_plan_execute), enabled = actionsEnabled, primary = true) {
+                                onPlanAction(plan.planId, "execute")
                             }
                         }
-
-                        Text(
-                            text = step.text,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = if (inProgress) FontWeight.Medium else FontWeight.Normal,
-                            ),
-                            color = if (isDone) colors.secondaryContent else colors.primaryContent,
-                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The chat root owns this in-layout overlay so it survives timeline row recycling. */
+@Composable
+internal fun PlanRevisionSheet(
+    plan: TimelineItem.Plan,
+    actionsEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    val colors = LocalRagentColors.current
+    var feedback by remember(plan) { mutableStateOf("") }
+    AgentoFrostedModalBottomSheet(onDismissRequest = onDismiss, backdropLayer = null) {
+        val dismiss = LocalModalBottomSheetDismiss.current ?: onDismiss
+        val focusRequester = remember { FocusRequester() }
+        var fieldFocused by remember { mutableStateOf(false) }
+        val close = stringResource(R.string.ct_close)
+        LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = AgentoSpacing.ConversationGutter, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.ct_plan_revise), color = colors.primaryContent,
+                        fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight(630))
+                    Text(plan.displayTitle(), color = colors.secondaryContent,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Box(
+                    Modifier.size(48.dp).clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = dismiss)
+                        .semantics { contentDescription = close },
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Box(Modifier.size(36.dp).background(colors.primaryContent.copy(alpha = .05f), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        AgentoWebIcon(AgentoWebGlyph.Close, null, Modifier.size(19.dp), colors.primaryContent)
+                    }
+                }
+            }
+            AgentoTextField(
+                value = feedback,
+                onValueChange = { feedback = it },
+                label = stringResource(R.string.ct_plan_feedback),
+                modifier = if (fieldFocused) Modifier.border(
+                    1.dp, colors.accentPrimary.copy(alpha = .55f), RoundedCornerShape(14.dp)
+                ) else Modifier,
+                inputModifier = Modifier.focusRequester(focusRequester).onFocusChanged { fieldFocused = it.isFocused },
+                singleLine = false, minLines = 3, maxLines = 7,
+            )
+            val enabled = actionsEnabled && feedback.isNotBlank()
+            // Draw directly in the sheet so IME resizing cannot detach the button's layer.
+            Box(
+                modifier = Modifier.width(minOf(LocalConfiguration.current.screenWidthDp.dp * .625f, 288.dp))
+                    .heightIn(min = 50.dp)
+                    .background(if (enabled) colors.actionPrimary else colors.strongSurface, CircleShape)
+                    .clickable(enabled = enabled, role = Role.Button) {
+                        val note = feedback.trim()
+                        if (enabled && note.isNotEmpty()) {
+                            onSubmit(note)
+                            dismiss()
+                        }
+                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.ct_plan_revise),
+                    color = if (enabled) colors.actionPrimaryContent else colors.disabledContent,
+                    fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlanButton(text: String, enabled: Boolean = true, primary: Boolean = false, onClick: () -> Unit) {
+    AgentoButton(
+        text = text, onClick = onClick, enabled = enabled, secondary = !primary,
+        modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+        secondaryContainerColor = LocalRagentColors.current.primaryContent.copy(alpha = .06f),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
+        labelMaxLines = 2,
+    )
+}
+
+@Composable
+private fun PlanSteps(items: List<PlanStepItem>) {
+    if (items.isEmpty()) return
+    val colors = LocalRagentColors.current
+    val doneCount = items.count { it.status.equals("completed", true) }
+    AgentoProgressBar(progress = doneCount.toFloat() / items.size, accentColor = colors.accentPrimary)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { step ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val isDone = step.status.equals("completed", ignoreCase = true)
+                val inProgress = step.status.equals("in_progress", ignoreCase = true)
+                val mark = when {
+                    isDone -> colors.success
+                    inProgress -> colors.accentPrimary
+                    else -> colors.surfaceHigh
+                }
+                Box(Modifier.size(14.dp).background(mark, CircleShape), contentAlignment = Alignment.Center) {
+                    if (isDone) AgentoWebIcon(AgentoWebGlyph.Check, null, Modifier.size(10.dp), tint = Color.White)
+                }
+                Text(
+                    text = step.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (inProgress) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isDone) colors.secondaryContent else colors.primaryContent,
+                )
             }
         }
     }

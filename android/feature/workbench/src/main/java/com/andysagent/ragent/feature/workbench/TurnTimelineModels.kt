@@ -3,6 +3,8 @@ package com.andysagent.ragent.feature.workbench
 import androidx.compose.runtime.Immutable
 import com.andysagent.ragent.core.agentui.AgentRunStatus
 import com.andysagent.ragent.core.domain.AttachmentUploadProgress
+import com.andysagent.ragent.core.model.ParsedQuestionReplyEnvelope
+import com.andysagent.ragent.core.protocol.QuestionReplyEnvelopeCodec
 import com.andysagent.ragent.core.timeline.FileChangeItem
 import com.andysagent.ragent.core.timeline.PlanStepItem
 import com.andysagent.ragent.core.timeline.TimelineItem
@@ -31,7 +33,41 @@ data class TurnUserPrompt(
     val pendingError: String? = null,
     val seq: Long = 0L,
     val requestId: String? = null,
+    val isReplyReceipt: Boolean = false,
 )
+
+/** Keep ordinary JSON, quoted protocol examples and unrelated tagged text intact. */
+internal fun String.questionReplyPrefix(): ParsedQuestionReplyEnvelope? {
+    val raw = trimStart()
+    if (!raw.startsWith(QuestionReplyEnvelopeCodec.OPEN_TAG, ignoreCase = true)) return null
+    val close = raw.indexOf(QuestionReplyEnvelopeCodec.CLOSE_TAG, ignoreCase = true)
+    if (close < 0) return null
+    // Parse only the generated prefix. A trailing note can itself contain an example or JSON.
+    val end = close + QuestionReplyEnvelopeCodec.CLOSE_TAG.length
+    val envelope = QuestionReplyEnvelopeCodec.parse(raw.substring(0, end))
+    if (envelope.isMalformed || envelope.replies.isEmpty() ||
+        envelope.replies.any { it.questionItemId.isBlank() || it.answer.isBlank() }) return null
+    return envelope.copy(trailingText = raw.substring(end).trimStart())
+}
+
+internal fun String.readablePrompt(): String {
+    val reply = questionReplyPrefix() ?: return this
+    val summary = QuestionReplyEnvelopeCodec.formatReadableSummary(reply.replies)
+    return listOf(summary, reply.trailingText).filter { it.isNotBlank() }.joinToString("\n\n")
+}
+
+/** Only a leading protocol envelope corroborated by this user event can be folded into a card. */
+private fun TimelineItem.Message.confirmedQuestionReply(): ParsedQuestionReplyEnvelope? {
+    if (role != TimelineRole.User || (asyncQuestionReplies.isEmpty() && answeredQuestionItemIds.isEmpty())) return null
+    val envelope = text.questionReplyPrefix() ?: return null
+    for (reply in envelope.replies) {
+        val id = reply.questionItemId
+        val recorded = asyncQuestionReplies.firstOrNull { it.questionItemId == id }
+        if (recorded == null && id !in answeredQuestionItemIds) return null
+        if (recorded != null && recorded.answer != reply.answer) return null
+    }
+    return envelope
+}
 
 /**
  * Summary of operations (tools, commands, file edits) executed within a Turn.
@@ -200,6 +236,52 @@ internal fun TimelineItem.isProtectedAsyncEntry(): Boolean =
     this is TimelineItem.Message &&
         (asyncQuestions.isNotEmpty() || messageDelivery.equals("async", ignoreCase = true))
 
+internal fun TimelineItem.Plan.awaitsPlanDecision(): Boolean =
+    planId.isNotBlank() && !planIntent.equals("progress", ignoreCase = true) &&
+        (state.equals("awaiting_decision", ignoreCase = true) || state.equals("ready", ignoreCase = true))
+
+internal fun TimelineItem.isVisiblePlan(): Boolean =
+    this is TimelineItem.Plan && (bodyMarkdown.isNotBlank() || awaitsPlanDecision())
+
+private val proposalWrapper = Regex("""<proposed_plan\b[^>]*>([\s\S]*?)</proposed_plan>""", RegexOption.IGNORE_CASE)
+private val planWhitespace = Regex("""\s+""")
+private val fallbackPlanId = Regex("""plan-(run_[0-9a-f]{24})""")
+
+/** Older visible pages can fold a later action's run onto the original fallback proposal. */
+private fun TimelineItem.Plan.originalFallbackRun(): String? {
+    if (source != "ragent-plan-action" || planIntent.equals("progress", true)) return null
+    return fallbackPlanId.matchEntire(planId)?.groupValues?.get(1)?.takeUnless { it == runId }
+}
+
+private fun String.normalizedPlan(): String {
+    val raw = trim()
+    return planWhitespace.replace(proposalWrapper.matchEntire(raw)?.groupValues?.get(1)?.trim() ?: raw, " ")
+}
+
+/** Keep a standalone proposal or its surrounding commentary unless a matching artifact exists in the same run. */
+private fun List<TimelineItem>.withoutPlanMirrors(): List<TimelineItem> {
+    val bodies = filterIsInstance<TimelineItem.Plan>()
+        .filter { !it.runId.isNullOrBlank() && it.bodyMarkdown.isNotBlank() && !it.planIntent.equals("progress", true) }
+        .groupBy({ it.runId }, { it.bodyMarkdown.normalizedPlan() })
+    if (bodies.isEmpty()) return this
+    return mapNotNull { item ->
+        if (item !is TimelineItem.Message || item.role != TimelineRole.Agent || !item.completed ||
+            item.isProtectedAsyncEntry()) return@mapNotNull item
+        val matches = bodies[item.runId] ?: return@mapNotNull item
+        val text = when {
+            item.text.normalizedPlan() in matches -> ""
+            else -> proposalWrapper.replace(item.text) { tag ->
+                if (tag.groupValues[1].normalizedPlan() in matches) "" else tag.value
+            }
+        }
+        when {
+            text == item.text -> item
+            text.isBlank() && item.attachments.isEmpty() -> null
+            else -> item.copy(text = text.trim())
+        }
+    }
+}
+
 internal fun TimelineItem.Message.hasVisibleReplyText(): Boolean =
     role == TimelineRole.Agent && displayAgentMessageText(text).isNotBlank()
 
@@ -233,7 +315,7 @@ internal fun splitTurnEntries(
             (tail is TimelineItem.Message && !tail.isProtectedAsyncEntry() &&
                 (tail.role == TimelineRole.User || (!tail.completed && tail.hasVisibleReplyText()))) ||
                 (tail is TimelineItem.Operation && !tail.isReasoning) ||
-                tail is TimelineItem.Plan
+                (tail is TimelineItem.Plan && !tail.isVisiblePlan())
         }
         if (trailingUnsettled) -1 else candidate
     } else -1
@@ -241,20 +323,19 @@ internal fun splitTurnEntries(
         if (!allowTerminalFallback || entries.any { it is TimelineItem.Message && !it.isProtectedAsyncEntry() }) {
             return emptyList<TimelineItem>() to entries
         }
-        val protected = entries.filter { it.isProtectedAsyncEntry() }
-        val process = entries.filterNot { it.isProtectedAsyncEntry() }
-        return process to protected
+        return entries.partition { !it.isProtectedAsyncEntry() && !it.isVisiblePlan() }
     }
     // Late-arriving entries still belong to the run's process, even if a
     // finalized snapshot was projected before them.
     val afterFinal = entries.drop(finalIndex + 1)
     fun TimelineItem.isProtectedTrailingEntry(): Boolean =
-        isProtectedAsyncEntry() || isProtectedAttachmentEntry() ||
+        isProtectedAsyncEntry() || isProtectedAttachmentEntry() || isVisiblePlan() ||
             (this is TimelineItem.Message && role == TimelineRole.User) ||
             (this is TimelineItem.Message && role == TimelineRole.Agent && !completed) ||
             this is TimelineItem.Notice
     val protectedBeforeFinal = entries.take(finalIndex).filter {
-        it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || (it is TimelineItem.Message && it.role == TimelineRole.User)
+        it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || it.isVisiblePlan() ||
+            (it is TimelineItem.Message && it.role == TimelineRole.User)
     }
     val protectedAfterFinal = afterFinal.filter { it.isProtectedTrailingEntry() }
     val processEntries = entries.take(finalIndex).filterNot { it in protectedBeforeFinal } +
@@ -440,7 +521,8 @@ class TurnGroupProjector {
             currentEntries.clear()
         }
 
-        for (item in pairAnchoredItems(items)) {
+        val answeredCards = mutableMapOf<String, String>()
+        for (item in pairAnchoredItems(items).withoutPlanMirrors()) {
             if (item is TimelineItem.Message && item.role == TimelineRole.Agent &&
                 !item.requestId.isNullOrBlank() && !currentRequestId.isNullOrBlank() &&
                 item.requestId != currentRequestId &&
@@ -449,13 +531,17 @@ class TurnGroupProjector {
             when (item) {
                 is TimelineItem.Message -> {
                     if (item.role == TimelineRole.User) {
+                        val reply = item.confirmedQuestionReply()
+                        val receiptOnly = reply != null && reply.trailingText.isBlank() && item.attachments.isEmpty()
+                        if (reply != null && receiptOnly && reply.replies.all { answeredCards[it.questionItemId] == it.answer }) continue
                         flushTurn()
                         currentRequestId = item.requestId ?: item.runId
                         currentRunId = item.runId
                         currentUserPrompt = item.requestId?.let(localByRequest::get)?.takeIf { item.id == "pending-${it.requestId}" }
                             ?.let { createPendingTurnGroup(it).userPrompt } ?: TurnUserPrompt(
                             id = item.id,
-                            text = item.text,
+                            text = reply?.trailingText ?: item.text,
+                            isReplyReceipt = receiptOnly,
                             attachments = item.attachments.mapIndexed { idx, att ->
                                 ComposerAttachment(
                                     id = att.assetId ?: "att-$idx",
@@ -472,6 +558,13 @@ class TurnGroupProjector {
                             requestId = item.requestId,
                         )
                     } else if (item.role == TimelineRole.Agent) {
+                        // A partial card still offers the remaining choices. Only the completed
+                        // card renders all answers, with secret values masked by the card.
+                        if (item.asyncQuestions.isNotEmpty() && item.asyncQuestions.all { it.isAnswered }) {
+                            for (question in item.asyncQuestions) {
+                                question.answeredText?.let { answeredCards[question.id] = it }
+                            }
+                        }
                         if (currentRunId == null) currentRunId = item.runId
                         if (currentRequestId == null) {
                             currentRequestId = item.requestId ?: item.runId
@@ -524,6 +617,16 @@ class TurnGroupProjector {
         // rather than letting the most recent request claim the run's entries.
         val runByRequest = messages.filter { !it.runId.isNullOrBlank() && !it.requestId.isNullOrBlank() }
             .associate { requireNotNull(it.requestId) to requireNotNull(it.runId) }
+        val knownRuns by lazy(LazyThreadSafetyMode.NONE) {
+            items.mapNotNullTo(mutableSetOf()) {
+                when (it) {
+                    is TimelineItem.Message -> it.runId
+                    is TimelineItem.Operation -> it.runId
+                    is TimelineItem.Notice -> it.runId
+                    is TimelineItem.Plan -> if (it.source == "ragent-plan-action") null else it.runId
+                }
+            }
+        }
         fun requestAnchor(requestId: String?, runId: String?): String? = when {
             !runId.isNullOrBlank() -> "run:$runId"
             requestId != null && requestId in runByRequest -> "run:${runByRequest[requestId]}"
@@ -533,16 +636,23 @@ class TurnGroupProjector {
         val groups = linkedMapOf<String, MutableList<TimelineItem>>()
         var current = "unscoped"
         for (item in items) {
+            val originalRun = (item as? TimelineItem.Plan)?.originalFallbackRun()
+            val verifiedRun = originalRun?.takeIf { it in knownRuns }
             val anchor = when (item) {
                 is TimelineItem.Message -> requestAnchor(item.requestId, item.runId)
                 is TimelineItem.Operation -> requestAnchor(null, item.runId)
-                is TimelineItem.Plan -> requestAnchor(null, item.runId)
+                // A clipped page or an unscoped user message may not identify the original
+                // run. Follow the existing sequence order instead of a future action's run.
+                is TimelineItem.Plan -> requestAnchor(null, if (originalRun != null) verifiedRun else item.runId)
                 is TimelineItem.Notice -> requestAnchor(item.requestId, item.runId)
             }
             if (item is TimelineItem.Message && item.role == TimelineRole.User) current = anchor ?: "user:${item.id}"
-            val resolvedItem = if (item is TimelineItem.Message && item.runId.isNullOrBlank()) {
-                item.requestId?.let(runByRequest::get)?.let { item.copy(runId = it) } ?: item
-            } else item
+            val resolvedItem = when {
+                item is TimelineItem.Plan && verifiedRun != null -> item.copy(runId = verifiedRun)
+                item is TimelineItem.Message && item.runId.isNullOrBlank() ->
+                    item.requestId?.let(runByRequest::get)?.let { item.copy(runId = it) } ?: item
+                else -> item
+            }
             groups.getOrPut(anchor ?: current) { mutableListOf() }.add(resolvedItem)
         }
         return groups.values.flatMap { group ->

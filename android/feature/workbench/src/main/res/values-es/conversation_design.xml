@@ -39,4 +39,17 @@
     <string name="ct_preparing_send">Preparando el modelo. No se ha enviado el borrador.</string>
     <string name="ct_ready_send">Todo listo. Toca Enviar para enviar el borrador.</string>
     <string name="ct_retry_send">Vuelve a intentarlo para enviar este mensaje.</string>
+    <string name="ct_plan_title">Plan de ejecución</string>
+    <string name="ct_plan_revise">Revisar plan</string>
+    <string name="ct_plan_execute">Ejecutar plan</string>
+    <string name="ct_plan_feedback">¿Qué cambios quieres hacer en el plan?</string>
+    <string name="ct_plan_waiting">Por confirmar</string>
+    <string name="ct_plan_drafting">En preparación</string>
+    <string name="ct_plan_revising">En revisión</string>
+    <string name="ct_plan_approved">Aprobado</string>
+    <string name="ct_plan_executing">En ejecución</string>
+    <string name="ct_plan_completed">Completado</string>
+    <string name="ct_plan_updated">Actualizado</string>
+    <string name="ct_plan_cancelled">Cancelado</string>
+    <string name="ct_plan_failed">Error de ejecución</string>
 </resources>

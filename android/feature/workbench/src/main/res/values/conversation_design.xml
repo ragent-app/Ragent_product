@@ -39,4 +39,17 @@
     <string name="ct_preparing_send">Preparing the model. Your draft has not been sent.</string>
     <string name="ct_ready_send">Ready. Tap Send to send your draft.</string>
     <string name="ct_retry_send">Retry to send this message.</string>
+    <string name="ct_plan_title">Implementation plan</string>
+    <string name="ct_plan_revise">Revise plan</string>
+    <string name="ct_plan_execute">Execute plan</string>
+    <string name="ct_plan_feedback">How should this plan be revised?</string>
+    <string name="ct_plan_waiting">Awaiting decision</string>
+    <string name="ct_plan_drafting">Drafting</string>
+    <string name="ct_plan_revising">Revising</string>
+    <string name="ct_plan_approved">Approved</string>
+    <string name="ct_plan_executing">Executing</string>
+    <string name="ct_plan_completed">Completed</string>
+    <string name="ct_plan_updated">Updated</string>
+    <string name="ct_plan_cancelled">Cancelled</string>
+    <string name="ct_plan_failed">Failed</string>
 </resources>

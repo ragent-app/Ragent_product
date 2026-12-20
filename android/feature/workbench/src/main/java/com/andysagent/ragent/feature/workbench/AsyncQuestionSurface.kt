@@ -104,10 +104,11 @@ internal fun AsyncQuestionsCardContent(
                         tint = colors.success,
                     )
                     Text(
-                        text = "${stringResource(R.string.async_question_answered_prefix)} · $summaryLine",
+                        text = if (answeredExpanded) stringResource(R.string.async_question_answered_prefix)
+                            else "${stringResource(R.string.async_question_answered_prefix)} · $summaryLine",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.secondaryContent,
-                        maxLines = if (answeredExpanded) Int.MAX_VALUE else 1,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )

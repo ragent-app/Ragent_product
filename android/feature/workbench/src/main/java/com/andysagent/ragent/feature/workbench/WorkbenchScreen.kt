@@ -217,7 +217,6 @@ import com.andysagent.ragent.core.agentui.ToolCallUiState
 import com.andysagent.ragent.core.agentui.UserMessage
 import com.andysagent.ragent.core.agentui.UserMessageAttachment
 import com.andysagent.ragent.core.agentui.R as AgentUiR
-import com.andysagent.ragent.core.designsystem.AgentoArtifactSurface
 import com.andysagent.ragent.core.designsystem.AgentoAuraPhase
 import com.andysagent.ragent.core.designsystem.AgentoActionWidth
 import com.andysagent.ragent.core.designsystem.AgentoButton
@@ -226,7 +225,6 @@ import com.andysagent.ragent.core.designsystem.AgentoMotion
 import com.andysagent.ragent.core.designsystem.HorizonEdgeAuraSpec
 import com.andysagent.ragent.core.designsystem.LocalHorizonEdgeAuraController
 import com.andysagent.ragent.core.designsystem.LocalSystemBottomInsetPx
-import com.andysagent.ragent.core.designsystem.AgentoProgressBar
 import com.andysagent.ragent.core.designsystem.RagentCard
 import com.andysagent.ragent.core.designsystem.AgentoEmptyState
 import com.andysagent.ragent.core.designsystem.AgentoIconButton
@@ -2025,7 +2023,7 @@ private fun ChatSurface(
         turnGroupProjector.project(mergeCollaborationActions(items, collaborationActions, collaborationLabels), state.pendingTurn, state.acceptedTurns)
     }
     val lastAgentEntryIndex = remember(turnGroups) {
-        turnGroups.indexOfLast { it.finalAnswer?.completed == true }
+        turnGroups.indexOfLast { it.finalAnswer?.completed == true || it.plans.any { plan -> plan.isVisiblePlan() } }
     }
     // Restoring an idle transcript should open the last complete exchange
     // even when a lone prompt trails it. Live work still opens on its own turn.
@@ -2338,8 +2336,9 @@ private fun ChatSurface(
             // not after an arbitrary three frames.
             fun documentsAt(indices: List<Int>) = indices.flatMap { index ->
                 val turn = turnGroups.getOrNull(index) ?: return@flatMap emptyList()
-                turn.agentMessages.ifEmpty { listOfNotNull(turn.finalAnswer ?: turn.streamingAnswer) }
+                val replies = turn.agentMessages.ifEmpty { listOfNotNull(turn.finalAnswer ?: turn.streamingAnswer) }
                     .map { if (it.completed) it.text else autoCloseMarkdownSyntax(it.text) }
+                replies + turn.plans.mapNotNull { it.bodyMarkdown.trim().takeIf(String::isNotEmpty) }
             }.distinct()
             val anchorIndices = ((restorationTarget - 2).coerceAtLeast(0)..(restorationTarget + 2).coerceAtMost(turnGroups.lastIndex)).toList()
             val anchorDocs = documentsAt(anchorIndices)
@@ -2643,6 +2642,9 @@ private fun ChatSurface(
     }
     var targetOpen by rememberSaveable(state.chatTargetId, state.sessionId) { mutableStateOf(false) }
     var findOpen by rememberSaveable(state.chatTargetId, state.sessionId) { mutableStateOf(false) }
+    var revisingPlan by remember(state.chatTargetId, state.activeRemoteTargetId, state.sessionId) {
+        mutableStateOf<TimelineItem.Plan?>(null)
+    }
     val unsubmittedDraft = state.sessionId == null && state.pendingTurn == null
     val conversationTargetId = state.chatTargetId ?: state.activeRemoteTargetId
     val hasDraftContent = unsubmittedDraft && (state.composerText.isNotBlank() || attachments.isNotEmpty())
@@ -2720,7 +2722,10 @@ private fun ChatSurface(
             val reply = turn.agentMessages.lastOrNull { it.text.isNotBlank() }
                 ?: turn.finalAnswer?.takeIf { it.text.isNotBlank() }
                 ?: turn.streamingAnswer?.takeIf { it.text.isNotBlank() }
-            reply?.let {
+            val plan = turn.plans.lastOrNull { it.isVisiblePlan() }
+            if (plan != null && (reply == null || plan.seq > reply.seq)) {
+                TimelineReplySignal(turn.userPrompt?.requestId ?: turn.userPrompt?.id ?: turn.requestId ?: plan.runId ?: turn.id, plan.seq)
+            } else reply?.let {
                 TimelineReplySignal(turn.userPrompt?.requestId ?: turn.userPrompt?.id ?: turn.requestId ?: it.runId ?: turn.id, it.seq)
             }
         }
@@ -2731,7 +2736,7 @@ private fun ChatSurface(
         contentItemCount = timelineContentItemCount,
         suppressed = !state.chatOpen || readingPreparing || state.loadingOlder || olderTimelineAnchor != null ||
             imeSettling || programmaticDockScroll ||
-            composerFullscreenActive || state.runtimePickerOpen || state.effortPickerOpen ||
+            composerFullscreenActive || revisingPlan != null || state.runtimePickerOpen || state.effortPickerOpen ||
             composerActionSheetOpen || runIslandExpanded || state.sessionMenuOpen || dismissDockCard != null,
         reply = latestReplySignal,
         baselineReplies = historyTransitioning || entryPreparing || state.loadingOlder,
@@ -3942,6 +3947,8 @@ private fun ChatSurface(
                                 composerExpanded = true
                             },
                             onPlanAction = { planId, action -> onEvent(WorkbenchEvent.PlanAction(planId, action)) },
+                            onRevisePlan = { revisingPlan = it },
+                            actionablePlanId = state.actionablePlanId.takeUnless { organizationCollapsed },
                             onRetryPendingTurn = { onEvent(WorkbenchEvent.RetryPendingTurn) },
                             onOpenFileDiff = { diff -> onSetSelectedDiffFile(diff) },
                             onReport = { text -> onEvent(WorkbenchEvent.ReportAgentContent(text)) },
@@ -4127,7 +4134,9 @@ private fun ChatSurface(
                 .maxByOrNull { it.updatedAt ?: it.startedAt ?: 0L }?.currentAction
                 ?.takeIf { state.runStatus == AgentRunStatus.Working }
             val preview = turnGroups.lastOrNull()?.let { turn ->
-                turn.streamingAnswer?.text ?: turn.finalAnswer?.text ?: turn.agentMessages.lastOrNull()?.text ?: turn.userPrompt?.text
+                turn.streamingAnswer?.text ?: turn.finalAnswer?.text ?: turn.agentMessages.lastOrNull()?.text
+                    ?: turn.plans.lastOrNull { it.isVisiblePlan() }?.let { it.bodyMarkdown.ifBlank { it.title } }
+                    ?: turn.userPrompt?.text?.readablePrompt()
             }
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -4470,6 +4479,24 @@ private fun ChatSurface(
             )
         }
 
+        revisingPlan?.let { plan ->
+            val stillCurrent = state.timelineItems.any {
+                it is TimelineItem.Plan && it.planId == plan.planId && it.stateSeq == plan.stateSeq &&
+                    it.revision == plan.revision && it.awaitsPlanDecision()
+            }
+            if (!stillCurrent && !state.historyLoading) {
+                LaunchedEffect(plan) { revisingPlan = null }
+            } else {
+                PlanRevisionSheet(
+                    plan = plan,
+                    actionsEnabled = stillCurrent && state.actionablePlanId == plan.planId,
+                    onDismiss = { revisingPlan = null },
+                    onSubmit = { feedback ->
+                        onEvent(WorkbenchEvent.PlanAction(plan.planId, "revise", text = feedback))
+                    },
+                )
+            }
+        }
         if (findOpen && sessionId != null) {
             ConversationFindSheet(
                 turns = turnGroups,
@@ -4872,6 +4899,7 @@ private fun TimelineDisplayItemView(
     onEditResend: (String) -> Unit = {},
     onPlanAction: (String, String) -> Unit = { _, _ -> },
     onRetryPendingTurn: () -> Unit = {},
+    onRevisePlan: ((TimelineItem.Plan) -> Unit)? = null,
 ) {
     when (entry) {
         is ChatTimelineEntry.LiveActivity -> ToolCallCard(
@@ -4893,6 +4921,7 @@ private fun TimelineDisplayItemView(
             onRestart = onRestart,
             onEditResend = onEditResend,
             onPlanAction = onPlanAction,
+            onRevisePlan = onRevisePlan,
         )
         is ChatTimelineEntry.Pipeline -> com.andysagent.ragent.core.agentui.ToolActivityGroupCard(entry.operations)
         is ChatTimelineEntry.FileChangeGroup -> com.andysagent.ragent.core.agentui.FileChangeSummaryCard(entry.state)
@@ -5050,6 +5079,7 @@ private fun TimelineItemView(
     onRestart: (() -> Unit)? = null,
     onEditResend: (String) -> Unit = {},
     onPlanAction: (String, String) -> Unit = { _, _ -> },
+    onRevisePlan: ((TimelineItem.Plan) -> Unit)? = null,
 ) {
     when (item) {
         is TimelineItem.Message -> when (item.role) {
@@ -5106,63 +5136,8 @@ private fun TimelineItemView(
                 retryLabel = "Dismiss",
             ),
         )
-        is TimelineItem.Plan -> PlanArtifactCard(item, onPlanAction)
-    }
-}
-
-@Composable
-private fun PlanArtifactCard(
-    plan: TimelineItem.Plan,
-    onAction: (String, String) -> Unit,
-) {
-    val colors = LocalRagentColors.current
-    val doneCount = remember(plan.items) { plan.items.count { it.status == "completed" } }
-    AgentoArtifactSurface(
-        title = plan.title,
-        subtitle = "${plan.state} · r${plan.revision}",
-        glyph = AgentoWebGlyph.TargetArrow,
-        badge = if (plan.items.isNotEmpty()) {
-            {
-                Text(
-                    text = "$doneCount / ${plan.items.size}",
-                    style = RagentTextStyles.caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.accentPrimary,
-                )
-            }
-        } else null,
-        actions = {
-            AgentoButton(
-                text = "Revise",
-                onClick = { onAction(plan.planId, "revise") },
-                modifier = Modifier.weight(1f),
-                secondary = true,
-            )
-            AgentoButton(
-                text = "Execute",
-                onClick = { onAction(plan.planId, "execute") },
-                modifier = Modifier.weight(1f),
-            )
-        },
-    ) {
-        if (plan.items.isNotEmpty()) {
-            AgentoProgressBar(
-                progress = doneCount.toFloat() / plan.items.size.toFloat(),
-                accentColor = colors.accentPrimary,
-            )
-        }
-        if (plan.items.isEmpty()) {
-            Text("Preparing steps", style = RagentTextStyles.caption, color = colors.secondaryContent)
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                plan.items.forEachIndexed { index, step ->
-                    Text(
-                        text = "${if (step.status == "completed") "✓" else "○"}  ${index + 1}. ${step.text}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (step.status == "completed") colors.secondaryContent else colors.primaryContent,
-                    )
-                }
-            }
-        }
+        is TimelineItem.Plan -> PlanBlock(item, onPlanAction, onRevisePlan = onRevisePlan,
+            actionsEnabled = onRevisePlan != null)
     }
 }
 

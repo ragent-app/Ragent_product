@@ -4918,6 +4918,45 @@ button {
   gap: 8px;
 }
 
+.sheet-body:has(> .plan-revision-form) {
+  padding-bottom: max(8px, var(--safe-bottom));
+  mask-image: linear-gradient(transparent, #000 5px, #000 calc(100% - 8px), transparent);
+}
+
+.plan-revision-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+.plan-revision-form .text-input {
+  box-sizing: border-box;
+  min-height: 90px;
+  max-height: 178px;
+  padding: 11px 13px;
+  font-family: inherit;
+  line-height: 22px;
+  resize: none;
+  background: var(--action-tile-bg);
+}
+
+.plan-revision-form .text-input:placeholder-shown {
+  height: 90px;
+  padding-block: 33px;
+}
+
+.plan-revision-form .text-input:focus {
+  box-shadow: none;
+  border-color: color-mix(in srgb, var(--brand-accent) 55%, transparent);
+}
+
+.plan-revision-form .rg-action:disabled {
+  background: var(--action-tile-bg);
+  color: color-mix(in srgb, var(--text-primary) 38%, transparent);
+  opacity: 1;
+}
+
 /* Session runtime form inside Settings */
 .runtime-session-grid {
   display: grid;

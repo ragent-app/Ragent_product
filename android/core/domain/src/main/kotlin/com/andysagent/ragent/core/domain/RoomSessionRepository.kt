@@ -2529,12 +2529,46 @@ class RoomSessionRepository(
         }
         if (incomingArtifacts.isEmpty()) return existing
         val artifacts = existing.toMutableList()
+        fun SessionEventDto.planPosition() = displaySeq?.takeIf { it > 0L }
+            ?: firstSeq?.takeIf { it > 0L } ?: seq?.takeIf { it > 0L }
         incomingArtifacts.forEach { incoming ->
             val identity = incoming.planId ?: incoming.artifactId ?: incoming.entityId ?: incoming.id
             val index = artifacts.indexOfFirst { existingItem ->
                 (existingItem.planId ?: existingItem.artifactId ?: existingItem.entityId ?: existingItem.id) == identity
             }
-            if (index >= 0) artifacts[index] = incoming else artifacts += incoming
+            if (index < 0) {
+                artifacts += incoming
+                return@forEach
+            }
+            val prior = artifacts[index]
+            val original = if ((incoming.planPosition() ?: Long.MAX_VALUE) < (prior.planPosition() ?: Long.MAX_VALUE))
+                incoming else prior
+            val originalRun = original.runId?.takeIf(String::isNotBlank)
+                ?: prior.runId?.takeIf(String::isNotBlank) ?: incoming.runId
+            // An older page may supply the original anchor after a newer
+            // disposition was loaded. Never roll the state/cursor back to it.
+            if (incoming.boundarySeq() in 1L until prior.boundarySeq()) {
+                artifacts[index] = prior.copy(
+                    firstSeq = original.firstSeq ?: original.planPosition(),
+                    displaySeq = original.planPosition(), runId = originalRun,
+                )
+                return@forEach
+            }
+            // State changes can retain the original revision and omit the
+            // proposal content. Keep the card complete when Room replays it.
+            artifacts[index] = incoming.copy(
+                state = incoming.state?.takeIf(String::isNotBlank) ?: incoming.status ?: prior.state ?: prior.status,
+                revision = incoming.revision ?: prior.revision,
+                title = incoming.title?.takeIf(String::isNotBlank) ?: prior.title,
+                bodyMarkdown = incoming.bodyMarkdown?.takeIf(String::isNotBlank)
+                    ?: incoming.textContent()?.takeIf(String::isNotBlank) ?: prior.bodyMarkdown ?: prior.textContent(),
+                items = incoming.items.ifEmpty { prior.items },
+                planIntent = incoming.planIntent ?: prior.planIntent,
+                interactionMode = incoming.interactionMode ?: prior.interactionMode,
+                firstSeq = original.firstSeq ?: original.planPosition(),
+                displaySeq = original.planPosition(),
+                runId = originalRun,
+            )
         }
         return artifacts
     }
@@ -4379,11 +4413,12 @@ class RoomSessionRepository(
     ): JsonObject {
         require(sessionId.isNotBlank() && planId.isNotBlank()) { "Plan action target is required" }
         require(action == "revise" || action == "execute") { "Unsupported plan action" }
+        require(action != "revise" || text.isNotBlank()) { "Plan revision feedback is required" }
         val path = "/api/sessions/${encode(sessionId)}/plans/${encode(planId)}/actions"
         val payload = buildJsonObject {
             put("action", JsonPrimitive(action))
             put("requestId", JsonPrimitive(requestId))
-            if (text.isNotBlank()) put("text", JsonPrimitive(text.trim()))
+            if (action == "revise") put("text", JsonPrimitive(text.trim()))
         }.toString()
         val response = executePendingResponse(sessionId, requestId, "plan_action", path, payload) {
             execute(ApiRequest("POST", path, payload, requestId, requestId))

@@ -678,6 +678,13 @@ export function buildSessionDisplayEvents(history = [], {
           ...prev,
           ...next,
           seq: prev.seq || next.seq,
+          // A decision on an earlier proposal belongs to a new run. Keep
+          // the card in the turn that produced it, while updating its state.
+          ...(prev.runId && prev.runId !== next.runId ? {
+            runId: prev.runId,
+            requestId: prev.requestId,
+            responseId: prev.responseId,
+          } : {}),
           bodyMarkdown: text(next.bodyMarkdown) ? next.bodyMarkdown : (prev.bodyMarkdown || ''),
           items: Array.isArray(next.items) && next.items.length > 0 ? next.items : (prev.items || []),
           title: text(next.title) || prev.title || '',

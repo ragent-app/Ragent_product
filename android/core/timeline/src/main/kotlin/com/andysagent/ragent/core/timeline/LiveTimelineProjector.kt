@@ -275,7 +275,11 @@ class LiveTimelineProjector {
             type == "plan" || event.planId != null || event.artifactId != null
         }.forEach { event ->
             val key = renderKey(event)
-            val renderSeq = renderedEvents[key]?.seq ?: (++nextLiveRenderSeq).coerceAtLeast(durableSeq + 1L)
+            // Room retains one snapshot per plan. Render it at the original
+            // proposal, while its boundary still identifies the latest state.
+            val renderSeq = event.displaySeq?.takeIf { it > 0L }
+                ?: renderedEvents[key]?.seq ?: event.firstSeq?.takeIf { it > 0L }
+                ?: event.seq?.takeIf { it > 0L } ?: (++nextLiveRenderSeq).coerceAtLeast(durableSeq + 1L)
             upsertRenderedEvent(event, renderSeq)
         }
     }
@@ -391,7 +395,7 @@ class LiveTimelineProjector {
         val rawEntityId = if (type == "reasoning" || type == "thinking_block") reasoningEntityKey(event)
             else event.entityId ?: event.messageId ?: event.operationId ?: event.requestKey()
         val isPlan = type == "plan" || event.planId != null || event.artifactId != null
-        val planId = (event.planId ?: event.artifactId ?: rawEntityId).takeIf { it.isNotBlank() }
+        val planId = event.planId ?: event.artifactId ?: event.entityId ?: event.id
         val text = event.textContent() ?: event.detail ?: event.command
         val isReasoning = type == "reasoning" || type == "thinking_block"
         val isDelta = (type.contains("delta") || type.contains("stream") || isReasoning) && event.state != "completed"
@@ -417,7 +421,12 @@ class LiveTimelineProjector {
                 || type.contains("completed") || type.contains("done") || type.contains("finished")
         )
 
-        if (isPlan && planId != null) {
+        if (isPlan && !planId.isNullOrBlank()) {
+            val prior = previous?.takeIf { it.planId == planId }
+            val stateSeq = event.boundarySeq().takeIf { it > 0L } ?: renderSeq
+            if (prior != null && stateSeq < (prior.lastEventSeq ?: prior.seq)) return prior
+            val body = event.bodyMarkdown?.takeIf(String::isNotBlank)
+                ?: event.textContent()?.takeIf(String::isNotBlank) ?: prior?.planBodyMarkdown.orEmpty()
             val planItems = event.items.mapNotNull { item ->
                 val text = listOf("text", "step", "title").asSequence()
                     .mapNotNull { key -> item[key]?.jsonPrimitive?.contentOrNull }
@@ -433,17 +442,21 @@ class LiveTimelineProjector {
                 type = "plan",
                 requestId = event.requestId?.takeIf { it.isNotBlank() },
                 entityId = "plan:$planId",
-                revision = event.revision ?: renderSeq,
-                text = event.bodyMarkdown ?: event.textContent(),
+                revision = event.revision ?: prior?.revision ?: renderSeq,
+                lastEventSeq = stateSeq,
+                text = body,
                 planId = planId,
-                planTitle = event.title ?: "Codex plan",
-                planState = event.status ?: event.state ?: "drafting",
-                planItems = planItems,
-                planBodyMarkdown = event.bodyMarkdown ?: event.textContent().orEmpty(),
-                planIntent = event.planIntent,
-                interactionMode = event.interactionMode,
-                source = event.source,
-                runId = event.runId,
+                planTitle = event.title?.takeIf(String::isNotBlank) ?: prior?.planTitle ?: "Codex plan",
+                planState = (event.state?.takeIf(String::isNotBlank) ?: event.status?.takeIf(String::isNotBlank)
+                    ?: prior?.planState ?: "drafting").trim().lowercase(),
+                planItems = planItems.ifEmpty { prior?.planItems.orEmpty() },
+                planBodyMarkdown = body,
+                planIntent = event.planIntent ?: prior?.planIntent,
+                interactionMode = event.interactionMode ?: prior?.interactionMode,
+                source = event.source ?: prior?.source,
+                // A later run can mark the previous proposal superseded.
+                // Its state changes in place, it does not move to that run.
+                runId = prior?.runId?.takeIf(String::isNotBlank) ?: event.runId?.takeIf(String::isNotBlank),
             )
         }
 

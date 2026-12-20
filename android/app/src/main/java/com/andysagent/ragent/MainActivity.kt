@@ -1653,6 +1653,8 @@ class MainActivity : ComponentActivity() {
                     activeDecision = chatState.activeDecision,
                     submittingAsyncQuestionIds = chatState.submittingAsyncQuestionIds,
                     optimisticallyAnsweredAsyncQuestions = chatState.optimisticallyAnsweredAsyncQuestions,
+                    pendingPlanId = chatState.pendingPlanId,
+                    actionablePlanId = chatState.actionablePlanId,
                     goalDialogOpen = chatState.goalDialogOpen,
                     isLoading = chatState.isLoading,
                     submittingDerivedTurn = chatState.submittingDerivedTurn,
@@ -2326,7 +2328,7 @@ class MainActivity : ComponentActivity() {
                             is WorkbenchEvent.ApproveForSession -> chat.onEvent(ChatEvent.ApproveForSession(event.approvalId))
                             is WorkbenchEvent.ApproveAlways -> chat.onEvent(ChatEvent.ApproveAlways(event.approvalId))
                             is WorkbenchEvent.Deny -> chat.onEvent(ChatEvent.Deny(event.approvalId))
-                            is WorkbenchEvent.PlanAction -> chat.onEvent(ChatEvent.PlanAction(event.planId, event.action))
+                            is WorkbenchEvent.PlanAction -> chat.onEvent(ChatEvent.PlanAction(event.planId, event.action, event.text))
                     is WorkbenchEvent.SelectSession -> {
                                 runtimeScope.launch {
                                     val foreground = app.runtime.sessions.delegate.value

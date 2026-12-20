@@ -39,4 +39,17 @@
     <string name="ct_preparing_send">モデルを準備中です。下書きはまだ送信されていません。</string>
     <string name="ct_ready_send">準備ができました。送信をタップしてください。</string>
     <string name="ct_retry_send">このメッセージを送信するには再試行してください。</string>
+    <string name="ct_plan_title">実行計画</string>
+    <string name="ct_plan_revise">計画を修正</string>
+    <string name="ct_plan_execute">計画を実行</string>
+    <string name="ct_plan_feedback">計画をどのように修正しますか？</string>
+    <string name="ct_plan_waiting">確認待ち</string>
+    <string name="ct_plan_drafting">作成中</string>
+    <string name="ct_plan_revising">修正中</string>
+    <string name="ct_plan_approved">承認済み</string>
+    <string name="ct_plan_executing">実行中</string>
+    <string name="ct_plan_completed">完了</string>
+    <string name="ct_plan_updated">更新済み</string>
+    <string name="ct_plan_cancelled">キャンセル済み</string>
+    <string name="ct_plan_failed">実行失敗</string>
 </resources>
