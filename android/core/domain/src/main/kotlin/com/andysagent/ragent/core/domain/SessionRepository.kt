@@ -211,7 +211,7 @@ interface SessionRepository {
         error("Archiving sessions is not supported by this repository")
     }
     /** Stamps the owner review cursor that focus/attention lists use as the read marker. */
-    suspend fun markSessionReviewed(sessionId: String) {}
+    suspend fun markSessionReviewed(sessionId: String, assistantAt: Long) {}
     suspend fun compactSession(sessionId: String) {
         error("Compacting sessions is not supported by this repository")
     }

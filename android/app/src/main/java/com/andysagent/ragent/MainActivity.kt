@@ -2339,7 +2339,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             WorkbenchEvent.LoadOlderTimeline -> chat.onEvent(ChatEvent.LoadOlderTimeline)
-                            is WorkbenchEvent.MarkSessionRead -> projects.onEvent(ProjectsEvent.MarkSessionRead(event.sessionId))
+                            is WorkbenchEvent.MarkSessionRead -> projects.onEvent(
+                                ProjectsEvent.MarkSessionRead(event.sessionId, event.targetId, event.assistantAt)
+                            )
                             WorkbenchEvent.RefreshHome -> {
                                 runtimeScope.launch { runCatching { app.runtime.verifyActiveCarrier() } }
                                 projects.onEvent(ProjectsEvent.Refresh)

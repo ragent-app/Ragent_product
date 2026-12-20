@@ -125,6 +125,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -2745,14 +2748,36 @@ private fun ChatSurface(
             }
         }
     }
+    val readingObscured = !state.chatOpen || readingPreparing || state.loadingOlder || olderTimelineAnchor != null ||
+            imeSettling || programmaticDockScroll ||
+            composerFullscreenActive || revisingPlan != null || state.runtimePickerOpen || state.effortPickerOpen ||
+            composerActionSheetOpen || runIslandExpanded || state.sessionMenuOpen || dismissDockCard != null
+    val lifecycle = LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val readTarget = state.chatTargetId ?: state.activeRemoteTargetId
+    val unread = remember(state.sessions, state.sessionId) {
+        state.sessions.firstOrNull { it.id == state.sessionId &&
+            (it.lastAssistantMessageAt ?: 0L) > (it.lastReviewedAt ?: 0L) }
+    }
+    // A restored long answer starts at its first line. Opening the page or
+    // preloading a background device must never acknowledge the unseen tail.
+    val tailInView = unread != null && readTarget != null && readTarget == state.activeRemoteTargetId &&
+        !readingObscured && !organizationCollapsed && !state.visibleHistoryStale && state.visibleHistoryLoaded &&
+        state.timelineSessionId == unread.id && initiallyPositionedSessionId == unread.id &&
+        state.runStatus != AgentRunStatus.Working && state.runStatus != AgentRunStatus.WaitingApproval &&
+        latestReplySignal != null && isAtBottom && !listState.isScrollInProgress &&
+        lifecycle.value == Lifecycle.State.RESUMED && LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(tailInView, readTarget, unread?.id, unread?.lastAssistantMessageAt, latestReplySignal) {
+        if (tailInView && unread != null && readTarget != null) {
+            val stamp = unread.lastAssistantMessageAt ?: return@LaunchedEffect
+            delay(400)
+            onEvent(WorkbenchEvent.MarkSessionRead(unread.id, readTarget, stamp))
+        }
+    }
     val jumpHint = rememberTimelineJumpHint(
         sessionKey = state.activeRemoteTargetId to state.sessionId,
         listState = listState,
         contentItemCount = timelineContentItemCount,
-        suppressed = !state.chatOpen || readingPreparing || state.loadingOlder || olderTimelineAnchor != null ||
-            imeSettling || programmaticDockScroll ||
-            composerFullscreenActive || revisingPlan != null || state.runtimePickerOpen || state.effortPickerOpen ||
-            composerActionSheetOpen || runIslandExpanded || state.sessionMenuOpen || dismissDockCard != null,
+        suppressed = readingObscured,
         reply = latestReplySignal,
         baselineReplies = historyTransitioning || entryPreparing || state.loadingOlder,
         enterMillis = jumpMotion.duration(120),

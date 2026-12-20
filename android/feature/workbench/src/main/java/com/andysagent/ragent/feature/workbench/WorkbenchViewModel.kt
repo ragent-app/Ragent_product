@@ -410,7 +410,7 @@ sealed interface WorkbenchEvent {
     data object CloseProjectSessions : WorkbenchEvent
     data class SelectSession(val sessionId: String) : WorkbenchEvent
     data object LoadOlderTimeline : WorkbenchEvent
-    data class MarkSessionRead(val sessionId: String) : WorkbenchEvent
+    data class MarkSessionRead(val sessionId: String, val targetId: String, val assistantAt: Long) : WorkbenchEvent
     /** Refreshes the Home catalog without replacing the cached surface with a spinner. */
     data object RefreshHome : WorkbenchEvent
     /** Refreshes the L1/L2 catalog and triggers active carrier verification. */
@@ -5035,7 +5035,7 @@ sealed interface ProjectsEvent {
     data class ProjectFolderNameChanged(val value: String) : ProjectsEvent
     data object CreateProjectFolder : ProjectsEvent
     data object CreateProject : ProjectsEvent
-    data class MarkSessionRead(val sessionId: String) : ProjectsEvent
+    data class MarkSessionRead(val sessionId: String, val targetId: String, val assistantAt: Long) : ProjectsEvent
     data object Refresh : ProjectsEvent
     data object Retry : ProjectsEvent
     data object DismissError : ProjectsEvent
@@ -5152,8 +5152,10 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
             is ProjectsEvent.ProjectFolderNameChanged -> updateState { copy(projectFolderName = event.value) }
             ProjectsEvent.CreateProjectFolder -> createProjectFolder()
             ProjectsEvent.CreateProject -> createProject()
-            is ProjectsEvent.MarkSessionRead -> viewModelScope.launch {
-                runCatching { repository.markSessionReviewed(event.sessionId) }
+            is ProjectsEvent.MarkSessionRead -> {
+                val fixed = if (repository is SwitchingSessionRepository) repository.delegate.value else repository
+                if (fixed == null || fixed.runtimeTargetId != event.targetId) return
+                viewModelScope.launch { fixed.markSessionReviewed(event.sessionId, event.assistantAt) }
             }
             ProjectsEvent.Refresh -> requestRefresh()
             ProjectsEvent.Retry -> requestRefresh()

@@ -1871,26 +1871,31 @@ class RoomSessionRepository(
         }
     }
 
-    /**
-     * Mirrors the Web home mark-read PATCH: an optimistic local stamp keeps the
-     * focus card cleared immediately (including while offline), then the server
-     * stamp is persisted and reconciled through the canonical list projection.
-     * A transient failure keeps the optimistic dismissal instead of blocking
-     * the owner with an error banner over a benign read action.
-     */
-    override suspend fun markSessionReviewed(sessionId: String) {
-        val reviewedAt = System.currentTimeMillis()
-        val existing = dao.getSession(sessionId) ?: return
-        dao.upsertSessions(listOf(existing.copy(lastReviewedAt = reviewedAt)))
-        runCatching {
-            execute(ApiRequest(
+    override suspend fun markSessionReviewed(sessionId: String, assistantAt: Long) {
+        // Use the host's message clock. A later delivery during a slow PATCH
+        // stays unread, even if this phone's clock is ahead of the host.
+        try {
+            val existing = dao.getSession(sessionId) ?: return
+            if (assistantAt <= (existing.lastReviewedAt ?: 0L) || existing.lastAssistantMessageAt != assistantAt ||
+                existing.latestSeq <= 0L || (dao.getCursor(sessionId)?.lastAppliedSeq ?: 0L) < existing.latestSeq) return
+            val response = execute(ApiRequest(
                 "PATCH",
                 "/api/sessions/${encode(sessionId)}",
                 buildJsonObject {
-                    put("lastReviewedAt", JsonPrimitive(java.time.Instant.ofEpochMilli(reviewedAt).toString()))
+                    put("lastReviewedAt", JsonPrimitive(java.time.Instant.ofEpochMilli(assistantAt).toString()))
                 }.toString(),
             ))
-            refreshSessions()
+            if (!response.isSuccessful) return
+            database.withTransaction {
+                val latest = dao.getSession(sessionId) ?: return@withTransaction
+                if (assistantAt > (latest.lastReviewedAt ?: 0L)) {
+                    dao.upsertSessions(listOf(latest.copy(lastReviewedAt = assistantAt)))
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep the unread state for a later visit if the host is offline.
         }
     }
 
