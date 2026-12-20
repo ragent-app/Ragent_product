@@ -4691,6 +4691,29 @@ button {
 }
 
 /* Async Questions & Multi-Question Approval UI */
+.async-question-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.async-question-card .question-option-chip,
+.async-question-card .question-custom-input,
+.async-question-card .pill-btn-sm,
+.async-q-answered-head {
+  min-height: 44px;
+}
+
+.async-question-card .question-option-chip {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.async-question-card .pill-btn-sm {
+  min-width: 84px;
+  font-size: 14px;
+}
+
 .async-q-answered-card {
   margin: 6px 0;
   border-radius: 14px;

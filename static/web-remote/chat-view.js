@@ -359,6 +359,49 @@ function isUserEvent(ev) {
   return role === 'user' || type === 'user_message';
 }
 
+// An answer is part of the question card, not a second prompt. Keep ordinary
+// pasted JSON, attachments and any free text sent alongside the answers.
+function visibleUserPrompt(ev, answeredCards) {
+  const text = extractEventText(ev);
+  if (!ev.asyncQuestionReplies?.length && !ev.answeredQuestionItemIds?.length) return text;
+  const envelope = /^\s*<send_user_message_question_reply>([\s\S]*?)<\/send_user_message_question_reply>/i.exec(text);
+  if (!envelope) return text;
+  const ids = new Set(Array.isArray(ev.answeredQuestionItemIds) ? ev.answeredQuestionItemIds : []);
+  const recorded = new Map();
+  if (Array.isArray(ev.asyncQuestionReplies)) {
+    for (const reply of ev.asyncQuestionReplies) {
+      const id = reply?.questionItemId || reply?.id;
+      if (id) recorded.set(id, reply.answer ?? reply.value ?? reply.text);
+    }
+  }
+  try {
+    const replies = JSON.parse(envelope[1]);
+    if (Array.isArray(replies) && replies.length && replies.every(reply =>
+      typeof reply?.questionItemId === 'string' && reply.questionItemId
+      && typeof reply.answer === 'string' && reply.answer.trim()
+      && (recorded.has(reply.questionItemId) ? recorded.get(reply.questionItemId) === reply.answer : ids.has(reply.questionItemId)))) {
+      const extra = text.slice(envelope[0].length).trimStart();
+      // If history starts after the question, don't echo an unclassified
+      // (potentially secret) answer. Its card returns with the previous page.
+      if (extra || replies.every(reply => answeredCards.get(reply.questionItemId) === reply.answer)) return extra;
+      return t('chat.question.answered');
+    }
+  } catch { /* Keep non-protocol content intact. */ }
+  return text;
+}
+
+// Codex can supply the same questions as both a Markdown fallback and
+// structured controls. Only remove the fallback if the complete body matches.
+function questionIntro(group) {
+  const text = extractEventText(group.event);
+  if (!text || group.followup) return text;
+  const normalize = value => value.replace(/\r\n?/g, '\n').replace(/\n\s*\n/g, '\n').trim();
+  const prompts = group.items.map(q => q.promptText).join('\n');
+  const fallback = group.items.flatMap(q => [q.promptText, ...q.options.map(opt => '- ' + opt.label)]).join('\n');
+  const body = normalize(text);
+  return body === normalize(prompts) || body === normalize(fallback) ? '' : text;
+}
+
 function isNoticeEvent(ev) {
   const type = String(ev?.type || '').toLowerCase();
   const role = String(ev?.role || '').toLowerCase();
@@ -408,7 +451,13 @@ function isFinalAnswerPhase(ev) {
  * assistant reply and collapses all preceding thinking rows, tool operations, AND intermediate
  * assistant commentary into processEntries under a single quiet "处理过程 >" toggle!
  */
-function projectTurnGroups(events, isSessionWorking) {
+function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
+  const answeredCards = new Map();
+  for (const group of questionGroups) {
+    if (group.items.every(item => item.answered)) {
+      for (const item of group.items) answeredCards.set(item.id, item.answeredText);
+    }
+  }
   const rawVisible = (events || []).filter((ev) => !HIDDEN_EVENT_TYPES.has(String(ev?.type || '').toLowerCase()));
   const planBodiesByRun = new Map();
   const mergedPlanByKey = new Map();
@@ -462,7 +511,7 @@ function projectTurnGroups(events, isSessionWorking) {
   for (let i = 0; i < visible.length; i += 1) {
     const ev = visible[i];
     if (isUserEvent(ev)) {
-      const text = extractEventText(ev);
+      const text = visibleUserPrompt(ev, answeredCards);
       const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
       if (!text.trim() && !attachments.length) continue;
       current = {
@@ -4961,7 +5010,7 @@ export function createNativeChatController({
     }
 
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
-    const turns = projectTurnGroups(ctx.events, isWorking);
+    const turns = projectTurnGroups(ctx.events, isWorking, ctx.asyncQuestionGroups);
     const questionsByEvent = new Map(ctx.asyncQuestionGroups.map((group) => [group.event, group]));
 
     for (const turn of turns) {
@@ -5296,7 +5345,7 @@ export function createNativeChatController({
 
     const card = document.createElement('div');
     card.className = 'approval-card async-question-card';
-    const text = extractEventText(group.event);
+    const text = questionIntro(group);
     const attachments = Array.isArray(group.event.attachments) ? group.event.attachments : [];
     if (text || attachments.length) {
       card.appendChild(buildAssistantBlock({ text, attachments, event: group.event }));
@@ -5309,11 +5358,13 @@ export function createNativeChatController({
       return card;
     }
     if (allAnswered) {
+      if (!text && !attachments.length) card.classList.remove('approval-card');
       const chip = document.createElement('div');
       chip.className = 'async-q-answered-card';
       const headBtn = document.createElement('button');
       headBtn.type = 'button';
       headBtn.className = 'async-q-answered-head';
+      headBtn.setAttribute('aria-expanded', String(expanded));
       const summary = items.map((q) => {
         const ans = q.isSecret && q.answeredText ? '••••••' : q.answeredText;
         return ans ? `${q.promptText}: ${ans}` : q.promptText;
@@ -5323,7 +5374,7 @@ export function createNativeChatController({
       checkWrap.appendChild(createIconSvg('check', 15));
       const lbl = document.createElement('span');
       lbl.className = 'async-q-answered-summary';
-      lbl.textContent = `${t('chat.question.answered')} · ${summary}`;
+      lbl.textContent = expanded ? t('chat.question.answered') : `${t('chat.question.answered')} · ${summary}`;
       headBtn.append(checkWrap, lbl, createIconSvg(expanded ? 'chevron-down' : 'chevron-right', 14));
       headBtn.addEventListener('click', () => {
         if (expanded) ctx.expandedAnsweredQuestions.delete(group.key);
@@ -5370,7 +5421,7 @@ export function createNativeChatController({
       const st = stateByIdx[qIdx];
       const block = document.createElement('div');
       block.className = 'question-item-block';
-      if (q.header) {
+      if (q.header && q.header !== q.promptText) {
         const h = document.createElement('div');
         h.className = 'question-item-header';
         h.textContent = q.header;
@@ -5390,6 +5441,7 @@ export function createNativeChatController({
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = `question-option-chip${st.selected.has(opt.value) ? ' is-selected' : ''}`;
+          btn.setAttribute('aria-pressed', String(st.selected.has(opt.value)));
           btn.disabled = submitting;
           btn.textContent = opt.label;
           if (opt.description) btn.title = opt.description;
@@ -5397,16 +5449,17 @@ export function createNativeChatController({
             if (q.multiSelect) {
               if (st.selected.has(opt.value)) st.selected.delete(opt.value);
               else st.selected.add(opt.value);
-              btn.classList.toggle('is-selected', st.selected.has(opt.value));
             } else {
               st.selected.clear();
               st.selected.add(opt.value);
               st.custom = '';
               input.value = '';
-              for (const sibling of chipWrap.querySelectorAll('.question-option-chip')) {
-                sibling.classList.toggle('is-selected', sibling === btn);
-              }
             }
+            Array.from(chipWrap.children).forEach((chip, index) => {
+              const selected = st.selected.has(q.options[index].value);
+              chip.classList.toggle('is-selected', selected);
+              chip.setAttribute('aria-pressed', String(selected));
+            });
           });
           chipWrap.appendChild(btn);
         });
@@ -5424,7 +5477,10 @@ export function createNativeChatController({
         st.custom = input.value;
         if (!q.multiSelect && st.custom.trim()) {
           st.selected.clear();
-          block.querySelectorAll('.is-selected').forEach((btn) => btn.classList.remove('is-selected'));
+          block.querySelectorAll('.is-selected').forEach((btn) => {
+            btn.classList.remove('is-selected');
+            btn.setAttribute('aria-pressed', 'false');
+          });
         }
       });
       input.addEventListener('keydown', (event) => {
@@ -5530,7 +5586,7 @@ export function createNativeChatController({
 
   function buildPlanCard(ev) {
     const planId = String(ev?.planId || ev?.artifactId || ev?.id || '').trim();
-    const state = String(ev?.state || 'awaiting_decision').trim().toLowerCase();
+    const state = String(ev?.state || ev?.status || 'awaiting_decision').trim().toLowerCase();
     const intent = String(ev?.planIntent || 'proposal').trim().toLowerCase();
     const titleText = String(ev?.title || '').trim() || t('chat.plan.title');
     let bodyText = String(ev?.bodyMarkdown || extractEventText(ev) || '').trim();
@@ -5573,7 +5629,7 @@ export function createNativeChatController({
     }
 
     const busy = Boolean(planId && ctx.submittingPlanIds.has(planId));
-    const canAct = Boolean(planId && ctx.sessionId && intent !== 'progress' && !['executing', 'completed'].includes(state));
+    const canAct = Boolean(planId && ctx.sessionId && intent !== 'progress' && ['awaiting_decision', 'ready'].includes(state));
     const actions = document.createElement('div');
     actions.className = 'plan-card-actions';
 

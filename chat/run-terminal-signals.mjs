@@ -147,7 +147,16 @@ export function evaluateTerminalRunDeliverablesAndOperations(run, events = [], o
       || (Array.isArray(event?.publishedResultAssets) && event.publishedResultAssets.length > 0)
     )),
   );
-  const hasValidDeliverable = hasAssistantReply || hasResultArtifacts;
+  // Codex can finish a plan-mode turn with a completed proposal as its only
+  // output. Plan deltas are drafts and turn/plan/updated contains only steps.
+  const hasPlanProposal = list.some((event) => (
+    event?.type === 'plan' && event.role === 'assistant'
+    && event.source === 'codex-app-server' && event.planIntent !== 'progress'
+    && (event.state || event.status) === 'awaiting_decision'
+    && typeof event.bodyMarkdown === 'string'
+    && stripAssistantControlBlocks(event.bodyMarkdown).trim().length > 0
+  ));
+  const hasValidDeliverable = hasAssistantReply || hasResultArtifacts || hasPlanProposal;
 
   const startedToolIds = new Set();
   const terminalToolIds = new Set();
