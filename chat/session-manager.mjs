@@ -15292,9 +15292,14 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
   await assertRunStartsAllowed();
 
   const isInternalWakeupOperation = ['swarm_wakeup', 'collaboration_resume'].includes(options.internalOperation);
-  const resolvedWakeupModel = trimString(options.model)
+  // Mobile plan decisions may contain only the plan ID and feedback. Keep
+  // the exact model (including its provider suffix) checked at admission.
+  const continuingPlan = planArtifactForAction && !changedTool && !changedProfile;
+  const resolvedRunModel = trimString(options.model)
+    || (continuingPlan ? requestedScopedModel : '')
     || (isInternalWakeupOperation ? trimString(requestedScopedModel || session.model || session.codexThreadModel) : '');
-  const resolvedWakeupEffort = trimString(options.effort)
+  const resolvedRunEffort = trimString(options.effort)
+    || (continuingPlan ? trimString(targetBindingManifest.options.effort) : '')
     || (isInternalWakeupOperation ? trimString(session.effort || session.codexThreadEffort) : '');
 
   const status = {
@@ -15306,8 +15311,8 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
     promptReadyAt: nowIso(),
     tool: effectiveTool,
     providerProfile: effectiveProviderProfile || null,
-    model: resolvedWakeupModel || null,
-    effort: resolvedWakeupEffort || null,
+    model: resolvedRunModel || null,
+    effort: resolvedRunEffort || null,
     serviceTier: effectiveServiceTier,
     thinking: options.thinking === true,
     provider: effectiveProviderContract.provider || null,
@@ -15400,8 +15405,8 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
       ...(authenticatedPrincipalKind ? { authenticatedPrincipalKind } : {}),
       ...(options.temporaryControlAuthority ? { temporaryControlAuthority: options.temporaryControlAuthority } : {}),
       thinking: options.thinking === true,
-      model: resolvedWakeupModel || undefined,
-      effort: resolvedWakeupEffort || undefined,
+      model: resolvedRunModel || undefined,
+      effort: resolvedRunEffort || undefined,
       serviceTier: effectiveServiceTier,
       providerProfile: effectiveProviderProfile || undefined,
       interactionMode: effectiveInteractionMode,
