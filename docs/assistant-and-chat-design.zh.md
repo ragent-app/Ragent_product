@@ -1,4 +1,4 @@
-# Ragent 助手与普通会话统一设计及 Web 登录修复方案
+# Ragent 助手与普通会话统一设计及 Web、Android 账号认证修复方案
 
 2026-12-22 更新 · 源码基线 `main` / `edad3700` · 方案评审稿，尚未实施
 
@@ -29,7 +29,7 @@
 | 实时动作与计时 | 服务端统一选择当前动作、处理优先级和脱敏。每个平台共用摘要格式化、文案、耗时状态和终态处理 | 助手用光环胶囊，普通会话用 Agent 顶部计时行。展示容器决定是否显示计时及详情入口 |
 | 环境与模型选择 | 同一服务端能力目录、组合校验和保存逻辑，每个平台共用选择器及错误恢复流程 | 配置归属、初始选择、何时展示引导。助手按设备与用户保存，普通会话按项目或会话选择 |
 | Provider 管理 | 每个平台的设置页、助手引导和普通会话选择器共用按实例维护的加载状态、添加表单、写入校验和刷新通知 | 入口指定目标设备和完成后的返回位置，添加成功后由各入口确认是否选用 |
-| Web 认证 | Google、Ragent 账号和 Passkey 共用浏览器设备身份管理、会话建立与错误恢复。认证方式图标只在一处定义 | 各方式保留各自的身份验证步骤。登录页与账号安全页可分别指定图标尺寸和颜色 |
+| 账号认证 | Accounts 统一定义注册结果、验证阶段、设备归属和恢复动作。每个平台的 Google、Ragent 账号和 Passkey 入口共用本端设备身份管理、会话建立与错误映射。认证方式图标每端只定义一次 | Web 保留浏览器状态和 CSRF 校验，Android 保留原生签名挑战和系统凭据选择器。入口可指定图标尺寸和颜色 |
 | 执行与权限 | 同一会话执行核心、Harness 适配器、工具注册、授权判断、审批、停止和交付流程 | 传入各自工作空间、身份及已授权范围。页面不得另写权限判定或绕过审批 |
 
 **跨端联动。** 业务规则在服务端确定一次，Web 和 Android 使用同一份版本化数据契约。颜色角色、间距、圆角、字号和动效时长等可共用的设计参数维护在一份源定义中，生成 Web 样式变量和 Android 设计常量，生成结果不手工修改。平台特有的字体度量、键盘和渲染适配只在该平台公共组件内实现一次。平台渲染代码仍分别实现，两个入口都调用本平台的同一实现。
@@ -232,7 +232,7 @@
 
 以上修改集中在 Windows 执行和审批公共路径。普通会话先使用，助手接入执行核心时继承同一套行为。两个页面均不得在客户端改写命令或放宽权限。
 
-## 6. Web 登录与通行密钥
+## 6. Web 与 Android 注册、登录和通行密钥
 
 ### 6.1 Google 验证通过后，浏览器设备归属冲突
 
@@ -257,6 +257,50 @@
 
 在 Web 公共认证组件中将 Passkey 映射到[现有图标库](../static/web-remote/icons.js)的 `key-round`。登录、添加通行密钥、账号安全和二次验证入口统一读取该映射。保留按钮尺寸、文字、颜色、无障碍名称和系统验证流程。系统弹出的生物识别界面由操作系统控制。
 
+Android [登录引导](../android/feature/workbench/src/main/java/com/andysagent/ragent/feature/workbench/GoogleSignInGuideScreen.kt#L113)与[验证方式列表](../android/feature/workbench/src/main/java/com/andysagent/ragent/feature/workbench/accounts/RagentMfaViews.kt#L50)也分别指定了 `Fingerprint`。两处改读同一认证方式定义，对应现有 `AgentoWebGlyph.Key`。只调整应用内表示通行密钥的图标，保留真正表示指纹验证的图标。
+
+### 6.4 Ragent 账号全链路核查
+
+以下为现有代码路径。第 6.1 节的三次设备冲突均来自 Web Google 登录。同期排查还在 Accounts 汇总日志中看到 Web 密码接口返回 `403 web_csrf_invalid`，无法关联到截图用户。该接口同时承接密码、二次验证和 Passkey，且[等待验证也会返回 HTTP 200](../accounts/web-session-routes.mjs#L170)。仅凭路径和状态码无法判断具体方式或最终登录结果。下述注册中断、Android 换号及 Passkey 风险来自源码审查，尚未在真实账号上复现。
+
+| 阶段 | Web | Android App | Accounts 处理 |
+|---|---|---|---|
+| 注册 | [发注册邮件、提交邮箱和验证码、密码及设备证明](../static/web-remote/cloud-auth.js#L187) | [获取能力、发码、创建原生挑战并提交注册](../android/core/auth/src/main/kotlin/com/andysagent/ragent/core/auth/AccountSessionManager.kt#L396) | [Web](../accounts/owner-auth-broker.mjs#L4969) 和 [Android](../accounts/owner-auth-broker.mjs#L1990) 都先创建账号，再完成设备绑定和会话签发 |
+| 密码登录 | [校验浏览器挑战并提交登录](../static/web-remote/shell.js#L4325)，等待验证时保留原交易 | [以当前账号设备 ID 创建挑战](../android/core/auth/src/main/kotlin/com/andysagent/ragent/core/auth/AccountSessionManager.kt#L479)，验证时复用原签名 | [统一密码与验证方式判断](../accounts/login-factors.mjs#L262)，按已启用的方式要求邮箱验证码、TOTP 或 Passkey |
+| Passkey 直接登录 | [获取选项并调用 WebAuthn](../static/web-remote/shell.js#L4282)，通过 Web 密码接口提交断言 | [获取原生选项并提交断言](../android/core/auth/src/main/kotlin/com/andysagent/ragent/core/auth/AccountSessionManager.kt#L534)，使用原生密码接口 | 按凭据 ID 查找账号并验证断言，随后仍需完成对应端的设备绑定 |
+| 账号安全 | [创建、验证、关闭登录方式](../static/web-remote/account-security.js#L254) | [系统凭据创建与读取](../android/feature/workbench/src/main/java/com/andysagent/ragent/feature/workbench/accounts/RagentMfaViews.kt#L165) | [管理验证方式](../accounts/login-factors.mjs#L271)要求确认密码，有已启用方式时还需完成相应验证 |
+| 忘记密码 | [发送重置验证码并提交新密码](../static/web-remote/cloud-auth.js#L225) | [提交邮箱、重置码和新密码](../android/core/auth/src/main/kotlin/com/andysagent/ragent/core/auth/AccountSessionManager.kt#L420) | [重置密码](../accounts/owner-auth-broker.mjs#L4960)与登录分开，重置后重新走登录与必要验证 |
+
+### 6.5 注册成功但登录中断的恢复
+
+[账号存储](../accounts/ragent-password-store.mjs#L258)处理注册验证码和账号创建，设备归属检查发生在后续会话流程。设备冲突或响应中断时，账号可能已经创建、验证码也已消费。两端若仍停留在注册表单，再提交可能收到 `ragent_auth_email_taken`。该错误本身不能证明本次注册已成功。
+
+1. 注册、登录、找回密码分别读取服务端能力。发码按用途隔离，统一展示重发倒计时、投递失败、验证码错误、过期、次数限制和服务不可用。重发仅由用户触发，密码重置不替代其他已启用的验证。
+2. Accounts 区分“尚未创建”“已创建，待绑定设备”“等待二次验证”“会话已建立”。为注册提交绑定一次请求标识，结果未知时仅在原受验证交易中查询或幂等恢复，禁止按邮箱公开查询注册结果。
+3. 确认已创建时显示“账号已创建，继续登录”，优先续接短期绑定流程。凭证过期则回到登录并预填邮箱。结果无法确认时提供登录和找回密码入口，不自动重复注册、发码或提交旧证明。不得将密码、验证码和断言写入持久草稿。
+4. 账号验证、设备绑定、会话保存、电脑目录加载分别处理。Web 确认当前会话，Android 确认本地会话与设备匹配后再切入工作台。目录加载失败只重试目录，不要求重新注册。
+
+### 6.6 Android 换号与两端登录恢复
+
+[Android 设备存储](../android/core/datastore/src/main/kotlin/com/andysagent/ragent/core/datastore/ClientConfigStore.kt#L579)保留一个普通账号设备 ID，退出时清除会话字段但保留该 ID。注册、密码和 Passkey 都在知道账号之前读取它。[服务端](../accounts/owner-auth-broker.mjs#L2138)拒绝将已有设备转给其他账号。[App 错误映射](../android/feature/workbench/src/main/java/com/andysagent/ragent/feature/workbench/accounts/RagentAccountAuthViewModel.kt#L365)将未专门处理的 403 归为不可用。Web 的同类冲突也可能分别显示为注册失败、密码错误或验证无效。
+
+- **设备绑定。** 第 6.2 节的两阶段流程同时覆盖原生端。现有[原生挑战](../android/core/auth/src/main/kotlin/com/andysagent/ragent/core/auth/AccountSessionManager.kt#L317)已绑定设备 ID 和公钥，不能在验证中途直接替换。保留原交易证明，完成身份验证后为选定的账号设备单独签发绑定挑战，校验两阶段关联后才签发会话。按账号隔离设备 ID 和密钥引用，核实旧设备归属后迁移。保留已有电脑配对与授权边界，不把不同登录来源的同邮箱账号自动合并。
+- **验证恢复。** 等待验证时只展示本次允许且本端可用的方式。Web 处理 CSRF、浏览器状态变化和多标签页切换，Android 处理切换账号、系统凭据窗口返回和会话被替换。过期或上下文变化时废弃旧交易，重新获取挑战；旧回调不得覆盖新会话。取消返回原入口，限流按服务端等待时间恢复。
+- **错误分流。** 优先识别设备归属冲突、撤销、账号锁定、验证码锁定、挑战失效、凭据错误及网络失败，再按 HTTP 状态兜底。服务端定义可恢复动作，两端分别本地化，禁止将归属冲突提示为密码错误或服务不可用。
+
+### 6.7 Passkey 的适用范围与恢复
+
+**账号范围。** 当前[验证方式存储](../accounts/ragent-password-store.mjs#L179)关联 Ragent 密码账号，[服务端](../accounts/login-factors.mjs#L202)按账号保存一条 Passkey 记录。现有操作是给已注册的 Ragent 账号添加通行密钥。纯 Google 账号、使用同一邮箱的其他账号和新用户不能据此推定已具备 Ragent 通行密钥。账号安全页按实际账号能力展示，登录页保留其他登录入口。多凭据管理和跨来源账号关联需另行设计。
+
+**平台条件。** [生产配置](../accounts/login-factors.mjs#L24)使用 `app.agentoncloud.com` 作为 RP ID。核查时[线上应用关联文件](https://app.agentoncloud.com/.well-known/assetlinks.json)包含正式 Android 包及 Play、GitHub 两个签名，与服务端原生来源配置对应。调试包不在这两项中。[Android 入口](../android/app/src/main/java/com/andysagent/ragent/MainActivity.kt#L1164)按 Android 9 及以上和能力查询结果展示，查询异常会隐藏入口。Web 检查安全上下文和 WebAuthn 支持。配置对应仍需在正式签名 App 和实际浏览器中完成端到端确认。
+
+| 环节 | 两端共同处理 |
+|---|---|
+| 添加 | 区分无资格、能力查询失败、系统不支持和用户取消。系统创建凭据后等待服务端确认，再刷新账号安全状态。确认响应丢失时先重新读取绑定状态，避免重复创建 |
+| 直接登录 | 使用本次登录挑战和可发现凭据。没有匹配凭据时提供密码入口，取消后恢复选择页。验证成功后若设备冲突，继续设备绑定，保留有效通行密钥 |
+| 密码后二次验证 | 保持原账号、交易和验证方式范围。允许切换到已启用的其他方式，不能用直接登录断言代替二次验证。无其他方式时提供明确恢复说明 |
+| 停用与恢复 | 保留密码确认和已启用的二次验证。停用前提示剩余登录方式，成功后同步刷新两端。说明服务端解绑与系统凭据管理器中的本地记录分别管理，不承诺同步删除 |
+
 ## 7. 实施与验收顺序
 
 每一阶段先明确公共模块及其调用方，再让两个入口接入，最后移除该功能原有的重复逻辑。迁移期间允许保留旧数据格式的读取适配，适配器只负责转换输入，所有结果进入同一套共享规则。不得把两个页面长期分别维护列为后续优化。
@@ -265,8 +309,9 @@
 |---|---|---|
 | 1a · P0 | 先解除 Provider 全局刷新阻塞，再接通首次设置和失效恢复 | 对照 Android 连接 Windows 的刷新过程和目标实例回执，核对添加、返回选模、切机隔离及本地化修复入口。已有普通会话不压掉首次引导，草稿不丢 |
 | 1b · P0 | 修复 Windows 目录解析和拒绝后的恢复，可与 1a 并行 | 对照原会话命令结构、实际工作目录、审批记录和工具回执，确认授权范围内的查询可执行，无法验证的目标仍被拦截，失败不重复执行 |
-| 1c · P0 | Web 登录错误分流、分账号设备绑定和旧身份迁移 | 对照 Accounts 登录与绑定记录，核对切换账号后设备独立、切回原账号复用原设备、撤销仍生效，其他标签页不沿用旧授权 |
-| 1d · P1 | 统一 Web Passkey 图标，可独立交付 | 对照移动端和桌面 Web 的登录页、账号安全和验证方式选择界面，确认钥匙图标一致，按钮布局和可访问名称保持不变 |
+| 1c · P0 | Web 和 Android 注册结果恢复、分账号设备绑定与旧身份迁移 | 对照账号创建、绑定和会话记录，确认注册中断可续接、切换账号后设备独立、切回原账号复用原设备、撤销仍生效 |
+| 1d · P0 | 两端密码、二次验证和 Passkey 的错误分流及恢复 | 核对添加、直接登录、密码后验证、停用与重新登录各环节，确认旧交易不会覆盖当前账号，未完成验证时无法进入工作台 |
+| 1e · P1 | 统一 Web 和 Android Passkey 图标，可独立交付 | 对照移动端和桌面 Web、Android 登录页、账号安全和验证方式选择界面，确认钥匙图标一致，按钮布局和可访问名称保持不变 |
 | 2 | 统一输入确认、正文分段和历史投影 | 对照原生事件、服务端持久记录、Web 与 Android 真实录屏，确认追加前后正文、附件、重试和重载顺序一致 |
 | 3 | 普通会话采用助手排版，灰色气泡，动作合入计时头 | 同一运行只有一个状态入口。检查短屏、桌面、深浅主题、长正文、连续输入、键盘和手动滚动。计划、审批、队列、停止和交付物入口仍可操作 |
 | 4 | 助手专属会话接入执行核心与权限 | 在已授权环境按真实能力分别核对文件、命令、浏览器、联网和工具回执，检查拒绝、取消、断线及恢复，不以模型口头回答作为成功证据 |
@@ -276,7 +321,7 @@
 
 ### 7.1 每阶段的联动验收
 
-Web 登录验收分别核对 Google、Ragent 账号和 Passkey 的身份验证结果、浏览器设备绑定与最终会话归属。结合已授权的真实登录记录确认跨账号隔离、同账号不同登录方式复用及多标签页切换。设备归属冲突应引导恢复，不能循环提示重新加载。验收记录只保留必要的时间、阶段、状态码和脱敏关联标识，不记录令牌、密钥或账号详情。
+账号验收复用[账号注册](../tests/test-ragent-account-registration.mjs)和[登录验证方式集成检查](../tests/ragent-login-factors.integration.mjs)。后者的浏览器 Passkey 分支需明确记录是否启用。Web 和 Android 分别核对注册邮件、密码登录、重置、二次验证、Passkey、设备绑定与最终会话归属。结合已授权的真实登录记录确认跨账号隔离、同账号不同登录方式复用及多标签页切换。设备归属冲突应引导恢复，不能循环提示重新加载。验收记录只保留必要的时间、阶段、状态码和脱敏关联标识，不记录令牌、密钥或账号详情。
 
 第 1 阶段保留 Android 韩语界面连接 Windows 的操作记录，按请求标识关联服务端原因和客户端恢复入口，区分目录读取、配置保存与首次实际推理的结果。Windows 侧复用既有 [PowerShell 操作分析](../tests/test-windows-powershell-actions.mjs)、[审批策略](../tests/test-windows-approval-gate.mjs)和[终态判定](../tests/test-run-terminal-signals.mjs)检查，实际执行仍以目标实例回执为准。第 4 阶段再核对助手与普通会话在相同授权范围下的判定一致性。
 
