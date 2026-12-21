@@ -4519,17 +4519,21 @@ fun ConversationCapsuleLabel(
                     }
                 }
                 if (subtitleText != null) {
-                    Text(
-                        text = subtitleText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Normal,
-                            lineHeight = 16.sp,
-                        ),
-                        color = colors.secondaryContent.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    val subtitleStyle = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 16.sp,
                     )
+                    val subtitleColor = colors.secondaryContent.copy(alpha = 0.75f)
+                    if (hostTitle.isNullOrBlank()) {
+                        Text(subtitleText, style = subtitleStyle, color = subtitleColor,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else {
+                        // The device identifier ends the combined project / computer label.
+                        com.andysagent.ragent.core.designsystem.MobileList.DeviceName(
+                            subtitleText, Modifier, subtitleColor, subtitleStyle,
+                        )
+                    }
                 }
             }
 }
