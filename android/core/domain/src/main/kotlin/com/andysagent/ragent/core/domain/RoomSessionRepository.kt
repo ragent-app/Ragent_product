@@ -3815,6 +3815,20 @@ class RoomSessionRepository(
         })
     }
 
+    /** Share normal file receipts, bounded concurrency and relay handling with
+     * home turns, without creating a chat session or a pending chat operation. */
+    suspend fun uploadHomeAttachments(
+        sessionId: String,
+        requestId: String,
+        attachments: List<OutboundAttachment>,
+    ): List<AttachmentItemDto> {
+        require(sessionId.startsWith("vhome_") && requestId.isNotBlank() && attachments.size in 1..8)
+        return mapAttachmentBatch(attachments) { index, attachment ->
+            uploadAttachment(sessionId, stableAttachmentUploadRequestId(requestId, index),
+                quotaBatchId = requestId, attachment = attachment)
+        }
+    }
+
     private suspend fun uploadAttachment(
         sessionId: String,
         uploadRequestId: String,

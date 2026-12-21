@@ -190,6 +190,7 @@ fun ComposerActionSheet(
     sessionActions: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
     backdropLayer: GraphicsLayer? = null,
     modifier: Modifier = Modifier,
+    attachmentsOnly: Boolean = false,
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
@@ -220,7 +221,11 @@ fun ComposerActionSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = stringResource(if (more) R.string.chat_tools_more else R.string.chat_add_title),
+                    text = stringResource(when {
+                        attachmentsOnly -> com.andysagent.ragent.core.agentui.R.string.agentui_add_attachment
+                        more -> R.string.chat_tools_more
+                        else -> R.string.chat_add_title
+                    }),
                     modifier = Modifier.weight(1f).padding(start = 3.dp).testTag("composer-actions-title"),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.SemiBold,
@@ -288,23 +293,25 @@ fun ComposerActionSheet(
                         modifier = Modifier.weight(1f),
                     )
                 }
-                Spacer(Modifier.height(20.dp))
-                com.andysagent.ragent.core.agentui.ConversationSheetGroup {
-                    if (onRunSettings != null) {
+                if (!attachmentsOnly) {
+                    Spacer(Modifier.height(20.dp))
+                    com.andysagent.ragent.core.agentui.ConversationSheetGroup {
+                        if (onRunSettings != null) {
+                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
+                                label = stringResource(R.string.chat_runtime_options),
+                                detail = runtimeSummary,
+                                icon = AgentoWebGlyph.Sliders,
+                                first = true,
+                                onClick = { dismissSheet(); onRunSettings() },
+                            )
+                        }
                         com.andysagent.ragent.core.agentui.ConversationSheetAction(
-                            label = stringResource(R.string.chat_runtime_options),
-                            detail = runtimeSummary,
-                            icon = AgentoWebGlyph.Sliders,
-                            first = true,
-                            onClick = { dismissSheet(); onRunSettings() },
+                            label = stringResource(R.string.chat_tools_more),
+                            icon = AgentoWebGlyph.Layer,
+                            first = onRunSettings == null,
+                            onClick = { more = true },
                         )
                     }
-                    com.andysagent.ragent.core.agentui.ConversationSheetAction(
-                        label = stringResource(R.string.chat_tools_more),
-                        icon = AgentoWebGlyph.Layer,
-                        first = onRunSettings == null,
-                        onClick = { more = true },
-                    )
                 }
             } else {
                 androidx.activity.compose.BackHandler { more = false }
@@ -935,6 +942,7 @@ fun AttachmentTray(
     backdropLayer: GraphicsLayer? = null,
     backdropOrigin: IntOffset = IntOffset.Zero,
     modifier: Modifier = Modifier,
+    onOpen: ((ComposerAttachment) -> Unit)? = null,
 ) {
     if (attachments.isEmpty() && !isEditing) return
 
@@ -1036,7 +1044,8 @@ fun AttachmentTray(
                                 onRemove = { onRemove(attachment) },
                                 backdropLayer = backdropLayer,
                                 backdropOrigin = backdropOrigin,
-                                modifier = Modifier.onSizeChanged { size ->
+                                modifier = Modifier.then(if (onOpen == null) Modifier else
+                                    Modifier.clickable { onOpen(attachment) }).onSizeChanged { size ->
                                     if (size.width > 0) {
                                         itemWidths[attachment.id] = size.width
                                     }

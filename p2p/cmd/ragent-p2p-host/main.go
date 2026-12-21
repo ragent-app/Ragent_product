@@ -669,6 +669,12 @@ func proxyRequestBody(localBase string, request httpRequest, streamedBody io.Rea
 		// Exceed the control server's 150-second chunk deadline while staying
 		// below the carrier's 180-second deadline, leaving time for a response.
 		timeout = 165 * time.Second
+	} else if tail, ok := strings.CutPrefix(req.URL.Path, "/api/responsibilities/voice/sessions/"); ok && method == http.MethodPost {
+		// The original answer and its in-flight additions share this route.
+		// Allow 90s of inference plus setup within the browser's 120s budget.
+		if session, action, _ := strings.Cut(tail, "/"); session != "" && action == "turn" {
+			timeout = 115 * time.Second
+		}
 	}
 	client := &http.Client{Timeout: timeout}
 	// Asset redirects contain signed storage URLs. Return them to the authenticated

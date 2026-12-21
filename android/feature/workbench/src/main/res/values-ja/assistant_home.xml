@@ -10,6 +10,16 @@
     <string name="ragent_home_shrink">エディターを折りたたむ</string>
     <string name="ragent_home_running">考え中…</string>
     <string name="ragent_home_listen">お話しください…</string>
+    <string name="ragent_home_mic_access">マイクの使用を許可</string>
+    <string name="ragent_home_paused">一時停止中</string>
+    <string name="ragent_home_speaking">読み上げ中…</string>
+    <string name="ragent_home_repeat">もう一度お話しください</string>
+    <string name="ragent_home_activity_overview">進捗を確認中</string>
+    <string name="ragent_home_activity_sessions">会話を確認中</string>
+    <string name="ragent_home_activity_runtime">モデルに接続中</string>
+    <string name="ragent_home_activity_approval">承認を準備中</string>
+    <string name="ragent_home_speech_unavailable">音声認識を利用できません</string>
+    <string name="ragent_home_speech_hint">文字入力に切り替えるか、端末の音声設定を確認してください。</string>
     <string name="ragent_home_setup">AI に接続</string>
     <string name="ragent_home_guide">ツールを選択し、ログインするか API キーを追加してください。</string>
     <string name="ragent_home_unavailable">アシスタントを使うには、この PC の所有者の確認が必要です。通常のチャットは引き続き利用できます。</string>
@@ -21,4 +31,14 @@
     <string name="ragent_home_prompt2">作業はどこまで進んだ？</string>
     <string name="ragent_home_prompt3">確認できるファイルは？</string>
     <string name="ragent_home_retry">再試行</string>
+    <string name="ragent_home_model_title">Ragent のモデルを選択</string>
+    <string name="ragent_home_model_detail">この質問に答えるには AI モデルが必要です。このパソコンで使うモデルを選び、「送信」をタップしてください。</string>
+    <string name="ragent_home_model_choose">モデルを選択</string>
+    <string name="ragent_home_steer_hint">補足を入力…</string>
+    <string name="ragent_home_steer_send">追記を送信</string>
+    <string name="ragent_home_steer_failed">追記を送信できませんでした。下書きは残っています。</string>
+    <string name="ragent_home_attachment_limit">1 件のメッセージに添付できるファイルは 8 個までです。</string>
+    <string name="ragent_home_upload_failed">添付ファイルをアップロードできませんでした。もう一度お試しください。</string>
+    <string name="ragent_home_steer_stashed">追記を送信できませんでした。新しい下書きはそのままです。</string>
+    <string name="ragent_home_steer_remove">削除</string>
 </resources>

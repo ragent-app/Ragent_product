@@ -24,6 +24,7 @@ import { readEventsPage } from './history.mjs';
 import { getRun } from './runs.mjs';
 import { getResultPacket } from './result-packets.mjs';
 import { answerHomeQuestion, resolveHomeRuntime } from './home-assistant-runtime.mjs';
+import { homeAttachmentRefs } from './home-assistant-attachments.mjs';
 
 const VOICE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS responsibility_voice_sessions (
@@ -1150,7 +1151,7 @@ export const localPassthroughAsrAdapter = {
     }
 
     const transcript = text(input.transcript, 4000);
-    if (!transcript) {
+    if (!transcript && !options.attachmentOnly) {
       const hasAudio = Boolean(input.audioBase64 || input.audioBuffer);
       return {
         ok: false,
@@ -1523,12 +1524,13 @@ const HOME_SUMMARY_LABELS = {
   es: ['Chats recientes en este equipo', 'En curso', 'Pendientes de tu decisión', 'Mensajes en cola', 'Archivos entregados recientemente', 'No se encontraron archivos recientes', 'Abre los chats para ver los detalles.'],
 };
 
-async function summarizeLocalHomeShortcut(transcript, language) {
+async function summarizeLocalHomeShortcut(transcript, language, preview) {
   const question = text(transcript, 4000).replace(/^¿|[。.？?]+$/gu, '').trim();
   const kind = HOME_SHORTCUTS.find(([, pattern]) => pattern.test(question))?.[0];
   if (!kind) return '';
   const locale = /^zh[-_](?:tw|hk|hant)/i.test(language) ? 'tw' : text(language, 32).split(/[-_]/)[0].toLowerCase();
   const [heading, running, waiting, queued, files, noFiles, hint] = HOME_SUMMARY_LABELS[locale] || HOME_SUMMARY_LABELS.en;
+  preview?.setActivity('sessions');
   const sessions = (await listSessions({ archived: false, includeVisitor: false, rootOnly: true, listSummary: true, limit: 50 }))
     .filter(row => !row.isInternalSession && row.userAddressable !== false);
   if (kind === 'files') {
@@ -1678,7 +1680,7 @@ export const deterministicButlerReasonerAdapter = {
  * Deterministic safety guard applied AFTER any reasoning adapter output.
  * Ensures no LLM/custom reasoner can bypass visual approval or execute writes via voice.
  */
-function enforceVoiceSafetyPolicy({ utterance, reasonerOutput, responsibilitySnapshot }) {
+function enforceVoiceSafetyPolicy({ utterance, reasonerOutput, responsibilitySnapshot, homeAnswer = false }) {
   for (const rule of HIGH_RISK_ACTION_RULES) {
     if (rule.pattern.test(utterance) && !isPureReadQuestion(utterance, rule)) {
       const approvalCard = buildApprovalCard({
@@ -1758,7 +1760,9 @@ function enforceVoiceSafetyPolicy({ utterance, reasonerOutput, responsibilitySna
     outcome: 'answered',
     safetyDecision: 'read_only_allowed',
     intent: text(reasonerOutput?.intent, 80) || 'query_status',
-    responseText: text(reasonerOutput?.responseText, 2000) || '已完成只读状态查询。',
+    // Isolated home answers are already bounded by the harness. The brief
+    // voice-summary limit must not cut off later replies to a follow-up.
+    responseText: text(reasonerOutput?.responseText, homeAnswer ? 0 : 2000) || '已完成只读状态查询。',
     approvalCard: null,
     draft: null,
   };
@@ -1797,7 +1801,7 @@ function mapTurnRow(row) {
   if (!row) return null;
   const asr = parseJson(row.asr_json, {});
   const ttsStream = parseJson(row.tts_json, { chunks: [], interrupted: false, completed: false });
-  const diagnostics = parseJson(row.diagnostics_json, {});
+  const { timeline, attachments, ...diagnostics } = parseJson(row.diagnostics_json, {}) || {};
   return {
     id: row.id,
     voiceSessionId: row.voice_session_id,
@@ -1815,6 +1819,8 @@ function mapTurnRow(row) {
     confidence: asr?.confidence ?? null,
     asrStatus: asr?.status || '',
     responseText: row.response_text || '',
+    ...(Array.isArray(timeline) ? { timeline } : {}),
+    ...(Array.isArray(attachments) ? { attachments } : {}),
     asr,
     ttsStream,
     interrupted: Boolean(ttsStream?.interrupted || row.status === 'interrupted'),
@@ -2140,7 +2146,105 @@ export function listVoiceAdapters() {
   return defaultVoiceAdapterRegistry.list();
 }
 
+// One live delivery channel per verified home turn. A follow-up can arrive
+// during provider startup. Submission order never determines display order.
+function createHomeSteering() {
+  let connect, closed = false, size = 0;
+  const ready = new Promise(resolve => { connect = resolve; });
+  const submissions = new Map();
+  function bind(send) {
+    if (!send) closed = true;
+    connect(send);
+  }
+  async function submit(id, message, refs) {
+    const identity = JSON.stringify([message, refs]);
+    const prior = submissions.get(id);
+    if (prior) {
+      if (prior.identity !== identity) throw error('Conflicting follow-up', 409, 'RESPONSIBILITY_CONFLICT');
+      return prior.delivery;
+    }
+    if (closed) return false;
+    if (submissions.size >= 32 || size + message.length > 16000) {
+      throw error('Too much input for one turn', 400, 'VOICE_INVALID_INPUT');
+    }
+    const entry = { identity };
+    submissions.set(id, entry);
+    size += message.length;
+    entry.delivery = ready.then(async send => {
+      if (closed || !send) return false;
+      return await send(message, id, refs) === true;
+    }).catch(() => false);
+    return entry.delivery;
+  }
+  async function finish() {
+    bind(null);
+    await Promise.all([...submissions.values()].map(entry => entry.delivery));
+  }
+  return { bind, submit, finish };
+}
+
+function createTurnPreview() {
+  let revision = 0;
+  let responseText = '';
+  let timeline;
+  let activity = '';
+  const readers = new Set();
+  function wake() {
+    for (const done of readers) done();
+  }
+  // A preview describes current work, never a history of provider events.
+  // Only these local operation names may cross the preview boundary.
+  function setActivity(next) {
+    if (responseText || next === activity || !['', 'overview', 'sessions', 'runtime', 'approval'].includes(next)) return;
+    activity = next;
+    revision++;
+    wake();
+  }
+  // Publish one coherent snapshot per revision. It contains only visible
+  // messages, never raw provider events, commentary, tools or reasoning.
+  function update(messages) {
+    timeline = messages.map(({ id, role, text, attachments }) => ({ id, role, text,
+      ...(role === 'user' && attachments?.length ? { attachments } : {}) }));
+    responseText = timeline.filter(item => item.role === 'assistant').map(item => item.text).join('\n');
+    activity = '';
+    revision++;
+    wake();
+  }
+  async function snapshot(after) {
+    if (after === revision) {
+      // Long poll without holding a database connection or queuing every token.
+      await new Promise(resolve => {
+        const done = () => {
+          clearTimeout(timeout);
+          readers.delete(done);
+          resolve();
+        };
+        const timeout = setTimeout(done, 1500);
+        readers.add(done);
+      });
+    }
+    return { schemaVersion: 1, revision, activity, responseText: revision > after ? responseText : '',
+      ...(revision > after && timeline ? { timeline } : {}) };
+  }
+  return { update, snapshot, setActivity, wake };
+}
+
 export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistry } = {}) {
+  const activeHomeTurns = new Map();
+
+  async function getHomeTurnPreview(sessionId, key, after, actor) {
+    const owner = assertOwnerActor(actor);
+    const sid = text(sessionId, 160);
+    const principalId = actor.assistantPrincipalId || owner;
+    if (!sid.startsWith('vhome_') || !text(key) || key.length > 255 || !Number.isSafeInteger(after) || after < 0) {
+      throw error('Invalid home assistant turn preview', 400, 'VOICE_INVALID_INPUT');
+    }
+    // Only verified home sessions can register a pending turn. A miss never
+    // reveals whether a session, another owner or a completed turn exists.
+    const pending = activeHomeTurns.get(JSON.stringify([principalId, sid, text(key)]));
+    return pending ? pending.preview.snapshot(after) : { schemaVersion: 1, revision: 0, activity: '', responseText: '' };
+  }
+
   async function validateSessionBindings({ responsibilityId, rootSessionId }, actor) {
     let responsibility = null;
     if (responsibilityId) {
@@ -2481,13 +2585,42 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     const principalId = scopedHome ? actor.assistantPrincipalId || owner : owner;
     if (!sid) throw error('sessionId is required', 400, 'VOICE_INVALID_INPUT');
     const idempotencyKey = text(input.idempotencyKey, 255);
+    const attachmentRefs = homeAttachmentRefs(input.attachments);
+    if (attachmentRefs.length && !sid.startsWith('vhome_')) {
+      throw error('Attachments require a home assistant session', 400, 'VOICE_INVALID_INPUT');
+    }
+    if (Object.hasOwn(input, 'steerFor')) {
+      const target = text(input.steerFor);
+      const message = text(input.transcript);
+      if (!sid.startsWith('vhome_') || !target || target.length > 255 || !idempotencyKey ||
+          idempotencyKey === target || input.idempotencyKey !== idempotencyKey || (!message && !attachmentRefs.length) || message.length > 4000 ||
+          Object.hasOwn(input, 'runtime') || input.asr || input.responsibilityId) {
+        throw error('Invalid assistant follow-up', 400, 'VOICE_INVALID_INPUT');
+      }
+      // The key includes both the authenticated principal and their singleton
+      // session. Never route a late append to the next question or a new model.
+      const pending = activeHomeTurns.get(JSON.stringify([principalId, sid, target]));
+      if (pending) {
+        const reasonerOutput = await deterministicButlerReasonerAdapter.reason({ utterance: message });
+        const policy = enforceVoiceSafetyPolicy({ utterance: message, reasonerOutput });
+        if (policy.safetyDecision !== 'read_only_allowed') {
+          throw error('Send this request separately for review', 409, 'ASSISTANT_STEER_REQUIRES_REVIEW');
+        }
+        if (await pending.steering.submit(idempotencyKey, message, attachmentRefs)) {
+          return { schemaVersion: 1, steered: true };
+        }
+      }
+      throw error('The assistant cannot accept this follow-up', 409, 'ASSISTANT_STEER_UNAVAILABLE');
+    }
     const minConfidence = resolveMinAsrConfidence(input.minConfidence);
     const turnRequestDigest = digest({
+      ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}),
       responsibilityId: text(input.responsibilityId, 160),
       transcript: text(input.asr?.transcript ?? input.transcript, 4000),
       status: text(input.asr?.status ?? input.asrStatus, 32),
       errorCode: text(input.asr?.errorCode ?? input.errorCode, 80),
       confidence: input.asr?.confidence ?? input.confidence ?? null,
+      ...(scopedHome && input.promptForRuntime === true ? { promptForRuntime: true } : {}),
       ...(Object.hasOwn(input, 'runtime') ? { runtime: input.runtime } : {}),
     });
 
@@ -2566,6 +2699,36 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       await validateSessionBindings({ responsibilityId: requestedRespId, rootSessionId: currentSession.rootSessionId }, actor);
     }
 
+    const context = { sid, principalId, input, actor, authSession, idempotencyKey, minConfidence, turnRequestDigest,
+      currentSession, historyTurns, isHome, effectiveRespId, attachmentRefs };
+    if (!isHome || !idempotencyKey) return processVoiceTurn(context);
+
+    const key = JSON.stringify([principalId, sid, idempotencyKey]);
+    const pending = activeHomeTurns.get(key);
+    if (pending) {
+      if (pending.turnRequestDigest !== turnRequestDigest) {
+        throw error('Idempotency key reused with different turn input', 409, 'RESPONSIBILITY_CONFLICT');
+      }
+      return { ...await pending.result, replayed: true };
+    }
+    const preview = createTurnPreview();
+    const steering = createHomeSteering();
+    const result = processVoiceTurn(context, preview, steering);
+    activeHomeTurns.set(key, { turnRequestDigest, result, preview, steering });
+    try {
+      return await result;
+    } finally {
+      activeHomeTurns.delete(key);
+      steering.bind(null);
+      preview.setActivity('');
+      preview.wake();
+    }
+  }
+
+  async function processVoiceTurn({
+    sid, principalId, input, actor, authSession, idempotencyKey, minConfidence, turnRequestDigest,
+    currentSession, historyTurns, isHome, effectiveRespId, attachmentRefs,
+  }, preview, steering) {
     // 2. Resolve pluggable adapters (never hardcoded models).
     const asrInput = (input.asr && typeof input.asr === 'object' && !Array.isArray(input.asr))
       ? input.asr
@@ -2595,11 +2758,13 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
 
     // 3. Run ASR first (read-only). If ASR failed / empty / low confidence -> NEVER execute writes or dispatch!
     const asrResult = await asrAdapter.transcribe(asrInput, {
+      attachmentOnly: isHome && attachmentRefs.length > 0 && !asrInput.audioBase64 && !asrInput.audioBuffer,
       minConfidence,
       language: text(input.language, 32) || currentSession.language,
       session: currentSession,
     });
 
+    if (!actor.assistantHomeOnly) preview?.setActivity('overview');
     const [responsibilitySnapshot, butlerOverview] = await Promise.all([
       buildResponsibilitySnapshot(effectiveRespId, currentSession.rootSessionId, actor),
       actor.assistantHomeOnly ? null : getButlerOverview({
@@ -2608,6 +2773,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         limit: 50,
       }, actor),
     ]);
+    preview?.setActivity('');
 
     let outcome;
     let safetyDecision;
@@ -2617,6 +2783,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     let draft = null;
     let clarificationPrompt = null;
     let runtime = isHome && input.runtime === null ? null : undefined;
+    let timeline, attachments;
     let reasonerMeta = { engineId: reasonerAdapter.id, mode: reasonerAdapter.mode, model: '' };
 
     if (!asrResult?.ok) {
@@ -2647,25 +2814,40 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         mode: text(reasonerOutput?.mode, 32) || reasonerAdapter.mode || 'deterministic',
         model: text(reasonerOutput?.model, 120) || '',
       };
+      let needsRuntime = false;
       if (isHome) {
         // Deal with actions and approval cards locally. Only a read-only
         // question may reach the explicitly selected inference provider.
         if (reasonerOutput.riskLevel === 'read') {
           const selection = Object.hasOwn(input, 'runtime') ? input.runtime : currentSession.contextSummary?.runtime ?? null;
+          if (selection != null) preview?.setActivity('runtime');
           runtime = await resolveHomeRuntime(selection);
-          if (runtime) {
+          preview?.setActivity('');
+          if (!runtime && attachmentRefs.length) {
+            needsRuntime = true;
+          } else if (runtime) {
+            const canPreview = preview && enforceVoiceSafetyPolicy({
+              utterance: asrResult.transcript, reasonerOutput, responsibilitySnapshot,
+            }).safetyDecision === 'read_only_allowed';
             const answer = await answerHomeQuestion({
-              session: currentSession, runtime, historyTurns,
+              session: currentSession, runtime, historyTurns, attachmentRefs,
               utterance: asrResult.transcript, language: asrResult.language,
+              onTimeline: canPreview ? preview.update : undefined,
+              bindSteer: canPreview ? steering.bind : undefined,
             });
+            if (steering) await steering.finish();
+            timeline = answer.timeline;
+            attachments = answer.attachments;
             reasonerOutput.responseText = answer.text;
             reasonerMeta = { engineId: 'assistant', mode: 'isolated', conversationScope: answer.conversationScope, ...runtime };
           } else if (!butlerOverview) {
             // Only the instance owner verified by inspectAssistantActor can
             // read the same sessions as the local home page. No Factory access.
             const local = actor.assistantHomeOnly && authSession?.role === 'owner' && !authSession.workspaceAccess
-              ? await summarizeLocalHomeShortcut(asrResult.transcript, asrResult.language || currentSession.language)
+              ? await summarizeLocalHomeShortcut(asrResult.transcript, asrResult.language || currentSession.language, preview)
               : '';
+            preview?.setActivity('');
+            needsRuntime = !local && input.promptForRuntime === true;
             reasonerOutput.responseText = local || (/^zh/i.test(asrResult.language || currentSession.language)
               ? '我是 Ragent。你可以在「Ragent 助手设置」中选择 Codex 或 Claude Code 来问我问题。需要让电脑执行任务时，请前往「对话」新建会话。'
               : 'I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat.');
@@ -2676,13 +2858,30 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         utterance: asrResult.transcript,
         reasonerOutput,
         responsibilitySnapshot,
+        homeAnswer: isHome && Boolean(runtime),
       });
+      if (attachmentRefs.length && guarded.safetyDecision !== 'read_only_allowed') {
+        throw error('This request needs a separate chat', 409, 'ASSISTANT_ATTACHMENT_REQUIRES_REVIEW');
+      }
+      // A configurator can keep this as an unsent draft. No pair of canned
+      // messages, playback generation or inference context is created for it.
+      if (needsRuntime && guarded.safetyDecision === 'read_only_allowed') {
+        return {
+          schemaVersion: 1, session: currentSession, outcome: 'runtime_setup_required',
+          safetyDecision: guarded.safetyDecision, mutated: false, dispatched: false,
+          transcript: asrResult.transcript, responseText: '',
+        };
+      }
       outcome = guarded.outcome;
       safetyDecision = guarded.safetyDecision;
+      if (safetyDecision !== 'read_only_allowed') timeline = undefined;
       intent = guarded.intent;
       responseText = guarded.responseText;
       approvalCard = guarded.approvalCard;
       draft = guarded.draft;
+      // The policy has produced a real card. Only report its preparation
+      // until the transaction has recorded it for visual approval.
+      if (approvalCard) preview?.setActivity('approval');
     }
 
     // 4. Atomically allocate monotonic turnSeq + playbackGeneration, optionally barge-in interrupting any active speaking turn.
@@ -2785,7 +2984,9 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         JSON.stringify(initialTts),
         approvalCard ? JSON.stringify(approvalCard) : null,
         draft ? JSON.stringify(draft) : null,
-        JSON.stringify({ safetyDecision, clarificationPrompt, reasonerMeta, requestDigest: turnRequestDigest }),
+        JSON.stringify({ safetyDecision, clarificationPrompt, reasonerMeta, requestDigest: turnRequestDigest,
+          ...(attachments?.length ? { attachments } : {}),
+          ...(timeline?.length ? { timeline } : {}) }),
         idempotencyKey,
         ts,
         ts,
@@ -2848,6 +3049,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         initialTts,
       };
     });
+    if (approvalCard) preview?.setActivity('');
 
     if (priorGenToAbort !== null) {
       const priorCtrl = activeTtsControllers.get(`${sid}:${priorGenToAbort}`);
@@ -3175,6 +3377,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     listVoiceSessions,
     createVoiceSession,
     getVoiceSession,
+    getHomeTurnPreview,
     submitVoiceTurn,
     interruptVoiceTurn,
     handoffVoiceSession,
@@ -3186,6 +3389,7 @@ const defaultVoiceButlerService = createVoiceButlerService();
 export const listVoiceSessions = (...args) => defaultVoiceButlerService.listVoiceSessions(...args);
 export const createVoiceSession = (...args) => defaultVoiceButlerService.createVoiceSession(...args);
 export const getVoiceSession = (...args) => defaultVoiceButlerService.getVoiceSession(...args);
+export const getHomeTurnPreview = (...args) => defaultVoiceButlerService.getHomeTurnPreview(...args);
 export const submitVoiceTurn = (...args) => defaultVoiceButlerService.submitVoiceTurn(...args);
 export const interruptVoiceTurn = (...args) => defaultVoiceButlerService.interruptVoiceTurn(...args);
 export const handoffVoiceSession = (...args) => defaultVoiceButlerService.handoffVoiceSession(...args);

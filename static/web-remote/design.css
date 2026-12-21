@@ -286,14 +286,67 @@ input,textarea {font-size:16px}
 }
 .pane-scroll,.assistant-thread,.sheet-body {mask-image:linear-gradient(to bottom,transparent,#000 12px,#000 calc(100% - 22px),transparent)}
 #tabHome {background:var(--rg-paper);padding-top:var(--safe-top)}
-.assistant-nav {margin:0 auto;width:100%;display:flex;justify-content:space-between;align-items:center;padding:9px 11px;min-height:62px}
+.assistant-nav {position:relative;z-index:1;margin:0 auto;width:100%;display:flex;justify-content:space-between;align-items:center;padding:9px 11px;min-height:62px}
 .assistant-nav button {display:flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;gap:5px;color:inherit}
 #homeConnPill {padding-inline:10px;max-width:80%;font-size:15px;font-weight:535;letter-spacing:-.4px}
 #homeConnPill svg {width:13px;color:var(--rg-muted)}
 #homeConnPill .conn-pill-text {max-width:none;font:inherit}
+.assistant-nav:has(.assistant-ring-dock:not(:empty)) #homeConnPill {max-width:calc(50% - 30px)}
+.assistant-ring-dock {--diameter:34px;position:absolute;inset:0;margin:auto;width:var(--diameter);height:var(--diameter);pointer-events:none}
+.assistant-ring-dock.in-voice {width:calc(var(--diameter) + 10px);height:calc(var(--diameter) + 10px)}
+.assistant-portrait {width:100%;height:100%;pointer-events:none}
+.assistant-presence {
+  position:absolute;top:calc(50% + 25px);inset-inline:20px;z-index:1;
+  height:30px;pointer-events:none;container-type:inline-size;
+  color:var(--rg-muted);font-size:13px;font-weight:500;line-height:18px
+}
+.assistant-presence-glass {
+  position:absolute;left:50%;top:50%;translate:-50% -50%;border-radius:999px;
+  display:flex;align-items:center;justify-content:center;width:max-content;height:30px;overflow:hidden;
+  background:color-mix(in srgb,var(--rg-fill) 84%,transparent);
+  -webkit-backdrop-filter:blur(16px) saturate(1.15);backdrop-filter:blur(16px) saturate(1.15);
+  box-shadow:0 2px 8px rgba(30,38,58,.045)
+}
+/* Size the ink against the dock, independently of the moving glass edge. */
+.assistant-presence-content {
+  flex:none;display:grid;place-items:center;width:max-content;min-width:54px;
+  max-width:min(274px,100cqw);box-sizing:border-box;padding:0 13px;height:30px
+}
+.assistant-presence-content.outgoing {position:absolute}
+.assistant-presence:not(.visible) .assistant-presence-glass {opacity:0}
+.assistant-presence-label {min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.assistant-beats {display:flex;align-items:center;gap:4px;height:16px}
+.assistant-presence-content[data-kind=dots] .assistant-presence-label {position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+.assistant-beats i {width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.52}
+@media(prefers-reduced-motion:no-preference) {
+  .assistant-beats i {animation:assistantBeat 1.12s ease-in-out infinite}
+  .assistant-beats i:nth-child(2) {animation-delay:.14s}
+  .assistant-beats i:nth-child(3) {animation-delay:.28s}
+}
+@keyframes assistantBeat {
+  0%,44%,100% {transform:translateY(0);opacity:.45}
+  22% {transform:translateY(-2.5px);opacity:.92}
+}
+@media(max-width:359px) {
+  .assistant-ring-dock {--diameter:30px}
+}
+@media(min-width:600px) {
+  .assistant-ring-dock {--diameter:38px}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .assistant-ring-dock:not(:empty) {transition:width .32s var(--rg-spring),height .32s var(--rg-spring)}
+  .assistant-ring-dock .vGem {transition:scale .48s ease,rotate .62s ease}
+  .assistant-ring-dock[data-phase=thinking] .vGem {scale:1.055;rotate:-9deg}
+  .assistant-ring-dock[data-phase=answering] .vGem {scale:1.025;rotate:6deg}
+}
 .assistant-stage {flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;padding:0 0 calc(70px + var(--safe-bottom))}
-.assistant-thread {flex:1;min-height:0;width:100%;max-width:780px;overflow:auto;overscroll-behavior:contain;padding:16px 20px 30px;display:flex;flex-direction:column}
-.assistant-intro {margin:auto;text-align:center;display:flex;align-items:center;flex-direction:column;padding:0 0 44px}
+.assistant-thread {flex:1;min-height:0;width:100%;max-width:780px;overflow:auto;overscroll-behavior:contain;padding:16px 20px 30px;display:flex;flex-direction:column;position:relative;container-type:size}
+/* Reserve just the ring's caption. Changing its state never shifts the log. */
+.assistant-stage.has-history .assistant-thread {
+  padding-top:32px;
+  mask-image:linear-gradient(to bottom,transparent 18px,#000 32px,#000 calc(100% - 22px),transparent)
+}
+.assistant-intro {margin:auto;text-align:center;display:flex;align-items:center;flex-direction:column;padding:0 0 44px;transition:opacity .14s ease}
 .assistant-stage:is(.choosing,.prepared) .assistant-intro {flex:none;width:100%;padding:0}
 .assistant-stage:is(.choosing,.prepared) .assistant-ring {margin-bottom:21px}
 .assistant-stage:is(.choosing,.prepared) h1 {font-size:clamp(23px,6.3vw,27px);font-weight:610}
@@ -311,6 +364,7 @@ input,textarea {font-size:16px}
   .assistant-stage.choosing .assistant-ring {width:50px;height:50px;margin-bottom:12px}
 }
 .assistant-ring {display:grid;place-items:center;width:68px;height:68px;margin-bottom:24px;transition:width .48s var(--rg-spring),height .48s var(--rg-spring)}
+.assistant-stage.has-history .assistant-ring {transition:none}
 .assistant-intro h1,.assistant-spoken {font-size:23px;line-height:1.32;font-weight:630;letter-spacing:-.8px;margin:0}
 .bSilk {width:100%;height:100%}
 .bSilk.bDay {display:var(--rg-day)}
@@ -322,7 +376,6 @@ input,textarea {font-size:16px}
 @keyframes rgBreathe {0%,100% {transform:rotate(-7deg) scale(.98)}50% {transform:rotate(12deg) scale(1.025)}}
 @keyframes rgRise {from {opacity:0;transform:translateY(36px)}}
 @keyframes rgPage {from {opacity:0;transform:translateX(15px)}}
-@keyframes rgWrite {from {clip-path:inset(0 100% 0 0)}to {clip-path:inset(0)}}
 .assistant-guide {margin:12px auto 0;max-width:290px;font-size:15px;color:var(--rg-muted);line-height:1.6}
 .assistant-setup,.assistant-review {border-radius:26px;margin-top:24px;background:var(--rg-ink);color:var(--rg-paper);font-size:15px}
 .assistant-setup {--rg-action-pad:26px}
@@ -344,18 +397,50 @@ input,textarea {font-size:16px}
   background:#315fdb;
 }
 .assistant-hints,.assistant-controls,.assistant-spoken,.assistant-expand,.assistant-history:empty {display:none}
-.assistant-stage:not(.voice,.setup):focus-within .assistant-hints {display:grid;gap:2px;margin-top:20px;animation:rgRise .32s var(--rg-spring)}
+.assistant-stage:not(.voice,.setup,.has-history):focus-within .assistant-hints {display:grid;gap:2px;margin-top:20px;animation:rgRise .32s var(--rg-spring)}
 .assistant-hints button {color:var(--rg-muted);font-size:15px;min-height:44px}
-.assistant-history {display:flex;flex-direction:column;align-items:stretch;gap:18px;line-height:1.64;overflow-wrap:anywhere;white-space:pre-wrap}
+.assistant-history,.assistant-turn {display:flex;flex:none;flex-direction:column;align-items:stretch;gap:18px;line-height:1.64;overflow-wrap:anywhere;white-space:pre-wrap}
+.assistant-history {overflow-anchor:none}
+.assistant-turn:last-child {min-height:100cqh}
+.assistant-runtime-prompt {display:flex;flex-direction:column}
+.assistant-runtime-prompt p {margin:0 4px;color:var(--rg-muted);line-height:1.55;font-size:15px}
+.assistant-runtime-prompt .rg-compact-action {background:var(--rg-accent);color:white}
 .assistant-history p {margin:0}
 .assistant-request {display:grid;gap:10px;overflow-wrap:anywhere;padding:16px 18px;border-radius:19px;background:var(--rg-card);margin-bottom:18px}
 .assistant-request p {line-height:1.55;font-size:15px;white-space:pre-wrap;margin:0}
 .assistant-request p:first-child {font-weight:600}
 .assistant-request p:nth-child(3) {font-size:13px;color:var(--rg-muted)}
 .assistant-review:disabled {color:var(--rg-muted);background:var(--rg-fill)}
-.assistant-question {align-self:flex-end;max-width:82%;background:var(--rg-fill);border-radius:21px 21px 6px 21px;padding:9px 16px;animation:rgRise .28s var(--rg-spring)}
-.assistant-wait {align-self:start;font-size:14px;color:var(--rg-muted);animation:rgWrite .4s ease}
-.assistant-stage.has-history:not(.voice) .assistant-intro,.assistant-stage.voice :is(.assistant-history,h1,.assistant-form>textarea,.assistant-form>.assistant-primary,.assistant-form>.assistant-expand) {display:none}
+.assistant-question {align-self:flex-end;max-width:min(85%,520px);display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:0;position:relative}
+.assistant-question-text {max-width:100%;background:#0078ff;color:#fff;border-radius:21px 21px 6px 21px;padding:9px 16px}
+.assistant-question-text,.assistant-answer {-webkit-user-select:text;user-select:text;cursor:text}
+.assistant-question .msg-attachments-strip {margin:0;justify-content:flex-end;max-width:100%;min-width:0}
+.assistant-question .msg-attach-chip {background:var(--rg-fill);color:var(--rg-ink);min-height:54px;min-width:min(140px,100%);border-radius:18px;padding:7px 12px 7px 10px;max-width:min(100%,340px);text-align:start;white-space:nowrap;font-size:14px;line-height:1.3}
+.assistant-question .msg-attach-chip>span {display:grid;gap:2px;min-width:0}
+.assistant-question .msg-attach-chip>span>span {overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.assistant-question .msg-attach-chip small {font-size:12px;color:var(--rg-muted)}
+.assistant-question .msg-attach-chip svg {box-sizing:content-box;padding:9px;background:var(--rg-paper);color:var(--rg-muted);border-radius:12px;flex-shrink:0}
+.assistant-question .msg-attach-preview {width:60px;height:60px;background:var(--rg-fill);color:var(--rg-muted);display:grid;place-items:center;border-radius:16px;overflow:hidden}
+.assistant-question .msg-attach-preview>* {grid-area:1 / 1}
+.assistant-question .msg-attach-img {display:block;visibility:hidden;width:60px;height:60px;object-fit:cover}
+.assistant-question .msg-attach-preview.decoded img {visibility:visible}
+.assistant-question .msg-attach-preview.decoded svg {visibility:hidden}
+.assistant-image-preview {display:block;object-fit:contain;width:100%;max-height:65dvh;border-radius:16px}
+.assistant-question .assistant-retry {margin:0;color:var(--rg-muted);text-decoration:underline}
+.assistant-uploading {position:absolute;top:-4px;right:-5px;display:grid;place-items:center;background:var(--rg-paper);width:23px;height:23px;border-radius:50%;font-size:0;pointer-events:none}
+.assistant-uploading::after {content:"";width:12px;height:12px;border-radius:50%;border:2px solid var(--rg-accent);border-top-color:transparent}
+@media(prefers-reduced-motion:no-preference){.assistant-uploading::after {animation:assistantUpload .85s linear infinite}}
+@keyframes assistantUpload {to {transform:rotate(360deg)}}
+.assistant-turn.assistant-undelivered {min-height:0}
+@keyframes assistantAppear {from {opacity:0}}
+.assistant-turn:not(.restored) .assistant-answer {animation:assistantAppear .12s ease}
+.assistant-answer strong {font-weight:600}
+.assistant-turn.arriving .assistant-answer {opacity:0;animation:none}
+.assistant-retry {align-self:flex-end;min-height:44px;margin-top:-18px;padding-inline:12px;color:var(--rg-muted);font-size:14px}
+.assistant-stage.has-history .assistant-intro {position:absolute;inset:0;justify-content:center;opacity:0;visibility:hidden;pointer-events:none;overflow-anchor:none;transition:opacity .09s ease-out,visibility 0s .09s}
+.assistant-stage.voice .assistant-form>:is(textarea,.assistant-primary,.assistant-expand,.assistant-add,.composer-attach-strip) {display:none}
+.assistant-primary {transition:opacity .14s ease}
+.assistant-primary:disabled {opacity:.4}
 .assistant-form {width:min(80%,656px);min-height:54px;flex:none;display:flex;align-items:flex-end;gap:6px;position:relative;padding:5px 6px 5px 20px;border-radius:27px;background:var(--rg-fill);transition:width .23s var(--rg-spring),border-radius .26s var(--rg-spring),background .25s}
 .assistant-form textarea {height:24px;line-height:24px;font-family:inherit;font-size:16px;flex:1;min-width:0;border:0;outline:0;background:none;color:inherit;resize:none;margin:10px 0;padding:0;transition:height .22s var(--rg-spring);overflow-y:auto;overscroll-behavior:contain}
 .assistant-form textarea::placeholder {color:var(--rg-muted)}
@@ -371,22 +456,41 @@ input,textarea {font-size:16px}
 .assistant-form.multi textarea {transition-delay:170ms}
 .assistant-form.full {width:100%;height:100%;padding-left:18px;background:var(--rg-paper)}
 .assistant-form.full textarea {height:calc(100% - 20px)!important}
+.assistant-form:has(.assistant-add:not([hidden])) {padding-inline:6px}
+.assistant-form .assistant-add {color:var(--rg-muted)}
+.assistant-form .assistant-add[hidden] {display:none}
+.assistant-stage:not(.voice) .assistant-form.with-files {display:grid;grid-template-columns:44px minmax(0,1fr) 44px;grid-template-rows:auto minmax(0,1fr);row-gap:0;border-radius:22px}
+.assistant-form.with-files textarea {width:100%}
+.assistant-form .composer-attach-strip {grid-column:1/-1;padding:5px 4px;min-width:0;overscroll-behavior-inline:contain;scrollbar-width:none}
+.assistant-form:is(.multi,.full) .composer-attach-strip {margin-inline-end:44px}
+.assistant-form .attach-draft-chip {max-width:min(208px,100%);padding:0 0 0 4px;gap:4px;border-radius:15px;background:var(--rg-paper);font-size:13px}
+.assistant-form .attach-draft-name:first-child {padding-inline-start:8px}
+.assistant-form .attach-draft-rm {color:var(--rg-muted)}
+.assistant-form .attach-draft-rm svg {width:15px;height:15px}
+.assistant-form .attach-draft-open {width:38px;height:44px}
+.assistant-form .attach-draft-thumb {width:36px;height:36px;border-radius:11px}
 .assistant-editing #bottomDockHost,.assistant-editing .assistant-thread,.assistant-editing .assistant-nav {display:none}
 .app-shell:is([data-keyboard-open=true],.assistant-editing) .assistant-stage {padding-bottom:6px}
-.assistant-stage.voice .assistant-ring {width:152px;height:152px;margin-bottom:34px}
+.assistant-stage.voice:not(.has-history) .assistant-ring {width:152px;height:152px;margin-bottom:34px}
 .assistant-stage.voice .vGem {filter:drop-shadow(0 6px 24px rgba(90,123,174,.17))}
-.assistant-stage.voice .assistant-spoken {display:block;max-width:510px;font-size:20px;max-height:25dvh;overflow:auto;animation:rgRise .29s var(--rg-spring)}
+.assistant-stage.voice .assistant-intro :is(h1,.assistant-spoken:not(:empty)) {display:block;max-width:510px;font-size:20px;max-height:25dvh;overflow:auto;animation:rgRise .29s var(--rg-spring)}
+.assistant-stage.voice .assistant-intro:has(.assistant-spoken:not(:empty)) h1 {display:none}
 .assistant-stage.voice .assistant-form {padding-inline:6px}
 .assistant-stage.voice .assistant-controls {width:100%;display:flex;align-items:center;gap:4px;animation:rgRise .32s var(--rg-spring)}
 .assistant-controls button:nth-last-child(2) {background:var(--surface-muted);color:var(--rg-muted)}
-.vWave {display:flex;justify-content:center;align-items:center;flex:1;gap:3px;margin-left:38px}
+.assistant-signal {display:flex;flex-direction:column;align-items:center;justify-content:center;flex:1;min-width:0;height:44px}
+.assistant-signal .assistant-spoken:not(:empty) {display:block;max-width:100%;overflow:auto;scrollbar-width:none;text-align:center;text-wrap:balance;font-size:13px;line-height:18px;letter-spacing:normal;font-weight:450;color:var(--rg-muted);animation:assistantAppear .16s ease}
+.assistant-signal.listening .assistant-spoken:not(:empty) {white-space:nowrap;line-height:16px;color:var(--rg-ink)}
+.assistant-signal:not(.listening):has(.assistant-spoken:not(:empty)) .vWave {display:none}
+.vWave {display:flex;justify-content:center;align-items:center;min-height:0;gap:3px;margin-left:38px}
+.assistant-signal:has(.assistant-spoken:not(:empty)) .vWave {margin-left:0}
 .vWave i {height:32px;width:3px;border-radius:2px;background:#7091cd;transform:scaleY(.1)}
 @media(max-height:530px){
   .assistant-intro {padding:0}
   .assistant-stage:not(.voice) .assistant-ring {width:46px;height:46px;margin-bottom:12px}
-  .assistant-stage.voice .assistant-ring {width:90px;height:90px;margin-bottom:15px}
+  .assistant-stage.voice:not(.has-history) .assistant-ring {width:90px;height:90px;margin-bottom:15px}
   .assistant-hints button {min-height:38px}
-  .assistant-stage:not(.voice,.setup):focus-within .assistant-hints {margin-top:8px}
+  .assistant-stage:not(.voice,.setup,.has-history):focus-within .assistant-hints {margin-top:8px}
 }
 @media(min-width:1140px) {
   .assistant-stage {padding-bottom:clamp(26px,6vh,68px)}

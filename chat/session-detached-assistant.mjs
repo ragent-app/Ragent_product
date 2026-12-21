@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'readline';
 import { join } from 'node:path';
 import { CODEX_CONTROL_HOME_DIR, CONFIG_DIR } from '../lib/config.mjs';
@@ -18,8 +18,10 @@ import { createToolInvocation, resolveCommandSpawnSpec } from './process-runner.
 import { spawnManagedProviderProcess, terminateProviderProcessTree } from '../lib/windows-managed-spawn.mjs';
 import { applyManagedRuntimeEnv } from './runtime-policy.mjs';
 import { isolatedHarnessEnvironment } from './claude-model-discovery.mjs';
+import { buildClaudeBidiUserMessage, readClaudeBidiSessionId, serializeClaudeBidiMessage } from './claude-bidi-protocol.mjs';
 import { prepareControlSideNativeProvider } from './control-side-provider.mjs';
 import { runCodexControlPrompt, runIsolatedCodexProcessPrompt } from './codex-control-prompt.mjs';
+import { createAssistantControlBlockStream } from './assistant-control-blocks.mjs';
 import { resolveRunnableSessionFolder } from './session-folder.mjs';
 import { appendUsageLedgerRecord, buildDetachedUsageLedgerRecord } from './usage-ledger.mjs';
 import { createNativeProviderRegistry } from '../lib/provider-runtime/registry.mjs';
@@ -38,6 +40,197 @@ const DETACHED_ASSISTANT_STDERR_PREVIEW_CHARS = 4_000;
 const DETACHED_ASSISTANT_OUTPUT_MAX_CHARS = 1_048_576;
 const CODEX_APP_SERVER_RUNTIME_FAMILY = 'codex-app-server-json';
 const CODEX_ONE_SHOT_RUNTIME_FAMILY = 'codex-json';
+
+// Only home Q&A has a live reader. A partial block is never evidence of a
+// successful answer. The provider's completed snapshot replaces its deltas,
+// including when the provider revises the text in that snapshot.
+function createHomeAnswer(onResponseText, onTimeline) {
+  const answers = new Map();
+  const users = new Map();
+  const ordered = [];
+  const live = typeof onResponseText === 'function' || typeof onTimeline === 'function';
+  let previous = [], lastText = '', chars = 0, lastPublishedAt = 0;
+  function start(key) {
+    if (answers.has(key)) return answers.get(key);
+    const block = { role: 'assistant', id: `answer-${answers.size}`, text: '', complete: false };
+    answers.set(key, block);
+    ordered.push(block);
+    return block;
+  }
+  function notify(callback, value) {
+    // A disappearing reader must not interrupt the request or the usage ledger.
+    try { Promise.resolve(callback?.(value)).catch(() => {}); } catch {}
+  }
+  function publish(final = false) {
+    if (!final && !live) return;
+    const timeline = [];
+    // Carry suppression across blocks, even across user messages. Never
+    // expose a partial control marker while its remaining bytes are pending.
+    const filter = createAssistantControlBlockStream();
+    for (const block of ordered) {
+      const { role, id } = block;
+      if (role === 'user') {
+        timeline.push({ role, id, text: block.text });
+      } else if ((!final || block.complete) && block.text) {
+        const text = filter.push(block.text).trim();
+        if (text) timeline.push({ role, id, text });
+      }
+    }
+    if (!final && previous.length === timeline.length && timeline.every((row, i) =>
+      row.id === previous[i].id && row.role === previous[i].role && row.text === previous[i].text)) return;
+    previous = timeline;
+    lastPublishedAt = Date.now();
+    const visible = timeline.filter(row => row.role === 'assistant').map(row => row.text).join('\n');
+    if (visible !== lastText) notify(onResponseText, visible);
+    lastText = visible;
+    notify(onTimeline, timeline);
+    return visible;
+  }
+  function update(key, text, complete) {
+    const block = start(key);
+    if (!complete && block.complete) return;
+    chars += text.length - (complete ? block.text.length : 0);
+    if (chars > DETACHED_ASSISTANT_OUTPUT_MAX_CHARS) throw new Error('Assistant response exceeds the output limit');
+    block.text = complete ? text : block.text + text;
+    block.complete = complete;
+    // Long responses can contain thousands of native deltas. Coalesce
+    // bursts, but always flush snapshots, accepted input and the final list.
+    if (complete || chars < 2_048 || Date.now() - lastPublishedAt >= 40) publish();
+  }
+  return {
+    start,
+    user(id, text, terminal = false) {
+      if (users.has(id)) return users.get(id);
+      const block = { role: 'user', id, text };
+      users.set(id, block);
+      ordered.push(block);
+      if (!terminal) publish();
+      return block;
+    },
+    // Terminal native items can recover a userMessage omitted from the
+    // live stream. Keep missing native entries in their existing slots.
+    reconcile(nativeOrder) {
+      const entries = new Set(nativeOrder);
+      const next = entries.values();
+      for (let i = 0; i < ordered.length; ++i) {
+        if (entries.has(ordered[i])) ordered[i] = next.next().value;
+      }
+    },
+    delta(id, text) {
+      if (live && typeof text === 'string' && text) update(id, text, false);
+    },
+    snapshot(id, text) {
+      update(id, text, true);
+    },
+    finalText() {
+      return publish(true);
+    },
+  };
+}
+
+// This is still a single disposable, tool-free Claude process. Use the native
+// user-message stream only; the ordinary session interrupt path is unrelated.
+function openClaudeHomeInput(proc, prompt, bindSteer, homeAnswer, initialMedia) {
+  const pending = new Map();
+  const initial = randomUUID();
+  const replayed = new Set();
+  const generations = new Set();
+  let echoesInput = false;
+  function consume(uuid) {
+    const entry = pending.get(uuid);
+    if (!entry) return;
+    replayed.delete(uuid);
+    pending.delete(uuid);
+    homeAnswer.user(entry.id, entry.text);
+    entry.done(true);
+  }
+  function boundary() {
+    // Older CLIs only replay the submitted input. Never split an existing
+    // generation on such a replay. Newer CLIs identify the inputs they used.
+    if (!echoesInput) for (const uuid of replayed) consume(uuid);
+  }
+  let sessionId = '';
+  let accepting = true;
+  function writeUser(text, uuid, media) {
+    const content = media?.length ? [
+      { type: 'text', text },
+      ...media.map(({ type, data }) => ({
+        type: type === 'application/pdf' ? 'document' : 'image',
+        source: { type: 'base64', media_type: type, data },
+      })),
+    ] : undefined;
+    const frame = buildClaudeBidiUserMessage({ text, content, sessionId });
+    // 'next' allows the current generation to finish. 'now' can interrupt it.
+    proc.stdin.write(serializeClaudeBidiMessage({
+      ...frame, uuid, parent_tool_use_id: null, client_composed: true, priority: 'next',
+    }));
+  }
+  async function steer(text, id, media) {
+    if (!accepting || !proc.stdin.writable || proc.stdin.destroyed || typeof text !== 'string' || !text.trim()
+        || typeof id !== 'string' || !id.trim()) return false;
+    const uuid = randomUUID();
+    return new Promise(done => {
+      pending.set(uuid, { done, id, text });
+      try { writeUser(text, uuid, media); }
+      catch {
+        pending.delete(uuid);
+        done(false);
+      }
+    });
+  }
+  function endInput() {
+    if (!accepting) return;
+    accepting = false;
+    if (sessionId) bindSteer(null);
+    if (proc.stdin.writable && !proc.stdin.destroyed) proc.stdin.end();
+  }
+  function close() {
+    endInput();
+    for (const entry of pending.values()) entry.done(false);
+    pending.clear();
+  }
+  proc.stdin.on('error', close);
+  writeUser(prompt, initial, initialMedia);
+  return {
+    close, boundary,
+    observe(frame) {
+      if (!frame || frame.ragent_intermediate || frame.parent_tool_use_id || frame.agent_id) return;
+      const sid = readClaudeBidiSessionId(frame);
+      if (sessionId && sid && sid !== sessionId) return;
+      if (accepting && !sessionId && sid && ((frame.type === 'system' && frame.subtype === 'init')
+          || frame.type === 'stream_event')) {
+        sessionId = sid;
+        bindSteer(steer);
+      }
+      // Native reply frames name the messages this generation is answering.
+      // A merged turn can answer several UUIDs, even before its first token.
+      // Observe them before parsing the frame's assistant text.
+      if (['stream_event', 'assistant', 'result'].includes(frame.type) && !frame.is_error) {
+        const ids = Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [frame.user_message_uuid];
+        for (const uuid of ids) {
+          if (uuid === initial || pending.has(uuid)) echoesInput = true;
+          consume(uuid);
+        }
+      }
+      const stream = frame.type === 'stream_event' ? frame.event : null;
+      const generation = stream?.type === 'message_start' ? stream.message?.id
+        : frame.type === 'assistant' ? frame.message?.id : null;
+      if (generation && !generations.has(generation)) {
+        if (generations.size) boundary();
+        generations.add(generation);
+      }
+      if (frame.type === 'result') boundary();
+      if (frame.type === 'user' && frame.isReplay === true && sid && sid === sessionId
+          && frame.message?.role === 'user' && !frame.isSynthetic && pending.has(frame.uuid)) {
+        replayed.add(frame.uuid);
+      }
+      // Stop accepting new input at the terminal boundary. EOF lets Claude
+      // drain already written messages, including their replay acks and any
+      // follow-up answers, before the process closes.
+      if (frame.type === 'result') endInput();
+    },
+  };
+}
 
 async function resolveDetachedPromptRuntimeFamily(toolId) {
   const normalizedToolId = typeof toolId === 'string' ? toolId.trim() : '';
@@ -108,6 +301,7 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     resolveProviderBinding: options.resolveProviderBinding === true,
   });
   let providerProcess = null;
+  let claudeInput = null;
   const resolvedModel = (options.model ?? model) || controlProvider?.model || '';
   try {
   const resolvedFolder = resolveRunnableSessionFolder(folder);
@@ -117,6 +311,11 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     throw new Error('The assistant runtime could not be isolated');
   }
   if (isolatedConversation && typeof prompt === 'function') prompt = prompt(controlProvider.conversationScope);
+  const homeAnswer = isolatedConversation && options.usageTracking?.operation === 'home_assistant'
+    ? createHomeAnswer(options.onResponseText, options.onTimeline) : null;
+  const bindSteer = homeAnswer && typeof options.bindSteer === 'function' ? options.bindSteer : null;
+  const homeMedia = homeAnswer ? options.homeMedia : undefined;
+  const claudeStreamInput = tool === 'claude' && (bindSteer || homeMedia?.length);
   if (controlProvider?.codexBroker) {
     const result = await runCodexControlPrompt({
       codexHomeDir: controlProvider.codexHomeDir,
@@ -125,6 +324,9 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
       prompt: `${options.systemPrefix || ''}${prompt}`,
       cwd: resolvedFolder.cwd,
       isolatedConversation,
+      homeAnswer,
+      bindSteer,
+      homeMedia,
       model: controlProvider.model || resolvedModel.split('@')[0],
       effort: options.effort ?? effort,
       developerInstructions: options.developerInstructions || '',
@@ -161,6 +363,7 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     }
     invocation.args.push('--safe-mode', '--no-session-persistence', '--strict-mcp-config',
       '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--settings', '{"enabledPlugins":{}}');
+    if (claudeStreamInput) invocation.args.push('--input-format', 'stream-json', '--replay-user-messages', '--disable-slash-commands');
   }
   if (resolvedFolder.repaired) {
     console.log(
@@ -260,7 +463,7 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     try {
       const result = await runIsolatedCodexProcessPrompt(proc, {
         prompt, cwd: resolvedFolder.cwd, model: controlProvider.model || resolvedModel.split('@')[0],
-        effort: options.effort ?? effort, developerInstructions: options.developerInstructions, timeoutMs,
+        effort: options.effort ?? effort, developerInstructions: options.developerInstructions, timeoutMs, homeAnswer, bindSteer, homeMedia,
       });
       if (result.usage && options.usageTracking) {
         appendDetachedPromptUsage(sessionMeta, result.usage, {
@@ -292,6 +495,8 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
       : null;
     if (isAcpTransport) {
       proc.stdin.write(buildAcpStartInput());
+    } else if (claudeStreamInput) {
+      claudeInput = openClaudeHomeInput(proc, invocation.input, bindSteer || (() => {}), homeAnswer, homeMedia);
     } else {
       proc.stdin.end(typeof invocation.input === 'string' ? invocation.input : '');
     }
@@ -376,11 +581,30 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
         }
         let parsedPayload = null;
         try { parsedPayload = JSON.parse(String(line || '').trim()); } catch { parsedPayload = null; }
+        if (homeAnswer && (parsedPayload?.agent_id || parsedPayload?.ragent_intermediate
+            || parsedPayload?.parent_tool_use_id)) return;
+        claudeInput?.observe(parsedPayload);
         if (acpState && !acpState.promptSent && parsedPayload?.method === 'session/update') {
           return;
         }
         const events = invocation.adapter.parseLine(line);
         for (const evt of events || []) {
+          let blockId;
+          if (homeAnswer && evt.role === 'assistant') {
+            // Claude's adapter emits separate thinking, tool and text events.
+            // Accept only top-level native text frames, never a result/error
+            // payload or a child agent's stream.
+            if (!parsedPayload || parsedPayload.error || parsedPayload.isApiErrorMessage
+                || parsedPayload.is_error || evt.messagePhase === 'commentary') continue;
+            blockId = JSON.stringify([evt.providerMessageId || '', evt.providerContentBlockIndex ?? evt.blockIndex ?? 0]);
+            if (evt.type === 'text_delta' && parsedPayload.type === 'stream_event') {
+              // Without a stream identity a relay may revise the same block
+              // under a different ID. Wait for its authoritative snapshot.
+              if (evt.providerMessageId) homeAnswer.delta(blockId, evt.text);
+              continue;
+            }
+            if (parsedPayload.type !== 'assistant' || evt.providerSnapshotKind !== 'finalized-assistant') continue;
+          }
           if (evt.type === 'message' && evt.role === 'assistant') {
             const content = typeof evt.content === 'string' ? evt.content : '';
             outputChars += content.length;
@@ -391,7 +615,8 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
               reject(new Error(`Detached assistant provider output exceeded ${DETACHED_ASSISTANT_OUTPUT_MAX_CHARS} characters`));
               return;
             }
-            textParts.push(content);
+            if (homeAnswer) homeAnswer.snapshot(blockId, content);
+            else textParts.push(content);
           } else if (evt.type === 'usage') {
             latestUsageEvent = evt;
           }
@@ -412,7 +637,8 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
       void releaseNativeOAuthLock().finally(() => reject(err));
     });
 
-    proc.on('exit', (code) => {
+    // Drain the last Claude snapshot before finalizing the home answer.
+    proc.on(homeAnswer ? 'close' : 'exit', (code) => {
       void (async () => {
         clearTimeout(timer);
         // A timeout rejects the caller before the provider necessarily exits;
@@ -452,7 +678,8 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
             latestUsageEvent = evt;
           }
         }
-        const raw = textParts.join('\n').trim();
+        claudeInput?.boundary();
+        const raw = homeAnswer ? homeAnswer.finalText() : textParts.join('\n').trim();
         if (!raw && (code !== 0 || acpErrorMessage || options.rejectOnEmpty === true)) {
           const stderr = stderrPreview.trim();
           const reason = acpErrorMessage || (stderr ? stderr.slice(-500) : '') || `${tool} exited with code ${code}`;
@@ -464,6 +691,7 @@ export async function runDetachedAssistantPrompt(sessionMeta, prompt, options = 
     });
   });
   } finally {
+    claudeInput?.close();
     // A timeout rejects before whole-tree termination completes. Keep the
     // isolated home until the provider has actually exited.
     if (providerProcess && providerProcess.exitCode === null && providerProcess.signalCode === null) {

@@ -10,6 +10,16 @@
     <string name="ragent_home_shrink">Contraer editor</string>
     <string name="ragent_home_running">Pensando…</string>
     <string name="ragent_home_listen">Te escucho…</string>
+    <string name="ragent_home_mic_access">Permitir el micrófono</string>
+    <string name="ragent_home_paused">En pausa</string>
+    <string name="ragent_home_speaking">Leyendo en voz alta…</string>
+    <string name="ragent_home_repeat">Vuelve a hablar</string>
+    <string name="ragent_home_activity_overview">Consultando el progreso</string>
+    <string name="ragent_home_activity_sessions">Consultando conversaciones</string>
+    <string name="ragent_home_activity_runtime">Conectando con el modelo</string>
+    <string name="ragent_home_activity_approval">Preparando la aprobación</string>
+    <string name="ragent_home_speech_unavailable">Reconocimiento de voz no disponible</string>
+    <string name="ragent_home_speech_hint">Usa el teclado o revisa los ajustes de voz del sistema.</string>
     <string name="ragent_home_setup">Conectar IA</string>
     <string name="ragent_home_guide">Elige una herramienta e inicia sesión o añade una clave de API.</string>
     <string name="ragent_home_unavailable">Para usar el asistente hay que verificar al propietario de este equipo. Puedes iniciar un chat de todos modos.</string>
@@ -21,4 +31,14 @@
     <string name="ragent_home_prompt2">¿Cómo va el trabajo?</string>
     <string name="ragent_home_prompt3">¿Qué archivos puedo revisar?</string>
     <string name="ragent_home_retry">Reintentar</string>
+    <string name="ragent_home_model_title">Elige un modelo para Ragent</string>
+    <string name="ragent_home_model_detail">Esta pregunta necesita un modelo de IA. Elige uno en este equipo y toca Enviar para continuar.</string>
+    <string name="ragent_home_model_choose">Elegir modelo</string>
+    <string name="ragent_home_steer_hint">Añade más detalles…</string>
+    <string name="ragent_home_steer_send">Enviar detalles</string>
+    <string name="ragent_home_steer_failed">No se enviaron los detalles. Se conservó el borrador.</string>
+    <string name="ragent_home_attachment_limit">Puedes añadir hasta 8 archivos por mensaje.</string>
+    <string name="ragent_home_upload_failed">No se pudo subir el archivo. Inténtalo de nuevo.</string>
+    <string name="ragent_home_steer_stashed">No se enviaron los detalles. El nuevo borrador sigue intacto.</string>
+    <string name="ragent_home_steer_remove">Quitar</string>
 </resources>

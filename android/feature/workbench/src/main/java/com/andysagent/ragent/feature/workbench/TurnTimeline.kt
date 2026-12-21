@@ -425,21 +425,7 @@ fun UserPromptBlock(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            val openAttachment = LocalTimelineAttachmentOpen.current
-            // Attachment preview pills if attached to user message
-            if (prompt.attachments.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.widthIn(max = maxBubbleWidth).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    prompt.attachments.forEach { attachment ->
-                        AttachmentThumbnailCard(attachment = attachment, onRemove = null,
-                            maxWidth = 340.dp,
-                            modifier = Modifier.clickable { openAttachment(attachment) })
-                    }
-                }
-            }
+            UserAttachmentPreviews(prompt.attachments, maxBubbleWidth)
 
             if (prompt.isSending && prompt.attachments.isNotEmpty()) {
                 val progress = prompt.attachmentUploadProgress
@@ -1386,6 +1372,24 @@ private fun CollaborationActionRow(label: String, action: CollaborationActionPre
             if (action.nodeId != null) androidx.compose.material3.TextButton(onClick = { onOpen(action) }) {
                 Text(stringResource(R.string.collaboration_open_member))
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UserAttachmentPreviews(attachments: List<ComposerAttachment>, maxBubbleWidth: androidx.compose.ui.unit.Dp) {
+    if (attachments.isEmpty()) return
+    val openAttachment = LocalTimelineAttachmentOpen.current
+    FlowRow(
+        modifier = Modifier.widthIn(max = maxBubbleWidth).fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        attachments.forEach { attachment ->
+            AttachmentThumbnailCard(attachment = attachment, onRemove = null,
+                maxWidth = 340.dp,
+                modifier = Modifier.clickable { openAttachment(attachment) })
         }
     }
 }

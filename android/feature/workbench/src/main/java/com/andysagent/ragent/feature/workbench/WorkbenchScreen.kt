@@ -609,62 +609,7 @@ fun WorkbenchScreen(
     }
     val attachmentOwner = AttachmentDraftOwner(state.chatTargetId, state.sessionId, initialDraftProject)
     val attachments = attachmentDrafts[attachmentOwner]
-    val attachmentContext = LocalContext.current
-    var pendingPhoto by rememberSaveable { mutableStateOf(false) }
-    var photoTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var photoSession by rememberSaveable { mutableStateOf<String?>(null) }
-    var photoProject by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingDocument by rememberSaveable { mutableStateOf(false) }
-    var documentTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var documentSession by rememberSaveable { mutableStateOf<String?>(null) }
-    var documentProject by rememberSaveable { mutableStateOf<String?>(null) }
-    val photoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(5),
-    ) { uris ->
-        val owner = if (pendingPhoto) AttachmentDraftOwner(photoTarget, photoSession, photoProject) else null
-        pendingPhoto = false
-        photoTarget = null; photoSession = null; photoProject = null
-        if (owner != null && uris.isNotEmpty()) {
-            val selected = uris.mapIndexed { index, uri ->
-                persistAttachmentReadPermission(attachmentContext, uri)
-                val metadata = queryAttachmentMetadata(attachmentContext, uri, "image_$index.png", "image/png")
-                ComposerAttachment(name = metadata.name, mimeType = metadata.mimeType,
-                    sizeBytes = metadata.sizeBytes, localPath = uri.toString())
-            }
-            attachmentDrafts.append(owner, selected)
-        }
-    }
-    val documentPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        val owner = if (pendingDocument) AttachmentDraftOwner(documentTarget, documentSession, documentProject) else null
-        pendingDocument = false
-        documentTarget = null; documentSession = null; documentProject = null
-        if (owner != null && uris.isNotEmpty()) {
-            val selected = uris.mapIndexed { index, uri ->
-                persistAttachmentReadPermission(attachmentContext, uri)
-                val metadata = queryAttachmentMetadata(attachmentContext, uri, "document_$index.txt", "application/octet-stream")
-                ComposerAttachment(name = metadata.name, mimeType = metadata.mimeType,
-                    sizeBytes = metadata.sizeBytes, localPath = uri.toString())
-            }
-            attachmentDrafts.append(owner, selected)
-        }
-    }
-    val pickPhoto = {
-        photoTarget = attachmentOwner.targetId; photoSession = attachmentOwner.sessionId
-        photoProject = attachmentOwner.newSessionProjectId; pendingPhoto = true
-        runCatching { photoPickerLauncher.launch(androidx.activity.result.PickVisualMediaRequest(
-            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-            .onFailure { pendingPhoto = false }
-        Unit
-    }
-    val pickDocument = {
-        documentTarget = attachmentOwner.targetId; documentSession = attachmentOwner.sessionId
-        documentProject = attachmentOwner.newSessionProjectId; pendingDocument = true
-        runCatching { documentPickerLauncher.launch(arrayOf("*/*")) }
-            .onFailure { pendingDocument = false }
-        Unit
-    }
+    val (pickPhoto, pickDocument) = rememberComposerPickers(attachmentOwner, attachmentDrafts::append)
     var editingTurnId by remember(state.chatTargetId, state.sessionId) { mutableStateOf<String?>(null) }
     var editingTurnText by remember(state.chatTargetId, state.sessionId) { mutableStateOf<String?>(null) }
     val queuedMessages = state.queuedMessages
@@ -1775,6 +1720,71 @@ internal fun shouldRequestOlderTimelineForViewport(
     if (firstVisibleItemIndex <= 1) return true
     return !hasScrollRange && lastVisibleItemIndex >= totalItemsCount - 1
         && lastVisibleItemEnd <= viewportEndOffset
+}
+
+/** Keep picker ownership bound to the destination that initiated the request. */
+@Composable
+internal fun rememberComposerPickers(
+    attachmentOwner: AttachmentDraftOwner,
+    onPicked: (AttachmentDraftOwner, List<ComposerAttachment>) -> Unit,
+): Pair<() -> Unit, () -> Unit> {
+    val attachmentContext = LocalContext.current
+    var pendingPhoto by rememberSaveable { mutableStateOf(false) }
+    var photoTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoProject by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDocument by rememberSaveable { mutableStateOf(false) }
+    var documentTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var documentSession by rememberSaveable { mutableStateOf<String?>(null) }
+    var documentProject by rememberSaveable { mutableStateOf<String?>(null) }
+    val photoPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(5),
+    ) { uris ->
+        val owner = if (pendingPhoto) AttachmentDraftOwner(photoTarget, photoSession, photoProject) else null
+        pendingPhoto = false
+        photoTarget = null; photoSession = null; photoProject = null
+        if (owner != null && uris.isNotEmpty()) {
+            val selected = uris.mapIndexed { index, uri ->
+                persistAttachmentReadPermission(attachmentContext, uri)
+                val metadata = queryAttachmentMetadata(attachmentContext, uri, "image_$index.png", "image/png")
+                ComposerAttachment(name = metadata.name, mimeType = metadata.mimeType,
+                    sizeBytes = metadata.sizeBytes, localPath = uri.toString())
+            }
+            onPicked(owner, selected)
+        }
+    }
+    val documentPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        val owner = if (pendingDocument) AttachmentDraftOwner(documentTarget, documentSession, documentProject) else null
+        pendingDocument = false
+        documentTarget = null; documentSession = null; documentProject = null
+        if (owner != null && uris.isNotEmpty()) {
+            val selected = uris.mapIndexed { index, uri ->
+                persistAttachmentReadPermission(attachmentContext, uri)
+                val metadata = queryAttachmentMetadata(attachmentContext, uri, "document_$index.txt", "application/octet-stream")
+                ComposerAttachment(name = metadata.name, mimeType = metadata.mimeType,
+                    sizeBytes = metadata.sizeBytes, localPath = uri.toString())
+            }
+            onPicked(owner, selected)
+        }
+    }
+    val pickPhoto = {
+        photoTarget = attachmentOwner.targetId; photoSession = attachmentOwner.sessionId
+        photoProject = attachmentOwner.newSessionProjectId; pendingPhoto = true
+        runCatching { photoPickerLauncher.launch(androidx.activity.result.PickVisualMediaRequest(
+            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            .onFailure { pendingPhoto = false }
+        Unit
+    }
+    val pickDocument = {
+        documentTarget = attachmentOwner.targetId; documentSession = attachmentOwner.sessionId
+        documentProject = attachmentOwner.newSessionProjectId; pendingDocument = true
+        runCatching { documentPickerLauncher.launch(arrayOf("*/*")) }
+            .onFailure { pendingDocument = false }
+        Unit
+    }
+    return pickPhoto to pickDocument
 }
 
 private data class PickedAttachmentMetadata(

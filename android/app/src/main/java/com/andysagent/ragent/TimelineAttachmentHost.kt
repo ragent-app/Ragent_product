@@ -32,6 +32,8 @@ import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.core.network.downloadAsset
 import com.andysagent.ragent.core.network.getAssetMetadata
 import com.andysagent.ragent.feature.workbench.ComposerAttachment
+import com.andysagent.ragent.feature.workbench.AssistantAttachmentBridge
+import com.andysagent.ragent.feature.workbench.LocalAssistantAttachments
 import com.andysagent.ragent.feature.workbench.LocalTimelineAttachmentOpen
 import com.andysagent.ragent.feature.workbench.LocalTimelineAttachmentThumbnail
 import com.andysagent.ragent.feature.workbench.LocalTimelineLinkPreviewController
@@ -116,7 +118,8 @@ private fun isMarkdown(attachment: ComposerAttachment): Boolean {
 @Composable
 internal fun TimelineAttachmentHost(
     targetId: String?, sessionId: String?, transport: RagentTransport?, endpoint: String?,
-    cacheScope: Any?, linkPreviewEnabled: Boolean = true, content: @Composable () -> Unit,
+    cacheScope: Any?, linkPreviewEnabled: Boolean = true,
+    assistant: AssistantAttachmentBridge? = null, content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val outerUriHandler = LocalUriHandler.current
@@ -396,6 +399,7 @@ internal fun TimelineAttachmentHost(
         )
     }
     CompositionLocalProvider(
+        LocalAssistantAttachments provides assistant,
         LocalTimelineAttachmentOpen provides attachmentOpen,
         LocalTimelineAttachmentThumbnail provides thumbnail,
         LocalTimelineThumbnailCache provides thumbnailCache,

@@ -52,7 +52,7 @@ function disconnect(s){
 export function stopMeter(){
  const s=session;session=null;state='idle';disconnect(s)
 }
-export function startMeter(active,notify){
+export function startMeter(active,portrait,wave,notify){
  stopMeter();
  const s=session={frame:0};
  state='request';
@@ -95,7 +95,7 @@ export function startMeter(active,notify){
   };
   ctx.onstatechange();
   state=s.stream.getAudioTracks()[0].muted?'muted':'live';notify(state)
-  meter(s, active)
+  meter(s, active, portrait, wave)
  };
  connect().catch(error=>done(error.name==='NotAllowedError'?'denied':error.name==='NotReadableError'?'busy':'unavailable'))
 }
@@ -135,7 +135,7 @@ function contour(svg){
   }
  }
 }
-function meter(s, active){
+function meter(s, active, portrait, wave){
  const a=s.analyser,pcm=new Float32Array(a.fftSize),fft=new Float32Array(a.frequencyBinCount);
  const bin=a.fftSize/s.ctx.sampleRate;
  const limits=[85,215,390,650,950,1380,2000,3000,4600,7200].map(v=>Math.max(1,Math.round(v*bin)));
@@ -143,7 +143,9 @@ function meter(s, active){
  const levels=new Float32Array(band.length);
  const tones=[8,5,7,2,4,1,0,3,1,5,3,6,8];
  let now=performance.now(),floor=-64,peak=-19,energy=0,body=0,phase=0,index=0;
- let page,orb,draw,dark,sticks=[],painted=-1,lastPaint=0;
+ // The portrait may be in the header, outside the composer's stage.
+ const orb=portrait.querySelector('.vGem'),day=orb.querySelector('.bDay'),sticks=[...wave.children];
+ let draw,dark,painted=-1,lastPaint=0;
  function tick(time){
   if(s!==session)return;
   s.frame=requestAnimationFrame(tick);
@@ -174,13 +176,12 @@ function meter(s, active){
   }
   history[index]=energy;index=(index+1)%history.length;
   if(!active?.classList.contains('vLive'))return stopMeter();
-  const night=getComputedStyle(active.querySelector('.bDay')).display==='none';
-  if(page!==active||dark!==night){
+  const night=getComputedStyle(day).display==='none';
+  if(dark!==night){
    dark=night;
-   page=active;orb=page.querySelector('.vGem');
-   const svg=orb?.querySelector(night?'.bNight':'.bDay');
+   const svg=night?orb.querySelector('.bNight'):day;
    draw=svg&&!reduced.matches?contour(svg):null;
-   sticks=[...page.querySelectorAll('.vWave i')];painted=-1
+   painted=-1
   }
   if(time-lastPaint<(reduced.matches?125:15)||painted===0&&energy<.003&&body<.003)return;
   lastPaint=time;painted=body<.003&&energy<.003?0:body;

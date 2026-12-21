@@ -45,6 +45,7 @@ internal fun AssistantInferenceSettings(
     model: ButlerViewModel?,
     transport: RagentTransport?,
     onEvent: (WorkbenchEvent) -> Unit,
+    onGuideClosed: (() -> Unit)? = null,
 ) {
     val ui = model?.uiState?.collectAsStateWithLifecycle()?.value
     val repository = remember(transport) { transport?.let { WebParityRepository(it) } }
@@ -60,9 +61,11 @@ internal fun AssistantInferenceSettings(
     var providers by remember { mutableStateOf<List<WebProvider>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(model) { model?.refreshHome() }
-    LaunchedEffect(available, retry) {
-        if (!available || repository == null) return@LaunchedEffect
+    val guided = onGuideClosed != null
+    val introduction = guided && page == null
+    LaunchedEffect(model) { if (!guided) model?.refreshHome() }
+    LaunchedEffect(available, retry, introduction) {
+        if (introduction || !available || repository == null) return@LaunchedEffect
         failed = false
         providers = null
         tools = null
@@ -76,13 +79,17 @@ internal fun AssistantInferenceSettings(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { failed = true }
     }
-    fun manage(target: SettingsPage) {
+    fun close() {
         page = null
+        onGuideClosed?.invoke()
+    }
+    fun manage(target: SettingsPage) {
+        close()
         onEvent(WorkbenchEvent.OpenSettingsPage(target, returnToOrigin = true))
     }
     val current = providers?.firstOrNull { it.agentType == selected.tool && it.id == selected.providerProfile }
     val saving = ui?.assistantRuntimeSaving == true
-    Column(Modifier.fillMaxWidth()) {
+    if (!guided) Column(Modifier.fillMaxWidth()) {
         MobileList.Label(stringResource(R.string.ct_inference))
         InferenceField.entries.forEach { field ->
             val value = when (field) {
@@ -96,7 +103,7 @@ internal fun AssistantInferenceSettings(
                 }
             }
             MobileList.Item(null, stringResource(field.title), value = value, assistant = true,
-                index = field.ordinal, count = InferenceField.entries.size, enabled = !saving,
+                index = field.ordinal, count = InferenceField.entries.size, enabled = !saving && ui?.pendingHomeTurn == null,
                 onClick = {
                     if (!connected) onEvent(WorkbenchEvent.OpenComputerSetup)
                     else {
@@ -126,8 +133,8 @@ internal fun AssistantInferenceSettings(
         }
     }
 
-    val stage = page ?: return
-    if (model == null || repository == null) return
+    val stage = page
+    if ((!guided && stage == null) || model == null || repository == null) return
     val provider = providers?.firstOrNull { it.agentType == draft.tool && it.id == draft.providerProfile }
     val needsModels = stage == InferenceField.Model || stage == InferenceField.Effort
     var models by remember(draft.tool, draft.providerProfile, retry) { mutableStateOf<List<RuntimeModelOption>?>(null) }
@@ -140,11 +147,19 @@ internal fun AssistantInferenceSettings(
         catch (_: Exception) { modelFailure = true }
     }
     val pickedModel = models?.firstOrNull { it.id == draft.model }
-    val back: (() -> Unit)? = if (stage == InferenceField.Tool) null else ({
+    val back: (() -> Unit)? = if (stage == null || stage == InferenceField.Tool) null else ({
         page = InferenceField.entries[stage.ordinal - 1]
     })
-    ConnectionSheet(stringResource(stage.title), { page = null }, onBack = back) {
-        val dismiss = LocalModalBottomSheetDismiss.current ?: { page = null }
+    ConnectionSheet(stringResource(stage?.title ?: R.string.ragent_home_model_title), ::close, onBack = back) {
+        val dismiss = LocalModalBottomSheetDismiss.current ?: { close() }
+        if (stage == null) {
+            Text(stringResource(R.string.ragent_home_model_detail),
+                color = LocalRagentColors.current.secondaryContent, style = MaterialTheme.typography.bodyMedium)
+            AgentoButton(stringResource(R.string.ragent_home_model_choose), { page = InferenceField.Tool },
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+            AgentoTextAction(stringResource(R.string.welcome_not_now), dismiss, Modifier.align(Alignment.CenterHorizontally))
+            return@ConnectionSheet
+        }
         if (stage == InferenceField.Provider && draft.tool == "builtin") {
             Text(stringResource(R.string.ml_assistant_note), color = LocalRagentColors.current.secondaryContent)
         }
@@ -152,7 +167,7 @@ internal fun AssistantInferenceSettings(
             model.selectAssistantRuntime(runtime)
             dismiss()
         }
-        if (stage == InferenceField.Tool && available) {
+        if (stage == InferenceField.Tool && available && !guided) {
             MobileList.Item(null, builtinName, assistant = true, chevron = false, selected = builtIn,
                 onClick = { choose(AssistantRuntime("builtin")) })
         }

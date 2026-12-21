@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -52,7 +54,10 @@ private fun smoothedLevel(level: Float): State<Float> {
 /** Draw both sides of the ribbon in a single even-odd path. Every layer
  * uses the same moving control points so its highlights cannot drift off the edge. */
 @Composable
-fun AssistantRing(voice: Boolean, level: Float, modifier: Modifier = Modifier) {
+fun AssistantRing(
+    voice: Boolean, level: Float, modifier: Modifier = Modifier, activity: Float = 0f,
+    docked: Boolean = false,
+) {
     val dark = LocalRagentColors.current.paper.red < .5f
     val policy = motionPolicy()
     val motion = policy.preference == MotionPreference.Full
@@ -61,8 +66,10 @@ fun AssistantRing(voice: Boolean, level: Float, modifier: Modifier = Modifier) {
         animationSpec = infiniteRepeatable(tween(11200, easing = LinearEasing)),
         label = "silk",
     ) else remember { mutableFloatStateOf(0f) }
-    val diameter by animateDpAsState(if (voice) 152.dp else 68.dp,
-        tween(policy.duration(AgentoMotion.Navigation)), label = "assistant stage")
+    val diameter by animateDpAsState(if (voice && !docked) 152.dp else 68.dp,
+        tween(if (motion) AgentoMotion.Navigation else 0), label = "assistant stage")
+    val energy = animateFloatAsState(if (motion && (!voice || docked)) activity else 0f,
+        tween(320), label = "assistant presence")
     val envelope = smoothedLevel(level)
     val base = remember(dark) {
         Brush.linearGradient(
@@ -80,14 +87,16 @@ fun AssistantRing(voice: Boolean, level: Float, modifier: Modifier = Modifier) {
         start = Offset(15f,46f), end = Offset(81f,87f)) }
     Canvas(modifier.size(diameter)) {
         val t = phase.value
-        val volume = if (motion) envelope.value else 0f
-        val k = sin(t) * .84f
+        val volume = if (motion && voice) envelope.value else 0f
+        // Reuse the ribbon clock. Changing state never restarts its phase.
+        val breath = sin(3f * t) * (.009f + .022f * energy.value)
+        val k = sin(t) * .84f + sin(4f * t) * .18f * energy.value
         val unit = size.minDimension / 100f
-        if (voice) drawCircle(Brush.radialGradient(listOf(
+        if (voice && !docked) drawCircle(Brush.radialGradient(listOf(
             Color(0xff7f9ecb).copy(alpha = .15f + .1f * envelope.value), Color.Transparent),
             radius = size.width * .88f), radius = size.width * .88f)
         rotate(10f * sin(t) + 8f * volume * cos(t*3), center) {
-            scale(unit * (1f + .13f * volume), pivot = center) {
+            scale(unit * (1f + breath + .13f * volume), pivot = center) {
                 fun p(x: Float, y: Float): Offset {
                     val u = (x - 50) / 46f
                     val v = (y - 50) / 46f
@@ -133,7 +142,7 @@ fun AssistantRing(voice: Boolean, level: Float, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun AssistantWave(level: Float, modifier: Modifier) {
+fun AssistantWave(level: Float, modifier: Modifier) {
     val envelope = smoothedLevel(level)
     val color = LocalRagentColors.current.accentPrimary
     val policy = motionPolicy()
@@ -189,9 +198,13 @@ data class AssistantInputLabels(
 @Composable
 fun AssistantComposer(
     text: String, onChange: (String) -> Unit, onSend: () -> Unit, onFocus: (Boolean) -> Unit,
-    voice: Boolean, listening: Boolean, busy: Boolean, level: Float,
+    voice: Boolean, listening: Boolean, busy: Boolean, voiceFeedback: @Composable () -> Unit,
     onVoice: () -> Unit, onPause: () -> Unit, onClose: () -> Unit,
     expanded: Boolean, onExpand: (Boolean) -> Unit, labels: AssistantInputLabels, modifier: Modifier = Modifier,
+    onInputPosition: (Offset) -> Unit = {},
+    canSend: Boolean = !busy,
+    hasAttachments: Boolean = false,
+    attachmentAction: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
     val focus = remember { FocusRequester() }
@@ -204,7 +217,9 @@ fun AssistantComposer(
     val measurer = rememberTextMeasurer()
     BoxWithConstraints(modifier.widthIn(max = 760.dp).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
         val narrow = maxWidth * .8f
-        val narrowTextPx = with(LocalDensity.current) { (narrow - 74.dp).roundToPx().coerceAtLeast(1) }
+        val narrowTextPx = with(LocalDensity.current) {
+            (narrow - if (attachmentAction == null) 74.dp else 106.dp).roundToPx().coerceAtLeast(1)
+        }
         val needsWidth = voice || expanded || remember(text, style, narrowTextPx) {
             text.contains('\n') || measurer.measure(AnnotatedString(text), style, maxLines = 2,
                 constraints = Constraints(maxWidth = narrowTextPx)).lineCount > 1
@@ -228,22 +243,25 @@ fun AssistantComposer(
             if (showVoice) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    AssistantAction(AgentoWebGlyph.Edit, labels.keyboard) { focusText = true; onClose() }
-                    Spacer(Modifier.width(32.dp))
-                    AssistantWave(level, Modifier.weight(1f))
+                    AssistantAction(AgentoWebGlyph.Keyboard, labels.keyboard) { focusText = true; onClose() }
+                    Box(Modifier.weight(1f).height(54.dp), contentAlignment = Alignment.Center) { voiceFeedback() }
                     AssistantAction(if (listening) AgentoWebGlyph.Pause else AgentoWebGlyph.Microphone,
                         if (listening) labels.pause else labels.restart, enabled = !busy,
                         onClick = if (listening) onPause else onVoice)
                     AssistantAction(AgentoWebGlyph.Close, labels.close, filled = true, onClick = onClose)
                 }
             } else {
+                val add = if (expanded) null else attachmentAction
                 Row(Modifier.then(if (expanded) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
-                    .heightIn(min = 54.dp).padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    .heightIn(min = 54.dp).padding(start = if (add == null) 20.dp else 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (add != null) Box(Modifier.align(Alignment.Bottom).padding(bottom = 3.dp)) { add() }
                     BasicTextField(
                         text, onValueChange = { if (it.length <= 4000) onChange(it) },
                         modifier = Modifier.weight(1f).then(if (expanded) Modifier.fillMaxHeight() else Modifier)
-                            .padding(vertical = 12.dp).focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
-                        textStyle = style, readOnly = busy, maxLines = when { expanded -> Int.MAX_VALUE; grow -> 7; else -> 1 },
+                            .padding(vertical = 12.dp).onGloballyPositioned { onInputPosition(it.positionInRoot()) }
+                            .focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
+                        textStyle = style, maxLines = when { expanded -> Int.MAX_VALUE; grow -> 7; else -> 1 },
                         cursorBrush = SolidColor(colors.actionPrimary),
                         decorationBox = { input ->
                             Box {
@@ -258,8 +276,8 @@ fun AssistantComposer(
                             if (expanded) AgentoWebGlyph.Minimize else AgentoWebGlyph.Maximize,
                             if (expanded) labels.collapse else labels.expand,
                         ) { onExpand(!expanded) }
-                        if (text.isNotBlank()) {
-                            AssistantAction(AgentoWebGlyph.ArrowUp, labels.send, !busy, filled = true, onClick = onSend)
+                        if (text.isNotBlank() || hasAttachments) {
+                            AssistantAction(AgentoWebGlyph.ArrowUp, labels.send, canSend, filled = true, onClick = onSend)
                         } else AssistantAction(AgentoWebGlyph.AudioLines, labels.speak, !busy, onClick = onVoice)
                     }
                 }

@@ -10,6 +10,16 @@
     <string name="ragent_home_shrink">收合編輯器</string>
     <string name="ragent_home_running">思考中…</string>
     <string name="ragent_home_listen">請說…</string>
+    <string name="ragent_home_mic_access">開啟麥克風權限</string>
+    <string name="ragent_home_paused">已暫停</string>
+    <string name="ragent_home_speaking">正在朗讀…</string>
+    <string name="ragent_home_repeat">沒聽清楚，請再說一次</string>
+    <string name="ragent_home_activity_overview">查看進度</string>
+    <string name="ragent_home_activity_sessions">查看對話</string>
+    <string name="ragent_home_activity_runtime">連接模型</string>
+    <string name="ragent_home_activity_approval">準備審批</string>
+    <string name="ragent_home_speech_unavailable">系統語音辨識無法使用</string>
+    <string name="ragent_home_speech_hint">可以改用文字，或檢查系統的語音設定。</string>
     <string name="ragent_home_setup">連接 AI</string>
     <string name="ragent_home_guide">選擇執行工具，然後登入或新增 API 金鑰。</string>
     <string name="ragent_home_unavailable">此電腦尚未驗證擁有者身分，因此暫時無法使用助理。你仍可開始一般對話。</string>
@@ -21,4 +31,14 @@
     <string name="ragent_home_prompt2">目前進度如何？</string>
     <string name="ragent_home_prompt3">哪些檔案可以查看？</string>
     <string name="ragent_home_retry">重試</string>
+    <string name="ragent_home_model_title">為 Ragent 選擇模型</string>
+    <string name="ragent_home_model_detail">回答這個問題需要 AI 模型。選好這台電腦上的模型後，點選傳送即可繼續。</string>
+    <string name="ragent_home_model_choose">選擇模型</string>
+    <string name="ragent_home_steer_hint">繼續補充…</string>
+    <string name="ragent_home_steer_send">追加</string>
+    <string name="ragent_home_steer_failed">補充內容未送達，已保留草稿。</string>
+    <string name="ragent_home_attachment_limit">一則訊息最多可加入 8 個附件。</string>
+    <string name="ragent_home_upload_failed">附件上傳失敗，請再試一次。</string>
+    <string name="ragent_home_steer_stashed">補充內容未送達，已保留新草稿。</string>
+    <string name="ragent_home_steer_remove">移除</string>
 </resources>

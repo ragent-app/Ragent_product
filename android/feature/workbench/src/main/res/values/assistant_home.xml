@@ -10,6 +10,16 @@
     <string name="ragent_home_shrink">Collapse editor</string>
     <string name="ragent_home_running">Thinking…</string>
     <string name="ragent_home_listen">Listening…</string>
+    <string name="ragent_home_mic_access">Allow microphone access</string>
+    <string name="ragent_home_paused">Paused</string>
+    <string name="ragent_home_speaking">Reading aloud…</string>
+    <string name="ragent_home_repeat">Please try speaking again</string>
+    <string name="ragent_home_activity_overview">Checking progress</string>
+    <string name="ragent_home_activity_sessions">Checking conversations</string>
+    <string name="ragent_home_activity_runtime">Connecting to the model</string>
+    <string name="ragent_home_activity_approval">Preparing approval</string>
+    <string name="ragent_home_speech_unavailable">Speech recognition is unavailable</string>
+    <string name="ragent_home_speech_hint">Switch to text or check your system speech settings.</string>
     <string name="ragent_home_setup">Connect AI</string>
     <string name="ragent_home_guide">Choose a tool and sign in or add an API key.</string>
     <string name="ragent_home_unavailable">The assistant needs a verified owner on this computer. You can still start a chat.</string>
@@ -21,4 +31,14 @@
     <string name="ragent_home_prompt2">How is work progressing?</string>
     <string name="ragent_home_prompt3">Which files are ready?</string>
     <string name="ragent_home_retry">Try again</string>
+    <string name="ragent_home_model_title">Choose a model for Ragent</string>
+    <string name="ragent_home_model_detail">This question needs an AI model. Choose one on this computer, then tap Send to continue.</string>
+    <string name="ragent_home_model_choose">Choose model</string>
+    <string name="ragent_home_steer_hint">Add more details…</string>
+    <string name="ragent_home_steer_send">Send follow-up</string>
+    <string name="ragent_home_steer_failed">Follow-up not delivered. Your draft is still here.</string>
+    <string name="ragent_home_attachment_limit">Add up to 8 attachments at a time.</string>
+    <string name="ragent_home_upload_failed">Attachment upload failed. Please try again.</string>
+    <string name="ragent_home_steer_stashed">Follow-up not delivered. Your new draft is unchanged.</string>
+    <string name="ragent_home_steer_remove">Remove</string>
 </resources>

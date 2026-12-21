@@ -123,6 +123,7 @@ enum class AgentoWebGlyph(@DrawableRes val resource: Int) {
     ScanLine(R.drawable.agento_scan_line),
     UserCircle(R.drawable.agento_user_circle),
     Download(R.drawable.agento_download),
+    Keyboard(R.drawable.agento_keyboard),
 }
 
 @Composable

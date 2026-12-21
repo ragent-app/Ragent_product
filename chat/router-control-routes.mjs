@@ -98,6 +98,8 @@ import { RESUMABLE_UPLOAD_CONTRACT, UPLOAD_CHUNK_REQUEST_TIMEOUT_MS,
   uploadChunkHeaders, MAX_STABLE_UPLOAD_BYTES } from './file-asset-upload-checkpoints.mjs';
 import { accountFileUploadMaximumBytes } from './file-asset-account-policy.mjs';
 import { fileAssetAccountContext, canAccessFileAssetUpload } from './file-asset-account-context.mjs';
+import { inspectAssistantActor } from './responsibility-actor.mjs';
+import { listVoiceSessions } from './responsibility-voice-assistant.mjs';
 import { fileAssetRelayJobs } from './file-asset-relay-jobs.mjs';
 import { attachmentTiming } from './file-asset-timing.mjs';
 import { pathExists } from './fs-utils.mjs';
@@ -645,6 +647,18 @@ export async function handleControlRoutes({
   }
   const conditionalUpload = Object.hasOwn(req.headers || {}, SESSION_API_SCOPE_HEADER) &&
     (pathname === '/api/assets/upload-intents' || ['upload', 'finalize', 'upload-checkpoint', 'relay'].includes(fileAssetRoute?.action));
+  // Home attachments use the regular asset transport, but ownership is tied
+  // to the private assistant inbox, even when the computer changes accounts.
+  async function requireAssetAccess(sessionId, options) {
+    if (!sessionId.startsWith('vhome_')) return requireSessionAccess(res, authSession, sessionId, options);
+    const { actor } = await inspectAssistantActor(req, authSession);
+    if (actor && !conditionalUpload) {
+      const { sessions } = await listVoiceSessions({ assistantHome: true }, actor);
+      if (sessions[0]?.id === sessionId) return true;
+    }
+    writeJson(res, 403, { code: 'PERMISSION_DENIED', error: 'Private assistant access required' });
+    return false;
+  }
   if (conditionalUpload) {
     res.setHeader?.('Cache-Control', 'private, no-store');
     if (authSession?.role !== 'owner' ||
@@ -1476,7 +1490,7 @@ export async function handleControlRoutes({
       return true;
     }
     const sessionId = typeof parsedUrl?.query?.sessionId === 'string' ? parsedUrl.query.sessionId.trim() : '';
-    if (!sessionId || !await requireSessionAccess(res, authSession, sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) {
+    if (!sessionId || !await requireAssetAccess(sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) {
       if (!sessionId) writeJson(res, 400, { error: 'sessionId is required', code: 'INVALID_ARGUMENT' });
       return true;
     }
@@ -1529,7 +1543,7 @@ export async function handleControlRoutes({
       writeJson(res, 400, { error: 'sessionId is required' });
       return true;
     }
-    if (!await requireSessionAccess(res, authSession, sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) return true;
+    if (!await requireAssetAccess(sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) return true;
     if (!getGrantedCapability(authSession, 'uploadAttachments', true)) {
       writeJson(res, 403, { error: 'Access denied' });
       return true;
@@ -1604,7 +1618,7 @@ export async function handleControlRoutes({
       writeJson(res, 404, { error: 'Asset not found' });
       return true;
     }
-    if (!await requireSessionAccess(res, authSession, asset.sessionId)) return true;
+    if (!await requireAssetAccess(asset.sessionId)) return true;
     if (!getGrantedCapability(authSession, 'downloadArtifacts', true)) {
       writeJson(res, 403, { error: 'Access denied' });
       return true;
@@ -1625,7 +1639,7 @@ export async function handleControlRoutes({
     }
     const asset = await getFileAsset(fileAssetRoute.assetId);
     if (!asset) { req.resume?.(); writeJson(res, 404, { code: 'FILE_ASSET_NOT_FOUND' }); return true; }
-    if (!await requireSessionAccess(res, authSession, asset.sessionId, { metadataOnly: true })) { req.resume?.(); return true; }
+    if (!await requireAssetAccess(asset.sessionId, { metadataOnly: true })) { req.resume?.(); return true; }
     if (!canAccessFileAssetUpload(authSession, asset) || !getGrantedCapability(authSession, 'uploadAttachments', true)) {
       req.resume?.(); writeJson(res, 403, { code: 'PERMISSION_DENIED' }); return true;
     }
@@ -1670,7 +1684,7 @@ export async function handleControlRoutes({
     }
     const asset = await getFileAsset(fileAssetRoute.assetId);
     if (!asset) { req.resume?.(); writeJson(res, 404, { code: 'FILE_ASSET_NOT_FOUND' }); return true; }
-    if (!await requireSessionAccess(res, authSession, asset.sessionId, { metadataOnly: true })) {
+    if (!await requireAssetAccess(asset.sessionId, { metadataOnly: true })) {
       req.resume?.(); return true;
     }
     if (!canAccessFileAssetUpload(authSession, asset) ||
@@ -1698,7 +1712,7 @@ export async function handleControlRoutes({
       writeJson(res, 404, { error: 'Asset not found' });
       return true;
     }
-    if (!await requireSessionAccess(res, authSession, asset.sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) return true;
+    if (!await requireAssetAccess(asset.sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) return true;
     if (!canAccessFileAssetUpload(authSession, asset, { allowLegacy: true })) { req.resume?.(); writeJson(res, 403, { code: 'PERMISSION_DENIED' }); return true; }
     if (!getGrantedCapability(authSession, 'uploadAttachments', true)) {
       writeJson(res, 403, { error: 'Access denied' });
@@ -1725,7 +1739,7 @@ export async function handleControlRoutes({
       writeJson(res, 404, { error: 'Asset not found' });
       return true;
     }
-    if (!await requireSessionAccess(res, authSession, asset.sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) return true;
+    if (!await requireAssetAccess(asset.sessionId, conditionalUpload ? { metadataOnly: true } : undefined)) return true;
     if (!canAccessFileAssetUpload(authSession, asset, { allowLegacy: true })) { writeJson(res, 403, { code: 'PERMISSION_DENIED' }); return true; }
     if (!getGrantedCapability(authSession, 'uploadAttachments', true)) {
       writeJson(res, 403, { error: 'Access denied' });
@@ -1777,7 +1791,7 @@ export async function handleControlRoutes({
       writeJson(res, 404, { error: 'Asset not found' });
       return true;
     }
-    if (!await requireSessionAccess(res, authSession, asset.sessionId)) return true;
+    if (!await requireAssetAccess(asset.sessionId)) return true;
     if (!getGrantedCapability(authSession, 'downloadArtifacts', true)) {
       writeJson(res, 403, { error: 'Access denied' });
       return true;

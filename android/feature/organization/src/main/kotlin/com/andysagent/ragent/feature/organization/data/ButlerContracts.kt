@@ -1,9 +1,12 @@
 package com.andysagent.ragent.feature.organization.data
 
+import com.andysagent.ragent.core.protocol.AttachmentItemDto
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -191,6 +194,14 @@ data class VoiceApprovalCardDto(
 )
 
 @Serializable
+data class AssistantTimelineItemDto(
+    val id: String,
+    val role: String,
+    val text: String = "",
+    val attachments: List<AttachmentItemDto> = emptyList(),
+)
+
+@Serializable
 data class VoiceTurnDto(
     val id: String = "",
     val voiceSessionId: String = "",
@@ -219,6 +230,8 @@ data class VoiceTurnDto(
     val interruptReason: String? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    val timeline: List<AssistantTimelineItemDto>? = null,
+    val attachments: List<AttachmentItemDto> = emptyList(),
 ) {
     val resolvedConfidence: Double? get() = confidence ?: asr?.confidence
     val resolvedAsrStatus: String? get() = asrStatus ?: asr?.status
@@ -366,12 +379,40 @@ data class AssistantRuntime(
     }
 }
 
+private fun VoiceTurnDto.steeringMessages(): List<String> =
+    (diagnostics?.get("steering") as? JsonArray)?.mapNotNull { value ->
+        (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf(String::isNotEmpty)
+    }.orEmpty()
+
+// A present timeline, even an empty one, is authoritative. Only older hosts
+// provide a merged answer with no boundaries between follow-ups and replies.
+fun VoiceTurnDto.assistantTimeline(): List<AssistantTimelineItemDto> =
+    timeline ?: legacyAssistantTimeline(responseText, steeringMessages())
+
+internal fun legacyAssistantTimeline(reply: String?, steering: List<String> = emptyList()) = buildList {
+    steering.forEachIndexed { index, text ->
+        add(AssistantTimelineItemDto("legacy-user-$index", "user", text))
+    }
+    if (!reply.isNullOrBlank()) add(AssistantTimelineItemDto("legacy-assistant", "assistant", reply))
+}
+
 fun VoiceSessionDto.assistantRuntime(): AssistantRuntime? {
     val selection = contextSummary?.get("runtime") as? JsonObject ?: return null
     fun field(name: String) = (selection[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
     return AssistantRuntime(field("tool"), field("providerProfile"), field("model"), field("effort"))
         .takeIf { it.tool in setOf("codex", "claude") && it.providerProfile.isNotBlank() && it.model.isNotBlank() }
 }
+
+@Serializable
+data class AssistantAttachmentRef(
+    val assetId: String,
+    val originalName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val renderAs: String? = null,
+)
 
 @Serializable
 data class VoiceTurnRequestDto(
@@ -391,6 +432,21 @@ data class VoiceTurnRequestDto(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val runtime: JsonElement? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val promptForRuntime: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val attachments: List<AssistantAttachmentRef> = emptyList(),
+)
+
+@Serializable
+data class AssistantTurnPreviewDto(
+    val schemaVersion: Int,
+    val revision: Long,
+    val responseText: String = "",
+    val activity: String = "",
+    val timeline: List<AssistantTimelineItemDto>? = null,
 )
 
 @Serializable
@@ -412,6 +468,24 @@ data class VoiceTurnResponseDto(
     val clarificationPrompt: String? = null,
     val responsibilitySnapshot: ResponsibilitySnapshotDto? = null,
 )
+
+// Only inspect the reply to the current home POST. A transcript or a model
+// quoting the built-in instructions must never open a configuration sheet.
+internal fun VoiceTurnResponseDto.requiresRuntimeSetup(): Boolean {
+    if (schemaVersion != 1 || replayed || mutated || dispatched || safetyDecision != "read_only_allowed" ||
+        approvalCard != null || draft != null || clarificationPrompt != null) return false
+    if (outcome == "runtime_setup_required") return turn == null && responseText.isBlank()
+
+    // Pre-prompt hosts persisted this exact answer as a normal assistant turn.
+    if (outcome != "answered" || turn == null || turn.approvalCard != null || turn.draft != null ||
+        turn.interrupted || turn.responseText != responseText ||
+        session.contextSummary?.get("runtime")?.let { it != JsonNull } == true) return false
+    val reasoner = turn.diagnostics?.get("reasonerMeta") ?: session.contextSummary?.get("reasonerMeta")
+    if (reasoner != null && (reasoner !is JsonObject ||
+            reasoner["engineId"] != kotlinx.serialization.json.JsonPrimitive("deterministic-butler"))) return false
+    return responseText == "我是 Ragent。你可以在「Ragent 助手设置」中选择 Codex 或 Claude Code 来问我问题。需要让电脑执行任务时，请前往「对话」新建会话。" ||
+        responseText == "I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat."
+}
 
 @Serializable
 data class VoiceInterruptRequestDto(

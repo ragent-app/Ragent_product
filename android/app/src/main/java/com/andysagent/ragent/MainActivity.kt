@@ -1797,10 +1797,20 @@ class MainActivity : ComponentActivity() {
                 val organizationTargetTransport = organizationTargetId?.takeIf { id ->
                     organizationProfileAccount != null && computerDirectory.computers.any { it.instanceId == id }
                 }?.let(app.runtime::existingTargetTransport)
-                TimelineAttachmentHost(organizationTargetId, state.sessionId.takeIf { state.chatOpen }, organizationTargetId?.let(app.runtime::existingTargetTransport), organizationTargetId?.let(app.runtime::existingTargetEndpoint),
-                    cacheScope = listOf(organizationProfileAccount, state.connection, state.chatOpen), linkPreviewEnabled = storedLinkPreviewEnabled) {
                 val assistantHost = currentWorkbenchTargetId?.let(app.runtime::existingTargetTransport)
                     ?: if (currentWorkbenchTargetId == null) app.runtime.transport else null
+                val assistantFiles = remember(currentWorkbenchTargetId, assistantHost) {
+                    val id = currentWorkbenchTargetId ?: return@remember null
+                    val host = assistantHost ?: return@remember null
+                    val upload = app.runtime.existingAssistantUploads(id, host) ?: return@remember null
+                    com.andysagent.ragent.feature.workbench.AssistantAttachmentBridge(id, host, upload) { session, content ->
+                        TimelineAttachmentHost(id, session, host, app.runtime.existingTargetEndpoint(id),
+                            cacheScope = host, linkPreviewEnabled = false, content = content)
+                    }
+                }
+                TimelineAttachmentHost(organizationTargetId, state.sessionId.takeIf { state.chatOpen }, organizationTargetId?.let(app.runtime::existingTargetTransport), organizationTargetId?.let(app.runtime::existingTargetEndpoint),
+                    cacheScope = listOf(organizationProfileAccount, state.connection, state.chatOpen),
+                    linkPreviewEnabled = storedLinkPreviewEnabled, assistant = assistantFiles) {
                 WorkbenchScreen(
                     organizationTransport = organizationTargetTransport ?: if (tabletDualPane) tabletChatBinding.transport else app.runtime.transport,
                     // The assistant always belongs to the primary computer, including in split view.

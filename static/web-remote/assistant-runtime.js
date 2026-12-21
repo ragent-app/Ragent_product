@@ -116,10 +116,13 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     restore(saved);
     publish();
   }
-  function settings(mount, { connect, voice, home, first, openTools }) {
-    const token = mount.dataset.detailToken;
+  // Both the settings page and a question awaiting configuration use the
+  // same picker, validation and save path. Inline selection stays on Home.
+  function settings(mount, { connect, voice, home, first, openTools, onSelected }) {
+    const token = mount?.dataset.detailToken;
     const generation = state.connectGeneration;
-    const active = () => generation === state.connectGeneration && mount.dataset.detailToken === token;
+    const active = () => generation === state.connectGeneration &&
+      (mount ? mount.dataset.detailToken === token : state.tab === 'home');
     function select(next, models = null) {
       if (!active() || saving) return;
       closeSheet();
@@ -131,6 +134,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
         staged = true;
         catalog = models;
         publish();
+        onSelected?.();
         return;
       }
       // Do not replace the last working selection until the host confirms it.
@@ -147,6 +151,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
           selection = next;
           catalog = models;
           staged = false;
+          if (active()) onSelected?.();
         } catch {
           if (id === revision && generation === state.connectGeneration) showToast(t('assistant.save_failed'));
         } finally {
@@ -214,14 +219,17 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
         openTools();
         return;
       }
-      options('chat.choose_tool', [...tools.map(h => ({
+      const rows = tools.map(h => ({
         title: formatAgentLabel(h.id), icon: 'mark-' + h.id, checked: h.id === selection?.tool,
         subtitle: isHarnessInstalled(h) ? '' : t('harnesses.status.not_installed'),
         onClick: () => profiles.some(item => item.agentType === h.id) ? chooseProvider(h.id) : add(h.id),
-      })), { title: t('harnesses.source.bundled'), subtitle: t('assistant.builtin'), checked: !selection,
-        onClick: () => select(null) }]);
+      }));
+      if (mount) rows.push({ title: t('harnesses.source.bundled'), subtitle: t('assistant.builtin'),
+        checked: !selection, onClick: () => select(null) });
+      options('chat.choose_tool', rows);
     }
     function draw() {
+      if (!mount) return;
       if (!active()) { if (redraw === draw) redraw = null; return; }
       const p = profile(), tool = selection?.tool;
       const pickProvider = () => chooseProvider(p?.agentType);
@@ -250,8 +258,10 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
       if (error) mount.append(control('rg-btn', () => void refresh(), t('nav.refresh')));
       else if (!loading && !saving && first) mount.append(control('rg-btn', home, t('assistant.begin')));
     }
+    if (!mount) return chooseTool();
     redraw = draw;
     draw();
   }
-  return { reset, refresh, forTurn, accepted, settings };
+  return { reset, refresh, forTurn, accepted, settings,
+    choose: options => settings(null, options) };
 }

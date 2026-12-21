@@ -57,6 +57,7 @@ sealed interface AsrCaptureOutcome {
 interface ButlerAsrAdapter {
     val isListening: StateFlow<Boolean>
     val rmsLevel: StateFlow<Float>
+    val partialTranscript: StateFlow<String>? get() = null
     fun isAvailable(): Boolean
     fun hasAudioPermission(): Boolean
     suspend fun captureOnce(engineId: String?, language: String?): AsrCaptureOutcome
@@ -112,6 +113,7 @@ fun resolveButlerDeviceIdentity(context: Context): ButlerDeviceIdentity {
 
 class AndroidSpeechRecognizerAsrAdapter(
     context: Context,
+    private val showPartials: Boolean = false,
 ) : ButlerAsrAdapter {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -121,6 +123,8 @@ class AndroidSpeechRecognizerAsrAdapter(
 
     private val _rmsLevel = MutableStateFlow(0f)
     override val rmsLevel: StateFlow<Float> = _rmsLevel.asStateFlow()
+    private val partial = MutableStateFlow("")
+    override val partialTranscript = partial.asStateFlow()
 
     private var recognizer: SpeechRecognizer? = null
     private var activeContinuation: CancellableContinuation<AsrCaptureOutcome>? = null
@@ -180,15 +184,22 @@ class AndroidSpeechRecognizerAsrAdapter(
                 recognizer = sr
                 val langTag = language?.takeIf { it.isNotBlank() } ?: Locale.getDefault().toLanguageTag()
                 sr.setRecognitionListener(object : RecognitionListener {
+                    // Android can deliver queued callbacks from a cancelled capture
+                    // after the user has already restarted speech recognition.
+                    private fun current() = recognizer === sr && activeContinuation === cont && cont.isActive
+
                     override fun onReadyForSpeech(params: Bundle?) {
+                        if (!current()) return
                         _isListening.value = true
                     }
 
                     override fun onBeginningOfSpeech() {
+                        if (!current()) return
                         _isListening.value = true
                     }
 
                     override fun onRmsChanged(rmsdB: Float) {
+                        if (!current() || !rmsdB.isFinite()) return
                         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                         _rmsLevel.value = normalized
                     }
@@ -196,11 +207,13 @@ class AndroidSpeechRecognizerAsrAdapter(
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                     override fun onEndOfSpeech() {
+                        if (!current()) return
                         _isListening.value = false
                         _rmsLevel.value = 0f
                     }
 
                     override fun onError(error: Int) {
+                        if (!current()) return
                         _isListening.value = false
                         _rmsLevel.value = 0f
                         val pending = activeContinuation ?: return
@@ -222,6 +235,7 @@ class AndroidSpeechRecognizerAsrAdapter(
                     }
 
                     override fun onResults(results: Bundle?) {
+                        if (!current()) return
                         _isListening.value = false
                         _rmsLevel.value = 0f
                         val pending = activeContinuation ?: return
@@ -260,14 +274,18 @@ class AndroidSpeechRecognizerAsrAdapter(
                         }
                     }
 
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (!showPartials || !current()) return
+                        partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull { !it.isNullOrBlank() }?.let { partial.value = it.trim() }
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, showPartials)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
                 _isListening.value = true
@@ -290,6 +308,7 @@ class AndroidSpeechRecognizerAsrAdapter(
                 }
                 cont.invokeOnCancellation {
                     scope.launch {
+                        if (activeContinuation !== cont) return@launch
                         _isListening.value = false
                         _rmsLevel.value = 0f
                         activeContinuation = null
@@ -328,6 +347,7 @@ class AndroidSpeechRecognizerAsrAdapter(
     }
 
     private fun destroyRecognizerLocked() {
+        partial.value = ""
         runCatching { recognizer?.destroy() }
         recognizer = null
     }

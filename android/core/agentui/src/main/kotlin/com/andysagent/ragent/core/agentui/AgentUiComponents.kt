@@ -2027,9 +2027,6 @@ fun AgentComposer(
     val composerContentDescription = stringResource(R.string.agentui_message_composer)
     val approvalPendingDescription = stringResource(R.string.agentui_resolve_approval)
     val fullscreenEditDescription = stringResource(R.string.agentui_fullscreen_edit)
-    val attachmentDescription = stringResource(
-        if (attachmentsEnabled) R.string.agentui_add_attachment else R.string.agentui_attachment_unavailable,
-    )
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val isDark = colors.canvas.red < 0.5f
@@ -2481,40 +2478,9 @@ fun AgentComposer(
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (!fullscreenActive) {
-                        // Pinned '+' Button (Left) - Borderless WebUI Mobile Style
-                        val attachmentPressSource = remember { MutableInteractionSource() }
-                        Box(
-                            modifier = Modifier
-                                .width(48.dp)
-                                .onGloballyPositioned { coordinates ->
-                                    val position = coordinates.positionInRoot()
-                                    onAttachmentBounds(androidx.compose.ui.geometry.Rect(
-                                        position.x, position.y,
-                                        position.x + coordinates.size.width, position.y + coordinates.size.height,
-                                    ))
-                                }
-                                .height(48.dp)
-                                .testTag("composer-attachment-action")
-                                .clickable(
-                                    interactionSource = attachmentPressSource,
-                                    indication = null,
-                                    enabled = enabled && attachmentsEnabled,
-                                    onClick = onAddAttachment,
-                                )
-                                .agentoPressScale(pressedScale = 0.90f, interactionSource = attachmentPressSource)
-                                .semantics {
-                                    role = Role.Button
-                                    this.contentDescription = attachmentDescription
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AgentoWebIcon(
-                                glyph = AgentoWebGlyph.Plus,
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp).testTag("composer-attachment-glyph"),
-                                tint = if (enabled && attachmentsEnabled) colors.secondaryContent else colors.disabledContent,
-                            )
-                        }
+                        ComposerAttachmentAction(
+                            onAddAttachment, enabled, attachmentsEnabled, onAttachmentBounds,
+                        )
 
                         // Plan Mode Badge (right after '+')
                         AnimatedVisibility(
@@ -5042,4 +5008,50 @@ private fun connectionTone(status: AgentConnectionStatus): AgentoStatusTone = wh
     AgentConnectionStatus.Connected -> AgentoStatusTone.Success
     AgentConnectionStatus.AuthenticationRequired -> AgentoStatusTone.Waiting
     AgentConnectionStatus.Error -> AgentoStatusTone.Error
+}
+
+@Composable
+fun ComposerAttachmentAction(
+    onAddAttachment: () -> Unit,
+    enabled: Boolean = true,
+    attachmentsEnabled: Boolean = true,
+    onAttachmentBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
+) {
+    val colors = LocalRagentColors.current
+    val attachmentDescription = stringResource(
+        if (attachmentsEnabled) R.string.agentui_add_attachment else R.string.agentui_attachment_unavailable,
+    )
+    val attachmentPressSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .width(48.dp)
+            .onGloballyPositioned { coordinates ->
+                val position = coordinates.positionInRoot()
+                onAttachmentBounds(androidx.compose.ui.geometry.Rect(
+                    position.x, position.y,
+                    position.x + coordinates.size.width, position.y + coordinates.size.height,
+                ))
+            }
+            .height(48.dp)
+            .testTag("composer-attachment-action")
+            .clickable(
+                interactionSource = attachmentPressSource,
+                indication = null,
+                enabled = enabled && attachmentsEnabled,
+                onClick = onAddAttachment,
+            )
+            .agentoPressScale(pressedScale = 0.90f, interactionSource = attachmentPressSource)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = attachmentDescription
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        AgentoWebIcon(
+            glyph = AgentoWebGlyph.Plus,
+            contentDescription = null,
+            modifier = Modifier.size(19.dp).testTag("composer-attachment-glyph"),
+            tint = if (enabled && attachmentsEnabled) colors.secondaryContent else colors.disabledContent,
+        )
+    }
 }

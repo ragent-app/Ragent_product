@@ -38,6 +38,7 @@ import {
   listVoiceSessions,
   createVoiceSession,
   getVoiceSession,
+  getHomeTurnPreview,
   submitVoiceTurn,
   interruptVoiceTurn,
   handoffVoiceSession,
@@ -291,6 +292,12 @@ export async function handleResponsibilityRoutes({req,res,pathname,authSession,w
       }
       if(voiceSessionId && !voiceAction) {
         if(req.method!=='GET') {writeJson(res,405,{error:'Method not allowed'});return true;}
+        if (reqUrl.searchParams.has('previewKey')) {
+          res.setHeader?.('Cache-Control', 'private, no-store');
+          writeJson(res, 200, await getHomeTurnPreview(voiceSessionId,
+            reqUrl.searchParams.get('previewKey'), Number(reqUrl.searchParams.get('after')), actor));
+          return true;
+        }
         writeJson(res,200,await getVoiceSession(voiceSessionId,{
           turnLimit:Number(reqUrl.searchParams.get('turnLimit')||100),
         },actor));

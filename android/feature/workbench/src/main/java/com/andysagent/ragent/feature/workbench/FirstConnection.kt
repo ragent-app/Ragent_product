@@ -208,9 +208,9 @@ internal fun ToolChoices(
 }
 
 @Composable
-private fun FirstHeading(title: String) {
+private fun FirstHeading(title: String, ring: @Composable () -> Unit = { AssistantRing(false, 0f) }) {
     val colors = LocalRagentColors.current
-    AssistantRing(false, 0f)
+    ring()
     Spacer(Modifier.height(20.dp))
     Text(title, color = colors.primaryContent, style = MaterialTheme.typography.headlineSmall.copy(
         fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.8).sp),
@@ -268,6 +268,7 @@ internal fun FirstConnectionIntro(
 @Composable
 internal fun FirstConnectionReady(
     provider: WebProvider, compact: Boolean, onSettings: () -> Unit, onHelp: (String) -> Unit, onStart: () -> Unit,
+    ring: @Composable () -> Unit,
 ) {
     val colors = LocalRagentColors.current
     val help = stringResource(R.string.first_help)
@@ -279,7 +280,7 @@ internal fun FirstConnectionReady(
     val name = if (provider.agentType == "claude") "Claude Code" else providerRuntimeLabel(provider.agentType)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        FirstHeading(stringResource(R.string.first_ready))
+        FirstHeading(stringResource(R.string.first_ready), ring)
         if (!compact) {
             Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onSettings),
                 verticalAlignment = Alignment.CenterVertically) {

@@ -1,5 +1,7 @@
 package com.andysagent.ragent.feature.organization.data
 
+import com.andysagent.ragent.core.domain.OutboundAttachment
+import com.andysagent.ragent.core.protocol.AttachmentItemDto
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.network.ApiRequest
 import com.andysagent.ragent.core.network.RagentTransport
@@ -11,9 +13,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+
+typealias AssistantUpload = suspend (String, String, List<OutboundAttachment>) -> List<AttachmentItemDto>
 
 data class AssistantConnection(
     val available: Boolean,
@@ -23,6 +28,9 @@ data class AssistantConnection(
     val savesRuntime: Boolean = false,
     val session: VoiceSessionDto? = null,
     val legacyHost: Boolean = false,
+    val supportsTurnPreview: Boolean = false,
+    val supportsTurnSteer: Boolean = false,
+    val supportsAttachments: Boolean = false,
 )
 
 interface ButlerRepository {
@@ -54,6 +62,26 @@ interface ButlerRepository {
         request: VoiceTurnRequestDto,
     ): Result<VoiceTurnResponseDto>
 
+    suspend fun uploadAssistantAttachments(
+        sessionId: String,
+        requestId: String,
+        attachments: List<OutboundAttachment>,
+    ): Result<List<AssistantAttachmentRef>> = Result.failure(UnsupportedOperationException())
+
+    suspend fun steerAssistantTurn(
+        sessionId: String,
+        steerFor: String,
+        transcript: String,
+        idempotencyKey: String,
+        attachments: List<AssistantAttachmentRef> = emptyList(),
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Assistant steering is unavailable"))
+
+    suspend fun assistantTurnPreview(
+        sessionId: String,
+        idempotencyKey: String,
+        after: Long,
+    ): AssistantTurnPreviewDto? = null
+
     suspend fun interruptVoiceSession(
         sessionId: String,
         request: VoiceInterruptRequestDto,
@@ -79,6 +107,7 @@ class RealButlerRepository(
         encodeDefaults = true
     },
     private val assistantHome: Boolean = false,
+    private val upload: AssistantUpload? = null,
 ) : ButlerRepository {
 
     override suspend fun assistantConnection(): Result<AssistantConnection> = runCatching {
@@ -97,6 +126,9 @@ class RealButlerRepository(
         AssistantConnection(available, needsProvider, existing?.id,
             supportsRuntime = available && capabilities["assistantRuntime"] == JsonPrimitive(true),
             savesRuntime = available && capabilities["assistantRuntimeSettings"] == JsonPrimitive(true),
+            supportsTurnPreview = available && capabilities["assistantTurnPreview"] == JsonPrimitive(true),
+            supportsTurnSteer = available && capabilities["assistantTurnSteer"] == JsonPrimitive(true),
+            supportsAttachments = available && upload != null && capabilities["assistantAttachments"] == JsonPrimitive(true),
             session = existing, legacyHost = "assistantHome" !in capabilities)
     }
 
@@ -167,6 +199,19 @@ class RealButlerRepository(
         )
     }
 
+    override suspend fun assistantTurnPreview(
+        sessionId: String,
+        idempotencyKey: String,
+        after: Long,
+    ): AssistantTurnPreviewDto? = optionalLookup {
+        val path = "/api/responsibilities/voice/sessions/${encodeUriComponent(sessionId)}" +
+            "?previewKey=${encodeUriComponent(idempotencyKey)}&after=$after"
+        // Preview is optional. An unsupported read must not invalidate the actual turn's credential.
+        val response = transport.execute(ApiRequest("GET", path, isolateCredentialFailure = true))
+        if (!response.isSuccessful) return@optionalLookup null
+        json.decodeFromString(AssistantTurnPreviewDto.serializer(), response.body).takeIf { it.schemaVersion == 1 }
+    }
+
     override suspend fun submitVoiceTurn(
         sessionId: String,
         request: VoiceTurnRequestDto,
@@ -179,6 +224,45 @@ class RealButlerRepository(
             // The home reasoner can take 90s, plus catalog lookup and transport.
             timeoutMs = if (assistantHome) 120_000L else null,
         )
+    }
+
+    override suspend fun uploadAssistantAttachments(
+        sessionId: String,
+        requestId: String,
+        attachments: List<OutboundAttachment>,
+    ): Result<List<AssistantAttachmentRef>> = runCatching {
+        require(assistantHome && attachments.size in 1..8)
+        val receipts = checkNotNull(upload)(sessionId, requestId, attachments)
+        check(receipts.size == attachments.size)
+        // Only publish verified host receipts. A phone URI never belongs in a turn.
+        receipts.map { ref ->
+            AssistantAttachmentRef(checkNotNull(ref.assetId), checkNotNull(ref.originalName),
+                checkNotNull(ref.mimeType), checkNotNull(ref.sizeBytes), ref.renderAs)
+        }
+    }
+
+    override suspend fun steerAssistantTurn(
+        sessionId: String,
+        steerFor: String,
+        transcript: String,
+        idempotencyKey: String,
+        attachments: List<AssistantAttachmentRef>,
+    ): Result<Unit> = runCatching {
+        require(assistantHome && sessionId.isNotBlank() && steerFor.isNotBlank() &&
+            (transcript.isNotBlank() || attachments.isNotEmpty()))
+        val ack = executePost(
+            path = "/api/responsibilities/voice/sessions/${encodeUriComponent(sessionId)}/turn",
+            body = buildJsonObject {
+                put("steerFor", steerFor)
+                put("transcript", transcript)
+                if (attachments.isNotEmpty()) put("attachments", json.encodeToJsonElement(attachments))
+                put("idempotencyKey", idempotencyKey)
+            }.toString(),
+            idempotencyKey = idempotencyKey,
+            serializer = JsonObject.serializer(),
+            timeoutMs = 120_000L,
+        )
+        check(ack["schemaVersion"] == JsonPrimitive(1) && ack["steered"] == JsonPrimitive(true))
     }
 
     override suspend fun interruptVoiceSession(

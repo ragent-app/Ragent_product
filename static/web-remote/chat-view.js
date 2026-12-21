@@ -764,6 +764,282 @@ async function computeFileSha256Hex(file) {
   return bytesToHex(new Uint8Array(digest));
 }
 
+export function createAttachmentPicker(addAttachmentFiles, onCloseSheet) {
+  const makeInput = (photo, capture = false) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.hidden = true;
+    input.multiple = !capture;
+    if (photo) input.accept = 'image/*';
+    if (capture) input.setAttribute('capture', 'environment');
+    input.addEventListener('change', () => {
+      const files = [...(input.files || [])];
+      input.value = '';
+      if (files.length) addAttachmentFiles(files);
+    });
+    return input;
+  };
+  const imageInput = makeInput(true);
+  const fileInput = makeInput(false);
+  const captureInput = makeInput(true, true);
+  function tiles() {
+    const tileGrid = document.createElement('div');
+    tileGrid.className = 'composer-action-tiles';
+
+    const makeTile = (iconName, label, tintClass, onClick) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'composer-action-tile';
+      const circle = document.createElement('span');
+      circle.className = `composer-tile-icon ${tintClass}`;
+      circle.appendChild(createIconSvg(iconName, 18));
+      const lbl = document.createElement('span');
+      lbl.className = 'composer-tile-label';
+      lbl.textContent = label;
+      btn.append(circle, lbl);
+      btn.addEventListener('click', () => {
+        onCloseSheet?.();
+        onClick();
+      });
+      return btn;
+    };
+
+    tileGrid.append(
+      makeTile('image', t('chat.actions.images'), 'tint-accent', () => imageInput.click()),
+      makeTile('paperclip', t('chat.actions.files'), 'tint-accent', () => fileInput.click()),
+      makeTile('camera', t('chat.actions.capture'), 'tint-accent', () => captureInput.click()),
+    );
+    return tileGrid;
+  }
+  return { imageInput, fileInput, captureInput, tiles };
+}
+
+export function renderAttachmentChips(attachStrip, attachments, remove, preview) {
+  attachStrip.replaceChildren();
+  attachStrip.hidden = attachments.length === 0;
+  for (const att of attachments) {
+    const chip = document.createElement('div');
+    chip.className = 'attach-draft-chip';
+    if (att.previewUrl && att.mimeType.startsWith('image/')) {
+      const img = document.createElement('img');
+      img.src = att.previewUrl;
+      img.alt = att.originalName;
+      img.className = 'attach-draft-thumb';
+      if (preview) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'attach-draft-open';
+        button.append(img);
+        button.addEventListener('click', () => preview(img.src, att.originalName));
+        chip.append(button);
+      } else chip.appendChild(img);
+    }
+    const name = document.createElement('span');
+    name.className = 'attach-draft-name';
+    name.textContent = att.uploading ? `${t('chat.uploading')} ${att.originalName}` : att.originalName;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'attach-draft-rm';
+    rm.setAttribute('aria-label', t('chat.remove_attachment'));
+    rm.appendChild(createIconSvg('close', 12));
+    rm.addEventListener('click', () => {
+      if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      remove(att);
+    });
+    chip.append(name, rm);
+    attachStrip.appendChild(chip);
+  }
+}
+
+export function appendAttachmentFiles(attachments, files, onToast) {
+  for (const file of files) {
+    if (attachments.length >= 8) {
+      onToast?.(t('chat.max_attachments'));
+      break;
+    }
+    const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
+    attachments.push({
+      localId: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      originalName: file.name || t('chat.attachment'),
+      mimeType: file.type || 'application/octet-stream',
+      sizeBytes: file.size || 0,
+      assetId: '',
+      uploading: false,
+      previewUrl,
+    });
+  }
+}
+
+export async function uploadMessageAttachments(transport, attachments, sessionId, quotaBatchId, renderAttachmentDrafts = () => {}) {
+  if (!transport || !attachments.length) return [];
+  const batchId = quotaBatchId || (globalThis.crypto?.randomUUID?.() || `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  const uploaded = [];
+  for (const att of attachments) {
+    if (att.assetId) {
+      uploaded.push({
+        assetId: att.assetId,
+        originalName: att.originalName,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+      });
+      continue;
+    }
+    att.uploading = true;
+    renderAttachmentDrafts();
+    try {
+      const sha256 = att.sha256 || await computeFileSha256Hex(att.file);
+      att.sha256 = sha256;
+      const uploadRequestId = att.uploadRequestId || (globalThis.crypto?.randomUUID?.() || `upl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+      att.uploadRequestId = uploadRequestId;
+
+      const intentRes = await transport.fetch('/api/assets/upload-intents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          originalName: att.originalName,
+          mimeType: att.mimeType || 'application/octet-stream',
+          sizeBytes: att.sizeBytes,
+          requestId: uploadRequestId,
+          quotaBatchId: batchId,
+          sha256,
+        }),
+      });
+      if (!intentRes.ok) {
+        const errBody = await intentRes.json().catch(() => ({}));
+        throw new Error(errBody?.error || `Upload intent failed (${intentRes.status})`);
+      }
+      const intent = await intentRes.json();
+      const assetId = intent?.asset?.id || intent?.assetId;
+      if (!assetId) throw new Error('Invalid upload response');
+
+      const alreadyReady = intent?.asset?.status === 'ready' || !intent?.upload;
+      if (!alreadyReady) {
+        const uploadUrl = intent?.upload?.url || intent?.uploadUrl;
+        if (!uploadUrl) throw new Error('Invalid upload response');
+        const uploadHeaders = {
+          ...(intent?.upload?.headers && typeof intent.upload.headers === 'object' ? intent.upload.headers : {}),
+          'Content-Type': att.mimeType || 'application/octet-stream',
+        };
+        const putRes = await transport.fetch(uploadUrl, {
+          method: intent?.upload?.method || 'POST',
+          headers: uploadHeaders,
+          body: att.file,
+        });
+        if (!putRes.ok) {
+          const errBody = await putRes.json().catch(() => ({}));
+          throw new Error(errBody?.error || `Upload failed (${putRes.status})`);
+        }
+
+        const finRes = await transport.fetch(`/api/assets/${encodeURIComponent(assetId)}/finalize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sizeBytes: att.sizeBytes }),
+        });
+        if (!finRes.ok) {
+          const errBody = await finRes.json().catch(() => ({}));
+          throw new Error(errBody?.error || `Upload finalize failed (${finRes.status})`);
+        }
+      }
+
+      att.assetId = assetId;
+      uploaded.push({
+        assetId,
+        originalName: att.originalName,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+      });
+    } finally {
+      att.uploading = false;
+      renderAttachmentDrafts();
+    }
+  }
+  return uploaded;
+}
+
+export function renderMessageAttachments(attachments, { transport, onToast, assistant = false, preview } = {}) {
+  const strip = document.createElement('div');
+  strip.className = 'msg-attachments-strip';
+
+  for (const att of attachments) {
+    const label = att.originalName || att.filename || att.name || t('chat.attachment');
+    // Older deliveries retained the closing Markdown delimiter on a path.
+    // User uploads and the asset address must stay byte-for-byte intact.
+    const name = assistant ? String(label).replace(/^([^`]+\.[a-z0-9]{1,12})`{1,3}$/i, '$1') : label;
+    const mime = String(att.mimeType || '');
+    const url = att.downloadUrl || att.url || (att.assetId ? `/api/assets/${encodeURIComponent(att.assetId)}/download` : '');
+
+    const local = att.file instanceof Blob && att.previewUrl;
+    if (mime.startsWith('image/') && (local || (url && transport?.fetchBlobUrl))) {
+      const img = document.createElement('img');
+      img.className = 'msg-attach-img';
+      img.alt = name;
+      if (preview) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'msg-attach-preview';
+        button.setAttribute('aria-label', name);
+        button.append(createIconSvg('image', 21), img);
+        const ready = (async () => {
+          img.src = local || await transport.fetchBlobUrl(url);
+          await img.decode();
+          button.classList.add('decoded');
+          return img.src;
+        })().catch(() => '');
+        button.addEventListener('click', async () => {
+          const src = await ready;
+          if (!button.isConnected) return;
+          if (src) preview(src, name);
+          else if (url && transport?.downloadFile) {
+            void transport.downloadFile(url, name).catch(() => onToast?.(t('chat.download_failed')));
+          }
+          else onToast?.(t('chat.download_failed'));
+        });
+        strip.appendChild(button);
+      } else {
+        void transport.fetchBlobUrl(url).then(blobUrl => { img.src = blobUrl; }).catch(() => {});
+        img.addEventListener('click', () => {
+          if (img.src) window.open(img.src, '_blank', 'noopener');
+        });
+        strip.appendChild(img);
+      }
+    } else {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'msg-attach-chip';
+      if (preview) {
+        const details = document.createElement('span');
+        const label = document.createElement('span');
+        label.textContent = name;
+        details.append(label);
+        if (att.sizeBytes) {
+          const size = document.createElement('small');
+          size.textContent = formatFileSize(att.sizeBytes);
+          details.append(size);
+        }
+        chip.title = name;
+        chip.append(createIconSvg('file', 18), details);
+      } else {
+        chip.append(
+          createIconSvg('file', 14),
+          document.createTextNode(`${name}${att.sizeBytes ? ` (${formatFileSize(att.sizeBytes)})` : ''}`),
+        );
+      }
+      if ((url || preview) && transport?.downloadFile) {
+        chip.addEventListener('click', () => {
+          // A local card can be mounted before its upload gets an asset id.
+          const download = url || (att.assetId && `/api/assets/${encodeURIComponent(att.assetId)}/download`);
+          if (!download) return onToast?.(t(att.uploading ? 'chat.uploading' : 'chat.download_failed'));
+          void transport.downloadFile(download, name).catch((err) => onToast?.(err?.message || t('chat.download_failed')));
+        });
+      }
+      strip.appendChild(chip);
+    }
+  }
+  return strip;
+}
+
 function normalizeApprovalEntry(raw, fallbackRunId = '') {
   if (!raw || typeof raw !== 'object') return null;
   const approvalId = String(raw.approvalId || raw.id || '').trim();
@@ -1333,37 +1609,7 @@ export function createNativeChatController({
     }
   });
 
-  // Hidden image & file pickers (invoked by ComposerActionSheet tiles)
-  const imageInput = document.createElement('input');
-  imageInput.type = 'file';
-  imageInput.accept = 'image/*';
-  imageInput.multiple = true;
-  imageInput.hidden = true;
-  imageInput.addEventListener('change', () => {
-    const files = [...(imageInput.files || [])];
-    imageInput.value = '';
-    if (files.length) addAttachmentFiles(files);
-  });
-
-  const captureInput = document.createElement('input');
-  captureInput.type = 'file';
-  captureInput.accept = 'image/*';
-  captureInput.setAttribute('capture', 'environment');
-  captureInput.hidden = true;
-  captureInput.addEventListener('change', () => {
-    if (captureInput.files?.length) addAttachmentFiles([...captureInput.files]);
-    captureInput.value = '';
-  });
-
-  const fileInput = document.createElement('input');
-  fileInput.type = 'file';
-  fileInput.multiple = true;
-  fileInput.hidden = true;
-  fileInput.addEventListener('change', () => {
-    const files = [...(fileInput.files || [])];
-    fileInput.value = '';
-    if (files.length) addAttachmentFiles(files);
-  });
+  const { imageInput, fileInput, captureInput, tiles } = createAttachmentPicker(addAttachmentFiles, onCloseSheet);
 
   // Bottom Action Rail (Android composer-action-rail: Plus + PlanModeBadge + Spacer + Speedometer + Microphone + Send/Stop)
   const actionRail = document.createElement('div');
@@ -1777,33 +2023,7 @@ export function createNativeChatController({
       title: t(more ? 'chat.actions.more' : 'chat.actions.title'),
       onClose() { sheetRuntimeSummary = null; },
       renderBody(container) {
-        const tileGrid = document.createElement('div');
-        tileGrid.className = 'composer-action-tiles';
-
-        const makeTile = (iconName, label, tintClass, onClick) => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'composer-action-tile';
-          const circle = document.createElement('span');
-          circle.className = `composer-tile-icon ${tintClass}`;
-          circle.appendChild(createIconSvg(iconName, 18));
-          const lbl = document.createElement('span');
-          lbl.className = 'composer-tile-label';
-          lbl.textContent = label;
-          btn.append(circle, lbl);
-          btn.addEventListener('click', () => {
-            onCloseSheet?.();
-            onClick();
-          });
-          return btn;
-        };
-
-        tileGrid.append(
-          makeTile('image', t('chat.actions.images'), 'tint-accent', () => imageInput.click()),
-          makeTile('paperclip', t('chat.actions.files'), 'tint-accent', () => fileInput.click()),
-          makeTile('camera', t('chat.actions.capture'), 'tint-accent', () => captureInput.click()),
-        );
-        if (!more) container.appendChild(tileGrid);
+        if (!more) container.appendChild(tiles());
 
         // 2. Group 1: Plan mode + Session goal (with Android AgentoSwitch)
         const group1 = document.createElement('div');
@@ -2952,144 +3172,20 @@ export function createNativeChatController({
   }
 
   function renderAttachmentDrafts() {
-    attachStrip.replaceChildren();
-    attachStrip.hidden = ctx.attachments.length === 0;
-    for (const att of ctx.attachments) {
-      const chip = document.createElement('div');
-      chip.className = 'attach-draft-chip';
-      if (att.previewUrl && att.mimeType.startsWith('image/')) {
-        const img = document.createElement('img');
-        img.src = att.previewUrl;
-        img.alt = att.originalName;
-        img.className = 'attach-draft-thumb';
-        chip.appendChild(img);
-      }
-      const name = document.createElement('span');
-      name.className = 'attach-draft-name';
-      name.textContent = att.uploading ? `${t('chat.uploading')} ${att.originalName}` : att.originalName;
-      const rm = document.createElement('button');
-      rm.type = 'button';
-      rm.className = 'attach-draft-rm';
-      rm.setAttribute('aria-label', t('chat.remove_attachment'));
-      rm.appendChild(createIconSvg('close', 12));
-      rm.addEventListener('click', () => {
-        if (att.previewUrl) try { URL.revokeObjectURL(att.previewUrl); } catch {}
-        ctx.attachments = ctx.attachments.filter((x) => x.localId !== att.localId);
-        renderComposerControls();
-      });
-      chip.append(name, rm);
-      attachStrip.appendChild(chip);
-    }
+    renderAttachmentChips(attachStrip, ctx.attachments, att => {
+      ctx.attachments = ctx.attachments.filter(x => x !== att);
+      renderComposerControls();
+    });
   }
 
   function addAttachmentFiles(files) {
-    for (const file of files) {
-      if (ctx.attachments.length >= 8) {
-        onToast?.(t('chat.max_attachments'));
-        break;
-      }
-      const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
-      ctx.attachments.push({
-        localId: `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        file,
-        originalName: file.name || t('chat.attachment'),
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size || 0,
-        assetId: '',
-        uploading: false,
-        previewUrl,
-      });
-    }
+    appendAttachmentFiles(ctx.attachments, files, onToast);
     ctx.composerExpanded = true;
     renderComposerControls();
   }
 
-  async function uploadAttachments(sessionId, quotaBatchId = '') {
-    const transport = getTransport?.();
-    if (!transport || !ctx.attachments.length) return [];
-    const batchId = quotaBatchId || (globalThis.crypto?.randomUUID?.() || `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
-    const uploaded = [];
-    for (const att of ctx.attachments) {
-      if (att.assetId) {
-        uploaded.push({
-          assetId: att.assetId,
-          originalName: att.originalName,
-          mimeType: att.mimeType,
-          sizeBytes: att.sizeBytes,
-        });
-        continue;
-      }
-      att.uploading = true;
-      renderAttachmentDrafts();
-      try {
-        const sha256 = att.sha256 || await computeFileSha256Hex(att.file);
-        att.sha256 = sha256;
-        const uploadRequestId = att.uploadRequestId || (globalThis.crypto?.randomUUID?.() || `upl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
-        att.uploadRequestId = uploadRequestId;
-
-        const intentRes = await transport.fetch('/api/assets/upload-intents', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sessionId,
-            originalName: att.originalName,
-            mimeType: att.mimeType || 'application/octet-stream',
-            sizeBytes: att.sizeBytes,
-            requestId: uploadRequestId,
-            quotaBatchId: batchId,
-            sha256,
-          }),
-        });
-        if (!intentRes.ok) {
-          const errBody = await intentRes.json().catch(() => ({}));
-          throw new Error(errBody?.error || `Upload intent failed (${intentRes.status})`);
-        }
-        const intent = await intentRes.json();
-        const assetId = intent?.asset?.id || intent?.assetId;
-        if (!assetId) throw new Error('Invalid upload response');
-
-        const alreadyReady = intent?.asset?.status === 'ready' || !intent?.upload;
-        if (!alreadyReady) {
-          const uploadUrl = intent?.upload?.url || intent?.uploadUrl;
-          if (!uploadUrl) throw new Error('Invalid upload response');
-          const uploadHeaders = {
-            ...(intent?.upload?.headers && typeof intent.upload.headers === 'object' ? intent.upload.headers : {}),
-            'Content-Type': att.mimeType || 'application/octet-stream',
-          };
-          const putRes = await transport.fetch(uploadUrl, {
-            method: intent?.upload?.method || 'POST',
-            headers: uploadHeaders,
-            body: att.file,
-          });
-          if (!putRes.ok) {
-            const errBody = await putRes.json().catch(() => ({}));
-            throw new Error(errBody?.error || `Upload failed (${putRes.status})`);
-          }
-
-          const finRes = await transport.fetch(`/api/assets/${encodeURIComponent(assetId)}/finalize`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sizeBytes: att.sizeBytes }),
-          });
-          if (!finRes.ok) {
-            const errBody = await finRes.json().catch(() => ({}));
-            throw new Error(errBody?.error || `Upload finalize failed (${finRes.status})`);
-          }
-        }
-
-        att.assetId = assetId;
-        uploaded.push({
-          assetId,
-          originalName: att.originalName,
-          mimeType: att.mimeType,
-          sizeBytes: att.sizeBytes,
-        });
-      } finally {
-        att.uploading = false;
-        renderAttachmentDrafts();
-      }
-    }
-    return uploaded;
+  function uploadAttachments(sessionId, quotaBatchId) {
+    return uploadMessageAttachments(getTransport?.(), ctx.attachments, sessionId, quotaBatchId, renderAttachmentDrafts);
   }
 
   // ---- Session Data Loading & Delta Polling ----
@@ -5757,46 +5853,7 @@ export function createNativeChatController({
   }
 
   function buildAttachmentsStrip(attachments, { assistant = false } = {}) {
-    const strip = document.createElement('div');
-    strip.className = 'msg-attachments-strip';
-    const transport = getTransport?.();
-
-    for (const att of attachments) {
-      const label = att.originalName || att.filename || att.name || t('chat.attachment');
-      // Older deliveries retained the closing Markdown delimiter on a path.
-      // User uploads and the asset address must stay byte-for-byte intact.
-      const name = assistant ? String(label).replace(/^([^`]+\.[a-z0-9]{1,12})`{1,3}$/i, '$1') : label;
-      const mime = String(att.mimeType || '');
-      const url = att.downloadUrl || att.url || (att.assetId ? `/api/assets/${encodeURIComponent(att.assetId)}/download` : '');
-
-      if (mime.startsWith('image/') && url && transport?.fetchBlobUrl) {
-        const img = document.createElement('img');
-        img.className = 'msg-attach-img';
-        img.alt = name;
-        void transport.fetchBlobUrl(url).then((blobUrl) => {
-          img.src = blobUrl;
-        }).catch(() => {});
-        img.addEventListener('click', () => {
-          if (img.src) window.open(img.src, '_blank', 'noopener');
-        });
-        strip.appendChild(img);
-      } else {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'msg-attach-chip';
-        chip.append(
-          createIconSvg('file', 14),
-          document.createTextNode(`${name}${att.sizeBytes ? ` (${formatFileSize(att.sizeBytes)})` : ''}`),
-        );
-        if (url && transport?.downloadFile) {
-          chip.addEventListener('click', () => {
-            void transport.downloadFile(url, name).catch((err) => onToast?.(err?.message || t('chat.download_failed')));
-          });
-        }
-        strip.appendChild(chip);
-      }
-    }
-    return strip;
+    return renderMessageAttachments(attachments, { assistant, transport: getTransport?.(), onToast });
   }
 
   function buildAsyncQuestionsCard(group) {

@@ -10,6 +10,16 @@
     <string name="ragent_home_shrink">Réduire l’éditeur</string>
     <string name="ragent_home_running">Réflexion en cours…</string>
     <string name="ragent_home_listen">Je vous écoute…</string>
+    <string name="ragent_home_mic_access">Autoriser le micro</string>
+    <string name="ragent_home_paused">En pause</string>
+    <string name="ragent_home_speaking">Lecture à voix haute…</string>
+    <string name="ragent_home_repeat">Veuillez répéter</string>
+    <string name="ragent_home_activity_overview">Vérification de la progression</string>
+    <string name="ragent_home_activity_sessions">Consultation des conversations</string>
+    <string name="ragent_home_activity_runtime">Connexion au modèle</string>
+    <string name="ragent_home_activity_approval">Préparation de l’approbation</string>
+    <string name="ragent_home_speech_unavailable">Reconnaissance vocale indisponible</string>
+    <string name="ragent_home_speech_hint">Utilisez le clavier ou vérifiez les réglages vocaux du système.</string>
     <string name="ragent_home_setup">Connecter une IA</string>
     <string name="ragent_home_guide">Choisissez un outil, puis connectez-vous ou ajoutez une clé API.</string>
     <string name="ragent_home_unavailable">Pour utiliser l’assistant, l’identité du propriétaire de cet ordinateur doit être vérifiée. Vous pouvez toujours démarrer une discussion.</string>
@@ -21,4 +31,14 @@
     <string name="ragent_home_prompt2">Où en est le travail ?</string>
     <string name="ragent_home_prompt3">Quels fichiers puis-je consulter ?</string>
     <string name="ragent_home_retry">Réessayer</string>
+    <string name="ragent_home_model_title">Choisir un modèle pour Ragent</string>
+    <string name="ragent_home_model_detail">Cette question nécessite un modèle d’IA. Choisissez-en un sur cet ordinateur, puis touchez « Envoyer » pour continuer.</string>
+    <string name="ragent_home_model_choose">Choisir un modèle</string>
+    <string name="ragent_home_steer_hint">Ajouter des précisions…</string>
+    <string name="ragent_home_steer_send">Envoyer les précisions</string>
+    <string name="ragent_home_steer_failed">Envoi impossible. Votre brouillon a été conservé.</string>
+    <string name="ragent_home_attachment_limit">Vous pouvez ajouter jusqu’à 8 pièces jointes par message.</string>
+    <string name="ragent_home_upload_failed">Échec de l’envoi de la pièce jointe. Réessayez.</string>
+    <string name="ragent_home_steer_stashed">Précisions non envoyées. Votre nouveau brouillon est intact.</string>
+    <string name="ragent_home_steer_remove">Retirer</string>
 </resources>
