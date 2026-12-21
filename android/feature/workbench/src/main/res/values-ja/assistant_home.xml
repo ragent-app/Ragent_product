@@ -54,4 +54,7 @@
     <string name="ragent_home_err_isolated">このランタイムは分離されたアシスタント会話を実行できません。</string>
     <string name="ragent_home_err_inference">応答を完了できませんでした。再試行してください。</string>
     <string name="ragent_home_err_conflict">別の端末で設定が変更されたため最新状態を読み込みました。</string>
+    <string name="ragent_home_cap_exec_ready">アシスタント実行セッション準備完了</string>
+    <string name="ragent_home_cap_builtin_only">内蔵クエリのみ</string>
+    <string name="ragent_home_pending_approval_action">実行セッションで承認待ちの操作を確認</string>
 </resources>

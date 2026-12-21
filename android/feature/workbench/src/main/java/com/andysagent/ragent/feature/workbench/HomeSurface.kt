@@ -551,6 +551,17 @@ fun HomeSurface(
                 })
             }
         }
+        if (!showSetup && !voice && ui.assistantAvailable == true && ui.pendingAgentApprovals.isNotEmpty()) {
+            Row(Modifier.padding(horizontal = RagentSpacing.Compact, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    ui.pendingAgentApprovals.firstOrNull()?.title?.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.ragent_home_pending_approval_action),
+                    color = colors.secondaryContent,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
         if (!showSetup && model != null && ui.assistantAvailable == true) {
             val steerTarget = ui.pendingHomeTurn?.takeIf { ui.assistantSteerSupported }
             val hasAttachments = ui.draftAttachments.isNotEmpty()

@@ -54,4 +54,7 @@
     <string name="ragent_home_err_isolated">This runtime cannot run isolated assistant conversations.</string>
     <string name="ragent_home_err_inference">The assistant couldn’t complete this reply. Try again.</string>
     <string name="ragent_home_err_conflict">Assistant settings changed elsewhere; reloaded latest state.</string>
+    <string name="ragent_home_cap_exec_ready">Assistant session ready</string>
+    <string name="ragent_home_cap_builtin_only">Built-in queries only</string>
+    <string name="ragent_home_pending_approval_action">Review pending approval in assistant session</string>
 </resources>

@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, mkdtemp, rm } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
+import { listClaudeMcpServers } from '../lib/claude-mcp-manager.mjs';
 import { createNativeProviderRegistry } from '../lib/provider-runtime/registry.mjs';
 import { assertWorkbenchExecution } from '../lib/workbench-execution-policy.mjs';
 import { getModelsForTool } from './models.mjs';
@@ -110,7 +111,96 @@ export async function resolveHomeRuntime(selection, { requestId = `req_${randomU
   return { tool, providerProfile, model: selected.id, effort };
 }
 
-export async function inspectHomeRuntimeReadiness(session = null, { requestId = `req_${randomUUID().slice(0, 12)}` } = {}) {
+function isBrowserServerName(name) {
+  return /browser|playwright|puppeteer|chromium|chrome|devtools/i.test(String(name || ''));
+}
+
+function isSearchServerName(name) {
+  return /search|tavily|perplexity|exa|brave|serp|fetch/i.test(String(name || ''));
+}
+
+async function readCodexMcpServerNames() {
+  const codexRoot = (typeof process.env.RAGENT_CODEX_HOME === 'string' && process.env.RAGENT_CODEX_HOME.trim())
+    || join(homedir(), '.codex');
+  try {
+    const raw = await readFile(join(codexRoot, 'config.toml'), 'utf8');
+    const names = [];
+    for (const match of raw.matchAll(/^\s*\[mcp_servers\.([a-z0-9_.-]+)\]/gmi)) {
+      if (match[1]) names.push(match[1]);
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
+async function readConnectorSkillsCount() {
+  try {
+    const raw = await readFile(join(CONFIG_DIR, 'connector-skill-registry.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    let count = 0;
+    for (const entry of Object.values(parsed || {})) {
+      if (Array.isArray(entry?.skills)) count += entry.skills.length;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+export async function buildAssistantCapabilitiesManifest({
+  mode = 'unconfigured',
+  runtime = null,
+  authSession = null,
+} = {}) {
+  const ownerAuthorized = !authSession || (authSession.role === 'owner' && !authSession.workspaceAccess);
+  const executionSession = Boolean(mode === 'model' && runtime && ownerAuthorized);
+  const workspaceFiles = Boolean(executionSession);
+  const commands = Boolean(executionSession);
+
+  const [claudeMcp, codexServerNames, skillCount] = await Promise.all([
+    listClaudeMcpServers().catch(() => ({ ok: false, servers: [] })),
+    readCodexMcpServerNames(),
+    readConnectorSkillsCount(),
+  ]);
+  const claudeNames = Array.isArray(claudeMcp?.servers)
+    ? claudeMcp.servers.map((s) => s?.name).filter(Boolean)
+    : [];
+  const mcpNames = [...new Set([...claudeNames, ...codexServerNames])];
+  const hasBrowserMcp = mcpNames.some(isBrowserServerName);
+  const hasSearchMcp = mcpNames.some(isSearchServerName);
+  const hasNativeWebSearch = executionSession && ['codex', 'claude'].includes(runtime?.tool);
+
+  const browserAvailable = Boolean(executionSession && hasBrowserMcp);
+  const browser = {
+    available: browserAvailable,
+    reason: browserAvailable
+      ? null
+      : (executionSession ? 'browser_tool_not_configured' : 'runtime_not_configured'),
+  };
+  const webSearch = executionSession
+    ? (hasSearchMcp
+        ? { available: true, mode: 'tool' }
+        : (hasNativeWebSearch ? { available: true, mode: 'native' } : { available: false, mode: 'none' }))
+    : { available: false, mode: 'none' };
+
+  const mcpCount = executionSession ? mcpNames.length + skillCount : 0;
+  return {
+    mode,
+    executionSession,
+    workspaceFiles,
+    commands,
+    browser,
+    webSearch,
+    mcpAndSkills: {
+      available: mcpCount > 0,
+      count: mcpCount,
+    },
+    shortcuts: ['progress', 'decisions', 'files'],
+  };
+}
+
+export async function inspectHomeRuntimeReadiness(session = null, { requestId = `req_${randomUUID().slice(0, 12)}`, authSession = null } = {}) {
   const summary = session?.contextSummary || {};
   const configVersion = Number(session?.rowVersion || 0);
   const runtimeSelection = summary.runtime || null;
@@ -120,6 +210,7 @@ export async function inspectHomeRuntimeReadiness(session = null, { requestId = 
       ? 'model'
       : 'unconfigured';
   if (mode === 'unconfigured') {
+    const capabilities = await buildAssistantCapabilitiesManifest({ mode: 'unconfigured', runtime: null, authSession });
     return {
       schemaVersion: 1,
       requestId,
@@ -132,9 +223,11 @@ export async function inspectHomeRuntimeReadiness(session = null, { requestId = 
       invalidField: null,
       retryable: false,
       nextAction: 'configure_runtime',
+      capabilities,
     };
   }
   if (mode === 'builtin') {
+    const capabilities = await buildAssistantCapabilitiesManifest({ mode: 'builtin', runtime: null, authSession });
     return {
       schemaVersion: 1,
       requestId,
@@ -147,10 +240,12 @@ export async function inspectHomeRuntimeReadiness(session = null, { requestId = 
       invalidField: null,
       retryable: false,
       nextAction: null,
+      capabilities,
     };
   }
   try {
     const resolved = await resolveHomeRuntime(runtimeSelection, { requestId });
+    const capabilities = await buildAssistantCapabilitiesManifest({ mode: 'model', runtime: resolved, authSession });
     return {
       schemaVersion: 1,
       requestId,
@@ -163,8 +258,10 @@ export async function inspectHomeRuntimeReadiness(session = null, { requestId = 
       invalidField: null,
       retryable: false,
       nextAction: null,
+      capabilities,
     };
   } catch (cause) {
+    const capabilities = await buildAssistantCapabilitiesManifest({ mode: 'unconfigured', runtime: null, authSession });
     return {
       schemaVersion: 1,
       requestId: cause?.requestId || requestId,
@@ -177,6 +274,7 @@ export async function inspectHomeRuntimeReadiness(session = null, { requestId = 
       invalidField: cause?.invalidField || null,
       retryable: Boolean(cause?.retryable),
       nextAction: cause?.nextAction || 'configure_provider',
+      capabilities,
     };
   }
 }

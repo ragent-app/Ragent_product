@@ -3061,6 +3061,7 @@ function shouldExposeSession(meta) {
 
 function isUserAddressableSession(meta) {
   if (!meta || meta.userAddressable === false) return false;
+  if (meta.sessionKind === 'assistant_home') return false;
   const sessionPlane = typeof meta.sessionPlane === 'string'
     ? meta.sessionPlane.trim().toLowerCase()
     : 'user';
@@ -10647,6 +10648,18 @@ export async function startDetachedRunObservers() {
   scheduleAdaptiveRunDrain(0);
 }
 
+export async function findAssistantHomeSession(principalId) {
+  const pid = typeof principalId === 'string' ? principalId.trim() : '';
+  if (!pid) return null;
+  const metas = await loadSessionsMeta();
+  const match = metas.find((meta) => (
+    meta?.sessionKind === 'assistant_home'
+    && meta?.assistantPrincipalId === pid
+    && meta?.archived !== true
+  ));
+  return match ? await enrichSessionMeta(match) : null;
+}
+
 export async function listSessions({
   includeVisitor = false,
   archived = null,
@@ -12134,6 +12147,14 @@ export async function createSessionWithOutcome(folder, tool, name, extra = {}, {
     if (requestedThinking) session.thinking = true;
     if (requestedCodexThreadId) session.codexThreadId = requestedCodexThreadId;
     if (extra.internalRole) session.internalRole = extra.internalRole;
+    if (extra.sessionKind === 'assistant_home') {
+      session.sessionKind = 'assistant_home';
+      session.userAddressable = false;
+      session.autoRenamePending = false;
+      if (typeof extra.assistantPrincipalId === 'string' && extra.assistantPrincipalId.trim()) {
+        session.assistantPrincipalId = extra.assistantPrincipalId.trim();
+      }
+    }
     // Set interactionMode: explicit request -> use it; inherit from source -> use it; otherwise default to 'agent'
     if (requestedInteractionMode) {
       session.interactionMode = requestedInteractionMode;
@@ -12196,11 +12217,24 @@ export async function createSessionWithOutcome(folder, tool, name, extra = {}, {
     }, sessionContract);
     if (!sessionContract.hasClass
         && requestedSessionPlane === 'user'
+        && session.sessionKind !== 'assistant_home'
         && !(typeof extra.delegatedFromSessionId === 'string' && extra.delegatedFromSessionId.trim())) {
       session.sessionClass = 'ROOT_LEADERSHIP';
       session.userAddressable = true;
     }
 
+    const delegationParentId = (typeof extra.delegatedFromSessionId === 'string' && extra.delegatedFromSessionId.trim())
+      || (typeof extra.parentSessionId === 'string' && extra.parentSessionId.trim())
+      || '';
+    if (delegationParentId) {
+      const parentMeta = metas.find((meta) => meta.id === delegationParentId);
+      if (parentMeta?.sessionKind === 'assistant_home' && (session.sessionKind === 'assistant_home' || extra.sessionKind === 'assistant_home')) {
+        const err = new Error('Assistant home session cannot recursively delegate to itself');
+        err.code = 'ASSISTANT_SELF_DELEGATION_FORBIDDEN';
+        err.statusCode = 409;
+        throw err;
+      }
+    }
     if (typeof extra.delegatedFromSessionId === 'string' && extra.delegatedFromSessionId.trim()) {
       const parentIndex = metas.findIndex((meta) => meta.id === extra.delegatedFromSessionId.trim());
       if (parentIndex !== -1) {
@@ -18239,6 +18273,12 @@ export async function delegateSession(sessionId, payload = {}) {
   // rejects spawning from a managed source. No-op when the flag is off.
   assertManagedInputAllowed({ session: source, operation: 'delegate' });
   if (source.visitorId) return null;
+  if (source.sessionKind === 'assistant_home' && (payload?.targetSessionKind === 'assistant_home' || payload?.targetSessionId === sessionId || payload?.sessionId === sessionId)) {
+    const err = new Error('Assistant home session cannot recursively delegate to itself');
+    err.code = 'ASSISTANT_SELF_DELEGATION_FORBIDDEN';
+    err.statusCode = 409;
+    throw err;
+  }
 
   const task = typeof payload?.task === 'string' ? payload.task.trim() : '';
   if (!task) {

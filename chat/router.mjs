@@ -2456,6 +2456,7 @@ export async function handleRequest(req, res) {
     writeJsonCached(req, res, {
       assistantHome: Boolean(assistantOwner.actor),
       assistantRuntime: Boolean(assistantOwner.actor),
+      assistantAgentSession: Boolean(assistantOwner.actor),
       assistantRuntimeSettings: Boolean(assistantOwner.actor),
       assistantTurnPreview: Boolean(assistantOwner.actor),
       assistantTurnSteer: Boolean(assistantOwner.actor),

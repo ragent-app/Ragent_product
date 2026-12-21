@@ -32,6 +32,8 @@ data class AssistantConnection(
     val supportsTurnSteer: Boolean = false,
     val supportsAttachments: Boolean = false,
     val readiness: AssistantReadinessDto? = null,
+    val supportsAgentSession: Boolean = false,
+    val capabilities: AssistantCapabilitiesDto? = null,
 )
 
 interface ButlerRepository {
@@ -133,7 +135,9 @@ class RealButlerRepository(
             supportsTurnSteer = available && capabilities["assistantTurnSteer"] == JsonPrimitive(true),
             supportsAttachments = available && upload != null && capabilities["assistantAttachments"] == JsonPrimitive(true),
             session = existing, legacyHost = "assistantHome" !in capabilities,
-            readiness = listResponse?.readiness)
+            readiness = listResponse?.readiness,
+            supportsAgentSession = available && capabilities["assistantAgentSession"] == JsonPrimitive(true),
+            capabilities = listResponse?.readiness?.capabilities ?: listResponse?.capabilities)
     }
 
     private suspend fun <T> optionalLookup(block: suspend () -> T): T? = try {

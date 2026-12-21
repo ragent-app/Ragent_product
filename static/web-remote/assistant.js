@@ -76,6 +76,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
   };
   let host = '', epoch = 0, session = '', recognition, mode = 'text', voiceGeneration = 0;
   let pending = false, loading, initialized = false, providers, chosen, activeTurn, readiness = null, lookupFailed = false;
+  let capabilities = null, agentSessionId = '', pendingAgentApprovals = [];
   const failedTurns = new Set();
   let language, setupKey, accessMode, providerRequest = 0;
   const completed = new Set();
@@ -400,6 +401,12 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
   const supportsRuntime = () => available() && state.capabilities.assistantRuntime === true;
   const supportsFiles = () => available() && state.capabilities.assistantAttachments === true;
   const canSteer = () => pending && activeTurn && supportsRuntime() && state.capabilities.assistantTurnSteer === true;
+  const supportsAgentSession = () => available() && state.capabilities.assistantAgentSession === true;
+  function syncAssistantConfig(res) {
+    if (res?.readiness) readiness = res.readiness;
+    const caps = res?.readiness?.capabilities || res?.capabilities;
+    if (caps) capabilities = caps;
+  }
   const current = id => id === epoch && state.activeComputer?.instanceId === host && ready();
   async function request(path, data) {
     const res = await state.transport.fetch(path, data
@@ -469,17 +476,23 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     guide.textContent = t(choosing ? 'assistant.setup' : ready() ? assistantUnavailableKey(state.capabilities)
       : state.computers.length ? 'sessions.connect_prompt' : 'assistant.next');
     composer.hidden = choosing || !available();
+    const showPendingApprovals = available() && !voice && !choosing && pendingAgentApprovals.length > 0 && Boolean(agentSessionId);
     const showRuntimeIssue = available() && !voice && !choosing && readiness?.mode === 'model' && readiness?.ready === false;
-    const showBuiltinHint = available() && !voice && !choosing && explicitBuiltin && !showRuntimeIssue;
-    const showLookupRetry = available() && !voice && lookupFailed && !showRuntimeIssue;
-    runtimeBanner.hidden = !showRuntimeIssue && !showBuiltinHint && !showLookupRetry;
+    const showBuiltinHint = available() && !voice && !choosing && (explicitBuiltin || capabilities?.mode === 'builtin') && !showRuntimeIssue && !showPendingApprovals;
+    const showLookupRetry = available() && !voice && lookupFailed && !showRuntimeIssue && !showPendingApprovals;
+    runtimeBanner.hidden = !showPendingApprovals && !showRuntimeIssue && !showBuiltinHint && !showLookupRetry;
     runtimeBanner.classList.toggle('is-error', showRuntimeIssue || showLookupRetry);
-    if (showRuntimeIssue) {
+    if (showPendingApprovals) {
+      const reviewBtn = action('assistant-banner-btn', () => reviewAgentApprovals());
+      reviewBtn.textContent = t('assistant.pending_approval_action');
+      const summary = pendingAgentApprovals[0]?.title || t('assistant.pending_approval_action');
+      runtimeBanner.replaceChildren(el('span', 'assistant-banner-text', summary), reviewBtn);
+    } else if (showRuntimeIssue) {
       const fixBtn = action('assistant-banner-btn', () => {
         void runtime.openAtFailure(readiness, {
           openTools,
           onSelected: () => { initialized = false; update(); },
-          onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; },
+          onConfigSaved(res) { syncAssistantConfig(res); },
         });
       });
       fixBtn.textContent = t(readiness.retryable && readiness.nextAction === 'retry_catalog' ? 'devices.retry' : 'assistant.fix_runtime');
@@ -496,7 +509,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
         runtime.choose({
           openTools,
           onSelected: () => { initialized = false; update(); },
-          onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; },
+          onConfigSaved(res) { syncAssistantConfig(res); },
         });
       });
       upgradeBtn.textContent = t('assistant.upgrade_model');
@@ -615,6 +628,61 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
         });
         submit.textContent = t('chat.approve');
         container.append(submit);
+      },
+    });
+  }
+
+  function reviewAgentApprovals() {
+    const id = epoch;
+    const computer = state.activeComputer?.alias || host;
+    openSheet({
+      title: t('assistant.pending_approval_action'), subtitle: computer,
+      renderBody(container) {
+        const list = el('div', '');
+        const renderList = () => {
+          list.replaceChildren();
+          for (const item of pendingAgentApprovals) {
+            const details = el('div', 'assistant-request');
+            if (item.title) details.append(el('p', '', item.title));
+            if (item.command) details.append(el('p', '', item.command));
+            if (item.reason) details.append(el('p', '', item.reason));
+            const actionsRow = el('div', '');
+            actionsRow.style.display = 'flex';
+            actionsRow.style.gap = '8px';
+            const approveBtn = action('pill-btn pill-btn-primary rg-action', () => decide('approve'));
+            approveBtn.textContent = t('chat.approve');
+            const denyBtn = action('pill-btn rg-action', () => decide('deny'));
+            denyBtn.textContent = t('chat.deny');
+            async function decide(decision) {
+              if (!current(id) || !available() || !agentSessionId || approveBtn.disabled || denyBtn.disabled) return;
+              approveBtn.disabled = denyBtn.disabled = true;
+              try {
+                const path = '/api/sessions/' + encodeURIComponent(agentSessionId) +
+                  '/approvals/' + encodeURIComponent(item.approvalId);
+                const res = await state.transport.fetch(path, {
+                  method: 'POST',
+                  body: JSON.stringify({ decision }),
+                  headers: { 'Content-Type': 'application/json' },
+                });
+                if (!res.ok) throw new Error(t('chat.approval_failed') + ' (' + res.status + ')');
+                if (!current(id)) return;
+                pendingAgentApprovals = pendingAgentApprovals.filter(entry => entry.approvalId !== item.approvalId);
+                renderIntro();
+                if (!pendingAgentApprovals.length && state.sheetOpen) closeSheet();
+                else renderList();
+                if (decision === 'approve') showToast(t('chat.approved'));
+              } catch (error) {
+                if (current(id)) showToast(error.message);
+                approveBtn.disabled = denyBtn.disabled = false;
+              }
+            }
+            actionsRow.append(approveBtn, denyBtn);
+            details.append(actionsRow);
+            list.append(details);
+          }
+        };
+        renderList();
+        container.append(list);
       },
     });
   }
@@ -759,10 +827,15 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       const result = await homeResult;
       if (!current(id)) return;
       readiness = result.readiness || null;
+      capabilities = result.readiness?.capabilities || result.capabilities || null;
       const saved = result.sessions?.find(s => s.contextSummary?.assistantHome === true) || null;
+      agentSessionId = saved?.contextSummary?.agentSessionId || '';
       if (saved || session) {
         const detail = saved ? await request(VOICE + '/' + encodeURIComponent(saved.id) + '?turnLimit=100') : {};
         if (!current(id)) return;
+        if (detail.readiness) readiness = detail.readiness;
+        capabilities = detail.readiness?.capabilities || detail.capabilities || capabilities;
+        if (detail.session?.contextSummary?.agentSessionId) agentSessionId = detail.session.contextSummary.agentSessionId;
         const follow = !session || followsTail();
         const previousTop = body.scrollTop;
         session = saved?.id || '';
@@ -1126,10 +1199,12 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       const transport = state.transport;
       const attachments = await upload(turn, sessionId, key, files, question);
       if (!current(id) || activeTurn !== turn) throw new Error(t('sessions.connect_prompt'));
+      const useAgentSession = supportsAgentSession() && capabilities?.executionSession === true;
       const post = request(VOICE + '/' + encodeURIComponent(sessionId) + '/turn', {
         transcript, idempotencyKey: key, deviceType: 'web', confidence: 1, language: getLocale(),
         ...(attachments.length ? { attachments } : {}),
         ...(supportsRuntime() ? { promptForRuntime: true } : {}),
+        ...(useAgentSession ? { useAgentSession: true } : {}),
         ...(selected === undefined ? {} : { runtime: selected }),
       });
       if (state.capabilities.assistantTurnPreview === true) {
@@ -1162,6 +1237,10 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       const reply = await post;
       previewing = false;
       if (id !== epoch) return;
+      if (reply.agentSessionId) agentSessionId = reply.agentSessionId;
+      else if (reply.session?.contextSummary?.agentSessionId) agentSessionId = reply.session.contextSummary.agentSessionId;
+      if (reply.capabilities) capabilities = reply.capabilities;
+      pendingAgentApprovals = Array.isArray(reply.pendingApprovals) ? reply.pendingApprovals : [];
       if (supportsRuntime()) runtime.accepted(selected, reply.session?.contextSummary?.runtime);
       if (supportsRuntime() && needsModel(reply, selected)) {
         offerModel(turn, transcript);
@@ -1224,7 +1303,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
           void runtime.openAtFailure(error, {
             openTools,
             onSelected: () => showToast(t('assistant.model_ready')),
-            onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; },
+            onConfigSaved(res) { syncAssistantConfig(res); },
           });
         });
         fix.textContent = t('assistant.fix_runtime');
@@ -1330,6 +1409,9 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     choices.dataset.detailToken = String(++providerRequest);
     choices.replaceChildren();
     providers = chosen = setupKey = readiness = undefined;
+    capabilities = null;
+    agentSessionId = '';
+    pendingAgentApprovals = [];
     lookupFailed = false;
     release(drafts);
     drafts = [];
@@ -1365,7 +1447,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     // Providers and installed tools may have changed on another settings page.
     if (initialized && !loading && !pending && supportsRuntime()) void runtime.refresh();
     runtime.settings(target, { ...options, connect, openTools, first: !session && !completed.has(host),
-      onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; renderIntro(); },
+      onConfigSaved(res) { syncAssistantConfig(res); renderIntro(); },
       home() {
         // An explicit start with the built-in assistant needs no AI provider.
         completed.add(host);

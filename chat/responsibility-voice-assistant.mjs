@@ -23,7 +23,8 @@ import { redactSensitiveText } from './tool-call-schema.mjs';
 import { readEventsPage } from './history.mjs';
 import { getRun } from './runs.mjs';
 import { getResultPacket } from './result-packets.mjs';
-import { answerHomeQuestion, inspectHomeRuntimeReadiness, resolveHomeRuntime } from './home-assistant-runtime.mjs';
+import { answerHomeQuestion, buildAssistantCapabilitiesManifest, inspectHomeRuntimeReadiness, resolveHomeRuntime } from './home-assistant-runtime.mjs';
+import { runHomeAssistantAgentTurn } from './home-assistant-agent.mjs';
 import { homeAttachmentRefs } from './home-assistant-attachments.mjs';
 
 const VOICE_SCHEMA = `
@@ -2278,7 +2279,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     }
   }
 
-  async function listVoiceSessions({ responsibilityId = '', limit = 50, assistantHome = false } = {}, actor) {
+  async function listVoiceSessions({ responsibilityId = '', limit = 50, assistantHome = false } = {}, actor, authSession = null) {
     const owner = assertOwnerActor(actor);
     const principalId = assistantHome ? actor.assistantPrincipalId || owner : owner;
     const rid = text(responsibilityId, 160);
@@ -2292,8 +2293,13 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         const row = homeSession(db, principalId);
         return row ? mapSessionRow(row) : null;
       });
-      const readiness = await inspectHomeRuntimeReadiness(home);
-      return { schemaVersion: 1, sessions: home ? [home] : [], readiness };
+      const readiness = await inspectHomeRuntimeReadiness(home, { authSession });
+      return {
+        schemaVersion: 1,
+        sessions: home ? [home] : [],
+        readiness,
+        capabilities: readiness?.capabilities || await buildAssistantCapabilitiesManifest({ authSession }),
+      };
     }
     return read((db) => {
       ensureVoiceButlerSchema(db);
@@ -2434,19 +2440,19 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     });
 
     const snapshot = await buildResponsibilitySnapshot(created.session.responsibilityId, created.session.rootSessionId, actor);
-    const readiness = created.session.contextSummary?.assistantHome ? await inspectHomeRuntimeReadiness(created.session) : undefined;
+    const readiness = created.session.contextSummary?.assistantHome ? await inspectHomeRuntimeReadiness(created.session, { authSession }) : undefined;
     return {
       schemaVersion: 1,
       replayed: created.replayed,
       session: created.session,
-      ...(readiness ? { readiness } : {}),
+      ...(readiness ? { readiness, capabilities: readiness.capabilities } : {}),
       turns: [],
       handoffs: [],
       responsibilitySnapshot: snapshot,
     };
   }
 
-  async function getVoiceSession(sessionId, { turnLimit = 100 } = {}, actor) {
+  async function getVoiceSession(sessionId, { turnLimit = 100 } = {}, actor, authSession = null) {
     const owner = assertOwnerActor(actor);
     const sid = text(sessionId, 160);
     const scopedHome = actor.assistantHomeOnly || sid.startsWith('vhome_');
@@ -2477,11 +2483,11 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     });
 
     const snapshot = await buildResponsibilitySnapshot(data.session.responsibilityId, data.session.rootSessionId, actor);
-    const readiness = data.session.contextSummary?.assistantHome ? await inspectHomeRuntimeReadiness(data.session) : undefined;
+    const readiness = data.session.contextSummary?.assistantHome ? await inspectHomeRuntimeReadiness(data.session, { authSession }) : undefined;
     return {
       schemaVersion: 1,
       ...data,
-      ...(readiness ? { readiness } : {}),
+      ...(readiness ? { readiness, capabilities: readiness.capabilities } : {}),
       responsibilitySnapshot: snapshot,
     };
   }
@@ -2634,6 +2640,8 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       errorCode: text(input.asr?.errorCode ?? input.errorCode, 80),
       confidence: input.asr?.confidence ?? input.confidence ?? null,
       ...(scopedHome && input.promptForRuntime === true ? { promptForRuntime: true } : {}),
+      ...(scopedHome && input.useAgentSession === true ? { useAgentSession: true } : {}),
+      ...(scopedHome && input.executionMode ? { executionMode: text(input.executionMode, 32) } : {}),
       ...(Object.hasOwn(input, 'runtime') ? { runtime: input.runtime } : {}),
     });
 
@@ -2797,6 +2805,8 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     let clarificationPrompt = null;
     let runtime = isHome && input.runtime === null ? null : undefined;
     let timeline, attachments;
+    let dispatched = false;
+    let agentExecution = null;
     let reasonerMeta = { engineId: reasonerAdapter.id, mode: reasonerAdapter.mode, model: '' };
 
     if (!asrResult?.ok) {
@@ -2812,6 +2822,63 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         intent = 'asr_error';
         clarificationPrompt = asrResult?.errorMessage || '未能清晰识别语音内容，未执行任何操作，请重试。';
         responseText = clarificationPrompt;
+      }
+    } else if (isHome && input.useAgentSession === true && input.executionMode !== 'isolated') {
+      const selection = Object.hasOwn(input, 'runtime') ? input.runtime : currentSession.contextSummary?.runtime ?? null;
+      const explicitMode = Object.hasOwn(input, 'runtime')
+        ? (input.runtime === null ? 'builtin' : 'model')
+        : (currentSession.contextSummary?.assistantMode || (currentSession.contextSummary?.runtime ? 'model' : 'unconfigured'));
+      if (selection != null) preview?.setActivity('runtime');
+      runtime = await resolveHomeRuntime(selection);
+      preview?.setActivity('');
+      const ownerAuthorized = !authSession || (authSession.role === 'owner' && !authSession.workspaceAccess);
+      if (runtime && ownerAuthorized) {
+        agentExecution = await runHomeAssistantAgentTurn({
+          voiceSession: currentSession,
+          runtime,
+          utterance: asrResult.transcript,
+          language: asrResult.language || currentSession.language,
+          attachmentRefs,
+          actor,
+          authSession,
+          onProgress: preview ? (items) => {
+            if (Array.isArray(items) && items.length > 0) preview.update(items);
+          } : undefined,
+        });
+        timeline = agentExecution.timeline;
+        attachments = agentExecution.attachments;
+        responseText = agentExecution.responseText;
+        outcome = 'answered';
+        safetyDecision = 'agent_session_controlled';
+        intent = 'agent_execution';
+        dispatched = true;
+        reasonerMeta = {
+          engineId: 'assistant',
+          mode: 'agent_session',
+          agentSessionId: agentExecution.agentSessionId,
+          runId: agentExecution.runId,
+          ...runtime,
+        };
+      } else if (!runtime) {
+        const local = !butlerOverview && actor.assistantHomeOnly && ownerAuthorized
+          ? await summarizeLocalHomeShortcut(asrResult.transcript, asrResult.language || currentSession.language, preview)
+          : '';
+        if (!local && explicitMode === 'unconfigured' && input.promptForRuntime === true) {
+          return {
+            schemaVersion: 1, session: currentSession, outcome: 'runtime_setup_required',
+            safetyDecision: 'read_only_allowed', mutated: false, dispatched: false,
+            transcript: asrResult.transcript, responseText: '',
+            capabilities: await buildAssistantCapabilitiesManifest({ mode: explicitMode, runtime: null, authSession }),
+          };
+        }
+        outcome = 'answered';
+        safetyDecision = 'read_only_allowed';
+        intent = 'query_status';
+        responseText = local || (/^zh/i.test(asrResult.language || currentSession.language)
+          ? '我是 Ragent。你可以在「Ragent 助手设置」中选择 Codex 或 Claude Code 来问我问题。需要让电脑执行任务时，请前往「对话」新建会话。'
+          : 'I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat.');
+      } else {
+        throw error('Verified owner permission is required for assistant agent execution', 403, 'RESPONSIBILITY_FORBIDDEN');
       }
     } else {
       const reasonerOutput = await reasonerAdapter.reason({
@@ -2967,6 +3034,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         responsibilityLifecycle: responsibilitySnapshot?.responsibility?.lifecycle || prevSummary.responsibilityLifecycle || null,
         lastIntent: intent,
         pendingApprovalId: approvalCard?.approvalId || prevSummary.pendingApprovalId || null,
+        ...(agentExecution?.agentSessionId ? { agentSessionId: agentExecution.agentSessionId } : {}),
         turnCount: nextTurnSeq,
         reasonerMeta,
       };
@@ -3006,6 +3074,8 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         approvalCard ? JSON.stringify(approvalCard) : null,
         draft ? JSON.stringify(draft) : null,
         JSON.stringify({ safetyDecision, clarificationPrompt, reasonerMeta, requestDigest: turnRequestDigest,
+          ...(agentExecution?.agentSessionId ? { agentSessionId: agentExecution.agentSessionId } : {}),
+          ...(agentExecution?.runId ? { agentRunId: agentExecution.runId } : {}),
           ...(attachments?.length ? { attachments } : {}),
           ...(timeline?.length ? { timeline } : {}) }),
         idempotencyKey,
@@ -3202,8 +3272,8 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       turn: finalized.turn,
       outcome: finalized.turn.status === 'completed' ? 'answered' : finalized.turn.status,
       safetyDecision,
-      mutated: false,
-      dispatched: false,
+      mutated: Boolean(agentExecution),
+      dispatched,
       transcript: asrResult?.transcript || '',
       asrResult,
       responseText,
@@ -3212,6 +3282,12 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       draft,
       clarificationPrompt,
       responsibilitySnapshot,
+      ...(agentExecution ? {
+        agentSessionId: agentExecution.agentSessionId,
+        agentRunId: agentExecution.runId || null,
+        pendingApprovals: agentExecution.pendingApprovals || [],
+        capabilities: agentExecution.capabilities || null,
+      } : {}),
     };
   }
 

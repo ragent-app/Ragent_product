@@ -54,4 +54,7 @@
     <string name="ragent_home_err_isolated">Cet environnement ne prend pas en charge les conversations isolées de l’assistant.</string>
     <string name="ragent_home_err_inference">L’assistant n’a pas pu terminer cette réponse. Réessayez.</string>
     <string name="ragent_home_err_conflict">Les paramètres ont été modifiés ailleurs ; état rechargé.</string>
+    <string name="ragent_home_cap_exec_ready">Session d’exécution de l’assistant prête</string>
+    <string name="ragent_home_cap_builtin_only">Requêtes intégrées uniquement</string>
+    <string name="ragent_home_pending_approval_action">Examiner l’approbation en attente dans la session</string>
 </resources>

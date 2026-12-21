@@ -54,4 +54,7 @@
     <string name="ragent_home_err_isolated">Este entorno no admite conversaciones aisladas del asistente.</string>
     <string name="ragent_home_err_inference">El asistente no pudo completar esta respuesta. Inténtalo de nuevo.</string>
     <string name="ragent_home_err_conflict">La configuración cambió en otro cliente; se recargó el estado.</string>
+    <string name="ragent_home_cap_exec_ready">Sesión de ejecución del asistente lista</string>
+    <string name="ragent_home_cap_builtin_only">Solo consultas integradas</string>
+    <string name="ragent_home_pending_approval_action">Revisar aprobación pendiente en la sesión</string>
 </resources>

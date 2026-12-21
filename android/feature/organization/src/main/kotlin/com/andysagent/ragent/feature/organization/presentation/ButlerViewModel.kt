@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.andysagent.ragent.core.domain.OutboundAttachment
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.feature.organization.data.AssistantAttachmentRef
+import com.andysagent.ragent.feature.organization.data.AssistantCapabilitiesDto
+import com.andysagent.ragent.feature.organization.data.AssistantPendingApprovalDto
 import com.andysagent.ragent.feature.organization.data.AssistantReadinessDto
 import com.andysagent.ragent.feature.organization.data.AssistantRuntimeIssue
 import com.andysagent.ragent.feature.organization.data.ButlerBucket
@@ -17,6 +19,7 @@ import com.andysagent.ragent.feature.organization.data.VoiceAdaptersResponseDto
 import com.andysagent.ragent.feature.organization.data.AssistantRuntime
 import com.andysagent.ragent.feature.organization.data.AssistantTimelineItemDto
 import com.andysagent.ragent.feature.organization.data.AssistantTurnPreviewDto
+import com.andysagent.ragent.feature.organization.data.assistantAgentSessionId
 import com.andysagent.ragent.feature.organization.data.assistantMode
 import com.andysagent.ragent.feature.organization.data.assistantRuntime
 import com.andysagent.ragent.feature.organization.data.legacyAssistantTimeline
@@ -136,6 +139,11 @@ data class ButlerUiState(
     val assistantMode: String? = null,
     val assistantConfigVersion: Long? = null,
     val assistantReadiness: AssistantReadinessDto? = null,
+    val supportsAgentSession: Boolean = false,
+    val assistantCapabilities: AssistantCapabilitiesDto? = null,
+    val assistantAgentSessionId: String? = null,
+    val assistantAgentRunId: String? = null,
+    val pendingAgentApprovals: List<AssistantPendingApprovalDto> = emptyList(),
     val pendingAssistantRuntime: AssistantRuntime? = null,
     val needsProvider: Boolean = false,
     val organizationId: String = "",
@@ -266,6 +274,9 @@ class ButlerViewModel(
                         assistantConfigVersion = readiness?.configVersion ?: connection.session?.rowVersion ?: it.assistantConfigVersion,
                         assistantReadiness = readiness ?: it.assistantReadiness,
                         assistantRuntimeIssue = if (readiness != null) resolvedIssue else it.assistantRuntimeIssue,
+                        supportsAgentSession = connection.supportsAgentSession,
+                        assistantCapabilities = readiness?.capabilities ?: connection.capabilities ?: it.assistantCapabilities,
+                        assistantAgentSessionId = connection.session?.assistantAgentSessionId() ?: it.assistantAgentSessionId,
                         voiceSession = it.voiceSession ?: connection.session.takeIf { idle },
                         pendingAssistantRuntime = it.pendingAssistantRuntime.takeIf { connection.supportsRuntime })
                 }
@@ -321,6 +332,8 @@ class ButlerViewModel(
                         assistantMode = detail?.readiness?.mode ?: session?.assistantMode() ?: (if (runtime.tool == "builtin") "builtin" else "model"),
                         assistantConfigVersion = detail?.readiness?.configVersion ?: session?.rowVersion ?: current.assistantConfigVersion,
                         assistantReadiness = detail?.readiness ?: current.assistantReadiness,
+                        assistantCapabilities = detail?.readiness?.capabilities ?: detail?.capabilities ?: current.assistantCapabilities,
+                        assistantAgentSessionId = session?.assistantAgentSessionId() ?: current.assistantAgentSessionId,
                     ) else current.copy(
                         assistantRuntimeSaving = false,
                         assistantRuntimeFailure = runtime,
@@ -967,6 +980,8 @@ class ButlerViewModel(
                     assistantMode = detail.readiness?.mode ?: detail.session.assistantMode() ?: current.assistantMode,
                     assistantConfigVersion = detail.readiness?.configVersion ?: detail.session.rowVersion.takeIf { it > 0L } ?: current.assistantConfigVersion,
                     assistantReadiness = detail.readiness ?: current.assistantReadiness,
+                    assistantCapabilities = detail.readiness?.capabilities ?: detail.capabilities ?: current.assistantCapabilities,
+                    assistantAgentSessionId = detail.session.assistantAgentSessionId() ?: current.assistantAgentSessionId,
                     assistantRuntimeIssue = detail.readiness?.toRuntimeIssue() ?: current.assistantRuntimeIssue,
                     boundResponsibilityId = detail.session.responsibilityId ?: current.boundResponsibilityId,
                     turns = detail.turns,
@@ -999,6 +1014,8 @@ class ButlerViewModel(
                     assistantMode = detail.readiness?.mode ?: detail.session.assistantMode() ?: current.assistantMode,
                     assistantConfigVersion = detail.readiness?.configVersion ?: detail.session.rowVersion.takeIf { it > 0L } ?: current.assistantConfigVersion,
                     assistantReadiness = detail.readiness ?: current.assistantReadiness,
+                    assistantCapabilities = detail.readiness?.capabilities ?: detail.capabilities ?: current.assistantCapabilities,
+                    assistantAgentSessionId = detail.session.assistantAgentSessionId() ?: current.assistantAgentSessionId,
                     assistantRuntimeIssue = detail.readiness?.toRuntimeIssue() ?: current.assistantRuntimeIssue,
                     boundResponsibilityId = detail.session.responsibilityId ?: current.boundResponsibilityId,
                     turns = detail.turns,
@@ -1211,6 +1228,9 @@ class ButlerViewModel(
                 promptForRuntime = supportsRuntime && pending != null,
                 idempotencyKey = requestId,
                 attachments = refs,
+                useAgentSession = true.takeIf {
+                    assistantHome && state.supportsAgentSession && state.assistantCapabilities?.executionSession == true
+                },
             )
             val poll = if (supportsTurnPreview && pending != null) previewHomeTurn(session.id, pending) else null
             try {
@@ -1287,8 +1307,12 @@ class ButlerViewModel(
                 current.draftText.isEmpty() && current.draftAttachments.isEmpty()
             current.copy(
                 voiceSession = response.session,
-                assistantMode = response.session.assistantMode() ?: current.assistantMode,
+                assistantMode = response.capabilities?.mode ?: response.session.assistantMode() ?: current.assistantMode,
                 assistantConfigVersion = response.session.rowVersion.takeIf { it > 0L } ?: current.assistantConfigVersion,
+                assistantCapabilities = response.capabilities ?: current.assistantCapabilities,
+                assistantAgentSessionId = response.agentSessionId ?: response.session.assistantAgentSessionId() ?: current.assistantAgentSessionId,
+                assistantAgentRunId = response.agentRunId ?: current.assistantAgentRunId,
+                pendingAgentApprovals = response.pendingApprovals,
                 assistantRuntimeIssue = if (!setupRequired && !isAsrRejected) null else current.assistantRuntimeIssue,
                 pendingAssistantRuntime = current.pendingAssistantRuntime.takeUnless {
                     it == selection && !isAsrRejected &&

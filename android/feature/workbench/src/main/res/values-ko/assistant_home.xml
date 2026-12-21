@@ -54,4 +54,7 @@
     <string name="ragent_home_err_isolated">현재 런타임은 격리된 어시스턴트 대화를 지원하지 않습니다.</string>
     <string name="ragent_home_err_inference">답변을 완료하지 못했습니다. 다시 시도해 주세요.</string>
     <string name="ragent_home_err_conflict">다른 클라이언트에서 설정이 변경되어 최신 상태를 불러왔습니다.</string>
+    <string name="ragent_home_cap_exec_ready">어시스턴트 실행 세션 준비됨</string>
+    <string name="ragent_home_cap_builtin_only">내장 조회만 사용 가능</string>
+    <string name="ragent_home_pending_approval_action">실행 세션에서 대기 중인 승인 확인</string>
 </resources>

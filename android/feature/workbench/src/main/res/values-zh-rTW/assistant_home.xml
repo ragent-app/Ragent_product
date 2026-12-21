@@ -54,4 +54,7 @@
     <string name="ragent_home_err_isolated">目前執行環境不支援隔離助手對話，請更換設定。</string>
     <string name="ragent_home_err_inference">助手未能完成此次回覆，請重試。</string>
     <string name="ragent_home_err_conflict">助手設定已在其他裝置更新，已重新讀取。</string>
+    <string name="ragent_home_cap_exec_ready">助手專屬執行工作階段已就緒</string>
+    <string name="ragent_home_cap_builtin_only">僅限內建查詢</string>
+    <string name="ragent_home_pending_approval_action">在執行工作階段處理待核准操作</string>
 </resources>

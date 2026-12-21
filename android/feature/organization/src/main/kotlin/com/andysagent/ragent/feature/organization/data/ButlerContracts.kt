@@ -283,6 +283,47 @@ data class ResponsibilitySnapshotDto(
 )
 
 @Serializable
+data class AssistantBrowserCapabilityDto(
+    val available: Boolean = false,
+    val reason: String? = null,
+)
+
+@Serializable
+data class AssistantWebSearchCapabilityDto(
+    val available: Boolean = false,
+    val mode: String = "none",
+)
+
+@Serializable
+data class AssistantMcpSkillsCapabilityDto(
+    val available: Boolean = false,
+    val count: Int = 0,
+)
+
+@Serializable
+data class AssistantCapabilitiesDto(
+    val mode: String = "unconfigured",
+    val executionSession: Boolean = false,
+    val workspaceFiles: Boolean = false,
+    val commands: Boolean = false,
+    val browser: AssistantBrowserCapabilityDto = AssistantBrowserCapabilityDto(),
+    val webSearch: AssistantWebSearchCapabilityDto = AssistantWebSearchCapabilityDto(),
+    val mcpAndSkills: AssistantMcpSkillsCapabilityDto = AssistantMcpSkillsCapabilityDto(),
+    val shortcuts: List<String> = emptyList(),
+)
+
+@Serializable
+data class AssistantPendingApprovalDto(
+    val approvalId: String = "",
+    val runId: String = "",
+    val kind: String = "approval",
+    val title: String = "",
+    val command: String = "",
+    val reason: String = "",
+    val status: String = "pending",
+)
+
+@Serializable
 data class AssistantReadinessDto(
     val schemaVersion: Int = 1,
     val requestId: String? = null,
@@ -295,6 +336,7 @@ data class AssistantReadinessDto(
     val invalidField: String? = null,
     val retryable: Boolean = false,
     val nextAction: String? = null,
+    val capabilities: AssistantCapabilitiesDto? = null,
 )
 
 data class AssistantRuntimeIssue(
@@ -313,6 +355,7 @@ data class VoiceSessionListResponseDto(
     val schemaVersion: Int = 1,
     val sessions: List<VoiceSessionDto> = emptyList(),
     val readiness: AssistantReadinessDto? = null,
+    val capabilities: AssistantCapabilitiesDto? = null,
 )
 
 @Serializable
@@ -325,6 +368,7 @@ data class VoiceSessionDetailResponseDto(
     val turns: List<VoiceTurnDto> = emptyList(),
     val handoffs: List<VoiceHandoffDto> = emptyList(),
     val responsibilitySnapshot: ResponsibilitySnapshotDto? = null,
+    val capabilities: AssistantCapabilitiesDto? = null,
 )
 
 @Serializable
@@ -430,6 +474,9 @@ internal fun legacyAssistantTimeline(reply: String?, steering: List<String> = em
 fun VoiceSessionDto.assistantMode(): String? =
     (contextSummary?.get("assistantMode") as? JsonPrimitive)?.contentOrNull
 
+fun VoiceSessionDto.assistantAgentSessionId(): String? =
+    (contextSummary?.get("agentSessionId") as? JsonPrimitive)?.contentOrNull
+
 fun VoiceSessionDto.assistantRuntime(): AssistantRuntime? {
     val selection = contextSummary?.get("runtime") as? JsonObject ?: return null
     fun field(name: String) = (selection[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
@@ -485,6 +532,9 @@ data class VoiceTurnRequestDto(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val attachments: List<AssistantAttachmentRef> = emptyList(),
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val useAgentSession: Boolean? = null,
 )
 
 @Serializable
@@ -514,6 +564,10 @@ data class VoiceTurnResponseDto(
     val draft: JsonObject? = null,
     val clarificationPrompt: String? = null,
     val responsibilitySnapshot: ResponsibilitySnapshotDto? = null,
+    val agentSessionId: String? = null,
+    val agentRunId: String? = null,
+    val pendingApprovals: List<AssistantPendingApprovalDto> = emptyList(),
+    val capabilities: AssistantCapabilitiesDto? = null,
 )
 
 // Only inspect the reply to the current home POST. A transcript or a model

@@ -280,7 +280,7 @@ export async function handleResponsibilityRoutes({req,res,pathname,authSession,w
             assistantHome:reqUrl.searchParams.get('assistantHome')==='1',
             responsibilityId:reqUrl.searchParams.get('responsibilityId')||'',
             limit:Number(reqUrl.searchParams.get('limit')||50),
-          },actor));
+          },actor,authSession));
           return true;
         }
         if(req.method!=='POST') {writeJson(res,405,{error:'Method not allowed'});return true;}
@@ -300,7 +300,7 @@ export async function handleResponsibilityRoutes({req,res,pathname,authSession,w
         }
         writeJson(res,200,await getVoiceSession(voiceSessionId,{
           turnLimit:Number(reqUrl.searchParams.get('turnLimit')||100),
-        },actor));
+        },actor,authSession));
         return true;
       }
       if(req.method!=='POST') {writeJson(res,405,{error:'Method not allowed'});return true;}
