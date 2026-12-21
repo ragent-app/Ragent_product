@@ -2118,8 +2118,8 @@ function nextClaudeBidiControlRequestId(state) {
   return requestId;
 }
 
-function startClaudeBidiTurn(proc, state, text, sessionId = '') {
-  const written = writeClaudeBidiMessage(proc, buildClaudeBidiUserMessage({ text, sessionId }));
+function startClaudeBidiTurn(proc, state, text, sessionId = '', uuid = '') {
+  const written = writeClaudeBidiMessage(proc, buildClaudeBidiUserMessage({ text, sessionId, uuid }));
   if (written) {
     state.startedTurn = true;
     state.turnActive = true;
@@ -2171,19 +2171,28 @@ function handleClaudeBidiControlResponse(proc, state, parsed) {
   return false;
 }
 
-async function markClaudeBidiSteerSent(runId, steerId) {
+async function markClaudeBidiSteerSent(runId, steerId, { nativeInputId = '' } = {}) {
   const sentIds = Array.isArray(steerId) ? steerId : [steerId];
   const normalizedIds = new Set(
     sentIds.map((value) => (typeof value === 'string' ? value : '')).filter(Boolean),
   );
   if (!runId || normalizedIds.size === 0) return;
   const sentAt = nowIso();
+  const normalizedNativeId = typeof nativeInputId === 'string' ? nativeInputId.trim() : '';
   await updateRun(runId, (current) => ({
     ...current,
     appServerSteerQueue: Array.isArray(current?.appServerSteerQueue)
       ? current.appServerSteerQueue.map((entry) => (
         normalizedIds.has(entry?.id) && entry?.state !== 'undelivered'
-          ? { ...entry, sentAt: entry.sentAt || sentAt, state: 'sent' }
+          ? {
+            ...entry,
+            sentAt: entry.sentAt || sentAt,
+            state: 'sent',
+            deliveryState: entry?.deliveryState === 'accepted' ? 'accepted' : 'pending_acceptance',
+            confirmationSource: entry?.confirmationSource || 'claude_bidi_stdin',
+            nativeConfirmed: true,
+            ...(normalizedNativeId ? { nativeInputId: normalizedNativeId } : {}),
+          }
           : entry
       ))
       : [],
@@ -2209,12 +2218,26 @@ async function flushClaudeBidiSteerQueue(proc, state, run) {
       }
       return;
     }
-    if (startClaudeBidiTurn(proc, state, text)) {
+    const nativeInputId = (typeof entry?.requestId === 'string' && entry.requestId.trim()) ? entry.requestId.trim() : steerId;
+    if (startClaudeBidiTurn(proc, state, text, state.claudeSessionId || '', nativeInputId)) {
       state.approvalReviewSteers.push({ id: steerId, requestId: entry.requestId || '', text });
       state.approvalReviewSteerRevision += 1;
       state.approvalReviewSteerUnconfirmed = true;
       state.sentSteerIds.add(steerId);
-      await markClaudeBidiSteerSent(run.id, steerId);
+      await appendRunSpoolRecord(run.id, {
+        ts: nowIso(),
+        stream: 'stdout',
+        json: {
+          type: 'ragent.input_delivery',
+          provider: 'claude',
+          steerId,
+          requestId: typeof entry?.requestId === 'string' ? entry.requestId : '',
+          nativeInputId,
+          deliveryState: 'pending_acceptance',
+          confirmationSource: 'claude_bidi_dispatched',
+        },
+      }).catch(() => {});
+      await markClaudeBidiSteerSent(run.id, steerId, { nativeInputId });
       state.approvalReviewSteerUnconfirmed = false;
     }
     return;
@@ -3165,10 +3188,37 @@ async function consumeCodexAppServerSteerResponse(runId, state, parsed) {
   if (!rejected) {
     state.confirmedSteerIds ||= new Set();
     state.confirmedSteerIds.add(pending.id);
+    await appendRunSpoolRecord(runId, {
+      ts: nowIso(),
+      stream: 'stdout',
+      json: {
+        type: 'ragent.input_delivery',
+        provider: 'codex',
+        steerId: pending.id,
+        requestId: pending.requestId || '',
+        nativeInputId: pending.requestId || '',
+        deliveryState: 'rpc_accepted',
+        confirmationSource: 'codex_turn_steer_rpc',
+      },
+    }).catch(() => {});
     await markCodexAppServerSteerSent(runId, pending.id);
     return true;
   }
   const reason = readStructuredProviderFailureReason(parsed, 'Provider rejected turn/steer');
+  await appendRunSpoolRecord(runId, {
+    ts: nowIso(),
+    stream: 'stdout',
+    json: {
+      type: 'ragent.input_delivery',
+      provider: 'codex',
+      steerId: pending.id,
+      requestId: pending.requestId || '',
+      nativeInputId: pending.requestId || '',
+      deliveryState: 'failed',
+      confirmationSource: 'codex_turn_steer_rejected',
+      reason,
+    },
+  }).catch(() => {});
   await markCodexAppServerSteerUndelivered(runId, pending.id, reason);
   return true;
 }
@@ -3229,6 +3279,19 @@ async function flushCodexAppServerSteerQueue(proc, state, run) {
       state.approvalReviewSteers.push({ id: steerId, requestId: entry.requestId || '', text });
       state.approvalReviewSteerRevision += 1;
       state.sentSteerIds.add(steerId);
+      await appendRunSpoolRecord(run.id, {
+        ts: nowIso(),
+        stream: 'stdout',
+        json: {
+          type: 'ragent.input_delivery',
+          provider: 'codex',
+          steerId,
+          requestId: typeof entry?.requestId === 'string' ? entry.requestId : '',
+          nativeInputId: typeof entry?.requestId === 'string' ? entry.requestId : '',
+          deliveryState: 'pending_acceptance',
+          confirmationSource: 'codex_turn_steer_dispatched',
+        },
+      }).catch(() => {});
       await markCodexAppServerSteerDispatched(run.id, steerId);
     } else {
       state.pendingSteerRequests.delete(requestId);

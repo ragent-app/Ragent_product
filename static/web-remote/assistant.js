@@ -8,6 +8,7 @@ import {
 import { renderModelProvidersPage, providerIdentity } from './runtime-settings-view.js';
 import { ASSISTANT_TOOLS, assistantRuntimeErrorCopy, createAssistantRuntime } from './assistant-runtime.js';
 import { pearl, startMeter, stopMeter } from './assistant-art.js';
+import { projectAssistantTimelineEntries } from './timeline-order.js';
 
 const VOICE = '/api/responsibilities/voice/sessions';
 const READ_KEY = 'ragent.assistant.readVoice';
@@ -693,12 +694,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     turn.native = messages;
     // Pending follow-ups sit below the native rows. New snapshots can grow
     // the current reply above them without clearing the user's next draft.
-    const timeline = [...messages];
-    for (const entry of turn.deliveries?.values() || []) {
-      if (!messages.some(item => item.role === 'user' && item.id === entry.id)) {
-        timeline.push({ role: 'user', id: entry.id, text: entry.text, attachments: entry.files, local: true });
-      }
-    }
+    const timeline = projectAssistantTimelineEntries(messages, turn.deliveries);
     let cursor = turn.question;
     for (const item of timeline) {
       const user = item.role === 'user';

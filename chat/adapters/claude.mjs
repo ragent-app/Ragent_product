@@ -204,6 +204,7 @@ export function createClaudeAdapter() {
   // the served model can differ (observed: glm-5.2 requested, glm-4.7
   // served), so window/cost lookups must key on the served id.
   let upstreamModel = '';
+  const emittedUuidConfirmations = new Set();
 
   function providerFields(extra = {}) {
     return {
@@ -236,6 +237,25 @@ export function createClaudeAdapter() {
       // assistant/tool history.
       if (obj.ragent_intermediate === true || (typeof obj.parent_tool_use_id === 'string' && obj.parent_tool_use_id.trim())) return [];
 
+      if (obj.type === 'ragent.input_delivery') {
+        return [{
+          type: 'input_confirmation',
+          role: 'system',
+          provider: typeof obj.provider === 'string' && obj.provider.trim() ? obj.provider.trim() : 'claude',
+          runtimeFamily: 'claude-stream-json',
+          ...(typeof obj.steerId === 'string' && obj.steerId.trim() ? { steerId: obj.steerId.trim() } : {}),
+          ...(typeof obj.requestId === 'string' && obj.requestId.trim() ? { requestId: obj.requestId.trim() } : {}),
+          ...(typeof obj.nativeInputId === 'string' && obj.nativeInputId.trim()
+            ? { nativeInputId: obj.nativeInputId.trim() }
+            : {}),
+          deliveryState: typeof obj.deliveryState === 'string' ? obj.deliveryState.trim() : 'unknown',
+          ...(typeof obj.confirmationSource === 'string' && obj.confirmationSource.trim()
+            ? { confirmationSource: obj.confirmationSource.trim() }
+            : {}),
+          ...(typeof obj.reason === 'string' && obj.reason.trim() ? { reason: obj.reason.trim() } : {}),
+        }];
+      }
+
       if (typeof obj.session_id === 'string' && obj.session_id.trim()) {
         providerSessionId = obj.session_id.trim();
       }
@@ -248,6 +268,28 @@ export function createClaudeAdapter() {
         ...(frameProviderEventId ? { providerEventId: frameProviderEventId } : {}),
         ...extra,
       });
+
+      const maybePushUuidConfirmation = () => {
+        if (!['stream_event', 'assistant', 'result'].includes(obj.type) || obj.is_error) return;
+        const rawIds = Array.isArray(obj.user_message_uuids)
+          ? obj.user_message_uuids
+          : (typeof obj.user_message_uuid === 'string' ? [obj.user_message_uuid] : []);
+        const ids = [...new Set(rawIds.map((v) => (typeof v === 'string' ? v.trim() : '')).filter(Boolean))];
+        if (ids.length === 0) return;
+        const dedupeKey = ids.join('|');
+        if (emittedUuidConfirmations.has(dedupeKey)) return;
+        emittedUuidConfirmations.add(dedupeKey);
+        events.push({
+          type: 'input_confirmation',
+          role: 'system',
+          ...frameProviderFields(),
+          nativeInputIds: ids,
+          ...(ids.length === 1 ? { nativeInputId: ids[0] } : {}),
+          deliveryState: 'accepted',
+          confirmationSource: 'claude_user_message_uuid',
+        });
+      };
+      maybePushUuidConfirmation();
 
       switch (obj.type) {
         case 'system':
@@ -406,6 +448,19 @@ export function createClaudeAdapter() {
 
         case 'user': {
           const content = obj.message?.content;
+          const hasOnlyToolResult = Array.isArray(content) && content.length > 0
+            && content.every((block) => block?.type === 'tool_result');
+          if (frameProviderEventId && !obj.isSynthetic && !hasOnlyToolResult && obj.message?.role === 'user') {
+            events.push({
+              type: 'input_confirmation',
+              role: 'system',
+              ...frameProviderFields(),
+              requestId: frameProviderEventId,
+              nativeInputId: frameProviderEventId,
+              deliveryState: obj.isReplay === true ? 'replayed' : 'accepted',
+              confirmationSource: obj.isReplay === true ? 'claude_replay' : 'claude_user_frame',
+            });
+          }
           if (Array.isArray(content)) {
             for (const block of content) {
               if (block.type === 'tool_result') {

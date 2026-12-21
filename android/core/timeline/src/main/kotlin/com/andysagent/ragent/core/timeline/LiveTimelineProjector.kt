@@ -51,7 +51,16 @@ class LiveTimelineProjector {
     private var requireDurableAssistantForTerminalText = false
     private val accumulator = StreamingAccumulator()
     private val messageStates = linkedMapOf<String, ProjectedMessage>()
+    private val liveSegmentByRun = mutableMapOf<String, Int>()
+    private val confirmedInputsByRun = mutableMapOf<String, MutableMap<String, InputConfirmationRecord>>()
     private var durableSeq = 0L
+
+    private data class InputConfirmationRecord(
+        val deliveryState: String,
+        val nativeInputId: String? = null,
+        val acceptedSeq: Long? = null,
+        val confirmationSource: String? = null,
+    )
     private var latestSeq = 0L
     private var nextLiveRenderSeq = 0L
     private var revisionClock = 0L
@@ -356,27 +365,58 @@ class LiveTimelineProjector {
             return
         }
         if (statusError || event.type in setOf("status", "usage", "run_started", "run_completed", "run_failed", "run_cancelled", "run_terminal", "provider_turn_started", "provider_turn_completed", "codex_summary_title")) return
+        if (event.type?.lowercase() == "input_confirmation") {
+            applyInputConfirmation(event, renderSeq)
+            return
+        }
         if (event.isTimelineMessage()) {
-            val id = event.messageProjectionId()
+            val role = when (event.role?.lowercase()) { "user" -> TimelineRole.User; "system" -> TimelineRole.System; else -> TimelineRole.Agent }
+            val runId = event.runId?.takeIf(String::isNotBlank)
+            val id = canonicalMessageEntityId(event, role)
             val before = messageStates[id] ?: textByEntity[id]?.let { baseline ->
                 ProjectedMessage(id, event.role ?: "assistant", baseline, renderSeq, 0, 0,
                     if (id in completedEntities) "completed" else "streaming", event.requestId, event.runId)
             }
-            val next = reduceMessage(before, event, renderSeq)
+            val next = reduceMessage(before, event, renderSeq).copy(id = id)
             messageStates[id] = next
             val previous = renderedEvents[id]
+            val confirmed = if (role == TimelineRole.User && runId != null) {
+                listOfNotNull(
+                    next.requestId?.takeIf(String::isNotBlank),
+                    event.nativeInputId?.takeIf(String::isNotBlank),
+                    event.steerId?.takeIf(String::isNotBlank),
+                ).firstNotNullOfOrNull { key -> confirmedInputsByRun[runId]?.get(key) }
+            } else null
+            val resolvedDelivery = if (role == TimelineRole.User) {
+                TimelineOrderHelper.preferDeliveryState(
+                    TimelineOrderHelper.preferDeliveryState(event.deliveryState, previous?.deliveryState),
+                    confirmed?.deliveryState,
+                )
+            } else null
+            val resolvedNativeId = event.nativeInputId ?: confirmed?.nativeInputId ?: previous?.nativeInputId
+            val resolvedSegmentId = event.segmentId ?: previous?.segmentId ?: runId?.let { r ->
+                if (role == TimelineRole.User && TimelineOrderHelper.isPendingOrFailedDelivery(resolvedDelivery)) "seg:$r:pending"
+                else "seg:$r:${liveSegmentByRun[r] ?: 0}"
+            }
+            val resolvedDisplaySeq = event.displaySeq?.takeIf { it > 0L }
+                ?: confirmed?.acceptedSeq?.takeIf { it > 0L }
+                ?: previous?.displaySeq?.takeIf { it > 0L }
             renderedEvents[id] = TimelineEvent(
                 id = event.dedupeKey() ?: "live:$id:${event.providerEventId ?: event.boundarySeq()}",
                 seq = next.firstSeq, entityId = next.id, type = if (next.completed) "message" else "text_delta",
                 text = next.text, revision = event.revision ?: maxOf(next.lastEventSeq, ++revisionClock),
                 requestId = next.requestId, runId = next.runId,
-                role = when (next.role) { "user" -> TimelineRole.User; "system" -> TimelineRole.System; else -> TimelineRole.Agent },
+                role = role,
                 messageState = next.state, lastEventSeq = if (event.boundarySeq() == 0L) 0L else next.lastEventSeq,
                 messagePhase = next.messagePhase,
                 metadataJson = mergeMessageMetadataJson(previous?.metadataJson, next.metadataJson),
                 providerMessageId = event.providerMessageId ?: previous?.providerMessageId,
                 providerContentBlockIndex = event.providerContentBlockIndex ?: event.messageBlockIndex ?: previous?.providerContentBlockIndex,
                 operationStatus = if (next.completed) TimelineOperationStatus.Completed else TimelineOperationStatus.InProgress,
+                segmentId = resolvedSegmentId,
+                deliveryState = resolvedDelivery,
+                nativeInputId = resolvedNativeId,
+                displaySeq = resolvedDisplaySeq,
                 attachments = event.allAttachments().map { AttachmentItem(
                     assetId = it.assetId, filename = it.filename, originalName = it.originalName,
                     mimeType = it.mimeType, sizeBytes = it.sizeBytes, downloadUrl = it.downloadUrl,
@@ -664,11 +704,107 @@ class LiveTimelineProjector {
             providerItemId = event.providerItemId ?: previous?.providerItemId,
             providerToolUseId = event.providerToolUseId ?: previous?.providerToolUseId,
             responseId = event.responseId,
+            segmentId = event.segmentId ?: previous?.segmentId,
+            deliveryState = TimelineOrderHelper.preferDeliveryState(event.deliveryState, previous?.deliveryState),
+            nativeInputId = event.nativeInputId ?: previous?.nativeInputId,
+            displaySeq = event.displaySeq?.takeIf { it > 0L } ?: previous?.displaySeq?.takeIf { it > 0L },
             metadataJson = mergeMessageMetadataJson(previous?.metadataJson, event.encodeMessageMetadataJson()),
         )
     }
 
-    fun snapshotEvents(): List<TimelineEvent> = renderedEvents.values.sortedWith(compareBy<TimelineEvent> { it.seq }.thenBy { it.id })
+    private fun applyInputConfirmation(event: SessionEventDto, renderSeq: Long) {
+        val runId = event.runId?.takeIf(String::isNotBlank) ?: return
+        val normalizedState = TimelineOrderHelper.normalizeDeliveryState(event.deliveryState, "unknown")
+        val confirmationSeq = event.boundarySeq().takeIf { it > 0L } ?: renderSeq.takeIf { it > 0L }
+        val keys = buildSet {
+            event.requestId?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            event.nativeInputId?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            event.steerId?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+            event.nativeInputIds.forEach { id -> id.trim().takeIf(String::isNotEmpty)?.let(::add) }
+        }
+        val bucket = confirmedInputsByRun.getOrPut(runId) { mutableMapOf() }
+        val rec = InputConfirmationRecord(
+            deliveryState = normalizedState,
+            nativeInputId = event.nativeInputId?.takeIf(String::isNotBlank)
+                ?: event.nativeInputIds.firstOrNull()?.takeIf(String::isNotBlank),
+            acceptedSeq = if (normalizedState == "accepted") confirmationSeq else null,
+            confirmationSource = event.confirmationSource,
+        )
+        for (key in keys) {
+            val prev = bucket[key]
+            val mergedState = TimelineOrderHelper.preferDeliveryState(prev?.deliveryState, normalizedState) ?: normalizedState
+            bucket[key] = InputConfirmationRecord(
+                deliveryState = mergedState,
+                nativeInputId = rec.nativeInputId ?: prev?.nativeInputId,
+                acceptedSeq = if (mergedState == "accepted") (rec.acceptedSeq ?: prev?.acceptedSeq) else null,
+                confirmationSource = rec.confirmationSource ?: prev?.confirmationSource,
+            )
+        }
+        var maxSealedAgentSeq = 0L
+        if (normalizedState == "accepted") {
+            val nextSeg = (liveSegmentByRun[runId] ?: 0) + 1
+            liveSegmentByRun[runId] = nextSeg
+            // Seal previous in-flight ephemeral assistant text overlays for this run so
+            // subsequent streaming starts a fresh segment after the confirmed steer.
+            renderedEvents.entries.toList().forEach { (key, existing) ->
+                if (existing.role == TimelineRole.Agent && existing.runId == runId) {
+                    val s = existing.displaySeq?.takeIf { it > 0L } ?: existing.seq
+                    if (s > maxSealedAgentSeq) maxSealedAgentSeq = s
+                    if (key in ephemeralRenderKeys && existing.messageState == "streaming") {
+                        renderedEvents[key] = existing.copy(messageState = "completed", operationStatus = TimelineOperationStatus.Completed)
+                        completedEntities += (existing.entityId ?: key)
+                    }
+                }
+            }
+        }
+        val acceptedRenderSeq = if (normalizedState == "accepted") {
+            maxOf(confirmationSeq ?: 0L, if (maxSealedAgentSeq > 0L) maxSealedAgentSeq + 1L else 0L).also { s ->
+                if (s > nextLiveRenderSeq) nextLiveRenderSeq = s
+            }
+        } else null
+        renderedEvents.entries.toList().forEach { (key, existing) ->
+            if (existing.role != TimelineRole.User || existing.runId != runId) return@forEach
+            val matched = existing.requestId?.let { it in keys } == true ||
+                existing.nativeInputId?.let { it in keys } == true ||
+                (existing.nativeInputId == null && existing.requestId in keys)
+            if (!matched) return@forEach
+            val mergedDelivery = TimelineOrderHelper.preferDeliveryState(existing.deliveryState, normalizedState) ?: normalizedState
+            val promotedSeq = if (mergedDelivery == "accepted") {
+                acceptedRenderSeq?.takeIf { it > 0L } ?: confirmationSeq ?: existing.displaySeq ?: existing.seq
+            } else existing.displaySeq
+            val newSegmentId = if (mergedDelivery == "accepted") "seg:$runId:${liveSegmentByRun[runId] ?: 0}" else existing.segmentId
+            renderedEvents[key] = existing.copy(
+                deliveryState = mergedDelivery,
+                nativeInputId = rec.nativeInputId ?: existing.nativeInputId,
+                displaySeq = promotedSeq,
+                segmentId = newSegmentId,
+            )
+        }
+    }
+
+    fun snapshotEvents(): List<TimelineEvent> {
+        val maxAnchorByRun = mutableMapOf<String, Long>()
+        for (ev in renderedEvents.values) {
+            val rid = ev.runId?.takeIf(String::isNotBlank) ?: continue
+            if (ev.role == TimelineRole.User && TimelineOrderHelper.isPendingOrFailedDelivery(ev.deliveryState)) continue
+            val s = ev.displaySeq?.takeIf { it > 0L } ?: ev.seq
+            val prev = maxAnchorByRun[rid] ?: 0L
+            if (s > prev) maxAnchorByRun[rid] = s
+        }
+        return renderedEvents.values
+            .map { ev ->
+                val rid = ev.runId?.takeIf(String::isNotBlank)
+                if (rid != null && ev.role == TimelineRole.User && TimelineOrderHelper.isPendingOrFailedDelivery(ev.deliveryState)) {
+                    val anchor = maxAnchorByRun[rid] ?: 0L
+                    if (anchor > 0L && (ev.displaySeq ?: 0L) < anchor) ev.copy(displaySeq = anchor) else ev
+                } else ev
+            }
+            .sortedWith(
+                compareBy<TimelineEvent> { it.displaySeq?.takeIf { d -> d > 0L } ?: it.seq }
+                    .thenBy { TimelineOrderHelper.timelineSortPriority(it.role, it.deliveryState, it.beforeAssistantAtSameSeq, it.messageState != null) }
+                    .thenBy { it.id },
+            )
+    }
 
     private fun reasoningEntityKey(event: SessionEventDto): String {
         val block = event.providerBlockId?.takeIf(String::isNotBlank)
@@ -719,7 +855,14 @@ class LiveTimelineProjector {
      * explicit identity. This keeps the completion in the same Compose row.
      */
     private fun canonicalMessageEntityId(event: SessionEventDto, role: TimelineRole): String {
-        return event.messageProjectionId()
+        val base = event.messageProjectionId()
+        val runId = event.runId?.takeIf(String::isNotBlank) ?: return base
+        val segIdx = if (role == TimelineRole.Agent) (liveSegmentByRun[runId] ?: 0) else 0
+        val useSegmentedLiveKey = role == TimelineRole.Agent && segIdx > 0 &&
+            event.canonicalMessageId.isNullOrBlank() &&
+            event.providerMessageId.isNullOrBlank() &&
+            event.providerItemId.isNullOrBlank()
+        return if (useSegmentedLiveKey) "$base:seg:$segIdx" else base
     }
 
     /** History pages may contain gaps; they share the reducer, not the contiguous transport cursor. */
@@ -748,7 +891,7 @@ class LiveTimelineProjector {
         // MCP inventory) before text. They have no durable sequence and must
         // not reject the rest of the page or advance the durable cursor.
         return type in setOf("text_delta", "reasoning", "status", "usage", "run_started",
-            "run_completed", "run_failed", "run_cancelled", "session_completed") ||
+            "run_completed", "run_failed", "run_cancelled", "session_completed", "input_confirmation") ||
             (type == "thinking_block" && event.state == "running")
     }
 }

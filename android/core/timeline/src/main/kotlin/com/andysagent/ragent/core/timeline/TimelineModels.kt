@@ -72,6 +72,10 @@ sealed interface TimelineItem {
         val asyncQuestionReplies: List<AsyncQuestionReply> = emptyList(),
         val answeredQuestionItemIds: List<String> = emptyList(),
         val linkMetadata: List<LinkMetadataItem> = emptyList(),
+        val segmentId: String? = null,
+        val deliveryState: String? = null,
+        val nativeInputId: String? = null,
+        val displaySeq: Long? = null,
     ) : TimelineItem
 
     data class Operation(
@@ -318,6 +322,10 @@ data class TimelineEvent(
     val lastEventSeq: Long? = null,
     val beforeAssistantAtSameSeq: Boolean = false,
     val metadataJson: String? = null,
+    val segmentId: String? = null,
+    val deliveryState: String? = null,
+    val nativeInputId: String? = null,
+    val displaySeq: Long? = null,
     )
 
 data class TimelineUiState(
@@ -458,7 +466,18 @@ class TimelineEngine {
                         planIntent = event.planIntent ?: current.planIntent,
                     )
                 } else {
-                    event.copy(seq = current.seq, metadataJson = mergedMetadata)
+                    event.copy(
+                        seq = current.seq,
+                        metadataJson = mergedMetadata,
+                        segmentId = event.segmentId ?: current.segmentId,
+                        deliveryState = TimelineOrderHelper.preferDeliveryState(current.deliveryState, event.deliveryState),
+                        nativeInputId = event.nativeInputId ?: current.nativeInputId,
+                        displaySeq = if (TimelineOrderHelper.normalizeDeliveryState(event.deliveryState) == "accepted") {
+                            event.displaySeq?.takeIf { it > 0L } ?: current.displaySeq
+                        } else {
+                            event.displaySeq ?: current.displaySeq
+                        },
+                    )
                 }
                 cachedSnapshot = null
             } else {
@@ -486,7 +505,11 @@ class TimelineEngine {
         cachedSnapshot?.let { return it }
         return reconcileTimelineAsyncQuestions(
             latestEventByEntity.values
-                .sortedWith(compareBy<TimelineEvent> { it.seq }.thenBy { if (it.role == TimelineRole.User && it.messageState != null) 0 else if (it.beforeAssistantAtSameSeq) 1 else 2 }.thenBy { it.id })
+                .sortedWith(
+                    compareBy<TimelineEvent> { it.displaySeq?.takeIf { d -> d > 0L } ?: it.seq }
+                        .thenBy { TimelineOrderHelper.timelineSortPriority(it.role, it.deliveryState, it.beforeAssistantAtSameSeq, it.messageState != null) }
+                        .thenBy { it.id },
+                )
                 .map(::toItem),
         ).also { cachedSnapshot = it }
     }
@@ -609,6 +632,10 @@ class TimelineEngine {
             asyncQuestionReplies = metadata?.asyncQuestionReplies?.map { it.toDomain() }.orEmpty(),
             answeredQuestionItemIds = metadata?.answeredQuestionItemIds.orEmpty(),
             linkMetadata = metadata?.linkMetadata?.map { it.toDomain() }.orEmpty(),
+            segmentId = event.segmentId ?: metadata?.segmentId,
+            deliveryState = TimelineOrderHelper.preferDeliveryState(event.deliveryState, metadata?.deliveryState),
+            nativeInputId = event.nativeInputId ?: metadata?.nativeInputId,
+            displaySeq = event.displaySeq?.takeIf { it > 0L } ?: metadata?.displaySeq?.takeIf { it > 0L },
         )
     }
 
@@ -749,6 +776,7 @@ object TimelineProjector {
             val liveEntityId = liveEvents.asReversed().firstOrNull { live ->
                 live.entityId != null && sameMessageProjection(message, live, role)
             }?.entityId
+            val metadata = decodeMessageMetadataJson(message.metadataJson)
             TimelineEvent(
                 id = "message-snapshot:${message.id}",
                 seq = seq,
@@ -766,6 +794,10 @@ object TimelineProjector {
                 messageState = message.messageState,
                 messagePhase = message.messagePhase,
                 lastEventSeq = message.lastEventSeq,
+                segmentId = metadata?.segmentId,
+                deliveryState = metadata?.deliveryState,
+                nativeInputId = metadata?.nativeInputId,
+                displaySeq = metadata?.displaySeq?.takeIf { it > 0L },
                 metadataJson = message.metadataJson ?: encodeMessageMetadataSnapshot(
                     if (
                         message.messageDelivery != null ||
@@ -831,10 +863,17 @@ fun mergeTimelineItems(primary: List<TimelineItem>, secondary: List<TimelineItem
         merged[key] = merged[key]?.let { preferTimelineItem(it, incoming) } ?: incoming
     }
     return reconcileTimelineAsyncQuestions(
-        merged.values.sortedWith(compareBy<TimelineItem> { it.seq }.thenBy {
-            if (it is TimelineItem.Message && it.role == TimelineRole.User) 0
-            else if (it is TimelineItem.Operation && it.beforeAssistantAtSameSeq) 1 else 2
-        }.thenBy { it.id }),
+        merged.values.sortedWith(
+            compareBy<TimelineItem> { (it as? TimelineItem.Message)?.displaySeq?.takeIf { d -> d > 0L } ?: it.seq }
+                .thenBy { item ->
+                    when (item) {
+                        is TimelineItem.Message -> TimelineOrderHelper.timelineSortPriority(item.role, item.deliveryState, false, true)
+                        is TimelineItem.Operation -> if (item.beforeAssistantAtSameSeq) 1 else 2
+                        else -> 2
+                    }
+                }
+                .thenBy { it.id },
+        ),
     )
 }
 
@@ -982,6 +1021,14 @@ private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): T
         .associateBy { it.url }
         .values
         .toList()
+    val mergedDeliveryState = TimelineOrderHelper.preferDeliveryState(current.deliveryState, incoming.deliveryState)
+    val acceptedSource = when {
+        TimelineOrderHelper.normalizeDeliveryState(incoming.deliveryState) == "accepted" &&
+            TimelineOrderHelper.normalizeDeliveryState(current.deliveryState) != "accepted" -> incoming
+        TimelineOrderHelper.normalizeDeliveryState(current.deliveryState) == "accepted" &&
+            TimelineOrderHelper.normalizeDeliveryState(incoming.deliveryState) != "accepted" -> current
+        else -> newer
+    }
     return newer.copy(
         id = current.id, seq = minOf(current.seq, incoming.seq),
         attachments = newer.attachments.ifEmpty { current.attachments.ifEmpty { incoming.attachments } },
@@ -996,6 +1043,13 @@ private fun preferTimelineItem(current: TimelineItem, incoming: TimelineItem): T
         asyncQuestionReplies = newer.asyncQuestionReplies.ifEmpty { current.asyncQuestionReplies.ifEmpty { incoming.asyncQuestionReplies } },
         answeredQuestionItemIds = mergedAnsweredIds,
         linkMetadata = mergedLinks,
+        segmentId = acceptedSource.segmentId ?: newer.segmentId ?: current.segmentId ?: incoming.segmentId,
+        deliveryState = mergedDeliveryState,
+        nativeInputId = acceptedSource.nativeInputId ?: newer.nativeInputId ?: current.nativeInputId ?: incoming.nativeInputId,
+        displaySeq = acceptedSource.displaySeq?.takeIf { it > 0L }
+            ?: newer.displaySeq?.takeIf { it > 0L }
+            ?: current.displaySeq?.takeIf { it > 0L }
+            ?: incoming.displaySeq?.takeIf { it > 0L },
     )
 }
 

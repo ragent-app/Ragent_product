@@ -5,6 +5,12 @@ import { isCodexTextModel } from '../chat/codex-text-model.js';
 import { measureComposer } from './composer-sizing.js';
 import { getLocale, t } from './i18n.js';
 import {
+  groupEventsIntoRunTurns,
+  mergeIncomingTimelineEvents,
+  normalizeDeliveryState,
+  reconcilePendingInputs,
+} from './timeline-order.js';
+import {
   applyLinkMetadataToRenderedDom,
   buildSourcesStripElement,
   enhanceRenderedLinks,
@@ -568,78 +574,16 @@ function projectTurnGroups(events, isSessionWorking, questionGroups = []) {
     if (tagged && bodies.has(normalizePlanComparisonText(tagged[1]))) return false;
     return true;
   });
-  const rawTurns = [];
-  let current = null;
-
-  for (let i = 0; i < visible.length; i += 1) {
-    const ev = visible[i];
-    if (isUserEvent(ev)) {
-      const text = visibleUserPrompt(ev, answeredCards);
-      const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
-      if (!text.trim() && !attachments.length) continue;
-      current = {
-        key: ev.id || ev.requestId || `turn-${i}`,
-        userEvent: ev,
-        userText: text,
-        userRequestId: ev.requestId || '',
-        userAttachments: attachments,
-        entries: [],
-      };
-      rawTurns.push(current);
-    } else {
-      if (!current) {
-        current = {
-          key: `turn-leading-${i}`,
-          userEvent: null,
-          userText: '',
-          userRequestId: '',
-          userAttachments: [],
-          entries: [],
-        };
-        rawTurns.push(current);
-      }
-      current.entries.push(ev);
-    }
-  }
-
-  return rawTurns.map((turn, turnIdx) => {
-    const isLastTurn = turnIdx === rawTurns.length - 1;
-    const isTurnActive = isLastTurn && isSessionWorking;
-    const entries = turn.entries;
-
-    // A settled turn may have only a commentary row for its actual answer.
-    // Use that fallback only if there is no independent completed reply.
-    let fallbackIndex = -1;
-    if (!isTurnActive && !entries.some(isIndependentReply)) {
-      for (let j = entries.length - 1; j >= 0; j -= 1) {
-        if (isAssistantMessageEvent(entries[j])) {
-          fallbackIndex = j;
-          break;
-        }
-      }
-    }
-
-    const processEntries = [];
-    const outsideEntries = [];
-
-    for (const [index, entry] of entries.entries()) {
-      if (isIndependentReply(entry) || index === fallbackIndex || isPlanEvent(entry) || isAsyncMessageEvent(entry)
-          || (entry.attachments?.length && isAssistantMessageEvent(entry))) {
-        outsideEntries.push(entry);
-      } else if (isNoticeEvent(entry)) {
-        if (extractEventText(entry).trim()) outsideEntries.push(entry);
-      } else {
-        processEntries.push(entry);
-      }
-    }
-
-    return {
-      ...turn,
-      isLastTurn,
-      isTurnActive,
-      processEntries,
-      outsideEntries,
-    };
+  return groupEventsIntoRunTurns(visible, {
+    isSessionWorking,
+    answeredCards,
+    visibleUserPrompt,
+    isUserEvent,
+    isAssistantMessageEvent,
+    isIndependentReply,
+    isPlanEvent,
+    isAsyncMessageEvent,
+    isNoticeEvent,
   });
 }
 
@@ -3411,15 +3355,7 @@ export function createNativeChatController({
 
   function reconcileOptimisticTurns() {
     if (!ctx.optimisticTurns.length) return;
-    const confirmedReqs = new Set(ctx.events.map((e) => e.requestId).filter(Boolean));
-    const confirmedTexts = new Set(
-      ctx.events
-        .filter((e) => isUserEvent(e))
-        .map((e) => extractEventText(e).trim()),
-    );
-    ctx.optimisticTurns = ctx.optimisticTurns.filter((turn) =>
-      !confirmedReqs.has(turn.requestId) && !confirmedTexts.has(turn.text.trim()),
-    );
+    ctx.optimisticTurns = reconcilePendingInputs(ctx.events, ctx.optimisticTurns, queuedMessages());
   }
 
   async function openSession(sessionId, projectId = '', initial = null, deferCatalog = false) {
@@ -3628,6 +3564,10 @@ export function createNativeChatController({
   function computeTimelineRenderSignature() {
     const lastEv = ctx.events.length ? ctx.events[ctx.events.length - 1] : null;
     const lastEvKey = lastEv ? `${lastEv.id || ''}:${eventSeq(lastEv)}:${String(lastEv.state || lastEv.status || '')}` : '';
+    const deliveryKey = ctx.events
+      .filter((e) => e.deliveryState || e.segmentId)
+      .map((e) => `${e.requestId || e.id || ''}:${e.deliveryState || ''}:${e.displaySeq || ''}`)
+      .join(',');
     const aprIds = ctx.pendingApprovals.map((a) => [a.runId, a.approvalId, a.status, a.revision].join(':')).join(',');
     const qIds = ctx.asyncQuestionGroups
       .map((g) => `${g.key}:${(g.items || []).filter((q) => !q.answered).length}`)
@@ -3641,6 +3581,7 @@ export function createNativeChatController({
       ctx.loadError,
       ctx.events.length,
       lastEvKey,
+      deliveryKey,
       ctx.streamingText.length,
       ctx.runStatus,
       ctx.activeRunId,
@@ -3745,13 +3686,8 @@ export function createNativeChatController({
           return;
         }
       } else if (incoming.length) {
-        const seen = new Set(ctx.events.map((e) => e.id || eventSeq(e)));
+        ctx.events = mergeIncomingTimelineEvents(ctx.events, incoming);
         for (const ev of incoming) {
-          const key = ev.id || eventSeq(ev);
-          if (!seen.has(key)) {
-            ctx.events.push(ev);
-            seen.add(key);
-          }
           const s = eventSeq(ev);
           if (s > ctx.latestSeq) ctx.latestSeq = s;
         }
@@ -4253,7 +4189,14 @@ export function createNativeChatController({
       if (!respData?.queued) {
         ctx.runtimeCandidate = candidate;
         ctx.retryText = '';
-        ctx.optimisticTurns.push({ requestId, text: sendText, attachments: uploadedAttachments, createdAt: Date.now() });
+        ctx.optimisticTurns.push({
+          requestId,
+          text: sendText,
+          attachments: uploadedAttachments,
+          deliveryState: respData?.steered ? 'pending_acceptance' : '',
+          steered: Boolean(respData?.steered),
+          createdAt: Date.now(),
+        });
         reconcileOptimisticTurns();
         ctx.runStatus = 'running';
         ctx.runStartedAt = Date.now();
@@ -5540,6 +5483,7 @@ export function createNativeChatController({
     const turns = projectTurnGroups(ctx.events, isWorking, ctx.asyncQuestionGroups);
     const questionsByEvent = new Map(ctx.asyncQuestionGroups.map((group) => [group.event, group]));
 
+    let activeTurnRenderedStream = false;
     for (const turn of turns) {
       const groupEl = document.createElement('div');
       groupEl.className = 'turn-group';
@@ -5551,6 +5495,7 @@ export function createNativeChatController({
           text: turn.userText,
           attachments: turn.userAttachments,
           event: turn.userEvent,
+          deliveryState: normalizeDeliveryState(turn.userEvent.deliveryState),
         }));
       }
 
@@ -5572,71 +5517,109 @@ export function createNativeChatController({
         runObserver.observe(groupEl);
       }
 
-      turn.outsideEntries.forEach((ev, outIdx) => {
-        if (turn.isLastTurn && (isAsyncMessageEvent(ev) || isPlanEvent(ev))) reviewReply = null;
-        if (isAsyncMessageEvent(ev)) {
-          // Started/completed events share a message id. Only render the latest card.
-          const group = questionsByEvent.get(ev);
-          if (group) groupEl.appendChild(buildAsyncQuestionsCard(group));
-          return;
+      const segments = Array.isArray(turn.segments) && turn.segments.length
+        ? turn.segments
+        : [{ index: 0, userEvent: null, outsideEntries: turn.outsideEntries, userText: turn.userText, userRequestId: turn.userRequestId }];
+      segments.forEach((seg, segIdx) => {
+        if (segIdx > 0 && seg.userEvent) {
+          groupEl.appendChild(buildUserBubble({
+            id: seg.key,
+            requestId: seg.userRequestId,
+            text: seg.userText,
+            attachments: seg.userAttachments,
+            event: seg.userEvent,
+            deliveryState: normalizeDeliveryState(seg.deliveryState),
+            isSteerSegment: true,
+          }));
         }
-        if (isPlanEvent(ev)) {
-          groupEl.appendChild(buildPlanCard(ev));
-          return;
-        }
-        const text = extractEventText(ev);
-        const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
-        const terminal = terminalNotice(ev, text);
-        const brokerFailure = terminal?.status === 'failed';
-        if (isNoticeEvent(ev) || terminal) {
-          if (!text.trim()) return;
-          const notice = document.createElement('div');
-          const errLike = brokerFailure || String(ev.level || ev.status || '').includes('err')
-            || String(ev.status || '').includes('fail')
-            || /^\s*(?:error|failed)\s*[:：]/i.test(text);
-          notice.className = `timeline-notice${errLike ? ' is-error' : ''}`;
-          const trigger = /^(scheduled trigger fired|event trigger fired|trigger queued): (.+)$/u.exec(text);
-          const triggerKey = trigger && ({
-            'scheduled trigger fired': 'ws.triggers.scheduled_sent',
-            'event trigger fired': 'ws.triggers.event_fired',
-            'trigger queued': 'ws.triggers.queued',
-          })[trigger[1]];
-          notice.textContent = terminal?.label || (triggerKey ? t(triggerKey) + ' · ' + trigger[2] : text);
-          if (brokerFailure && turn.isLastTurn) {
-            const change = document.createElement('button');
-            change.type = 'button';
-            change.className = 'pill-btn pill-btn-sm';
-            change.textContent = t('chat.provider');
-            change.addEventListener('click', () => {
-              openPopover('providers', plusBtn, { fromActions: true });
-              void loadProviders();
-            });
-            notice.append(' ', change);
+        const isLastSegmentInTurn = segIdx === segments.length - 1;
+        const segOutside = Array.isArray(seg.outsideEntries) ? seg.outsideEntries : [];
+        segOutside.forEach((ev, outIdx) => {
+          if (turn.isLastTurn && (isAsyncMessageEvent(ev) || isPlanEvent(ev))) reviewReply = null;
+          if (isAsyncMessageEvent(ev)) {
+            // Started/completed events share a message id. Only render the latest card.
+            const group = questionsByEvent.get(ev);
+            if (group) groupEl.appendChild(buildAsyncQuestionsCard(group));
+            return;
           }
-          groupEl.appendChild(notice);
-          return;
-        }
-        if (!text.trim() && !attachments.length) return;
-        const isLastOutside = outIdx === turn.outsideEntries.length - 1;
-        const settled = !turn.isTurnActive && !ctx.streamingText;
-        const showCopyBar = settled && isLastOutside;
-        const showRegenerate = showCopyBar && turn.isLastTurn && Boolean(turn.userText);
-        const block = buildAssistantBlock({
-          text,
-          attachments,
-          event: ev,
-          isStreaming: Boolean(turn.isTurnActive && isLastOutside),
-          showActionBar: showCopyBar,
-          showBranch: showCopyBar && turn.isLastTurn && Boolean(ctx.sessionId),
-          lastUserTurn: showRegenerate ? { text: turn.userText, requestId: turn.userRequestId } : null,
+          if (isPlanEvent(ev)) {
+            groupEl.appendChild(buildPlanCard(ev));
+            return;
+          }
+          const text = extractEventText(ev);
+          const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
+          const terminal = terminalNotice(ev, text);
+          const brokerFailure = terminal?.status === 'failed';
+          if (isNoticeEvent(ev) || terminal) {
+            if (!text.trim()) return;
+            const notice = document.createElement('div');
+            const errLike = brokerFailure || String(ev.level || ev.status || '').includes('err')
+              || String(ev.status || '').includes('fail')
+              || /^\s*(?:error|failed)\s*[:：]/i.test(text);
+            notice.className = `timeline-notice${errLike ? ' is-error' : ''}`;
+            const trigger = /^(scheduled trigger fired|event trigger fired|trigger queued): (.+)$/u.exec(text);
+            const triggerKey = trigger && ({
+              'scheduled trigger fired': 'ws.triggers.scheduled_sent',
+              'event trigger fired': 'ws.triggers.event_fired',
+              'trigger queued': 'ws.triggers.queued',
+            })[trigger[1]];
+            notice.textContent = terminal?.label || (triggerKey ? t(triggerKey) + ' · ' + trigger[2] : text);
+            if (brokerFailure && turn.isLastTurn) {
+              const change = document.createElement('button');
+              change.type = 'button';
+              change.className = 'pill-btn pill-btn-sm';
+              change.textContent = t('chat.provider');
+              change.addEventListener('click', () => {
+                openPopover('providers', plusBtn, { fromActions: true });
+                void loadProviders();
+              });
+              notice.append(' ', change);
+            }
+            groupEl.appendChild(notice);
+            return;
+          }
+          if (!text.trim() && !attachments.length) return;
+          const isLastOutside = isLastSegmentInTurn && outIdx === segOutside.length - 1;
+          const settled = !turn.isTurnActive && !ctx.streamingText;
+          const showCopyBar = settled && isLastOutside;
+          const segUserText = seg.userText || turn.userText;
+          const segUserRequestId = seg.userRequestId || turn.userRequestId;
+          const showRegenerate = showCopyBar && turn.isLastTurn && Boolean(segUserText);
+          const block = buildAssistantBlock({
+            text,
+            attachments,
+            event: ev,
+            isStreaming: Boolean(turn.isTurnActive && isLastOutside),
+            showActionBar: showCopyBar,
+            showBranch: showCopyBar && turn.isLastTurn && Boolean(ctx.sessionId),
+            lastUserTurn: showRegenerate ? { text: segUserText, requestId: segUserRequestId } : null,
+          });
+          groupEl.appendChild(block);
+          if (turn.isLastTurn && settled) {
+            if (isCompletedAssistantMessage(ev) && isIndependentReply(ev)) rememberRuntime(turn);
+            const node = block.querySelector('.turn-assistant-prose, .msg-attachments-strip');
+            reviewReply = node && isCompletedAssistantMessage(ev) ? { node, event: ev } : null;
+          }
         });
-        groupEl.appendChild(block);
-        if (turn.isLastTurn && settled) {
-          if (isCompletedAssistantMessage(ev) && isIndependentReply(ev)) rememberRuntime(turn);
-          const node = block.querySelector('.turn-assistant-prose, .msg-attachments-strip');
-          reviewReply = node && isCompletedAssistantMessage(ev) ? { node, event: ev } : null;
-        }
       });
+
+      if (turn.isTurnActive && ctx.streamingText) {
+        groupEl.appendChild(buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }));
+        activeTurnRenderedStream = true;
+      }
+
+      for (const pendingInput of Array.isArray(turn.pendingInputs) ? turn.pendingInputs : []) {
+        groupEl.appendChild(buildUserBubble({
+          id: pendingInput.key,
+          requestId: pendingInput.requestId,
+          text: pendingInput.text,
+          attachments: pendingInput.attachments,
+          pending: true,
+          event: pendingInput.event,
+          deliveryState: pendingInput.deliveryState || 'pending_acceptance',
+          isSteerSegment: true,
+        }));
+      }
 
       timelineInner.appendChild(groupEl);
     }
@@ -5652,11 +5635,12 @@ export function createNativeChatController({
         text: opt.text,
         attachments: opt.attachments,
         pending: true,
+        deliveryState: opt.deliveryState || '',
       }));
       timelineInner.appendChild(groupEl);
     }
 
-    if (ctx.streamingText) {
+    if (ctx.streamingText && !activeTurnRenderedStream) {
       timelineInner.appendChild(buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }));
     }
     if (ctx.runStatus === 'running') {
@@ -5696,9 +5680,19 @@ export function createNativeChatController({
     }
   }
 
-  function buildUserBubble({ id, requestId, text, attachments = [], pending = false, event = null }) {
+  function buildUserBubble({
+    id,
+    requestId,
+    text,
+    attachments = [],
+    pending = false,
+    event = null,
+    deliveryState = '',
+    isSteerSegment = false,
+  }) {
     const row = document.createElement('div');
-    row.className = `turn-user-row${pending ? ' is-pending' : ''}`;
+    const normalizedDelivery = normalizeDeliveryState(deliveryState || event?.deliveryState);
+    row.className = `turn-user-row${pending ? ' is-pending' : ''}${isSteerSegment ? ' is-steer-segment' : ''}${normalizedDelivery ? ` is-delivery-${normalizedDelivery}` : ''}`;
 
     if (attachments.length) {
       row.appendChild(buildAttachmentsStrip(attachments));
@@ -5756,6 +5750,13 @@ export function createNativeChatController({
       }
 
       row.appendChild(bubble);
+    }
+
+    if (normalizedDelivery === 'pending_acceptance' || normalizedDelivery === 'failed') {
+      const badge = document.createElement('div');
+      badge.className = `msg-delivery-badge${normalizedDelivery === 'failed' ? ' is-failed' : ''}`;
+      badge.textContent = t(normalizedDelivery === 'failed' ? 'chat.delivery_failed' : 'chat.delivery_pending_acceptance');
+      row.appendChild(badge);
     }
 
     return row;

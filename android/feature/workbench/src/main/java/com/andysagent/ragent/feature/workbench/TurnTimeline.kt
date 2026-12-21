@@ -190,20 +190,50 @@ fun TurnTimelineView(
 
         if (turn.entries.isNotEmpty() || runActive || runDuration != null) {
             val timelineEntries = remember(turn.entries) { deduplicateAssistantAttachmentMirrors(turn.entries) }
-            // Classify replies with the full timeline. Only the live action belongs in the chat.
-            val (processEntries, outsideEntries) = if (runActive) {
-                val protected = timelineEntries.filter {
-                    it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || it.isVisiblePlan() ||
-                        (it is TimelineItem.Message && it.role == TimelineRole.User)
-                }
-                val process = timelineEntries.filterNot { it is TimelineItem.Operation || it in protected }
-                process to protected
-            } else {
-                splitTurnEntries(
-                    timelineEntries,
-                    allowTerminalFallback = !turn.isLive && (runDuration != null || turn.finalAnswer?.completed == true),
-                ).let { (process, outside) -> process.filterNot { it is TimelineItem.Operation } to outside }
+            val pendingSteerUsers = timelineEntries.filter {
+                it is TimelineItem.Message && it.role == TimelineRole.User &&
+                    com.andysagent.ragent.core.timeline.TimelineOrderHelper.isPendingOrFailedDelivery(it.deliveryState)
             }
+            val settledEntries = if (pendingSteerUsers.isEmpty()) timelineEntries else timelineEntries.filterNot { it in pendingSteerUsers }
+            data class TurnSegmentSlice(val steerPrompt: TimelineItem.Message? = null, val items: List<TimelineItem>)
+            val segmentSlices = remember(settledEntries) {
+                val slices = mutableListOf<TurnSegmentSlice>()
+                var currentPrompt: TimelineItem.Message? = null
+                val buffer = mutableListOf<TimelineItem>()
+                for (entry in settledEntries) {
+                    if (entry is TimelineItem.Message && entry.role == TimelineRole.User) {
+                        slices += TurnSegmentSlice(currentPrompt, buffer.toList())
+                        buffer.clear()
+                        currentPrompt = entry
+                    } else {
+                        buffer += entry
+                    }
+                }
+                slices += TurnSegmentSlice(currentPrompt, buffer.toList())
+                slices.toList()
+            }
+            val segmentedViews = remember(segmentSlices, runActive, turn.isLive, runDuration, turn.finalAnswer) {
+                segmentSlices.mapIndexed { segIdx, slice ->
+                    val segActive = runActive && segIdx == segmentSlices.lastIndex
+                    val (segProcess, segOutside) = if (segActive) {
+                        val protected = slice.items.filter {
+                            it.isProtectedAsyncEntry() || it.isProtectedAttachmentEntry() || it.isVisiblePlan() ||
+                                (it is TimelineItem.Message && it.role == TimelineRole.User)
+                        }
+                        val process = slice.items.filterNot { it is TimelineItem.Operation || it in protected }
+                        process to protected
+                    } else {
+                        splitTurnEntries(
+                            slice.items,
+                            allowTerminalFallback = segIdx < segmentSlices.lastIndex ||
+                                (!turn.isLive && (runDuration != null || turn.finalAnswer?.completed == true)),
+                        ).let { (process, outside) -> process.filterNot { it is TimelineItem.Operation } to outside }
+                    }
+                    Triple(slice.steerPrompt, segProcess, segOutside)
+                }
+            }
+            val outsideEntries = segmentedViews.flatMap { it.third }
+            val processEntries = segmentedViews.flatMap { it.second }
             val lastCompletedReplyId = outsideEntries.filterIsInstance<TimelineItem.Message>()
                 .lastOrNull { it.completed && it.hasVisibleReplyText() && !it.isProtectedAsyncEntry() }?.id
                 ?: timelineEntries.filterIsInstance<TimelineItem.Message>()
@@ -218,6 +248,7 @@ fun TurnTimelineView(
                         if (item.role == com.andysagent.ragent.core.timeline.TimelineRole.User) {
                             UserPromptBlock(
                                 prompt = TurnUserPrompt(id = item.id, text = item.text, seq = item.seq, requestId = item.requestId,
+                                    deliveryState = item.deliveryState,
                                     attachments = item.attachments.mapIndexed { idx, att -> ComposerAttachment(
                                         id = att.assetId ?: "att-$idx", name = att.originalName ?: att.filename ?: "attachment",
                                         mimeType = att.mimeType ?: "application/octet-stream", sizeBytes = att.sizeBytes ?: 0L,
@@ -318,14 +349,18 @@ fun TurnTimelineView(
             } else {
                 runDuration?.invoke()
             }
-            processEntries.forEach { entry ->
-                if (entry.alwaysVisible()) {
-                    renderEntry(entry)
-                } else {
-                    AnimatedVisibility(expanded) { renderEntry(entry) }
+            segmentedViews.forEach { (steerPrompt, segProcess, segOutside) ->
+                if (steerPrompt != null) renderEntry(steerPrompt)
+                segProcess.forEach { entry ->
+                    if (entry.alwaysVisible()) {
+                        renderEntry(entry)
+                    } else {
+                        AnimatedVisibility(expanded) { renderEntry(entry) }
+                    }
                 }
+                segOutside.forEach { renderEntry(it) }
             }
-            outsideEntries.forEach { renderEntry(it) }
+            pendingSteerUsers.forEach { renderEntry(it) }
             if (runActive) activeAction?.invoke()
             return@Column
         }
@@ -562,6 +597,19 @@ fun UserPromptBlock(
                         leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Edit, null) },
                     )
                 }
+            }
+
+            val deliveryBadgeState = com.andysagent.ragent.core.timeline.TimelineOrderHelper.normalizeDeliveryState(prompt.deliveryState)
+            if (!prompt.pendingFailed && (deliveryBadgeState == "pending_acceptance" || deliveryBadgeState == "failed")) {
+                Text(
+                    text = stringResource(
+                        if (deliveryBadgeState == "failed") R.string.timeline_delivery_failed
+                        else R.string.timeline_delivery_pending_acceptance,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (deliveryBadgeState == "failed") colors.error else colors.secondaryContent,
+                    textAlign = TextAlign.End,
+                )
             }
 
             // Pending failed state hint

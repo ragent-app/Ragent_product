@@ -134,6 +134,24 @@ function parseAppServerMessage(message, state = {}) {
   if (message.type === MAC_CLEANUP_SPOOL_TYPE && message.status === 'unconfirmed') {
     return [messageEvent('system', MAC_CLEANUP_WARNING, undefined, { code: 'MAC_CANCELLATION_CLEANUP_UNCONFIRMED' })];
   }
+  if (message.type === 'ragent.input_delivery') {
+    return [{
+      type: 'input_confirmation',
+      role: 'system',
+      provider: typeof message.provider === 'string' && message.provider.trim() ? message.provider.trim() : 'codex',
+      runtimeFamily: CODEX_APP_SERVER_RUNTIME_FAMILY,
+      ...(typeof message.steerId === 'string' && message.steerId.trim() ? { steerId: message.steerId.trim() } : {}),
+      ...(typeof message.requestId === 'string' && message.requestId.trim() ? { requestId: message.requestId.trim() } : {}),
+      ...(typeof message.nativeInputId === 'string' && message.nativeInputId.trim()
+        ? { nativeInputId: message.nativeInputId.trim() }
+        : {}),
+      deliveryState: typeof message.deliveryState === 'string' ? message.deliveryState.trim() : 'unknown',
+      ...(typeof message.confirmationSource === 'string' && message.confirmationSource.trim()
+        ? { confirmationSource: message.confirmationSource.trim() }
+        : {}),
+      ...(typeof message.reason === 'string' && message.reason.trim() ? { reason: message.reason.trim() } : {}),
+    }];
+  }
   if (message.type === 'ragent.approval_response') {
     if (typeof message.approvalId === 'string' && message.approvalId) {
       state.resolvedApprovalIds?.add(message.approvalId);
@@ -966,6 +984,30 @@ function parseThreadItem(item, lifecycle = 'completed', params = {}, state = {})
     ...(Number.isFinite(Number(item?.durationMs)) ? { durationMs: Number(item.durationMs) } : {}),
   };
   switch (item.type) {
+    case 'userMessage': {
+      const clientId = typeof (item.clientId || item.client_id || item.clientUserMessageId) === 'string'
+        ? (item.clientId || item.client_id || item.clientUserMessageId).trim()
+        : '';
+      if (clientId || providerItemId) {
+        const providerThreadId = readPlanThreadId(params);
+        const providerTurnId = readPlanTurnId(params);
+        events.push({
+          type: 'input_confirmation',
+          role: 'system',
+          provider: 'codex',
+          runtimeFamily: CODEX_APP_SERVER_RUNTIME_FAMILY,
+          ...(providerThreadId ? { providerThreadId } : {}),
+          ...(providerTurnId ? { providerTurnId } : {}),
+          ...(providerItemId ? { nativeInputId: providerItemId, providerItemId } : {}),
+          ...(clientId ? { requestId: clientId, clientId } : {}),
+          deliveryState: 'accepted',
+          confirmationSource: 'codex_user_message',
+          providerLifecycle: lifecycle,
+        });
+      }
+      break;
+    }
+
     case 'agentMessage':
       {
         const streamId = agentMessageStreamId(params, item);

@@ -22,6 +22,7 @@ import { buildClaudeBidiUserMessage, readClaudeBidiSessionId, serializeClaudeBid
 import { prepareControlSideNativeProvider } from './control-side-provider.mjs';
 import { runCodexControlPrompt, runIsolatedCodexProcessPrompt } from './codex-control-prompt.mjs';
 import { createAssistantControlBlockStream } from './assistant-control-blocks.mjs';
+import { normalizeDeliveryState } from './timeline-projection-core.mjs';
 import { resolveRunnableSessionFolder } from './session-folder.mjs';
 import { appendUsageLedgerRecord, buildDetachedUsageLedgerRecord } from './usage-ledger.mjs';
 import { createNativeProviderRegistry } from '../lib/provider-runtime/registry.mjs';
@@ -101,7 +102,7 @@ function createHomeAnswer(onResponseText, onTimeline) {
     start,
     user(id, text, terminal = false) {
       if (users.has(id)) return users.get(id);
-      const block = { role: 'user', id, text };
+      const block = { role: 'user', id, text, deliveryState: normalizeDeliveryState('accepted') };
       users.set(id, block);
       ordered.push(block);
       if (!terminal) publish();

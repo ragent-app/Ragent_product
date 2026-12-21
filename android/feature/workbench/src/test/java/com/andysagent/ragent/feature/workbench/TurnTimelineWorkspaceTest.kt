@@ -585,7 +585,7 @@ class TurnTimelineWorkspaceTest {
     }
 
     @Test
-    fun `steered follow-up sharing runId flushes into separate turn and wins activeRunTurnIndex`() {
+    fun `steered follow-up sharing runId stays in same run turn and wins activeRunTurnIndex`() {
         val firstPrompt = TimelineItem.Message(
             id = "u-1",
             seq = 1,
@@ -612,6 +612,7 @@ class TurnTimelineWorkspaceTest {
             completed = true,
             runId = "run-shared",
             requestId = "req-2",
+            deliveryState = "accepted",
         )
         val steeredReply = TimelineItem.Message(
             id = "a-2",
@@ -625,13 +626,12 @@ class TurnTimelineWorkspaceTest {
 
         val turns = projector.project(listOf(firstPrompt, firstReply, steeredPrompt, steeredReply), null)
 
-        assertEquals(2, turns.size)
+        assertEquals(1, turns.size)
         assertEquals("u-1", turns[0].userPrompt?.id)
-        assertEquals("a-1", turns[0].finalAnswer?.id)
-        assertEquals("u-2", turns[1].userPrompt?.id)
-        assertEquals("a-2", turns[1].streamingAnswer?.id)
-        assertEquals(1, activeRunTurnIndex(turns, "run-shared", "req-2"))
-        assertEquals(1, activeRunTurnIndex(turns, "run-shared", null))
+        assertEquals(listOf("a-1", "u-2", "a-2"), turns[0].entries.map { it.id })
+        assertEquals("a-2", turns[0].streamingAnswer?.id)
+        assertEquals(0, activeRunTurnIndex(turns, "run-shared", "req-2"))
+        assertEquals(0, activeRunTurnIndex(turns, "run-shared", null))
     }
 
     @Test
@@ -872,5 +872,45 @@ class TurnTimelineWorkspaceTest {
             "Visible news reply must not be folded into processEntries",
             process.any { it is TimelineItem.Message && it.text.contains("今天的要闻我帮你搜了一遍") },
         )
+    }
+
+    @Test
+    fun `pending_acceptance steer sits after active reply in single turn group and deduplicates queued requests by id`() {
+        val prompt0 = TimelineItem.Message(
+            id = "u-0", seq = 1, role = TimelineRole.User, text = "Same prompt text",
+            completed = true, runId = "run-live", requestId = "req-0",
+        )
+        val reply0 = TimelineItem.Message(
+            id = "a-0", seq = 2, role = TimelineRole.Agent, text = "Still streaming above pending steer",
+            completed = false, runId = "run-live", requestId = "req-0",
+        )
+        val steerPending = TimelineItem.Message(
+            id = "u-pend", seq = 3, displaySeq = 2, role = TimelineRole.User, text = "Same prompt text",
+            completed = true, runId = "run-live", requestId = "req-pend", deliveryState = "pending_acceptance",
+        )
+        val requeuedGhost = TimelineItem.Message(
+            id = "u-queued", seq = 4, role = TimelineRole.User, text = "Queued follow-up",
+            completed = true, runId = "run-live", requestId = "req-queued", deliveryState = "pending_acceptance",
+        )
+        val localDifferentReqSameText = PendingTurnUiState(
+            requestId = "req-local-2",
+            text = "Same prompt text",
+            attachments = emptyList(),
+            selection = RuntimeSelection(tool = "codex"),
+            agentId = null,
+            state = PendingTurnState.Sending,
+        )
+
+        val turns = projector.project(
+            items = listOf(steerPending, reply0, prompt0, requeuedGhost),
+            pendingTurn = localDifferentReqSameText,
+            queuedRequestIds = setOf("req-queued"),
+        )
+
+        assertEquals(2, turns.size)
+        val activeTurn = turns[0]
+        assertEquals("u-0", activeTurn.userPrompt?.id)
+        assertEquals(listOf("a-0", "u-pend"), activeTurn.entries.map { it.id })
+        assertEquals("Different requestId with identical text must not be deduplicated away", "req-local-2", turns[1].requestId)
     }
 }

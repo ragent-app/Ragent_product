@@ -879,3 +879,18 @@
     animation-duration: 0s !important;
   }
 }
+
+.msg-delivery-badge {
+  align-self: flex-end;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--rg-muted);
+  letter-spacing: 0.01em;
+}
+.msg-delivery-badge.is-failed {
+  color: var(--rg-danger, #c62828);
+}
+.turn-user-row.is-steer-segment {
+  margin-top: 10px;
+}

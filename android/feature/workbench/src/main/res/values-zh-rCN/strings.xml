@@ -218,6 +218,8 @@
     <string name="workbench_duration_seconds">%1$d秒</string>
     <string name="workbench_duration_minutes_seconds">%1$d分钟%2$d秒</string>
     <string name="timeline_process">处理过程</string>
+    <string name="timeline_delivery_pending_acceptance">待接纳</string>
+    <string name="timeline_delivery_failed">未送达</string>
     <string name="workbench_status_awaiting_approval">等待审批</string>
     <string name="workbench_status_sending">正在发送…</string>
     <string name="workbench_upload_preparing">正在准备附件…</string>

@@ -2079,7 +2079,14 @@ private fun ChatSurface(
             authoritativeIdleAtSeq = state.authoritativeIdleAtSeq,
         )
         val items = com.andysagent.ragent.core.timeline.settleLatestTurnMessages(effectiveTimelineItems, terminal)
-        turnGroupProjector.project(mergeCollaborationActions(items, collaborationActions, collaborationLabels), state.pendingTurn, state.acceptedTurns)
+        val activeQueuedIds = (if (state.queuedMessages.isNotEmpty()) state.queuedMessages else queuedMessages)
+            .mapTo(mutableSetOf()) { it.id }
+        turnGroupProjector.project(
+            mergeCollaborationActions(items, collaborationActions, collaborationLabels),
+            state.pendingTurn,
+            state.acceptedTurns,
+            queuedRequestIds = activeQueuedIds,
+        )
     }
     val lastAgentEntryIndex = remember(turnGroups) {
         turnGroups.indexOfLast { it.finalAnswer?.completed == true || it.plans.any { plan -> plan.isVisiblePlan() } }

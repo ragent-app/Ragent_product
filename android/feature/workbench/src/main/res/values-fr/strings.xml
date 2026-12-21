@@ -416,4 +416,6 @@
     <string name="settings_policy_apply_current_session">Appliquer à la discussion actuelle (prochain message)</string>
     <string name="settings_policy_current_session_synced">La discussion actuelle utilise déjà ce mode</string>
     <string name="settings_policy_current_session_locked">Verrouillé en mode strict par la stratégie de l’hôte</string>
+    <string name="timeline_delivery_pending_acceptance">En attente</string>
+    <string name="timeline_delivery_failed">Non transmis</string>
 </resources>

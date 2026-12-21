@@ -1016,17 +1016,20 @@ private fun AssistantExchange(
     // The model can keep writing above a newly sent follow-up. Use the same
     // keyed slot for its local preview and its eventual position on the host.
     val lines = remember(timeline, optimistic, failedSteer) {
-        buildList {
-            val users = mutableSetOf<String>()
-            timeline.forEach { item ->
-                if (item.text.isBlank() && item.attachments.isEmpty()) return@forEach
-                if (item.role == "user") users.add(item.id)
-                add(AssistantLine(item.id, item.role, item.text, item.attachments.composerAssets()))
-            }
-            for (draft in optimistic + listOfNotNull(failedSteer)) {
-                if (users.add(draft.id)) add(AssistantLine(draft.id, "user", draft.text, draft.attachments.composerDrafts()))
-            }
-        }
+        com.andysagent.ragent.core.timeline.TimelineOrderHelper.mergeAssistantRows(
+            nativeItems = timeline,
+            pendingItems = optimistic + listOfNotNull(failedSteer),
+            nativeIdOf = { it.id },
+            isNativeUser = { it.role == "user" },
+            pendingIdOf = { it.id },
+            mapNative = { item ->
+                if (item.text.isBlank() && item.attachments.isEmpty()) null
+                else AssistantLine(item.id, item.role, item.text, item.attachments.composerAssets())
+            },
+            mapPending = { draft ->
+                AssistantLine(draft.id, "user", draft.text, draft.attachments.composerDrafts())
+            },
+        )
     }
     val attachments = remember(local, turn?.attachments) {
         local?.attachments?.composerDrafts() ?: turn?.attachments?.composerAssets().orEmpty()

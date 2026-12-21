@@ -3578,6 +3578,8 @@ function buildSessionTimelineBundle(sessionMeta, run, timeline) {
   const displayEvents = buildSessionDisplayEvents(timeline, {
     sessionRunning,
     activeRunId: sessionRunning && run?.id ? run.id : '',
+    runSteerStates: run?.appServerSteerQueue || [],
+    followUpQueue: getFollowUpQueue(sessionMeta),
     projectRoot: sessionMeta?.folder || '',
     home: process.env.HOME || '',
   });
@@ -3601,7 +3603,11 @@ function buildSessionTimelineBundle(sessionMeta, run, timeline) {
 //     approval side effects, fork cleanup) may leave seq/run fields untouched,
 //     so broadcastSessionInvalidation bumps the generation counter instead.
 // The key is compared as an opaque string, never parsed.
-function timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run) {
+function timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run, sessionMeta = null) {
+  const steerKey = Array.isArray(run?.appServerSteerQueue) && run.appServerSteerQueue.length > 0
+    ? run.appServerSteerQueue.map((e) => `${e?.id || ''}=${e?.deliveryState || e?.state || ''}=${e?.requeuedAt || ''}`).join(',')
+    : '';
+  const queueKey = getFollowUpQueue(sessionMeta).map((e) => e?.requestId || '').filter(Boolean).join(',');
   return [
     sessionId,
     historyMeta?.historyRevision || 0,
@@ -3610,6 +3616,8 @@ function timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run) {
     run?.state || '',
     run?.updatedAt || '',
     run?.lastNormalizedAt || '',
+    steerKey,
+    queueKey,
     sessionRealtimeLiveFeed.getInflightRevision(sessionId),
     timelineInvalidationGeneration.get(sessionId)?.gen || 0,
   ].join(':');
@@ -3658,7 +3666,7 @@ async function getSessionTimelineBundleInternal(sessionId, options = {}) {
   // latestSeq comes from the history meta (the authoritative per-event
   // counter), not the sessions file — every event append bumps it and the
   // memo rebuilds.
-  const key = timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run);
+  const key = timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run, sessionMeta);
   const inflight = timelineBundleInflight.get(sessionId);
   if (inflight?.key === key && inflight.promise) {
     // Keep callers that arrive while the first build is still completing on
@@ -3747,7 +3755,7 @@ export async function __probeTimelineBundleDecision(sessionId) {
   const activeRunId = typeof sessionMeta?.activeRunId === 'string' ? sessionMeta.activeRunId.trim() : '';
   const run = activeRunId ? await getRun(activeRunId).catch(() => null) : null;
   const historyMeta = await loadMeta(sessionId);
-  const key = timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run);
+  const key = timelineBundleKeyFor(sessionId, historyMeta, activeRunId, run, sessionMeta);
   let cachedKey = null;
   if (timelineBundleCache.has(sessionId)) {
     for (const [cachedSessionId, entry] of timelineBundleCache) {
@@ -8639,6 +8647,8 @@ async function trySteerActiveBidirectionalRun({
     requestId,
     responseId,
     runId: activeRun.id,
+    steerId,
+    deliveryState: 'pending_acceptance',
     source: steerSource,
     ...(sourceContext ? { sourceContext } : {}),
     ...(asyncQuestionReplies.length > 0 ? { asyncQuestionReplies } : {}),
@@ -11184,6 +11194,8 @@ export async function getSessionTimelinePage(sessionId, options = {}) {
     const partialDisplay = buildSessionDisplayEvents(rawEvents, {
       sessionRunning,
       activeRunId: sessionRunning && run?.id ? run.id : '',
+      runSteerStates: run?.appServerSteerQueue || [],
+      followUpQueue: getFollowUpQueue(sessionMeta),
     });
     const partialCandidates = beforeSeq > 0
       ? partialDisplay.filter((event) => getEventStartSeq(event) < beforeSeq)
@@ -11201,6 +11213,23 @@ export async function getSessionTimelinePage(sessionId, options = {}) {
       : (Number.isInteger(page.pagination?.oldestSeq) ? page.pagination.oldestSeq : 0);
     if (nextRawBefore < 2 || (rawBeforeSeq > 0 && nextRawBefore >= rawBeforeSeq)) break;
     rawBeforeSeq = nextRawBefore;
+  }
+
+  if (afterSeq > 0 && beforeSeq === 0 && rawEvents.some((e) => e?.type === 'input_confirmation' || (e?.runId && Array.isArray(run?.appServerSteerQueue) && run.appServerSteerQueue.length > 0))) {
+    const priorPage = await getSessionEventsPage(sessionId, {
+      includeBodies: false,
+      includeMessageBodies: true,
+      includeReasoningBodies: true,
+      limit: 128,
+      beforeSeq: afterSeq + 1,
+      direction: 'before',
+      priority,
+      ...(options?.historyMeta ? { historyMeta: options.historyMeta } : {}),
+      ...(options?.strict ? { strict: true } : {}),
+    }).catch(() => null);
+    if (Array.isArray(priorPage?.events) && priorPage.events.length > 0) {
+      rawEvents = [...priorPage.events, ...rawEvents];
+    }
   }
 
   const visibleSources = await hydrateTimelineMessageSnapshots(
@@ -11258,6 +11287,8 @@ export async function getSessionTimelinePage(sessionId, options = {}) {
   const displayEvents = buildSessionDisplayEvents(visibleSources, {
     sessionRunning,
     activeRunId: sessionRunning && run?.id ? run.id : '',
+    runSteerStates: run?.appServerSteerQueue || [],
+    followUpQueue: getFollowUpQueue(sessionMeta),
     projectRoot: sessionMeta?.folder || '',
     home: process.env.HOME || '',
   });

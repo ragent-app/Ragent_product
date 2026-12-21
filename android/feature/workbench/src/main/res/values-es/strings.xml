@@ -416,4 +416,6 @@
     <string name="settings_policy_apply_current_session">Aplicar al chat actual (siguiente mensaje)</string>
     <string name="settings_policy_current_session_synced">El chat actual ya usa este modo</string>
     <string name="settings_policy_current_session_locked">Bloqueado en modo estricto por la política del host</string>
+    <string name="timeline_delivery_pending_acceptance">Pendiente</string>
+    <string name="timeline_delivery_failed">No enviado</string>
 </resources>

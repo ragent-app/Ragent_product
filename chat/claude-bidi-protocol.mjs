@@ -260,7 +260,7 @@ function buildAskUserQuestionUpdatedInput(approval, request, choices, customAnsw
  * @param {string} [options.sessionId]  Optional provider session id to pin.
  * @returns {{type:'user', message:{role:'user', content:(string|Array)}, session_id?:string}}
  */
-export function buildClaudeBidiUserMessage({ text, content, sessionId } = {}) {
+export function buildClaudeBidiUserMessage({ text, content, sessionId, uuid } = {}) {
   const messageContent = Array.isArray(content) || content !== undefined
     ? content
     : (typeof text === 'string' ? text : String(text ?? ''));
@@ -268,6 +268,8 @@ export function buildClaudeBidiUserMessage({ text, content, sessionId } = {}) {
   const envelope = { type: 'user', message };
   const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (sid) envelope.session_id = sid;
+  const uid = typeof uuid === 'string' ? uuid.trim() : '';
+  if (uid) envelope.uuid = uid;
   return envelope;
 }
 

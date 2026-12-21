@@ -29,8 +29,12 @@ import {
   extractLinkMetadataFromEvent,
   mergeLinkMetadataLists,
 } from './link-metadata.mjs';
+import {
+  buildRunInputConfirmationIndex,
+  projectOrderedTimelineEntries,
+} from './timeline-projection-core.mjs';
 
-const INTERNAL_TYPES = new Set(['manager_context']);
+const INTERNAL_TYPES = new Set(['manager_context', 'input_confirmation']);
 const STREAM_LIMIT = 128;
 const MESSAGE_SCOPE_CANDIDATE_LIMIT = 64;
 const activeControlStreams = new Map();
@@ -363,6 +367,12 @@ function mergeMessageSnapshots(events) {
       continue;
     }
     const role = event.role === 'user' ? 'user' : (event.role === 'system' ? 'system' : 'assistant');
+    if (role === 'user') {
+      const deliveryState = text(event.deliveryState).toLowerCase();
+      if (deliveryState !== 'pending_acceptance' && deliveryState !== 'failed' && deliveryState !== 'queued') {
+        segment += 1;
+      }
+    }
     if (role !== 'assistant') {
       activeChainKey = '';
       activeChainEntry = null;
@@ -538,8 +548,16 @@ export function buildSessionDisplayEvents(history = [], {
   sessionRunning = null,
   terminalRunStates = null,
   activeRunId = '',
+  runSteerStates = null,
+  followUpQueue = [],
 } = {}) {
   const source = projectMessageTimelineIdentities(ordered(history));
+  const confirmationIndex = buildRunInputConfirmationIndex(source, {
+    runSteerStates,
+    followUpQueue,
+    activeRunId: text(activeRunId),
+    sessionRunning,
+  });
   const markdownRewrites = buildRewriteMap(source, 'localMarkdownImageRewrites');
   const resultRewrites = buildRewriteMap(source, 'localResultFileRewrites');
   const replacedMessageSeqs = new Set(source
@@ -696,8 +714,14 @@ export function buildSessionDisplayEvents(history = [], {
     timeline.push(next);
   }
   flushReasoning();
+  const reorderedBeforeMerge = projectOrderedTimelineEntries(timeline, {
+    confirmationIndex,
+    activeRunId: text(activeRunId),
+    sessionRunning,
+    followUpQueue,
+  });
   const projected = annotateAsyncQuestionReplies(
-    annotateEntities(mergeMessageSnapshots(timeline))
+    annotateEntities(mergeMessageSnapshots(reorderedBeforeMerge))
       .map((event) => event.canonicalMessageId ? { ...event, seq: event.firstSeq || event.seq } : event),
   );
   // A provider may announce an empty assistant message before it emits its
@@ -718,7 +742,30 @@ export function buildSessionDisplayEvents(history = [], {
     }
   }
   const annotated = annotateDisplayLinkMetadata(source, projected);
-  return annotated.sort((left, right) => seqOf(left) - seqOf(right));
+  const sortSeqOf = (event) => (
+    event?.type === 'message' && event.role === 'user' && Number.isInteger(event?.displaySeq) && event.displaySeq > 0
+      ? event.displaySeq
+      : seqOf(event)
+  );
+  const sortPhaseOf = (event) => {
+    if (event?.type === 'message' && event.role === 'user') {
+      const ds = text(event.deliveryState).toLowerCase();
+      if (ds === 'pending_acceptance' || ds === 'failed' || ds === 'queued') return 2;
+      if (Number.isInteger(event.displaySeq) && event.displaySeq > 0) return 0;
+      return 1;
+    }
+    return 1;
+  };
+  return annotated
+    .map((event, index) => ({ event, index }))
+    .sort((left, right) => {
+      const seqDiff = sortSeqOf(left.event) - sortSeqOf(right.event);
+      if (seqDiff !== 0) return seqDiff;
+      const phaseDiff = sortPhaseOf(left.event) - sortPhaseOf(right.event);
+      if (phaseDiff !== 0) return phaseDiff;
+      return left.index - right.index;
+    })
+    .map(({ event }) => event);
 }
 
 export function buildEventBlockEvents(history = [], startSeq = 0, endSeq = 0) {

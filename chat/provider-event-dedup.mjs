@@ -208,6 +208,21 @@ export function getProviderEventDedupKey(event) {
       Number.isFinite(event.removed) ? event.removed : null,
     ]);
   }
+  if (event?.type === 'input_confirmation') {
+    const ids = Array.isArray(event.nativeInputIds)
+      ? event.nativeInputIds.map(trimString).filter(Boolean)
+      : [];
+    return JSON.stringify([
+      runId,
+      'input_confirmation',
+      trimString(event.deliveryState),
+      trimString(event.confirmationSource),
+      trimString(event.steerId),
+      trimString(event.requestId),
+      trimString(event.nativeInputId),
+      ids,
+    ]);
+  }
   if (providerEventId) {
     return JSON.stringify([
       runId,

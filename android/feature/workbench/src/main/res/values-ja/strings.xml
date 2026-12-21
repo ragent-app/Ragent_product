@@ -414,4 +414,6 @@
     <string name="settings_policy_apply_current_session">現在の会話にも適用（次のメッセージから）</string>
     <string name="settings_policy_current_session_synced">現在の会話はこのモードです</string>
     <string name="settings_policy_current_session_locked">ホストポリシーにより厳格モードに固定されています</string>
+    <string name="timeline_delivery_pending_acceptance">受付待ち</string>
+    <string name="timeline_delivery_failed">未送信</string>
 </resources>

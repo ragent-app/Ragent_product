@@ -963,6 +963,12 @@ data class SessionEventDto(
     val parentRunId: String? = null,
     val editResend: Boolean? = null,
     val prompt: String? = null,
+    val segmentId: String? = null,
+    val deliveryState: String? = null,
+    val nativeInputId: String? = null,
+    val confirmationSource: String? = null,
+    val steerId: String? = null,
+    val nativeInputIds: List<String> = emptyList(),
 )
 
 @Serializable

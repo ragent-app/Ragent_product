@@ -18,6 +18,10 @@ data class MessageMetadataSnapshot(
     val asyncQuestionReplies: List<AsyncQuestionReplyDto> = emptyList(),
     val answeredQuestionItemIds: List<String> = emptyList(),
     val linkMetadata: List<LinkMetadataDto> = emptyList(),
+    val deliveryState: String? = null,
+    val segmentId: String? = null,
+    val nativeInputId: String? = null,
+    val displaySeq: Long? = null,
 )
 
 fun SessionEventDto.resolvedMessageDelivery(): String? =
@@ -30,7 +34,7 @@ fun SessionEventDto.toMessageMetadataSnapshot(): MessageMetadataSnapshot? {
     val hasAnsweredIds = answeredQuestionItemIds.isNotEmpty()
     val hasLinks = linkMetadata.isNotEmpty()
     val attachments = allAttachments()
-    if (attachments.isEmpty() && resolvedDelivery == null && asyncQuestionMessageId == null && !hasQuestions && asyncQuestionsState == null && !hasReplies && !hasAnsweredIds && !hasLinks) {
+    if (attachments.isEmpty() && resolvedDelivery == null && asyncQuestionMessageId == null && !hasQuestions && asyncQuestionsState == null && !hasReplies && !hasAnsweredIds && !hasLinks && deliveryState == null && segmentId == null && nativeInputId == null && displaySeq == null) {
         return null
     }
     return MessageMetadataSnapshot(
@@ -42,6 +46,10 @@ fun SessionEventDto.toMessageMetadataSnapshot(): MessageMetadataSnapshot? {
         asyncQuestionReplies = asyncQuestionReplies,
         answeredQuestionItemIds = answeredQuestionItemIds,
         linkMetadata = linkMetadata,
+        deliveryState = deliveryState,
+        segmentId = segmentId,
+        nativeInputId = nativeInputId,
+        displaySeq = displaySeq,
     )
 }
 
@@ -63,7 +71,11 @@ fun encodeMessageMetadataSnapshot(snapshot: MessageMetadataSnapshot?): String? {
         snapshot.asyncQuestionsState == null &&
         snapshot.asyncQuestionReplies.isEmpty() &&
         snapshot.answeredQuestionItemIds.isEmpty() &&
-        snapshot.linkMetadata.isEmpty()
+        snapshot.linkMetadata.isEmpty() &&
+        snapshot.deliveryState == null &&
+        snapshot.segmentId == null &&
+        snapshot.nativeInputId == null &&
+        snapshot.displaySeq == null
     ) {
         return null
     }
@@ -80,6 +92,15 @@ fun mergeMessageMetadataJson(existingJson: String?, incomingJson: String?): Stri
     val mergedReplies = if (incoming.asyncQuestionReplies.isNotEmpty()) incoming.asyncQuestionReplies else existing.asyncQuestionReplies
     val mergedAnsweredIds = (existing.answeredQuestionItemIds + incoming.answeredQuestionItemIds).distinct()
     val mergedLinks = mergeLinkMetadataDtos(existing.linkMetadata, incoming.linkMetadata)
+    val mergedDeliveryState = when {
+        incoming.deliveryState == "accepted" || existing.deliveryState == "accepted" -> "accepted"
+        else -> incoming.deliveryState ?: existing.deliveryState
+    }
+    val mergedDisplaySeq = when {
+        incoming.deliveryState == "accepted" && (incoming.displaySeq ?: 0L) > 0L -> incoming.displaySeq
+        existing.deliveryState == "accepted" && (existing.displaySeq ?: 0L) > 0L -> existing.displaySeq
+        else -> incoming.displaySeq ?: existing.displaySeq
+    }
     val merged = MessageMetadataSnapshot(
         attachments = mergeMessageAttachments(existing.attachments, incoming.attachments),
         messageDelivery = incoming.messageDelivery ?: existing.messageDelivery,
@@ -89,6 +110,10 @@ fun mergeMessageMetadataJson(existingJson: String?, incomingJson: String?): Stri
         asyncQuestionReplies = mergedReplies,
         answeredQuestionItemIds = mergedAnsweredIds,
         linkMetadata = mergedLinks,
+        deliveryState = mergedDeliveryState,
+        segmentId = incoming.segmentId ?: existing.segmentId,
+        nativeInputId = incoming.nativeInputId ?: existing.nativeInputId,
+        displaySeq = mergedDisplaySeq,
     )
     return encodeMessageMetadataSnapshot(merged)
 }

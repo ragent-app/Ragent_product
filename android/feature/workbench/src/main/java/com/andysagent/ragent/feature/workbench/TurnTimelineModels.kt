@@ -10,6 +10,7 @@ import com.andysagent.ragent.core.timeline.PlanStepItem
 import com.andysagent.ragent.core.timeline.TimelineItem
 import com.andysagent.ragent.core.timeline.TimelineOperationKind
 import com.andysagent.ragent.core.timeline.TimelineOperationStatus
+import com.andysagent.ragent.core.timeline.TimelineOrderHelper
 import com.andysagent.ragent.core.timeline.TimelineRole
 import com.andysagent.ragent.core.timeline.latestTurnRunId
 import com.andysagent.ragent.core.timeline.latestTurnScopedRunId
@@ -34,6 +35,7 @@ data class TurnUserPrompt(
     val seq: Long = 0L,
     val requestId: String? = null,
     val isReplyReceipt: Boolean = false,
+    val deliveryState: String? = null,
 )
 
 /** Keep ordinary JSON, quoted protocol examples and unrelated tagged text intact. */
@@ -346,7 +348,11 @@ internal fun splitTurnEntries(
 
 internal fun activeRunTurnIndex(turns: List<TurnGroup>, runId: String?, requestId: String?): Int {
     if (!requestId.isNullOrBlank()) {
-        val byRequest = turns.indexOfLast { it.requestId == requestId || it.userPrompt?.requestId == requestId }
+        val byRequest = turns.indexOfLast { turn ->
+            turn.requestId == requestId ||
+                turn.userPrompt?.requestId == requestId ||
+                turn.entries.any { it is TimelineItem.Message && it.role == TimelineRole.User && it.requestId == requestId }
+        }
         if (byRequest >= 0) return byRequest
     }
     if (!runId.isNullOrBlank()) {
@@ -369,6 +375,7 @@ class TurnGroupProjector {
         items: List<TimelineItem>,
         pendingTurn: PendingTurnUiState? = null,
         acceptedTurns: List<PendingTurnUiState> = emptyList(),
+        queuedRequestIds: Set<String> = emptySet(),
     ): List<TurnGroup> {
         if (items.isEmpty() && pendingTurn == null && acceptedTurns.isEmpty()) {
             previousItems = emptyList()
@@ -376,19 +383,29 @@ class TurnGroupProjector {
             return emptyList()
         }
 
-        val durableRequestIds = items.filterIsInstance<TimelineItem.Message>()
+        val visibleItems = items.filterNot { item ->
+            item is TimelineItem.Message && item.role == TimelineRole.User && (
+                TimelineOrderHelper.normalizeDeliveryState(item.deliveryState) == "queued" ||
+                    (item.requestId != null && item.requestId in queuedRequestIds && TimelineOrderHelper.isPendingOrFailedDelivery(item.deliveryState))
+                )
+        }
+        val durableUserRequests = visibleItems.filterIsInstance<TimelineItem.Message>()
             .filter { it.role == TimelineRole.User }.mapNotNull { it.requestId }.toSet()
+        val durableUserNativeIds = visibleItems.filterIsInstance<TimelineItem.Message>()
+            .filter { it.role == TimelineRole.User }.mapNotNull { it.nativeInputId }.toSet()
+        val excludedLocalRequests = durableUserRequests + queuedRequestIds
         val local = (acceptedTurns + listOfNotNull(pendingTurn)).distinctBy { it.requestId }
-            .filterNot { it.requestId in durableRequestIds }
+            .filterNot { it.requestId in excludedLocalRequests || it.requestId in durableUserNativeIds }
         val localByRequest = local.associateBy { it.requestId }
         val injected = mutableSetOf<String>()
         val ordered = buildList {
-            for (item in items) {
+            for (item in visibleItems) {
                 val reply = item as? TimelineItem.Message
                 val localTurn = reply?.takeIf { it.role == TimelineRole.Agent }?.requestId?.let(localByRequest::get)
                 if (localTurn != null && injected.add(localTurn.requestId)) {
                     add(TimelineItem.Message("pending-${localTurn.requestId}", item.seq, TimelineRole.User,
-                        localTurn.text, true, requestId = localTurn.requestId, runId = reply.runId))
+                        localTurn.text, true, requestId = localTurn.requestId, runId = reply.runId,
+                        deliveryState = if (localTurn.state == PendingTurnState.Failed) "failed" else null))
                 }
                 add(item)
             }
@@ -412,6 +429,7 @@ class TurnGroupProjector {
             pendingFailed = pending.state == PendingTurnState.Failed,
             pendingError = pending.error,
             requestId = pending.requestId,
+            deliveryState = if (pending.state == PendingTurnState.Failed) "failed" else null,
         )
         return TurnGroup(
             id = "turn-pending-${pending.requestId}",
@@ -534,6 +552,11 @@ class TurnGroupProjector {
                         val reply = item.confirmedQuestionReply()
                         val receiptOnly = reply != null && reply.trailingText.isBlank() && item.attachments.isEmpty()
                         if (reply != null && receiptOnly && reply.replies.all { answeredCards[it.questionItemId] == it.answer }) continue
+                        val sameRunSteer = !item.runId.isNullOrBlank() && item.runId == currentRunId && currentUserPrompt != null
+                        if (sameRunSteer) {
+                            currentEntries += item
+                            continue
+                        }
                         flushTurn()
                         currentRequestId = item.requestId ?: item.runId
                         currentRunId = item.runId
@@ -556,6 +579,7 @@ class TurnGroupProjector {
                             isPending = false,
                             seq = item.seq,
                             requestId = item.requestId,
+                            deliveryState = item.deliveryState,
                         )
                     } else if (item.role == TimelineRole.Agent) {
                         // A partial card still offers the remaining choices. Only the completed
@@ -656,9 +680,28 @@ class TurnGroupProjector {
             groups.getOrPut(anchor ?: current) { mutableListOf() }.add(resolvedItem)
         }
         return groups.values.flatMap { group ->
-            val firstUser = group.indexOfFirst { it is TimelineItem.Message && it.role == TimelineRole.User }
-            if (firstUser > 0) listOf(group[firstUser]) + group.take(firstUser) + group.drop(firstUser + 1)
-            else group
+            val sortedGroup = group.sortedWith(
+                compareBy<TimelineItem> { item ->
+                    val s = (item as? TimelineItem.Message)?.displaySeq?.takeIf { d -> d > 0L } ?: item.seq
+                    if (s > 0L) s else Long.MAX_VALUE
+                }.thenBy { item ->
+                    when (item) {
+                        is TimelineItem.Message -> TimelineOrderHelper.timelineSortPriority(item.role, item.deliveryState, false, true)
+                        is TimelineItem.Operation -> if (item.beforeAssistantAtSameSeq) 1 else 2
+                        else -> 2
+                    }
+                },
+            )
+            val firstUser = sortedGroup.indexOfFirst {
+                it is TimelineItem.Message && it.role == TimelineRole.User && !TimelineOrderHelper.isPendingOrFailedDelivery(it.deliveryState)
+            }
+            val reordered = if (firstUser > 0) {
+                listOf(sortedGroup[firstUser]) + sortedGroup.take(firstUser) + sortedGroup.drop(firstUser + 1)
+            } else sortedGroup
+            val pendingUsers = reordered.filter {
+                it is TimelineItem.Message && it.role == TimelineRole.User && TimelineOrderHelper.isPendingOrFailedDelivery(it.deliveryState)
+            }
+            if (pendingUsers.isEmpty()) reordered else reordered.filterNot { it in pendingUsers } + pendingUsers
         }
     }
 }

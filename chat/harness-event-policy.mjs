@@ -41,6 +41,7 @@ const IMPORTANT_HARNESS_EVENT_TYPES = new Set([
   'message', 'tool_result', 'tool_summary', 'approval_request', 'approval_response',
   'privileged_batch_request', 'privileged_batch_response', 'privileged_exec_result',
   'file_change', 'plan', 'reasoning', 'provider_turn_started', 'provider_turn_completed', 'codex_summary_title',
+  'input_confirmation',
 ]);
 
 function trimString(value) {
