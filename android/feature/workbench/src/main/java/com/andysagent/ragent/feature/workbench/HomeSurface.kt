@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -47,16 +48,23 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -253,7 +261,7 @@ fun HomeSurface(
     val bubbleLayer = rememberGraphicsLayer()
     var inputPosition by remember(model) { mutableStateOf<Offset?>(null) }
     var flight by remember(model) { mutableStateOf<AssistantFlight?>(null) }
-    val textInset = with(LocalDensity.current) { Offset(RagentSpacing.Gutter.toPx(), RagentSpacing.Element.toPx()) }
+    val questionDensity = LocalDensity.current
     val edge = LocalHorizonEdgeAuraController.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!requestingMic) return@rememberLauncherForActivityResult
@@ -357,15 +365,21 @@ fun HomeSurface(
     }
     val deviceLimit = if (docked) ((maxWidth - badge) / 2 - RagentSpacing.Compact)
         .coerceAtLeast(RagentSpacing.TouchTarget) else maxWidth
+    val density = LocalDensity.current
+    var viewport by remember { mutableStateOf(0.dp) }
+    var header by remember { mutableStateOf(RagentSizes.CompactTopBar) }
     Column(
         Modifier.fillMaxSize().background(colors.paper).statusBarsPadding().imePadding()
             .windowInsetsPadding(remainingAppSystemBars().only(WindowInsetsSides.Bottom))
             .padding(bottom = if (ime || editing)
-                RagentSpacing.Micro else RagentSizes.BottomNavigationClearance),
+                RagentSpacing.Micro else RagentSizes.BottomNavigationClearance)
+            // The transcript fades behind the composer, above the navigation bar.
+            .onSizeChanged { viewport = with(density) { it.height.toDp() } },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (!editing) {
-            Row(Modifier.fillMaxWidth().heightIn(min = RagentSizes.CompactTopBar)
+            Row(Modifier.fillMaxWidth().heightIn(min = RagentSizes.CompactTopBar).zIndex(1f)
+                .onSizeChanged { header = with(density) { it.height.toDp() } }
                 .onGloballyPositioned { anchors.header = it.ringCenter() }
                 .padding(horizontal = RagentSpacing.Compact),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -462,7 +476,7 @@ fun HomeSurface(
                         }
                     }
                     if (!empty) key(model) {
-                        AssistantTranscript(ui, flight, voice, denied, noSpeechService, ::openPermissions,
+                        AssistantTranscript(ui, flight, voice, denied, noSpeechService, ::openPermissions, viewport, header,
                             onRetry = { model?.retryFailedHomeTurn() })
                     }
                 }
@@ -526,6 +540,9 @@ fun HomeSurface(
                         val submitted = model.submitHomeDraft()
                         if (submitted != null && submitted.key != ui.failedHomeTurn?.key && start != null &&
                             motion.preference == MotionPreference.Full) {
+                            val textInset = with(questionDensity) {
+                                Offset(QuestionHorizontal.toPx(), questionTopInset(submitted.text).toPx())
+                            }
                             flight = AssistantFlight(submitted, start - textInset, bubbleLayer, fromStage = empty && !editing)
                         }
                         focus.clearFocus()
@@ -786,7 +803,7 @@ private fun BoxScope.AssistantFlightLayer(flight: AssistantFlight, onDone: () ->
 @Composable
 private fun AssistantTranscript(
     ui: ButlerUiState, flight: AssistantFlight?, voice: Boolean, denied: Boolean, noSpeechService: Boolean,
-    openPermissions: () -> Unit, onRetry: () -> Unit,
+    openPermissions: () -> Unit, viewport: Dp, header: Dp, onRetry: () -> Unit,
 ) {
     val pending = ui.pendingHomeTurn
     val failed = ui.failedHomeTurn
@@ -855,7 +872,8 @@ private fun AssistantTranscript(
             val layout = list.layoutInfo
             val last = layout.totalItemsCount - 1
             if (!follow || list.isScrollInProgress || last < 0) null
-            else Triple(last, layout.viewportSize.height, layout.visibleItemsInfo.lastOrNull()?.takeIf { it.index == last }?.size)
+            else Triple(last, layout.viewportEndOffset - layout.afterContentPadding,
+                layout.visibleItemsInfo.lastOrNull()?.takeIf { it.index == last }?.size)
         }.collect { measurement ->
             if (measurement == null) return@collect
             val animate = fullMotion && !initial
@@ -870,8 +888,9 @@ private fun AssistantTranscript(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val gutter = RagentSpacing.Gutter
-        val top = gutter + 20.dp
-        val slot = if (pinned) Modifier.heightIn(min = (maxHeight - top - gutter).coerceAtLeast(0.dp)) else Modifier
+        val dock = (viewport - header - maxHeight).coerceAtLeast(0.dp)
+        val top = header + gutter + 20.dp
+        val slot = if (pinned) Modifier.heightIn(min = (maxHeight + header - top - gutter).coerceAtLeast(0.dp)) else Modifier
         // LazyColumn can still display the preceding row inside its top
         // padding. Keep its last line just outside the viewport at landing.
         val clearance = (top - RagentSpacing.Section).coerceAtLeast(0.dp)
@@ -881,9 +900,14 @@ private fun AssistantTranscript(
         visibility.targetState = status != null && flight?.fromStage != true && !dragging
         val backdrop = rememberGraphicsLayer()
         var origin by remember { mutableStateOf(Offset.Zero) }
-        val capture = if (visibility.currentState || visibility.targetState) {
+        val canvas = LocalRagentColors.current.paper
+        val maskBackdrop = backdrop.takeIf { android.os.Build.VERSION.SDK_INT >= 31 }
+        val capture = if (maskBackdrop != null || visibility.currentState || visibility.targetState) {
             Modifier.onGloballyPositioned { origin = it.positionInRoot() }.drawWithContent {
-                backdrop.record { this@drawWithContent.drawContent() }
+                backdrop.record {
+                    drawRect(canvas)
+                    this@drawWithContent.drawContent()
+                }
                 drawLayer(backdrop)
             }
         } else Modifier
@@ -891,27 +915,40 @@ private fun AssistantTranscript(
         val anchor = if (flight == null) Modifier else Modifier.onGloballyPositioned {
             flight.top = it.positionInRoot().y + topPx
         }
-        LazyColumn(Modifier.fillMaxSize().nestedScroll(gesture).then(capture).then(anchor), state = list,
-            verticalArrangement = Arrangement.spacedBy(RagentSpacing.Section),
-            contentPadding = PaddingValues(top = top, bottom = gutter)) {
-            items(count, key = { index ->
-                val turn = ui.turns.getOrNull(index)
-                if (turn == null) nextSeq else turn.turnSeq.takeIf { it > 0 } ?: turn.id
-            }) { index ->
-                val turn = ui.turns.getOrNull(index)
-                val text = if (turn == null) local?.text else turn.transcript
-                val last = index == count - 1
-                val row = when {
-                    last -> slot
-                    pinned && index == count - 2 -> Modifier.padding(bottom = clearance)
-                    else -> Modifier
+        // Measure the scrolling layer behind both bars. The status pill stays in the original slot.
+        Box(Modifier.fillMaxSize().layout { measurable, constraints ->
+            val height = constraints.maxHeight + header.roundToPx() + dock.roundToPx()
+            val child = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+            layout(child.width, constraints.maxHeight) { child.place(0, -header.roundToPx()) }
+        }) {
+            LazyColumn(Modifier.fillMaxSize().nestedScroll(gesture).then(capture).then(anchor), state = list,
+                verticalArrangement = Arrangement.spacedBy(RagentSpacing.Section),
+                contentPadding = PaddingValues(top = top, bottom = dock + gutter)) {
+                items(count, key = { index ->
+                    val turn = ui.turns.getOrNull(index)
+                    if (turn == null) nextSeq else turn.turnSeq.takeIf { it > 0 } ?: turn.id
+                }) { index ->
+                    val turn = ui.turns.getOrNull(index)
+                    val text = if (turn == null) local?.text else turn.transcript
+                    val last = index == count - 1
+                    val row = when {
+                        last -> slot
+                        pinned && index == count - 2 -> Modifier.padding(bottom = clearance)
+                        else -> Modifier
+                    }
+                    AssistantExchange(text?.trim(), turn, row,
+                        local.takeIf { last },
+                        flight?.takeIf { pinned && last && !it.interrupted && it.turn.text.trim() == text?.trim().orEmpty() },
+                        onRetry.takeIf { last && failed != null && ui.failedSteer == null && !ui.steeringInFlight },
+                        if (last) ui.optimisticSteers else emptyList(), ui.failedSteer.takeIf { last })
                 }
-                AssistantExchange(text?.trim(), turn, row,
-                    local.takeIf { last },
-                    flight?.takeIf { pinned && last && !it.interrupted && it.turn.text.trim() == text?.trim().orEmpty() },
-                    onRetry.takeIf { last && failed != null && ui.failedSteer == null && !ui.steeringInFlight },
-                    if (last) ui.optimisticSteers else emptyList(), ui.failedSteer.takeIf { last })
             }
+            ChatTopGradientMask(header + gutter, canvas,
+                statusBarHeight = (header + gutter - 48.dp).coerceAtLeast(0.dp),
+                backdropLayer = maskBackdrop, backdropOrigin = origin.round())
+            ChatBottomGradientMask(dock, canvas, Modifier.align(Alignment.BottomCenter),
+                composerHeight = dock, fadeExtensionAboveComposer = gutter,
+                backdropLayer = maskBackdrop, backdropOrigin = origin.round())
         }
         AssistantStatusPill(status, visibility, backdrop, { origin },
             openPermissions.takeIf { denied }, Modifier.align(Alignment.TopCenter))
@@ -929,18 +966,37 @@ private fun AssistantExchange(
     optimistic: List<AssistantDraftMessage> = emptyList(),
     failedSteer: AssistantDraftMessage? = null,
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Gutter)) {
-        val attachments = remember(local, turn?.attachments) {
-            local?.attachments?.composerDrafts() ?: turn?.attachments?.composerAssets().orEmpty()
+    val timeline = local?.preview?.collectAsStateWithLifecycle()?.value
+        ?: remember(turn) { turn?.assistantTimeline().orEmpty() }
+    // The model can keep writing above a newly sent follow-up. Use the same
+    // keyed slot for its local preview and its eventual position on the host.
+    val lines = remember(timeline, optimistic, failedSteer) {
+        buildList {
+            val users = mutableSetOf<String>()
+            timeline.forEach { item ->
+                if (item.text.isBlank() && item.attachments.isEmpty()) return@forEach
+                if (item.role == "user") users.add(item.id)
+                add(AssistantLine(item.id, item.role, item.text, item.attachments.composerAssets()))
+            }
+            for (draft in optimistic + listOfNotNull(failedSteer)) {
+                if (users.add(draft.id)) add(AssistantLine(draft.id, "user", draft.text, draft.attachments.composerDrafts()))
+            }
         }
-        if (!text.isNullOrBlank() || attachments.isNotEmpty()) {
+    }
+    val attachments = remember(local, turn?.attachments) {
+        local?.attachments?.composerDrafts() ?: turn?.attachments?.composerAssets().orEmpty()
+    }
+    val hasQuestion = !text.isNullOrBlank() || attachments.isNotEmpty()
+    val joinsFirst = hasQuestion && lines.firstOrNull()?.role == "user"
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (joinsFirst) 2.dp else RagentSpacing.Gutter)) {
+        if (hasQuestion) {
             val bubble = if (flight == null) Modifier else Modifier
                 .onGloballyPositioned { coordinates -> flight.target = coordinates.positionInRoot() }
                 .drawWithContent {
                     flight.layer.record { this@drawWithContent.drawContent() }
                     flight.recorded = true
                 }
-            AssistantQuestion(text.orEmpty(), attachments, bubble)
+            AssistantQuestion(text.orEmpty(), attachments, bubble, joinsNext = joinsFirst)
         }
         val landed = remember { MutableTransitionState(flight == null) }
         // An early follow-up travels directly below the still-moving first
@@ -954,24 +1010,47 @@ private fun AssistantExchange(
         AnimatedVisibility(visibleState = landed, modifier = trail,
             enter = fadeIn(tween(motionPolicy().duration(RagentMotion.Feedback))),
             exit = fadeOut(tween(RagentMotion.Immediate))) {
-            AssistantReply(turn, local, onRetry, optimistic, failedSteer)
+            val streamingId = if (local != null && onRetry == null) timeline.lastOrNull()?.id else null
+            AssistantReply(lines, joinsFirst, streamingId, onRetry)
         }
     }
 }
 
+private val QuestionHorizontal = 12.dp
+private val QuestionRadius = 14.dp
+
+// Android's CJK fallback adds extra ascent above the visible glyphs.
+private fun questionTopInset(text: String) =
+    if (text.any { Character.isIdeographic(it.code) }) 5.dp else 7.dp
+
 @Composable
 private fun ColumnScope.AssistantQuestion(
     text: String, attachments: List<ComposerAttachment>, bubble: Modifier = Modifier,
+    joinsPrevious: Boolean = false, joinsNext: Boolean = false,
 ) {
     Column(Modifier.align(Alignment.End).widthIn(max = RagentSizes.PhoneShell).then(bubble),
-        horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (attachments.isNotEmpty()) BoxWithConstraints {
             UserAttachmentPreviews(attachments, (maxWidth * .85f).coerceAtMost(520.dp))
         }
+        val topInset = remember(text) { questionTopInset(text) }
         if (text.isNotBlank()) Box(Modifier
-            .background(Color(0xFF0078FF), AgentoShapes.SurfaceLargeShape)
-            .padding(horizontal = RagentSpacing.Gutter, vertical = RagentSpacing.Element)) {
-            SelectionContainer { Text(text, color = Color.White) }
+            .background(Color(0xFF0078FF), RoundedCornerShape(
+                topStart = QuestionRadius, topEnd = if (joinsPrevious || attachments.isNotEmpty()) 4.dp else QuestionRadius,
+                bottomStart = QuestionRadius, bottomEnd = if (joinsNext) 4.dp else QuestionRadius,
+            ))
+            .heightIn(min = 34.dp)
+            .padding(start = QuestionHorizontal, end = QuestionHorizontal, top = topInset, bottom = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            SelectionContainer {
+                Text(text, color = Color.White, style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = FontFamily.SansSerif, fontSize = 16.sp, fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.sp, lineHeight = 20.sp,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+                ))
+            }
         }
     }
 }
@@ -982,41 +1061,29 @@ private data class AssistantLine(
 
 @Composable
 private fun AssistantReply(
-    turn: VoiceTurnDto?, local: HomeTurn?, onRetry: (() -> Unit)?,
-    optimistic: List<AssistantDraftMessage>, failedSteer: AssistantDraftMessage?,
+    lines: List<AssistantLine>, joinsFirst: Boolean, streamingId: String?, onRetry: (() -> Unit)?,
 ) {
-    val timeline = local?.preview?.collectAsStateWithLifecycle()?.value
-        ?: remember(turn) { turn?.assistantTimeline().orEmpty() }
-    // The model can keep writing above a newly sent follow-up. Use the same
-    // keyed slot for its local preview and its eventual position on the host.
-    val lines = remember(timeline, optimistic, failedSteer) {
-        buildList {
-            val users = mutableSetOf<String>()
-            timeline.forEach { item ->
-                if (item.role == "user") users.add(item.id)
-                add(AssistantLine(item.id, item.role, item.text, item.attachments.composerAssets()))
-            }
-            for (draft in optimistic + listOfNotNull(failedSteer)) {
-                if (users.add(draft.id)) add(AssistantLine(draft.id, "user", draft.text, draft.attachments.composerDrafts()))
-            }
-        }
-    }
     if (lines.isEmpty() && onRetry == null) return
     // Preserve the exchange's single scroll anchor. A preview replaces its
     // snapshot in place, retaining reveal state only for the same node id.
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Gutter)) {
+    Column(Modifier.fillMaxWidth()) {
         lines.forEachIndexed { index, item ->
             key(item.role, item.id) {
+                val joined = item.role == "user" &&
+                    (if (index == 0) joinsFirst else lines[index - 1].role == "user")
+                if (index > 0) Spacer(Modifier.height(if (joined) 2.dp else RagentSpacing.Gutter))
                 when (item.role) {
-                    "user" -> AssistantQuestion(item.text, item.attachments)
+                    "user" -> AssistantQuestion(item.text, item.attachments, joinsPrevious = joined,
+                        joinsNext = lines.getOrNull(index + 1)?.role == "user")
                     "assistant" -> if (item.text.isNotBlank()) SelectionContainer {
                         AssistantReplyText(item.text,
-                            streaming = local != null && onRetry == null && index == timeline.lastIndex)
+                            streaming = item.id == streamingId)
                     } else Unit
                     else -> Unit
                 }
             }
         }
+        if (onRetry != null && lines.isNotEmpty()) Spacer(Modifier.height(RagentSpacing.Gutter))
         if (onRetry != null) AgentoTextAction(stringResource(R.string.ragent_home_retry), onRetry)
     }
 }

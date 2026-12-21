@@ -43,8 +43,8 @@
 }
 .native-chat-root .chat-timeline-inner { gap: 20px; }
 .native-chat-root .chat-timeline-inner.is-empty-state { padding-block: 0 2px; justify-content: safe center; }
-.native-chat-root .chat-bottom-gradient-mask {
-  bottom: 0;
+.native-chat-root .chat-bottom-gradient-mask,
+.assistant-stage.has-history::after {
   height: max(17%, var(--chat-foot, 94px));
   background: linear-gradient(to top, var(--chat-glow), transparent);
 }

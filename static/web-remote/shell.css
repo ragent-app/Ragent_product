@@ -1366,7 +1366,8 @@ button {
 }
 
 /* Layer 1.5: Android ChatTopGradientMask (SmoothTopGradientStops) */
-.chat-top-gradient-mask {
+.chat-top-gradient-mask,
+.assistant-stage.has-history::before {
   position: absolute;
   top: 0;
   left: 0;
@@ -3864,7 +3865,8 @@ button {
 .approval-question .approval-card-actions .rg-action:disabled { background: var(--surface-muted); color: var(--rg-muted); opacity: 1; }
 
 /* Layer 1.5 Bottom: Android ChatBottomGradientMask (SmoothBottomGradientStops) */
-.chat-bottom-gradient-mask {
+.chat-bottom-gradient-mask,
+.assistant-stage.has-history::after {
   position: absolute;
   left: 0;
   right: 0;

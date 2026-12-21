@@ -516,10 +516,16 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     }
   };
   let width = 0;
-  new ResizeObserver(() => {
+  const layoutObserver = new ResizeObserver(() => {
     if (width !== mount.clientWidth) fit();
     width = mount.clientWidth;
-  }).observe(mount);
+    if (!width) return;
+    mount.style.setProperty('--assistant-nav-height', (nav?.offsetHeight || 0) + 'px');
+    mount.style.setProperty('--assistant-form-height', composer.offsetHeight + 'px');
+  });
+  layoutObserver.observe(mount);
+  layoutObserver.observe(composer);
+  if (nav) layoutObserver.observe(nav);
   const confirmed = new Set();
   function review(card, trigger) {
     const id = epoch;
