@@ -146,7 +146,7 @@ import {
   isGatedPermissionMode,
   isUserFacingGateKind,
 } from './privileged-gate.mjs';
-import { decideWindowsApproval } from './windows-approval-gate.mjs';
+import { decideWindowsApproval, evaluateRecoverablePreExecutionDenial } from './windows-approval-gate.mjs';
 import { buildClaudeWindowsRipgrepBridge, buildWindowsSelectStringGlobBridge, verifyCodexWindowsBoundSearchApproval } from './windows-ripgrep-bridge.mjs';
 import { buildWindowsWildcardNameBridge, verifyCodexWindowsWildcardNameApproval } from './windows-wildcard-list-bridge.mjs';
 import { buildClaudePosixCwdTransition, buildClaudePosixRipgrepBridge, buildClaudePosixFileToolBridge, observeClaudePosixCwdResult, buildClaudeWindowsDefaultFileToolBridge, buildClaudeWindowsRelativeOperationBridge } from './windows-claude-relative-operation-bridge.mjs';
@@ -788,7 +788,9 @@ export function classifyProviderTerminalFrame(runtimeFamily, parsed, { acp = fal
   // family. DeepSeek uses the same runtime family for a plain headless mode;
   // only classify it when the invocation actually enabled ACP.
   const isAcpFamily = acp || family === 'agy-acp' || family === 'qwen-code-acp' || family === 'kimi-code-acp' || family === 'hermes-acp';
-  if (isAcpFamily && parsed.id === 'ragent-prompt') {
+  const isAcpPromptResponse = parsed.id === 'ragent-prompt'
+    || (typeof parsed.id === 'string' && parsed.id.startsWith('ragent-prompt-'));
+  if (isAcpFamily && isAcpPromptResponse) {
     if (parsed.error) {
       return { kind: 'failed', reason: readStructuredProviderFailureReason(parsed, 'ACP prompt failed') };
     }
@@ -3492,11 +3494,21 @@ async function denyUnattendedPermissionRequest(runId, state, approval, proc, pro
   const reasonCode = typeof gateDecision?.reasonCode === 'string' && gateDecision.reasonCode.trim()
     ? gateDecision.reasonCode.trim()
     : 'unattended_policy_denied';
-  const auditReason = `${policyMode}: ${gateReason}`;
+  const recoverable = evaluateRecoverablePreExecutionDenial(state, approval, gateDecision);
+  const auditReason = recoverable.recoverable || recoverable.exhausted
+    ? `${policyMode}: ${recoverable.structuredReason}`
+    : `${policyMode}: ${gateReason}`;
+  const claudeDenyDecision = recoverable.exhausted ? 'cancel' : 'deny';
+  const claudeDenyMessage = (recoverable.recoverable || recoverable.exhausted)
+    ? recoverable.denyMessage
+    : `Ragent automatically denied this tool request under the ${policyMode} policy (${reasonCode}): ${gateReason}.`;
+  if (provider === 'codex' && recoverable.exhausted && !state.failureReason) {
+    state.failureReason = recoverable.structuredReason;
+  }
   const message = provider === 'codex'
     ? buildCodexAppServerApprovalResponseMessage(approval, 'deny')
-    : buildClaudeBidiApprovalResponseMessage(approval, 'deny', null, {
-      message: `Ragent automatically denied this tool request under the ${policyMode} policy (${reasonCode}): ${gateReason}.`,
+    : buildClaudeBidiApprovalResponseMessage(approval, claudeDenyDecision, null, {
+      message: claudeDenyMessage,
     });
   const sent = message && (provider === 'codex'
     ? writeCodexAppServerMessage(proc, message)
@@ -3519,6 +3531,8 @@ async function denyUnattendedPermissionRequest(runId, state, approval, proc, pro
       decisionSource: 'ragent_auto_deny',
       riskMode: policyMode,
       reasonCode,
+      ...(recoverable.recoverable ? { recoverable: true, recoveryHint: recoverable.recoveryPrompt } : {}),
+      ...(recoverable.exhausted ? { recoverableExhausted: true } : {}),
       ...(toolIdentity.toolName ? { toolName: toolIdentity.toolName } : {}),
       ...(toolIdentity.providerToolUseId ? { providerToolUseId: toolIdentity.providerToolUseId } : {}),
       providerRequestId: approval.providerRequestIdString || String(approval.providerRequestId ?? ''),
@@ -4974,6 +4988,7 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
     ...(primaryPath ? { file_path: primaryPath } : {}),
     ...(details.command ? { command: details.command } : {}),
   };
+  const resolvedCwd = details.cwd || (typeof state?.cwd === 'string' ? state.cwd.trim() : '');
   return {
     approvalId,
     providerRequestId: req.id,
@@ -4990,7 +5005,7 @@ function mapAcpPermissionToGateApproval(parsed, req, state) {
       acpToolName: details.name,
       input: mappedInput,
       ...(details.command ? { command: details.command } : {}),
-      ...(details.cwd ? { cwd: details.cwd } : {}),
+      ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
       toolCall: req.toolCall,
       acpOptions: req.options,
     },
@@ -5160,15 +5175,23 @@ async function handleAcpPermissionRequest(runId, state, parsed, proc, logDiagnos
     if (!denial || !writeAcpJsonLine(proc, denial.line)) {
       return { fatal: true, reason: 'ACP unattended permission request could not be safely denied' };
     }
+    const recoverable = evaluateRecoverablePreExecutionDenial(state, approval, gateDecision);
+    if (recoverable.exhausted && !state.failureReason) {
+      state.failureReason = recoverable.structuredReason;
+    }
     const toolIdentity = describeAutoDeniedToolIdentity(approval, state.provider || 'acp', gateDecision);
     await emitAcpApprovalResponseSpoolRecord(runId, state, approval, denial.cancelled ? 'cancelled' : 'denied', {
       autoDenied: true,
       decisionSource: 'ragent_auto_deny',
       riskMode: state.riskMode || 'unattended',
       reasonCode: gateDecision.reasonCode || 'unattended_policy_denied',
+      ...(recoverable.recoverable ? { recoverable: true, recoveryHint: recoverable.recoveryPrompt } : {}),
+      ...(recoverable.exhausted ? { recoverableExhausted: true } : {}),
       ...(toolIdentity.toolName ? { toolName: toolIdentity.toolName } : {}),
       ...(toolIdentity.providerToolUseId ? { providerToolUseId: toolIdentity.providerToolUseId } : {}),
-      reason: `${state.riskMode || 'unattended'}: ${gateDecision.reason || 'request did not qualify for automatic approval'}`,
+      reason: (recoverable.recoverable || recoverable.exhausted)
+        ? `${state.riskMode || 'unattended'}: ${recoverable.structuredReason}`
+        : `${state.riskMode || 'unattended'}: ${gateDecision.reason || 'request did not qualify for automatic approval'}`,
       ...riskAuditFields(gateDecision?.risk),
     });
     const record = markApprovalRecordAutoResponded(
@@ -7860,6 +7883,17 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
       );
     }
     if (acpState && parsed) {
+      if (parsed.method === 'session/update') {
+        const update = parsed.params?.update || parsed.params || {};
+        if (update.sessionUpdate === 'agent_message_chunk' && update.content) {
+          const textChunk = typeof update.content === 'string'
+            ? update.content
+            : (Array.isArray(update.content) ? update.content.map((p) => p?.text || '').join('') : (update.content?.text || ''));
+          if (typeof textChunk === 'string' && textChunk.trim()) {
+            acpState.hasAssistantText = true;
+          }
+        }
+      }
       const sendAcpPrompt = async (phaseLabel = 'acp-session') => {
         if (acpState.promptSent) return true;
         if (!proc.stdin?.writable) {
@@ -8102,7 +8136,7 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
           }
         }
         if (!await dispatchNextAcpConfigOrPrompt('acp-config')) return;
-      } else if (parsed.id === 'ragent-prompt') {
+      } else if (parsed.id === 'ragent-prompt' || (typeof parsed.id === 'string' && parsed.id.startsWith('ragent-prompt-'))) {
         if (acpState.cancelGraceTimer) clearTimeout(acpState.cancelGraceTimer);
         acpState.cancelGraceTimer = null;
         const stopReason = typeof parsed.result?.stopReason === 'string'
@@ -8113,6 +8147,34 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
         const error = acpResponseError(parsed)
           || (incompleteStop ? `ACP prompt stopped prematurely (${stopReason})` : '')
           || (unexpectedCancel ? 'ACP prompt was cancelled before completion' : '');
+        if (parsed.id === 'ragent-prompt'
+            && !error
+            && !acpState.hadError
+            && !acpState.interruptSent
+            && !acpState.hasAssistantText
+            && !acpState.recoverableFollowUpSent
+            && !acpState.recoverableDenialExhausted
+            && acpState.pendingRecoverableDenial?.recoveryPrompt
+            && proc.stdin?.writable
+            && acpState.sessionId) {
+          const recoveryLine = buildAcpPromptInput(
+            acpState.sessionId,
+            acpState.pendingRecoverableDenial.recoveryPrompt,
+            'ragent-prompt-recover-1',
+          );
+          if (writeAcpJsonLine(proc, recoveryLine)) {
+            acpState.recoverableFollowUpSent = true;
+            acpState.pendingRecoverableDenial = null;
+            acpState.hasAssistantText = false;
+            providerTerminalSeen = false;
+            providerTerminalFailureReason = '';
+            return;
+          }
+        }
+        if (acpState.recoverableDenialExhausted && !acpState.hasAssistantText && !error && !acpState.failureReason) {
+          acpState.hadError = true;
+          acpState.failureReason = acpState.recoverableDenialExhausted.structuredReason;
+        }
         acpState.hadError = Boolean(error) || acpState.hadError;
         acpState.failureReason = error || acpState.failureReason;
         acpState.terminalSeen = true;

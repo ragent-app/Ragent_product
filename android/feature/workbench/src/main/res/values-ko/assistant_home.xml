@@ -41,4 +41,17 @@
     <string name="ragent_home_upload_failed">첨부 파일을 올리지 못했어요. 다시 시도해 주세요.</string>
     <string name="ragent_home_steer_stashed">추가 내용을 보내지 못했어요. 새 초안은 그대로 유지돼요.</string>
     <string name="ragent_home_steer_remove">제거</string>
+    <string name="ragent_home_builtin_banner">내장 모드는 제한된 로컬 정보 조회만 지원합니다.</string>
+    <string name="ragent_home_upgrade_model">AI 모델 선택</string>
+    <string name="ragent_home_fix_runtime">설정 복구</string>
+    <string name="ragent_home_err_provider">선택한 제공자를 사용할 수 없거나 도구와 맞지 않습니다.</string>
+    <string name="ragent_home_err_auth">제공자 인증이 없거나 만료되었습니다.</string>
+    <string name="ragent_home_err_catalog">이 제공자의 모델 목록을 불러오지 못했습니다.</string>
+    <string name="ragent_home_err_model">선택한 모델을 더 이상 사용할 수 없습니다.</string>
+    <string name="ragent_home_err_effort">이 모델은 선택한 추론 강도를 지원하지 않습니다.</string>
+    <string name="ragent_home_err_broker">계속하려면 데스크톱 Codex 제어 서비스에 연결하세요.</string>
+    <string name="ragent_home_err_codex_account">먼저 이 컴퓨터에서 Codex 계정 인증을 완료하세요.</string>
+    <string name="ragent_home_err_isolated">현재 런타임은 격리된 어시스턴트 대화를 지원하지 않습니다.</string>
+    <string name="ragent_home_err_inference">답변을 완료하지 못했습니다. 다시 시도해 주세요.</string>
+    <string name="ragent_home_err_conflict">다른 클라이언트에서 설정이 변경되어 최신 상태를 불러왔습니다.</string>
 </resources>

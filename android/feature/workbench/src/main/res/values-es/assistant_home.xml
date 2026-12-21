@@ -41,4 +41,17 @@
     <string name="ragent_home_upload_failed">No se pudo subir el archivo. Inténtalo de nuevo.</string>
     <string name="ragent_home_steer_stashed">No se enviaron los detalles. El nuevo borrador sigue intacto.</string>
     <string name="ragent_home_steer_remove">Quitar</string>
+    <string name="ragent_home_builtin_banner">El modo integrado solo responde consultas locales limitadas.</string>
+    <string name="ragent_home_upgrade_model">Elegir modelo de IA</string>
+    <string name="ragent_home_fix_runtime">Reparar</string>
+    <string name="ragent_home_err_provider">El proveedor seleccionado no está disponible o no coincide.</string>
+    <string name="ragent_home_err_auth">Falta la autorización del proveedor o ha caducado.</string>
+    <string name="ragent_home_err_catalog">No se pudieron cargar los modelos de este proveedor.</string>
+    <string name="ragent_home_err_model">El modelo seleccionado ya no está disponible.</string>
+    <string name="ragent_home_err_effort">Este modelo no admite la intensidad de razonamiento elegida.</string>
+    <string name="ragent_home_err_broker">Conecta el servicio de control de Codex en el equipo para continuar.</string>
+    <string name="ragent_home_err_codex_account">Verifica primero tu cuenta de Codex en este equipo.</string>
+    <string name="ragent_home_err_isolated">Este entorno no admite conversaciones aisladas del asistente.</string>
+    <string name="ragent_home_err_inference">El asistente no pudo completar esta respuesta. Inténtalo de nuevo.</string>
+    <string name="ragent_home_err_conflict">La configuración cambió en otro cliente; se recargó el estado.</string>
 </resources>

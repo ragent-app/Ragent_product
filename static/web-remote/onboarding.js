@@ -1,7 +1,7 @@
 import { createIconSvg } from './icons.js';
 import { getLocale, t } from './i18n.js';
 import { guideText as label } from './onboarding-i18n.js';
-import { securityText } from './account-security-text.js';
+import { authMethodIcon, securityText } from './account-security-text.js';
 import { pearl } from './assistant-art.js';
 
 // The two vector illustrations come from the approved Ragent Mobile artwork.
@@ -152,7 +152,7 @@ function createFlow(host, guide) {
       !get('registerForm').hidden || !get('resetPasswordForm').hidden;
     const google = get('googleButtonWrap').childElementCount > 0;
     const passkey = get('passkeyLoginBtn');
-    if (passkey && !passkey.hidden) passkey.replaceChildren(createIconSvg('fingerprint', 21), securityText('login'));
+    if (passkey && !passkey.hidden) passkey.replaceChildren(createIconSvg(authMethodIcon('passkey'), 21), securityText('login'));
     const notice = get('loginError');
     const error = notice.textContent.trim().length > 0;
     if (page === 'reset' && !get('passwordLoginForm').hidden && get('resetPasswordForm').hidden) {
@@ -173,7 +173,9 @@ function createFlow(host, guide) {
     choice.querySelector('.ob-register').innerHTML = canRegister
       ? label('no_account') + button('register', label('register'), 'ob-link') : '';
     choice.querySelector('.ob-wait').textContent = !error && !password && !google && (!passkey || passkey.hidden) ? t('app.loading') : '';
-    auth.querySelector('[data-ob="retry"]').hidden = !error || !chooser;
+    const retrySource = notice.dataset.source || '';
+    auth.querySelector('[data-ob="retry"]').hidden = !error || !chooser
+      || !['google_load', 'challenge_load', 'passkey'].includes(retrySource);
     // Keep field feedback with the active control, including when the software
     // keyboard reduces the viewport to a few rows. Preserve the live region.
     const field = notice.dataset.source === 'mail' && !chooser && panel.querySelector('form:not([hidden]) > .field-group');

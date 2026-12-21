@@ -19,7 +19,7 @@ import { loadDemoAccountAuth, unavailableRagentAccountAuth } from './demo-creden
 import { ensureDefaultRagentAccount } from './default-ragent-account.mjs';
 import { handleOwnerAuthRoutes } from './owner-auth-routes.mjs';
 import { handleWebSessionRoutes } from './web-session-routes.mjs';
-import { deriveWebCsrfSecret, resolveWebSessionCredential } from './web-session-cookie.mjs';
+import { deriveAccountOpaqueSecret, deriveWebCsrfSecret, resolveWebSessionCredential } from './web-session-cookie.mjs';
 import { issueSignalJoinToken } from '../lib/browser-connection-grant.mjs';
 import { createRefreshLeaseBroker } from './refresh-lease-broker.mjs';
 import { handleRefreshLeaseRoutes } from './refresh-lease-routes.mjs';
@@ -317,6 +317,7 @@ export async function createAccountsServer({
     demoAccountAuth,
     ragentPasswordStore,
     factorKey: factorKeyProvider(signingKeyFile + '.mfa'),
+    accountOpaqueSecret: deriveAccountOpaqueSecret(keyRing),
     allowedWebOrigins,
     emailSender,
     registrationEnabled,

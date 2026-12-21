@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">This instance has no matching Harness installed. You can still edit or delete its configuration.</string>
     <string name="pi_legacy">This instance does not report synchronization identities. Its configurations are shown separately.</string>
     <string name="pi_offline_short">Unreachable</string>
+    <string name="pi_target_switched_abort">Switched computer. Return to %1$s to save.</string>
+    <string name="pi_rotation_error">Rotation settings could not be loaded; providers remain available.</string>
+    <string name="pi_stale_warning">Showing previous configuration because refresh failed. Tap Retry to update.</string>
 </resources>

@@ -219,6 +219,7 @@ function exchangePrompt({ socket, child, prompt, cwd, model, effort, developerIn
         if (isolatedConversation && (message.result.isolatedDynamicTools !== true || message.result.thread.ephemeral !== true)) {
           return finish(Object.assign(new Error('The selected Codex cannot isolate assistant conversations'), {
             code: 'ASSISTANT_RUNTIME_UNAVAILABLE',
+            reasonCode: 'ISOLATED_THREAD_UNSUPPORTED',
           }));
         }
         turnSent = true;

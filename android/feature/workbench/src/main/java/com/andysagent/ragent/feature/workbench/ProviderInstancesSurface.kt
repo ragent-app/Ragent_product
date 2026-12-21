@@ -80,7 +80,7 @@ internal fun ProviderAddTargetPicker(
     ConnectionSheet(stringResource(R.string.settings_choose_computer), onDismiss) {
         ConnectionRows {
             state.providerInstances.forEachIndexed { index, target ->
-                val enabled = target.available && !target.loading && !state.actionInProgress &&
+                val enabled = target.available && !state.actionInProgress &&
                     state.providerOAuthJob?.terminal != false
                 AgentoSetupRow(
                     label = target.instance.label, icon = AgentoWebGlyph.Monitor,
@@ -171,7 +171,7 @@ internal fun AccountProvidersOverview(state: WebParityUiState, onEvent: (WebPari
             Text(stringResource(R.string.pi_empty), Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium, color = colors.secondaryContent)
             if (!restricted) {
-                val connected = state.providerInstances.filter { it.available && !it.loading }
+                val connected = state.providerInstances.filter { it.available }
                 Column(Modifier.fillMaxWidth().clip(AgentoShapes.AssistantBubble).background(colors.quietSurface)) {
                     connected.forEachIndexed { index, target ->
                         AgentoSettingRow(icon = AgentoWebGlyph.Monitor, title = target.instance.label,

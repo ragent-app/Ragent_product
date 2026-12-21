@@ -115,23 +115,53 @@ internal fun ProviderSetupSurface(
     val official = agent in setOf("codex", "agy") && harness?.installed == true
     val modes = tool?.methods().orEmpty()
     val mode = pickedMode ?: modes.singleOrNull()
-    val busy = state.actionInProgress || state.refreshing
-    val canWrite = writable && !busy && !LocalRestrictedDemoEnvironment.current
+    val currentTargetId = installTargetId ?: state.providerTargetId
+    val boundTargetId = remember { currentTargetId }
+    val targetSwitched = boundTargetId != null && currentTargetId != boundTargetId
+    val selectedSnapshot = state.providerInstances.firstOrNull { it.instance.id == (boundTargetId ?: currentTargetId) }
+    val hasUsableSnapshot = state.providerHarnessesLoaded || state.harnesses.isNotEmpty() || state.providers.isNotEmpty() ||
+        selectedSnapshot?.available == true || selectedSnapshot?.stale == true
+    val instanceRefreshing = state.refreshing || selectedSnapshot?.loading == true
+    val busy = state.actionInProgress
+    val canWrite = writable && !busy && !targetSwitched && !LocalRestrictedDemoEnvironment.current
     val host = targetLabel ?: stringResource(R.string.sp_this_computer)
     val needsInstallation = !editing && harness != null && !harness.installed &&
         (firstConnection || mode == "oauth" || !harness.globallyInstalled)
-    val canInstall = !installTargetId.isNullOrBlank() && harness?.supportedOnPlatform == true
+    val canInstall = !(boundTargetId ?: installTargetId).isNullOrBlank() && harness?.supportedOnPlatform == true
     if (tool == null) {
         ToolChoices(choices, state.harnesses, canWrite, { selected = it }, false, "provider-harness",
             sheetDismiss = onDismiss) {
+            if (targetSwitched) {
+                AgentoErrorText(stringResource(R.string.pi_target_switched_abort, host))
+            }
+            if (!hasUsableSnapshot && instanceRefreshing) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AgentoProgress(modifier = Modifier.size(18.dp))
+                    Text(stringResource(R.string.pi_loading), color = colors.secondaryContent,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
             if (choices.isEmpty() || installTargetId.isNullOrBlank()) {
                 Text(stringResource(if (state.providerHarnessesLoaded) R.string.sp_provider_installed_harness_hint
                     else R.string.sp_provider_harness_status_unavailable), color = colors.secondaryContent,
                     style = MaterialTheme.typography.bodySmall)
             }
             if (choices.isEmpty()) {
-                AgentoButton(stringResource(R.string.settings_save), {}, enabled = false,
-                    actionWidth = AgentoActionWidth.Short)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AgentoButton(stringResource(R.string.settings_save), {}, enabled = false,
+                        actionWidth = AgentoActionWidth.Short)
+                    if (!hasUsableSnapshot || !state.providerHarnessesLoaded) {
+                        OnboardingTextAction(stringResource(R.string.pi_retry), {
+                            val retryId = boundTargetId ?: currentTargetId
+                            if (retryId != null && state.providerCrossInstance) {
+                                onSubmit(WebParityEvent.RetryProviderInstance(retryId))
+                            } else {
+                                onSubmit(WebParityEvent.Refresh)
+                            }
+                        })
+                    }
+                }
             }
             onManage?.let { ManagementAction(stringResource(R.string.settings_harnesses), it, emphasized = true) }
         }
@@ -160,7 +190,13 @@ internal fun ProviderSetupSurface(
             if (needsInstallation) Text(stringResource(R.string.first_install_note, host),
                 Modifier.padding(horizontal = 12.dp), color = colors.secondaryContent,
                 style = MaterialTheme.typography.bodySmall)
-            if (modes.isEmpty()) Text(stringResource(R.string.pi_harness_missing))
+            if (modes.isEmpty()) {
+                Text(stringResource(R.string.pi_harness_missing))
+                if (canInstall) ManagementAction(stringResource(R.string.first_install_continue), {
+                    val installId = boundTargetId ?: installTargetId
+                    if (canWrite && installId != null) onSubmit(WebParityEvent.InstallHarness(agent, listOf(installId)))
+                }, emphasized = true)
+            }
             if (initialTool == null && choices.size > 1) ManagementAction(stringResource(R.string.setup_choose_tool), { selected = null })
         }
         return
@@ -186,7 +222,7 @@ internal fun ProviderSetupSurface(
     }
     // The credentials belong only to this target, tool and method. Back,
     // changing the selection, rotation or dismissal discards the in-memory draft.
-    key(state.providerTargetId, agent, mode, current?.id) {
+    key(boundTargetId, agent, mode, current?.id) {
         val token = mode == "oauth-token"
         val api = mode == "api-key"
         val login = mode == "oauth" && !editing
@@ -241,16 +277,17 @@ internal fun ProviderSetupSurface(
                 if (canSave) {
                     val url = if (!api || github) "" else endpoint.trim().ifBlank { defaultUrl }
                     val event = when {
-                        token -> WebParityEvent.SaveClaudeSetupTokenProvider(current?.id, name, secret, model)
-                        current != null -> WebParityEvent.UpdateProvider(current.id, name, url, secret, model, protocol, current.enabled)
-                        login -> WebParityEvent.StartProviderOAuth(agent, name)
-                        else -> WebParityEvent.CreateProviderApiKey(agent, name, url, secret, model, protocol)
+                        token -> WebParityEvent.SaveClaudeSetupTokenProvider(current?.id, name, secret, model, boundTargetId)
+                        current != null -> WebParityEvent.UpdateProvider(current.id, name, url, secret, model, protocol, current.enabled, boundTargetId)
+                        login -> WebParityEvent.StartProviderOAuth(agent, name, targetId = boundTargetId)
+                        else -> WebParityEvent.CreateProviderApiKey(agent, name, url, secret, model, protocol, boundTargetId)
                     }
                     onSubmit(event)
                 }
             },
             footer = {
                 if (busy) AgentoProgress(modifier = Modifier.size(24.dp))
+                if (targetSwitched) AgentoErrorText(stringResource(R.string.pi_target_switched_abort, host))
                 state.error?.let { AgentoErrorText(localizedParityError(it)) }
                 Text(stringResource(if (api) R.string.pi_shared_change else R.string.pi_local_change, host),
                     textAlign = TextAlign.Center, color = colors.secondaryContent, style = MaterialTheme.typography.bodySmall)

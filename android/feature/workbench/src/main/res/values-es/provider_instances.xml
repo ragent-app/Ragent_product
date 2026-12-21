@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">Esta instancia no tiene la herramienta correspondiente. Puedes editar o eliminar su configuración.</string>
     <string name="pi_legacy">Esta instancia no informa de los identificadores de sincronización. Sus configuraciones se muestran por separado.</string>
     <string name="pi_offline_short">Inaccesible</string>
+    <string name="pi_target_switched_abort">El equipo cambió. Vuelve a %1$s para guardar.</string>
+    <string name="pi_rotation_error">No se pudo cargar la rotación; los proveedores siguen disponibles.</string>
+    <string name="pi_stale_warning">Mostrando la configuración anterior porque falló la actualización. Pulsa Reintentar.</string>
 </resources>

@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">Cet outil est absent de cette instance. Vous pouvez modifier ou supprimer sa configuration.</string>
     <string name="pi_legacy">Cette instance ne fournit pas les identifiants de synchronisation. Ses configurations sont affichées séparément.</string>
     <string name="pi_offline_short">Inaccessible</string>
+    <string name="pi_target_switched_abort">L’appareil a changé. Revenez sur %1$s pour enregistrer.</string>
+    <string name="pi_rotation_error">Impossible de charger la rotation ; les fournisseurs restent utilisables.</string>
+    <string name="pi_stale_warning">Affichage de la configuration précédente suite à l’échec de l’actualisation. Réessayez.</string>
 </resources>

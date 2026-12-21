@@ -53,6 +53,7 @@ import com.andysagent.ragent.core.designsystem.AgentoGuideHeader
 import com.andysagent.ragent.core.designsystem.AgentoShapes
 import com.andysagent.ragent.core.designsystem.RagentTheme
 import com.andysagent.ragent.core.designsystem.LocalRagentColors
+import com.andysagent.ragent.feature.workbench.accounts.authMethodGlyph
 
 @Composable
 fun GoogleSignInGuideScreen(
@@ -110,7 +111,7 @@ fun GoogleSignInGuideScreen(
                     onContinueWithPasskey?.let { passkey ->
                         AgentoSetupAction(stringResource(R.string.mfa_login), passkey, monochrome = true,
                             modifier = Modifier.testTag("account-sign-in-passkey"),
-                            icon = { AgentoWebIcon(AgentoWebGlyph.Fingerprint, null, Modifier.size(24.dp), tint = colors.paper) })
+                            icon = { AgentoWebIcon(authMethodGlyph("passkey"), null, Modifier.size(24.dp), tint = colors.paper) })
                         Spacer(Modifier.height(actionGap))
                     }
                     onContinueWithDemo?.let { login ->

@@ -36,4 +36,7 @@
     <string name="account_password_rate_error">Demasiados intentos de inicio de sesión. Espera un minuto y vuelve a intentarlo.</string>
     <string name="account_password_network_error">No se pudo acceder al servicio de inicio de sesión. Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="account_password_dns_error">No se pudo resolver la dirección del servidor de inicio de sesión. Comprueba la configuración de red o DNS e inténtalo de nuevo.</string>
+    <string name="ragent_auth_device_mismatch_error">Esta clave del dispositivo ya está vinculada a otra cuenta. Vuelve a iniciar sesión para crear un vínculo independiente.</string>
+    <string name="ragent_auth_binding_revoked_error">Se revocó la vinculación de este dispositivo. Vuelve a autenticarte y confirma una nueva vinculación.</string>
+    <string name="ragent_auth_binding_expired_error">La sesión de vinculación del dispositivo caducó. Vuelve a iniciar sesión.</string>
 </resources>

@@ -26,4 +26,21 @@ class BrowserSignInRecoveryTest {
         assertNull(restoreBrowserSignInRecovery("x".repeat(8193), now))
         assertNull(restoreBrowserSignInRecovery(encodeBrowserSignInRecovery(pending.copy(challenge = pending.challenge.copy(browserTicket = ""))), now))
     }
+    @Test fun `verify-only browser challenge restores without prebound deviceId or fingerprint`() {
+        val verifyOnlyPending = BrowserSignInRecovery(
+            purpose = "Account",
+            challenge = AccountSessionChallenge(
+                transactionId = "oasv_browser_restore_0001",
+                requestId = "request_verify_restore_0001",
+                nonce = "nonce_verify_restore_0001",
+                expiresAt = "2026-10-23T13:15:00Z",
+                browserTicket = "obv_verify_restore_0001",
+                verifyOnly = true,
+                alias = "Pixel 9",
+                platform = "android",
+            ),
+        )
+        val saved = encodeBrowserSignInRecovery(verifyOnlyPending)
+        assertEquals(verifyOnlyPending, restoreBrowserSignInRecovery(saved, now.plusSeconds(600)))
+    }
 }

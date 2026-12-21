@@ -1,4 +1,4 @@
-import { approvalCheckpoint, isHardRedlineRisk } from './approval-policy.mjs';
+import { approvalCheckpoint, isHardRedlineRisk, permissionExpansion } from './approval-policy.mjs';
 import path from 'node:path';
 import {
   analyzeWindowsFileChanges,
@@ -18,6 +18,109 @@ import { parsePrivilegedSentinel } from './privileged-sentinel.mjs';
 
 const win = path.win32;
 const text = (value) => typeof value === 'string' ? value.trim() : '';
+
+export const RECOVERABLE_PREEXECUTION_GATE_CODES = Object.freeze(new Set([
+  'windows_operand_unverified',
+]));
+
+function normalizeCommandFingerprint(approval) {
+  const params = approval?.params || {};
+  const raw = extractWindowsRawCommand(approval)
+    || text(params.acpToolName || params.tool_name || approval?.kind);
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 240);
+}
+
+/**
+ * Classifies whether a pre-execution approval denial is recoverable by the
+ * active Harness (only bounded to once per turn/failure pattern). User
+ * denials, policy prohibitions, redlines, permission expansions, and unknown or
+ * post-execution failures are never marked recoverable.
+ */
+export function evaluateRecoverablePreExecutionDenial(state, approval, gateDecision) {
+  const reasonCode = text(gateDecision?.reasonCode);
+  const detailReason = text(gateDecision?.reason) || 'Pre-execution command verification failed';
+  const verifiedCwd = text(state?.cwd);
+  const structuredReason = `[${reasonCode || 'unattended_policy_denied'}] ${detailReason}${verifiedCwd ? ` (verified session cwd: ${verifiedCwd})` : ''}. No command executed and no side effects occurred.`;
+  const eligible = RECOVERABLE_PREEXECUTION_GATE_CODES.has(reasonCode)
+    && gateDecision?.decision !== 'auto-allow'
+    && gateDecision?.decisionSource !== 'user'
+    && !permissionExpansion(approval)
+    && approval?.kind !== 'question'
+    && approval?.kind !== 'plan'
+    && state?.noToolsAllowed !== true;
+  if (!eligible) {
+    return {
+      recoverable: false,
+      exhausted: false,
+      reasonCode,
+      patternKey: '',
+      structuredReason: detailReason,
+      recoveryPrompt: '',
+      denyMessage: '',
+    };
+  }
+  const turnSeq = Number.isInteger(state?.approvalTurnSequence) ? state.approvalTurnSequence : 0;
+  if (state && state.recoverableTurnSequence !== turnSeq) {
+    state.recoverableTurnSequence = turnSeq;
+    state.recoverableReplanCount = 0;
+    state.recoverablePatternKeys = new Set();
+    state.pendingRecoverableDenial = null;
+    state.recoverableDenialExhausted = null;
+  }
+  if (state && !(state.recoverablePatternKeys instanceof Set)) {
+    state.recoverablePatternKeys = new Set();
+  }
+  const patternKey = `${reasonCode}:${normalizeCommandFingerprint(approval)}`;
+  const count = Number.isInteger(state?.recoverableReplanCount) ? state.recoverableReplanCount : 0;
+  const seenPattern = state?.recoverablePatternKeys?.has?.(patternKey) === true;
+  if (count >= 1 || seenPattern) {
+    if (state) {
+      state.recoverableDenialExhausted = {
+        reasonCode,
+        reason: detailReason,
+        patternKey,
+        structuredReason,
+      };
+      state.pendingRecoverableDenial = null;
+    }
+    return {
+      recoverable: false,
+      exhausted: true,
+      reasonCode,
+      patternKey,
+      structuredReason,
+      recoveryPrompt: '',
+      denyMessage: `${structuredReason} Recovery limit reached; stop cleanly instead of retrying.`,
+    };
+  }
+  if (state) {
+    state.recoverableReplanCount = count + 1;
+    state.recoverablePatternKeys.add(patternKey);
+  }
+  const recoveryHint = 'Re-plan once using explicit literal filesystem paths or fail-stop PowerShell Set-Location -ErrorAction Stop / && within the verified session workspace.';
+  const recoveryPrompt = `${structuredReason} ${recoveryHint}`;
+  const denyMessage = `Ragent denied this tool pre-execution (${reasonCode}): ${detailReason}.${verifiedCwd ? ` Verified cwd: ${verifiedCwd}.` : ''} ${recoveryHint}`;
+  if (state) {
+    state.pendingRecoverableDenial = {
+      reasonCode,
+      reason: detailReason,
+      patternKey,
+      verifiedCwd,
+      structuredReason,
+      recoveryPrompt,
+    };
+  }
+  return {
+    recoverable: true,
+    exhausted: false,
+    attempt: 1,
+    reasonCode,
+    patternKey,
+    structuredReason,
+    recoveryPrompt,
+    denyMessage,
+  };
+}
 
 function windowsReasonCode(reason, complete = false) {
   const value = String(reason || '').toLowerCase();
@@ -140,8 +243,9 @@ async function readExplicitPowerShellWrapper(approval, options = {}) {
 
 function extractWindowsRawCommand(approval) {
   const params = approval?.params || {};
-  if (typeof params.input?.command === 'string' && params.input.command.trim()) {
-    return params.input.command.trim();
+  const inputCmd = params.input?.command ?? params.input?.CommandLine ?? params.input?.commandLine;
+  if (typeof inputCmd === 'string' && inputCmd.trim()) {
+    return inputCmd.trim();
   }
   if (typeof params.command === 'string' && params.command.trim()) {
     return params.command.trim();
@@ -510,7 +614,7 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
   const safeOnly = mode === 'safe' || mode === 'conservative-auto';
   const riskContext = state.riskContext || {};
   const requestCwd = text(params.cwd);
-  if (!isFullAuto && requestCwd && !win.isAbsolute(requestCwd)) return promptWindowsApproval('command working directory is not absolute');
+  if (requestCwd && !win.isAbsolute(requestCwd)) return promptWindowsApproval('command working directory is not absolute');
   const context = {
     ...riskContext,
     cwd: requestCwd || state.cwd,
@@ -680,7 +784,11 @@ async function decideWindowsApprovalCore(approval, state = {}, { analyze = analy
       } else {
         command = typeof params.command === 'string'
           ? params.command
-          : (typeof params.input?.command === 'string' ? params.input.command : '');
+          : (typeof params.input?.command === 'string'
+            ? params.input.command
+            : (typeof params.input?.CommandLine === 'string'
+              ? params.input.CommandLine
+              : (typeof params.input?.commandLine === 'string' ? params.input.commandLine : '')));
         if (!command.trim()) return promptWindowsApproval('Windows shell or command identity cannot be verified');
         platform = 'powershell';
         result = await analyze(command, context);

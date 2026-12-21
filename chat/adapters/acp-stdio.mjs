@@ -394,6 +394,7 @@ export function parseAcpEvent(line, {
   recentAutoDenials = null,
   messageState = null,
   sessionState = null,
+  sessionCwd = '',
 } = {}) {
   let payload;
   try { payload = JSON.parse(String(line || '').trim()); } catch { return []; }
@@ -443,6 +444,7 @@ export function parseAcpEvent(line, {
         toolCall: permissionReq.toolCall,
       },
     });
+    const effectiveCwd = details.cwd || text(sessionCwd);
     const requestEvent = approvalRequestEvent({
       approvalId,
       providerRequestId: String(permissionReq.id),
@@ -454,14 +456,14 @@ export function parseAcpEvent(line, {
       title: details.title,
       reason: details.reason,
       command: details.command,
-      cwd: details.cwd,
+      cwd: effectiveCwd,
       filePaths: details.filePaths,
       permissions: { options: permissionReq.options },
       ...(rememberTarget ? { canApproveAlways: true, mcpApprovalTarget: rememberTarget } : {}),
       status: 'pending',
       source: runtimeFamily,
       ...(details.command
-        ? { explanation: explanationForApproval({ command: details.command, cwd: details.cwd, providerDescription: details.reason }) }
+        ? { explanation: explanationForApproval({ command: details.command, cwd: effectiveCwd, providerDescription: details.reason }) }
         : {}),
     });
     const flushedBeforePerm = flushBufferedAcpMessage(
@@ -655,7 +657,7 @@ export function parseAcpEvent(line, {
   return [];
 }
 
-export function createAcpEventParser({ provider = 'external-harness', runtimeFamily = 'acp' } = {}) {
+export function createAcpEventParser({ provider = 'external-harness', runtimeFamily = 'acp', sessionCwd = '' } = {}) {
   const toolCalls = new Map();
   const autoApprovedIds = new Set();
   const recentAutoDenials = [];
@@ -695,6 +697,7 @@ export function createAcpEventParser({ provider = 'external-harness', runtimeFam
         recentAutoDenials,
         messageState,
         sessionState,
+        sessionCwd,
       });
     },
     seedAutoApprovedIds(ids = []) {

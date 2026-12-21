@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { decodeCodexShlexArgv, decideWindowsApproval, readWindowsPowerShellInvocation } from '../chat/windows-approval-gate.mjs';
+import {
+  decodeCodexShlexArgv,
+  decideWindowsApproval,
+  evaluateRecoverablePreExecutionDenial,
+  readWindowsPowerShellInvocation,
+} from '../chat/windows-approval-gate.mjs';
 import { resolveWindowsSystemPaths } from '../chat/windows-system-paths.mjs';
 
 const systemRoot = process.platform === 'win32' ? resolveWindowsSystemPaths()?.root : 'C:\\Windows';
@@ -134,4 +139,94 @@ if (process.platform === 'win32') {
     `${bashWrapped} > output.txt`,
   ]) assert.equal((await decideWindowsApproval(bashRequest(unsafe), state, { analyze: safe })).decision, 'prompt', unsafe);
 }
+
+// Verified session cwd fallback and non-absolute cwd rejection even in full-auto.
+{
+  let observedCwd = '';
+  const agyReq = {
+    approvalId: 'agy-1',
+    providerMethod: 'session/request_permission',
+    kind: 'command',
+    params: { acpCommandTool: true, acpToolName: 'run_command', command: 'git status', input: { CommandLine: 'git status', command: 'git status' } },
+  };
+  const allowRes = await decideWindowsApproval(agyReq, {
+    ...state,
+    provider: 'agy',
+    runtimeFamily: 'agy-acp',
+    riskMode: 'recommended',
+    riskContextValid: true,
+  }, {
+    analyze: async (_cmd, ctx) => {
+      observedCwd = ctx.cwd;
+      return safe();
+    },
+  });
+  assert.equal(allowRes.decision, 'auto-allow');
+  assert.equal(observedCwd, 'C:\\work');
+
+  const relativeCwdReq = {
+    ...agyReq,
+    params: { ...agyReq.params, cwd: 'relative-dir' },
+  };
+  assert.equal((await decideWindowsApproval(relativeCwdReq, {
+    ...state,
+    provider: 'agy',
+    runtimeFamily: 'agy-acp',
+    riskMode: 'full-auto',
+    riskContextValid: true,
+  }, { analyze: safe })).decision, 'prompt', 'relative params.cwd must be rejected even in full-auto');
+}
+
+// Recoverable pre-execution denial classifier: allows once per turn, blocks second attempt and non-recoverable classes.
+{
+  const turnState = { cwd: 'C:\\work', approvalTurnSequence: 1 };
+  const sampleApproval = {
+    approvalId: 'app-1',
+    kind: 'command',
+    params: { acpCommandTool: true, acpToolName: 'run_command', input: { CommandLine: 'Set-Location $env:TEMP; git status' } },
+  };
+  const first = evaluateRecoverablePreExecutionDenial(turnState, sampleApproval, {
+    decision: 'prompt',
+    reasonCode: 'windows_operand_unverified',
+    reason: 'Set-Location target is dynamic',
+  });
+  assert.equal(first.recoverable, true);
+  assert.equal(first.exhausted, false);
+  assert.equal(first.attempt, 1);
+  assert.match(first.structuredReason, /windows_operand_unverified/);
+  assert.match(first.structuredReason, /C:\\work/);
+
+  const second = evaluateRecoverablePreExecutionDenial(turnState, {
+    ...sampleApproval,
+    approvalId: 'app-2',
+    params: { acpCommandTool: true, acpToolName: 'run_command', input: { CommandLine: 'Get-ChildItem $foo' } },
+  }, {
+    decision: 'prompt',
+    reasonCode: 'windows_operand_unverified',
+    reason: 'dynamic command',
+  });
+  assert.equal(second.recoverable, false);
+  assert.equal(second.exhausted, true);
+
+  turnState.approvalTurnSequence = 2;
+  const nextTurn = evaluateRecoverablePreExecutionDenial(turnState, sampleApproval, {
+    decision: 'prompt',
+    reasonCode: 'windows_operand_unverified',
+    reason: 'dynamic command',
+  });
+  assert.equal(nextTurn.recoverable, true, 'new turn resets recovery budget');
+
+  for (const [label, gate, app] of [
+    ['policy redline', { decision: 'prompt', reasonCode: 'protected_control_path', reason: 'protected path' }, sampleApproval],
+    ['user denial', { decision: 'prompt', decisionSource: 'user', reasonCode: 'windows_operand_unverified', reason: 'denied' }, sampleApproval],
+    ['permission expansion', { decision: 'prompt', reasonCode: 'windows_operand_unverified', reason: 'expand' }, { ...sampleApproval, params: { ...sampleApproval.params, additionalPermissions: true } }],
+    ['question gate', { decision: 'prompt', reasonCode: 'windows_operand_unverified', reason: 'question' }, { ...sampleApproval, kind: 'question' }],
+  ]) {
+    const res = evaluateRecoverablePreExecutionDenial({ cwd: 'C:\\work', approvalTurnSequence: 9 }, app, gate);
+    assert.equal(res.recoverable, false, `${label} must never be marked recoverable`);
+    assert.equal(res.exhausted, false, `${label} must not exhaust recoverable counter`);
+  }
+}
+
+console.log('test-windows-approval-gate: ok');
 console.log('windows-approval-gate: shared decision and harness boundary checks passed');

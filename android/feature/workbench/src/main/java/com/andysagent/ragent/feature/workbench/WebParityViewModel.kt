@@ -16,6 +16,7 @@ import java.time.Instant
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -245,6 +247,8 @@ data class WebParityUiState(
     val providerInstances: List<ProviderInstanceSnapshot> = emptyList(),
     val providerTargetId: String? = null,
     val providerSavedTarget: String? = null,
+    val providerSavedId: String? = null,
+    val providerRotationError: Boolean = false,
     val harnessTargets: List<WebHarnessTarget> = emptyList(),
     val devices: List<WebDevice> = emptyList(),
     val files: List<WebFile> = emptyList(),
@@ -351,22 +355,29 @@ sealed interface WebParityEvent {
         val apiKey: String,
         val defaultModel: String,
         val protocol: String,
+        val targetId: String? = null,
     ) : WebParityEvent
     class SaveClaudeSetupTokenProvider(
         val existingId: String?,
         val displayName: String,
         val oauthToken: String,
         val defaultModel: String,
+        val targetId: String? = null,
     ) : WebParityEvent
-    data class StartProviderOAuth(val agentType: String, val displayName: String, val providerId: String? = null) : WebParityEvent
+    data class StartProviderOAuth(
+        val agentType: String,
+        val displayName: String,
+        val providerId: String? = null,
+        val targetId: String? = null,
+    ) : WebParityEvent
     data object CheckProviderOAuth : WebParityEvent
     data object OpenProviderOAuth : WebParityEvent
     data object ProviderOAuthBrowserFailed : WebParityEvent
     data class SubmitProviderOAuthCredential(val credential: String) : WebParityEvent
     data object CancelProviderOAuth : WebParityEvent
-    data class ToggleProviderRotation(val enabled: Boolean) : WebParityEvent
-    data class ToggleProviderRotationProvider(val id: String, val selected: Boolean) : WebParityEvent
-    data class DeleteProvider(val id: String) : WebParityEvent
+    data class ToggleProviderRotation(val enabled: Boolean, val targetId: String? = null) : WebParityEvent
+    data class ToggleProviderRotationProvider(val id: String, val selected: Boolean, val targetId: String? = null) : WebParityEvent
+    data class DeleteProvider(val id: String, val targetId: String? = null) : WebParityEvent
     data class UpdateProvider(
         val id: String,
         val displayName: String,
@@ -375,8 +386,9 @@ sealed interface WebParityEvent {
         val defaultModel: String,
         val protocol: String,
         val enabled: Boolean,
+        val targetId: String? = null,
     ) : WebParityEvent
-    data class RefreshProviderQuota(val id: String) : WebParityEvent
+    data class RefreshProviderQuota(val id: String, val targetId: String? = null) : WebParityEvent
     data class InstallHarness(val id: String, val targetInstanceIds: List<String> = emptyList()) : WebParityEvent
     data class UpgradeHarness(val id: String, val targetInstanceIds: List<String> = emptyList()) : WebParityEvent
     data class UninstallHarness(val id: String, val targetInstanceIds: List<String> = emptyList()) : WebParityEvent
@@ -448,8 +460,8 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         apiKey: String,
         defaultModel: String,
         protocol: String,
-    ) {
-        request("POST", "/api/native-providers", jsonObject {
+    ): String? {
+        val root = request("POST", "/api/native-providers", jsonObject {
             put("agentType", agentType)
             put("displayName", displayName.trim())
             put("baseUrl", baseUrl.trim())
@@ -457,13 +469,14 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
             put("defaultModel", defaultModel.trim())
             if (agentType != "claude" && agentType != "agy") put("protocol", protocol)
         })
+        return root["provider"]?.jsonObject?.string("id") ?: root.string("id")
     }
 
-    suspend fun saveClaudeSetupTokenProvider(existingId: String?, displayName: String, oauthToken: String, defaultModel: String) {
+    suspend fun saveClaudeSetupTokenProvider(existingId: String?, displayName: String, oauthToken: String, defaultModel: String): String? {
         val token = oauthToken.trim()
         require(existingId != null || token.isNotEmpty()) { "Credential is required" }
         val endpoint = existingId?.let { "/api/native-providers/${path(it)}" } ?: "/api/native-providers"
-        request(if (existingId == null) "POST" else "PATCH", endpoint, jsonObject {
+        val root = request(if (existingId == null) "POST" else "PATCH", endpoint, jsonObject {
             if (existingId == null) {
                 put("agentType", "claude")
                 put("authType", "oauth-token")
@@ -472,6 +485,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
             put("defaultModel", defaultModel.trim())
             if (token.isNotEmpty()) put("oauthToken", token)
         })
+        return root["provider"]?.jsonObject?.string("id") ?: root.string("id") ?: existingId
     }
 
     suspend fun startProviderOAuth(agentType: String, displayName: String, providerId: String? = null): ProviderOAuthJob {
@@ -723,7 +737,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         defaultModel: String,
         protocol: String,
         enabled: Boolean,
-    ) {
+    ): String {
         request("PATCH", "/api/native-providers/${path(id)}", jsonObject {
             put("displayName", displayName.trim())
             put("baseUrl", baseUrl.trim())
@@ -732,6 +746,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
             put("enabled", enabled)
             apiKey.trim().takeIf { it.isNotEmpty() }?.let { put("apiKey", it) }
         })
+        return id
     }
 
     suspend fun refreshProviderQuota(id: String) {
@@ -1059,6 +1074,7 @@ class WebParityViewModel(
     private val onRuntimeCatalogChanged: (() -> Unit)? = null,
     private val providerInstancesProvider: (suspend () -> List<ProviderInstance>)? = null,
     private val providerRepositoryFactory: ((String) -> WebParityRepository)? = null,
+    private val providerReadTimeoutMs: Long = 25_000L,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(WebParityUiState(
         providerCrossInstance = providerInstancesProvider != null && providerRepositoryFactory != null,
@@ -1069,6 +1085,8 @@ class WebParityViewModel(
     private var providerOAuthOpenedJobId: String? = null
     private var pageRefreshJob: Job? = null
     private var pageRefreshGeneration = 0L
+    private val providerInstanceGenerations = mutableMapOf<String, Long>()
+    private val providerInstanceJobs = mutableMapOf<String, Job>()
     private var mcpOAuthGeneration = 0L
     private var mcpOAuthTargetId: String? = null
     private var mcpOAuthStartPending = false
@@ -1097,15 +1115,32 @@ class WebParityViewModel(
         repository.loadProjectFolderDirectory(path)
 
     fun onEvent(event: WebParityEvent) {
+        val eventTargetId = when (event) {
+            is WebParityEvent.CreateProviderApiKey -> event.targetId
+            is WebParityEvent.SaveClaudeSetupTokenProvider -> event.targetId
+            is WebParityEvent.StartProviderOAuth -> event.targetId
+            is WebParityEvent.UpdateProvider -> event.targetId
+            is WebParityEvent.DeleteProvider -> event.targetId
+            is WebParityEvent.RefreshProviderQuota -> event.targetId
+            is WebParityEvent.ToggleProviderRotation -> event.targetId
+            is WebParityEvent.ToggleProviderRotationProvider -> event.targetId
+            else -> null
+        }
+        val activeTargetId = mutableState.value.providerTargetId
         val providerRepository = if (providerRepositoryFactory == null) repository
-            else mutableState.value.providerTargetId?.let(providerRepositoryFactory)
+            else (eventTargetId ?: activeTargetId)?.let(providerRepositoryFactory)
         val providerAction = event is WebParityEvent.CreateProviderApiKey || event is WebParityEvent.SaveClaudeSetupTokenProvider || event is WebParityEvent.StartProviderOAuth ||
             event is WebParityEvent.UpdateProvider || event is WebParityEvent.DeleteProvider ||
             event is WebParityEvent.RefreshProviderQuota || event is WebParityEvent.ToggleProviderRotation ||
             event is WebParityEvent.ToggleProviderRotationProvider
+        if (providerAction && eventTargetId != null && providerRepositoryFactory != null && eventTargetId != activeTargetId) {
+            val expectedLabel = mutableState.value.providerInstances.firstOrNull { it.instance.id == eventTargetId }?.instance?.label ?: eventTargetId
+            mutableState.update { it.copy(error = "Switched device. Return to $expectedLabel to finish saving.") }
+            return
+        }
         if (providerAction && (providerRepository == null || mutableState.value.actionInProgress ||
                 (providerRepositoryFactory != null && mutableState.value.providerInstances.none {
-                    it.instance.id == mutableState.value.providerTargetId && it.available
+                    it.instance.id == activeTargetId && it.available
                 }))) return
         when (event) {
             is WebParityEvent.RetryProviderInstance -> {
@@ -1359,16 +1394,17 @@ class WebParityViewModel(
             }
             is WebParityEvent.RetryTrigger -> mutate { repository.updateTrigger(event.id, enabled = true) }
             is WebParityEvent.DeleteTrigger -> mutate { repository.deleteTrigger(event.id) }
-            is WebParityEvent.CreateProviderApiKey -> mutateProvider {
+            is WebParityEvent.CreateProviderApiKey -> mutateProvider(expectedTargetId = event.targetId) {
                 providerRepository!!.createProviderApiKey(event.agentType, event.displayName, event.baseUrl, event.apiKey, event.defaultModel, event.protocol)
             }
-            is WebParityEvent.SaveClaudeSetupTokenProvider -> mutateProvider(safeError = "Credential submission failed") {
+            is WebParityEvent.SaveClaudeSetupTokenProvider -> mutateProvider(safeError = "Credential submission failed", expectedTargetId = event.targetId) {
                 providerRepository!!.saveClaudeSetupTokenProvider(event.existingId, event.displayName, event.oauthToken, event.defaultModel)
             }
             is WebParityEvent.StartProviderOAuth -> {
                 if (mutableState.value.actionInProgress || mutableState.value.providerOAuthJob?.terminal == false) return
+                val boundTargetId = event.targetId ?: mutableState.value.providerTargetId
                 mutableState.update { it.copy(actionInProgress = true, error = null, externalUrl = null,
-                    providerOAuthTargetLabel = it.providerInstances.firstOrNull { target -> target.instance.id == it.providerTargetId }?.instance?.label) }
+                    providerOAuthTargetLabel = it.providerInstances.firstOrNull { target -> target.instance.id == boundTargetId }?.instance?.label) }
                 viewModelScope.launch {
                     try {
                         providerOAuthRepository = providerRepository
@@ -1410,21 +1446,31 @@ class WebParityViewModel(
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { mutableState.update { it.copy(error = "Cancellation is unconfirmed. Check login status before starting another login.") } }
             }
-            is WebParityEvent.ToggleProviderRotation -> mutateProvider {
+            is WebParityEvent.ToggleProviderRotation -> mutateProvider(expectedTargetId = event.targetId) {
                 providerRepository!!.updateProviderRotation(event.enabled, mutableState.value.providerRotationIds)
+                null
             }
             is WebParityEvent.ToggleProviderRotationProvider -> {
                 val ids = mutableState.value.providerRotationIds.toMutableSet().apply {
                     if (event.selected) add(event.id) else remove(event.id)
                 }.toList()
                 val enabled = mutableState.value.providerRotationEnabled
-                mutateProvider { providerRepository!!.updateProviderRotation(enabled, ids) }
+                mutateProvider(expectedTargetId = event.targetId) {
+                    providerRepository!!.updateProviderRotation(enabled, ids)
+                    null
+                }
             }
-            is WebParityEvent.DeleteProvider -> mutateProvider { providerRepository!!.deleteProvider(event.id) }
-            is WebParityEvent.UpdateProvider -> mutateProvider {
+            is WebParityEvent.DeleteProvider -> mutateProvider(expectedTargetId = event.targetId) {
+                providerRepository!!.deleteProvider(event.id)
+                null
+            }
+            is WebParityEvent.UpdateProvider -> mutateProvider(expectedTargetId = event.targetId) {
                 providerRepository!!.updateProvider(event.id, event.displayName, event.baseUrl, event.apiKey, event.defaultModel, event.protocol, event.enabled)
             }
-            is WebParityEvent.RefreshProviderQuota -> mutateProvider { providerRepository!!.refreshProviderQuota(event.id) }
+            is WebParityEvent.RefreshProviderQuota -> mutateProvider(expectedTargetId = event.targetId) {
+                providerRepository!!.refreshProviderQuota(event.id)
+                event.id
+            }
             is WebParityEvent.InstallHarness -> mutateHarness(event.id, WebHarnessOperation.Install, event.targetInstanceIds)
             is WebParityEvent.UpgradeHarness -> mutateHarness(event.id, WebHarnessOperation.Upgrade, event.targetInstanceIds)
             is WebParityEvent.UninstallHarness -> mutateHarness(event.id, WebHarnessOperation.Uninstall, event.targetInstanceIds)
@@ -1689,64 +1735,136 @@ class WebParityViewModel(
             harnesses = selected?.snapshot?.harnesses.orEmpty(),
             providerHarnessesLoaded = selected?.snapshot?.providerHarnessesLoaded == true,
             providerRotationEnabled = selected?.rotation?.first == true,
-            providerRotationIds = selected?.rotation?.second.orEmpty())
+            providerRotationIds = selected?.rotation?.second.orEmpty(),
+            providerRotationError = selected?.rotationFailure == true)
     }
 
     private fun refreshProviderInstances(onlyInstanceId: String? = null) {
-        val generation = ++pageRefreshGeneration
-        pageRefreshJob?.cancel()
-        pageRefreshJob = viewModelScope.launch {
-            mutableState.update { it.copy(page = WebParityPage.ModelProviders, providerCrossInstance = true,
-                loading = false, refreshing = true, error = null, providerInstances = it.providerInstances.map { target ->
-                    target.copy(loading = onlyInstanceId == null || onlyInstanceId == target.instance.id)
-                }) }
-            try {
-                val targets = providerInstancesProvider!!.invoke().distinctBy { it.id }
-                if (generation != pageRefreshGeneration) return@launch
-                mutableState.update { old -> old.copy(providerInstances = targets.map { target ->
-                    // Retain last-known rows while refreshing, but never call them freshly confirmed.
-                    old.providerInstances.firstOrNull { it.instance.id == target.id }?.copy(instance = target,
-                        loading = onlyInstanceId == null || onlyInstanceId == target.id)
-                        ?: ProviderInstanceSnapshot(target, loading = onlyInstanceId == null || onlyInstanceId == target.id)
-                }, providerTargetId = old.providerTargetId?.takeIf { id -> targets.any { it.id == id } }) }
-                coroutineScope {
-                    targets.filter { onlyInstanceId == null || it.id == onlyInstanceId }.map { target -> async {
-                        val result = try {
-                            val bound = providerRepositoryFactory!!.invoke(target.id)
-                            val snapshot = bound.load(WebParityPage.ModelProviders)
-                            val rotation = try { bound.loadProviderRotation() } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (_: Exception) { null }
-                            ProviderInstanceSnapshot(target, loading = false, available = true, snapshot = snapshot, rotation = rotation)
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (error: Exception) {
-                            ProviderInstanceSnapshot(target, loading = false,
-                                failure = ProviderInstanceFailure.from(error))
-                        }
-                        if (generation == pageRefreshGeneration && mutableState.value.page == WebParityPage.ModelProviders) {
-                            mutableState.update { old -> old.copy(providerInstances = old.providerInstances.map {
-                                if (it.instance.id == target.id) result else it
-                            }).withProviderSelection() }
-                        }
-                    } }.awaitAll()
+        if (onlyInstanceId == null) {
+            val generation = ++pageRefreshGeneration
+            pageRefreshJob?.cancel()
+            providerInstanceJobs.values.forEach { it.cancel() }
+            providerInstanceJobs.clear()
+            pageRefreshJob = viewModelScope.launch {
+                mutableState.update { it.copy(page = WebParityPage.ModelProviders, providerCrossInstance = true,
+                    loading = false, refreshing = true, error = null, providerInstances = it.providerInstances.map { target ->
+                        target.copy(loading = true, stale = target.available)
+                    }) }
+                try {
+                    val targets = providerInstancesProvider!!.invoke().distinctBy { it.id }
+                    if (generation != pageRefreshGeneration) return@launch
+                    mutableState.update { old -> old.copy(providerInstances = targets.map { target ->
+                        // Retain last-known rows while refreshing, marking them stale until confirmed.
+                        old.providerInstances.firstOrNull { it.instance.id == target.id }?.copy(instance = target,
+                            loading = true, stale = old.providerInstances.firstOrNull { it.instance.id == target.id }?.available == true)
+                            ?: ProviderInstanceSnapshot(target, loading = true)
+                    }, providerTargetId = old.providerTargetId?.takeIf { id -> targets.any { it.id == id } }).withProviderSelection() }
+                    targets.forEach { target -> launchProviderInstanceRead(target, generation) }
+                    if (targets.isEmpty() && generation == pageRefreshGeneration) {
+                        mutableState.update { it.copy(refreshing = false) }
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) {
+                    mutableState.update { old -> old.copy(error = error.message ?: "Unable to load instances", refreshing = false,
+                        providerInstances = old.providerInstances.map { target ->
+                            target.copy(available = false, loading = false, stale = target.available || target.stale)
+                        }).withProviderSelection() }
                 }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { mutableState.update { old -> old.copy(error = error.message ?: "Unable to load instances",
-                providerInstances = old.providerInstances.map { target ->
-                    if (onlyInstanceId == null || onlyInstanceId == target.instance.id) target.copy(available = false, loading = false) else target
-                }).withProviderSelection() } }
-            finally { if (generation == pageRefreshGeneration) mutableState.update { it.copy(refreshing = false) } }
+            }
+            return
+        }
+        val target = mutableState.value.providerInstances.firstOrNull { it.instance.id == onlyInstanceId }?.instance ?: return
+        val generation = pageRefreshGeneration
+        mutableState.update { old ->
+            val next = old.providerInstances.map {
+                if (it.instance.id == onlyInstanceId) it.copy(loading = true, stale = it.available) else it
+            }
+            old.copy(page = WebParityPage.ModelProviders, providerCrossInstance = true,
+                loading = false, refreshing = next.any { it.loading }, error = null, providerInstances = next).withProviderSelection()
+        }
+        launchProviderInstanceRead(target, generation)
+    }
+
+    private fun launchProviderInstanceRead(target: ProviderInstance, listGeneration: Long) {
+        val instanceGen = (providerInstanceGenerations[target.id] ?: 0L) + 1L
+        providerInstanceGenerations[target.id] = instanceGen
+        providerInstanceJobs[target.id]?.cancel()
+        providerInstanceJobs[target.id] = viewModelScope.launch {
+            val existing = mutableState.value.providerInstances.firstOrNull { it.instance.id == target.id }
+            val result = try {
+                withTimeout(providerReadTimeoutMs) {
+                    val bound = providerRepositoryFactory!!.invoke(target.id)
+                    val snapshot = bound.load(WebParityPage.ModelProviders)
+                    var rotationFailure = false
+                    val rotation = try { bound.loadProviderRotation() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) {
+                        rotationFailure = true
+                        existing?.rotation
+                    }
+                    ProviderInstanceSnapshot(
+                        target, loading = false, available = true, snapshot = snapshot,
+                        rotation = rotation, failure = null, stale = false,
+                        rotationFailure = rotationFailure, generation = instanceGen,
+                    )
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                ProviderInstanceSnapshot(
+                    target, loading = false, available = false,
+                    snapshot = existing?.snapshot ?: WebParitySnapshot(),
+                    rotation = existing?.rotation,
+                    failure = ProviderInstanceFailure(ProviderInstanceFailureKind.Network),
+                    stale = existing?.available == true || existing?.stale == true,
+                    rotationFailure = existing?.rotationFailure == true,
+                    generation = instanceGen,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                ProviderInstanceSnapshot(
+                    target, loading = false, available = false,
+                    snapshot = existing?.snapshot ?: WebParitySnapshot(),
+                    rotation = existing?.rotation,
+                    failure = ProviderInstanceFailure.from(error),
+                    stale = existing?.available == true || existing?.stale == true,
+                    rotationFailure = existing?.rotationFailure == true,
+                    generation = instanceGen,
+                )
+            }
+            if (listGeneration == pageRefreshGeneration &&
+                instanceGen == providerInstanceGenerations[target.id] &&
+                mutableState.value.page == WebParityPage.ModelProviders) {
+                mutableState.update { old ->
+                    val updated = old.providerInstances.map { if (it.instance.id == target.id) result else it }
+                    old.copy(providerInstances = updated, refreshing = updated.any { it.loading }).withProviderSelection()
+                }
+            }
         }
     }
 
-    private fun mutateProvider(safeError: String? = null, action: suspend () -> Unit) {
-        val target = mutableState.value.providerInstances.firstOrNull { it.instance.id == mutableState.value.providerTargetId }?.instance
-        mutableState.update { it.copy(actionInProgress = true, error = null, providerSavedTarget = null) }
+    private fun mutateProvider(
+        safeError: String? = null,
+        expectedTargetId: String? = null,
+        action: suspend () -> String?,
+    ) {
+        val boundTargetId = expectedTargetId ?: mutableState.value.providerTargetId
+        val target = mutableState.value.providerInstances.firstOrNull { it.instance.id == boundTargetId }?.instance
+        mutableState.update { it.copy(actionInProgress = true, error = null, providerSavedTarget = null, providerSavedId = null) }
         viewModelScope.launch {
             try {
-                action()
-                mutableState.update { it.copy(actionInProgress = false, providerSavedTarget = target?.label) }
+                if (expectedTargetId != null && providerRepositoryFactory != null && expectedTargetId != mutableState.value.providerTargetId) {
+                    val label = target?.label ?: expectedTargetId
+                    mutableState.update { it.copy(actionInProgress = false, error = "Switched device. Return to $label to finish saving.") }
+                    return@launch
+                }
+                val savedId = action()
+                mutableState.update { it.copy(actionInProgress = false, providerSavedTarget = target?.label, providerSavedId = savedId) }
                 onRuntimeCatalogChanged?.invoke()
-                refresh(WebParityPage.ModelProviders)
+                if (providerInstancesProvider != null && providerRepositoryFactory != null && boundTargetId != null) {
+                    refreshProviderInstances(onlyInstanceId = boundTargetId)
+                } else {
+                    refresh(WebParityPage.ModelProviders)
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { mutableState.update { it.copy(actionInProgress = false, error = safeError ?: error.message ?: "Action failed") } }
         }

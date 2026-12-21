@@ -31,6 +31,7 @@ data class AssistantConnection(
     val supportsTurnPreview: Boolean = false,
     val supportsTurnSteer: Boolean = false,
     val supportsAttachments: Boolean = false,
+    val readiness: AssistantReadinessDto? = null,
 )
 
 interface ButlerRepository {
@@ -119,17 +120,20 @@ class RealButlerRepository(
             val providers = executeGet("/api/native-providers", JsonObject.serializer())
             (providers["providers"] as? kotlinx.serialization.json.JsonArray)?.isEmpty() == true
         } == true
-        val existing = if (available) optionalLookup {
+        val listResponse = if (available) optionalLookup {
             executeGet("/api/responsibilities/voice/sessions?assistantHome=1", VoiceSessionListResponseDto.serializer())
-                .sessions.firstOrNull { it.contextSummary?.get("assistantHome")?.jsonPrimitive?.contentOrNull == "true" }
         } else null
+        val existing = listResponse?.sessions?.firstOrNull {
+            it.contextSummary?.get("assistantHome")?.jsonPrimitive?.contentOrNull == "true"
+        }
         AssistantConnection(available, needsProvider, existing?.id,
             supportsRuntime = available && capabilities["assistantRuntime"] == JsonPrimitive(true),
             savesRuntime = available && capabilities["assistantRuntimeSettings"] == JsonPrimitive(true),
             supportsTurnPreview = available && capabilities["assistantTurnPreview"] == JsonPrimitive(true),
             supportsTurnSteer = available && capabilities["assistantTurnSteer"] == JsonPrimitive(true),
             supportsAttachments = available && upload != null && capabilities["assistantAttachments"] == JsonPrimitive(true),
-            session = existing, legacyHost = "assistantHome" !in capabilities)
+            session = existing, legacyHost = "assistantHome" !in capabilities,
+            readiness = listResponse?.readiness)
     }
 
     private suspend fun <T> optionalLookup(block: suspend () -> T): T? = try {
@@ -381,7 +385,12 @@ class RealButlerRepository(
         val reason = obj?.get("reason")?.jsonPrimitive?.contentOrNull
         val allowed = setOf("namespace_unavailable", "owner_session_unavailable", "authentication_method_unavailable", "owner_binding_unavailable", "account_binding_mismatch", "authority_unavailable")
         val detail = if (code == "RESPONSIBILITY_OWNER_UNAVAILABLE" && reason in allowed) "$message ($reason)" else message
-        return ApiException(statusCode, code, detail)
+        val details = buildMap {
+            listOf("failureStage", "reasonCode", "invalidField", "nextAction", "requestId", "retryable").forEach { key ->
+                obj?.get(key)?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)?.let { put(key, it) }
+            }
+        }
+        return ApiException(statusCode, code, detail, errorDetails = details)
     }
     private fun encodeUriComponent(value: String): String =
         URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")

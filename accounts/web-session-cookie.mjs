@@ -29,6 +29,13 @@ export function deriveWebCsrfSecret(keyRing) {
   return createHash('sha256').update(`ragent-web-csrf-v1\n${material}`, 'utf8').digest();
 }
 
+export function deriveAccountOpaqueSecret(keyRing) {
+  const primary = keyRing?.keys?.[keyRing?.primaryKid];
+  const material = trimString(primary?.privateKey || keyRing?.primaryKid || '');
+  if (!material) throw new Error('Signing key ring is required to derive account opaque secret');
+  return createHash('sha256').update(`ragent-account-opaque-v1\n${material}`, 'utf8').digest();
+}
+
 export function computeWebCsrfToken(csrfSecret, rawCredential) {
   const token = trimString(rawCredential);
   if (!csrfSecret || !token) return '';

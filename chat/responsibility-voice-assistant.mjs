@@ -23,7 +23,7 @@ import { redactSensitiveText } from './tool-call-schema.mjs';
 import { readEventsPage } from './history.mjs';
 import { getRun } from './runs.mjs';
 import { getResultPacket } from './result-packets.mjs';
-import { answerHomeQuestion, resolveHomeRuntime } from './home-assistant-runtime.mjs';
+import { answerHomeQuestion, inspectHomeRuntimeReadiness, resolveHomeRuntime } from './home-assistant-runtime.mjs';
 import { homeAttachmentRefs } from './home-assistant-attachments.mjs';
 
 const VOICE_SCHEMA = `
@@ -2286,12 +2286,17 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       throw error('Home assistant access only', 403, 'RESPONSIBILITY_FORBIDDEN');
     }
     const bounded = Math.max(1, Math.min(Number(limit) || 50, 100));
+    if (assistantHome) {
+      const home = await read((db) => {
+        ensureVoiceButlerSchema(db);
+        const row = homeSession(db, principalId);
+        return row ? mapSessionRow(row) : null;
+      });
+      const readiness = await inspectHomeRuntimeReadiness(home);
+      return { schemaVersion: 1, sessions: home ? [home] : [], readiness };
+    }
     return read((db) => {
       ensureVoiceButlerSchema(db);
-      if (assistantHome) {
-        const row = homeSession(db, principalId);
-        return { schemaVersion: 1, sessions: row ? [mapSessionRow(row)] : [] };
-      }
       const rows = db.prepare(`
         SELECT * FROM responsibility_voice_sessions
         WHERE owner_principal_id=? AND (?='' OR responsibility_id=?)
@@ -2344,7 +2349,11 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         const existing = homeSession(db, principalId);
         if (existing) {
           if (!configure) return { session: mapSessionRow(existing), replayed: true };
+          if (Number.isSafeInteger(input.expectedConfigVersion) && input.expectedConfigVersion !== Number(existing.row_version || 0)) {
+            throw error('Assistant configuration changed; reload and retry', 409, 'ASSISTANT_CONFIG_CONFLICT');
+          }
           const summary = parseJson(existing.context_summary_json, {});
+          summary.assistantMode = runtime ? 'model' : 'builtin';
           if (runtime) summary.runtime = runtime;
           else delete summary.runtime;
           db.prepare(`UPDATE responsibility_voice_sessions SET context_summary_json=?,
@@ -2374,7 +2383,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       const sessionId = newId(assistantHome ? 'vhome' : 'vsess');
       const ts = now();
       const contextSummary = {
-        ...(assistantHome ? { assistantHome: true } : {}),
+        ...(assistantHome ? { assistantHome: true, assistantMode: configure ? (runtime ? 'model' : 'builtin') : 'unconfigured' } : {}),
         ...(runtime ? { runtime } : {}),
         responsibilityObjective: responsibility?.objective || '',
         responsibilityLifecycle: responsibility?.lifecycle || null,
@@ -2425,10 +2434,12 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     });
 
     const snapshot = await buildResponsibilitySnapshot(created.session.responsibilityId, created.session.rootSessionId, actor);
+    const readiness = created.session.contextSummary?.assistantHome ? await inspectHomeRuntimeReadiness(created.session) : undefined;
     return {
       schemaVersion: 1,
       replayed: created.replayed,
       session: created.session,
+      ...(readiness ? { readiness } : {}),
       turns: [],
       handoffs: [],
       responsibilitySnapshot: snapshot,
@@ -2466,9 +2477,11 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     });
 
     const snapshot = await buildResponsibilitySnapshot(data.session.responsibilityId, data.session.rootSessionId, actor);
+    const readiness = data.session.contextSummary?.assistantHome ? await inspectHomeRuntimeReadiness(data.session) : undefined;
     return {
       schemaVersion: 1,
       ...data,
+      ...(readiness ? { readiness } : {}),
       responsibilitySnapshot: snapshot,
     };
   }
@@ -2820,6 +2833,9 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         // question may reach the explicitly selected inference provider.
         if (reasonerOutput.riskLevel === 'read') {
           const selection = Object.hasOwn(input, 'runtime') ? input.runtime : currentSession.contextSummary?.runtime ?? null;
+          const explicitMode = Object.hasOwn(input, 'runtime')
+            ? (input.runtime === null ? 'builtin' : 'model')
+            : (currentSession.contextSummary?.assistantMode || (currentSession.contextSummary?.runtime ? 'model' : 'unconfigured'));
           if (selection != null) preview?.setActivity('runtime');
           runtime = await resolveHomeRuntime(selection);
           preview?.setActivity('');
@@ -2847,7 +2863,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
               ? await summarizeLocalHomeShortcut(asrResult.transcript, asrResult.language || currentSession.language, preview)
               : '';
             preview?.setActivity('');
-            needsRuntime = !local && input.promptForRuntime === true;
+            needsRuntime = !local && explicitMode === 'unconfigured' && input.promptForRuntime === true;
             reasonerOutput.responseText = local || (/^zh/i.test(asrResult.language || currentSession.language)
               ? '我是 Ragent。你可以在「Ragent 助手设置」中选择 Codex 或 Claude Code 来问我问题。需要让电脑执行任务时，请前往「对话」新建会话。'
               : 'I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat.');
@@ -2956,8 +2972,13 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       };
       // Do not let a slow reply undo a newer selection made on another client.
       if (isHome && JSON.stringify(prevSummary.runtime) === JSON.stringify(currentSession.contextSummary?.runtime)) {
-        if (runtime) nextSummary.runtime = runtime;
-        else if (runtime === null) delete nextSummary.runtime;
+        if (runtime) {
+          nextSummary.assistantMode = 'model';
+          nextSummary.runtime = runtime;
+        } else if (runtime === null) {
+          nextSummary.assistantMode = 'builtin';
+          delete nextSummary.runtime;
+        }
       }
 
       db.prepare(`

@@ -948,19 +948,20 @@ private fun ProviderDirectory(
             addTarget = null
         }
     }
-    if (selected?.available == true) {
+    if (selected?.available == true || selected?.stale == true) {
         key(selected.instance.id) {
             ProvidersPage(restrictDemoParityState(state, restricted), onEvent, selected.instance.label,
                 onManageHarnesses = onManageHarnesses, targetId = selected.instance.id,
                 targetConnectionStates = targetConnectionStates,
-                startAdding = addTarget == selected.instance.id && !selected.loading,
+                selectedSnapshot = selected,
+                startAdding = addTarget == selected.instance.id,
                 onAddHandled = { addTarget = null })
         }
         return
     }
     val overview = state.providerTargetId == null
     val canPick = !state.actionInProgress && state.providerOAuthJob?.terminal != false &&
-        state.providerInstances.any { it.available && !it.loading }
+        state.providerInstances.any { it.available }
     Column(Modifier.fillMaxSize()) {
         ProviderToolbar(state, onEvent, targetConnectionStates, addEnabled = canPick,
             onAdd = if (overview) ({ picking = true }) else null)
@@ -993,6 +994,7 @@ private fun ProviderDirectory(
 private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> Unit, targetLabel: String?,
     onManageHarnesses: (() -> Unit)? = null, targetId: String? = null,
     targetConnectionStates: Map<String, RuntimeConnectionState> = emptyMap(),
+    selectedSnapshot: ProviderInstanceSnapshot? = null,
     startAdding: Boolean = false, onAddHandled: () -> Unit = {}) {
     var dialog by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf(false) }
@@ -1007,7 +1009,8 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
         }
     }
     val restrictedDemo = LocalRestrictedDemoEnvironment.current
-    val writable = LocalRemoteSettingsWritable.current && !state.actionInProgress && !restrictedDemo
+    val snapshotReadable = selectedSnapshot == null || selectedSnapshot.available
+    val writable = LocalRemoteSettingsWritable.current && !state.actionInProgress && !restrictedDemo && snapshotReadable
     var editingProvider by remember { mutableStateOf<WebProvider?>(null) }
     var deletingProvider by remember { mutableStateOf<WebProvider?>(null) }
     val availableHarnesses = remember(state.harnesses, targetId) {
@@ -1020,6 +1023,12 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
             onAddHandled()
         }
     }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(state.providerSavedId, state.providers) {
+        val savedId = state.providerSavedId ?: return@LaunchedEffect
+        val index = state.providers.indexOfFirst { it.id == savedId }
+        if (index >= 0) listState.animateScrollToItem(index)
+    }
     val gutter = MobileList.gutter
     Column(Modifier.fillMaxSize().background(LocalRagentColors.current.canvas)) {
       ProviderToolbar(state, onEvent, targetConnectionStates, addEnabled = writable, onAdd = {
@@ -1027,14 +1036,41 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
           firstTool = null
           dialog = true
       })
-      LazyColumn(Modifier.weight(1f).fillMaxWidth().mobileListEdges(),
+      LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().mobileListEdges(),
           contentPadding = PaddingValues(start = gutter, end = gutter, top = 12.dp, bottom = 80.dp)) {
+        if (selectedSnapshot?.loading == true || state.refreshing) {
+            item(key = "provider-refreshing") {
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AgentoProgress(modifier = Modifier.size(16.dp))
+                    Text(stringResource(R.string.pi_loading), style = MaterialTheme.typography.bodySmall,
+                        color = LocalRagentColors.current.secondaryContent)
+                }
+            }
+        } else if (selectedSnapshot?.stale == true && !selectedSnapshot.available) {
+            item(key = "provider-stale") {
+                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.pi_stale_warning), Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = LocalRagentColors.current.waiting)
+                    OnboardingTextAction(stringResource(R.string.pi_retry), {
+                        targetId?.let { onEvent(WebParityEvent.RetryProviderInstance(it)) }
+                    })
+                }
+            }
+        }
         state.providerSavedTarget?.let { saved -> item(key = "provider-saved") {
             Text(stringResource(R.string.pi_saved, saved), style = MaterialTheme.typography.bodySmall)
         } }
+        if (state.providerRotationError) {
+            item(key = "provider-rotation-error") {
+                Text(stringResource(R.string.pi_rotation_error), style = MaterialTheme.typography.bodySmall,
+                    color = LocalRagentColors.current.secondaryContent, modifier = Modifier.padding(bottom = 6.dp))
+            }
+        }
         if (!restrictedDemo && (state.providers.any { it.agentType == "agy" } || state.providerRotationEnabled || state.providerRotationIds.isNotEmpty())) item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(enabled = LocalRemoteSettingsWritable.current, checked = state.providerRotationEnabled, onCheckedChange = { onEvent(WebParityEvent.ToggleProviderRotation(it)) })
+                Checkbox(enabled = writable, checked = state.providerRotationEnabled, onCheckedChange = { onEvent(WebParityEvent.ToggleProviderRotation(it, targetId)) })
                 Text(stringResource(R.string.sp_rotate_provider), style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -1108,23 +1144,23 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
                     verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact),
                 ) {
                         if (harnessInstalled && (provider.agentType.equals("agy", ignoreCase = true) || provider.id in state.providerRotationIds)) {
-                            Checkbox(enabled = LocalRemoteSettingsWritable.current,
+                            Checkbox(enabled = writable,
                                 checked = provider.id in state.providerRotationIds,
-                                onCheckedChange = { selected -> onEvent(WebParityEvent.ToggleProviderRotationProvider(provider.id, selected)) },
+                                onCheckedChange = { selected -> onEvent(WebParityEvent.ToggleProviderRotationProvider(provider.id, selected, targetId)) },
                             )
                         }
-                        if (harnessInstalled) RemoteManagementAction(stringResource(R.string.sp_refresh_quota), { onEvent(WebParityEvent.RefreshProviderQuota(provider.id)) })
+                        if (harnessInstalled) RemoteManagementAction(stringResource(R.string.sp_refresh_quota), { onEvent(WebParityEvent.RefreshProviderQuota(provider.id, targetId)) }, enabled = writable)
                         if (state.harnesses.any { it.id == provider.agentType && it.installed } && !restrictedDemo && provider.authType == "oauth" && provider.agentType in setOf("codex", "agy")) {
                             RemoteManagementAction(stringResource(R.string.provider_oauth_reauthenticate), {
-                                onEvent(WebParityEvent.StartProviderOAuth(provider.agentType, provider.name, provider.id))
-                            }, secondary = true)
+                                onEvent(WebParityEvent.StartProviderOAuth(provider.agentType, provider.name, provider.id, targetId))
+                            }, enabled = writable, secondary = true)
                         }
                         if (!restrictedDemo) RemoteManagementAction(stringResource(R.string.sp_edit), {
                             editingProvider = provider
                             firstTool = null
                             dialog = true
-                        }, modifier = Modifier.testTag("provider-edit-${provider.id}"), emphasized = true)
-                        if (!restrictedDemo) RemoteManagementAction(stringResource(R.string.sp_delete), { deletingProvider = provider }, modifier = Modifier.testTag("provider-delete-${provider.id}"))
+                        }, modifier = Modifier.testTag("provider-edit-${provider.id}"), enabled = writable, emphasized = true)
+                        if (!restrictedDemo) RemoteManagementAction(stringResource(R.string.sp_delete), { deletingProvider = provider }, modifier = Modifier.testTag("provider-delete-${provider.id}"), enabled = writable)
                 }
             }
         }
@@ -1137,7 +1173,7 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
             confirmLabel = stringResource(R.string.sp_delete),
             dismissLabel = stringResource(R.string.settings_cancel),
             onDismiss = { deletingProvider = null },
-            onConfirm = { deletingProvider = null; onEvent(WebParityEvent.DeleteProvider(provider.id)) },
+            onConfirm = { deletingProvider = null; onEvent(WebParityEvent.DeleteProvider(provider.id, targetId)) },
             destructive = true,
             confirmModifier = Modifier.testTag("provider-delete-confirm"),
         ) { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

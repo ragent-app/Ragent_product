@@ -121,4 +121,35 @@ class RagentAccountAuthViewModelTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `two-phase binding errors, code cooldown retryAfter, and mode switch cancellation map cleanly`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            assertEquals(RagentAuthError.DeviceMismatch, accountAuthError(AccountSessionException(403, "owner_auth_account_device_mismatch", "mismatch")))
+            assertEquals(RagentAuthError.BindingRevoked, accountAuthError(AccountSessionException(403, "owner_auth_binding_revoked", "revoked", recoveryAction = "rebind_new_device")))
+            assertEquals(RagentAuthError.BindingExpired, accountAuthError(AccountSessionException(410, "owner_auth_binding_expired", "expired")))
+            assertEquals(RagentAuthError.BindingExpired, accountAuthError(AccountSessionException(403, "owner_auth_binding_mismatch", "mismatch")))
+
+            val vm = RagentAccountAuthViewModel(
+                signIn = { _, _ -> error("unexpected") },
+                sendCode = { _, _ -> throw AccountSessionException(429, "ragent_auth_code_cooldown", "wait", retryAfterMs = 25_000L) },
+                register = { _, _, _, _ -> error("unexpected") },
+                resetPassword = { _, _, _ -> error("unexpected") },
+            )
+            vm.open(RagentAuthMode.Register)
+            vm.emailChanged("cooldown@example.com")
+            vm.requestEmailCode()
+            runCurrent()
+            assertEquals(RagentAuthError.CodeCooldown, vm.state.value.error)
+            assertEquals(25, vm.state.value.codeCooldownSeconds)
+
+            vm.selectMode(RagentAuthMode.SignIn)
+            assertEquals(RagentAuthMode.SignIn, vm.state.value.mode)
+            assertEquals(0, vm.state.value.codeCooldownSeconds)
+            assertEquals(null, vm.state.value.error)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 }

@@ -41,4 +41,17 @@
     <string name="ragent_home_upload_failed">添付ファイルをアップロードできませんでした。もう一度お試しください。</string>
     <string name="ragent_home_steer_stashed">追記を送信できませんでした。新しい下書きはそのままです。</string>
     <string name="ragent_home_steer_remove">削除</string>
+    <string name="ragent_home_builtin_banner">内蔵モードでは限られたローカル情報のみ参照できます。</string>
+    <string name="ragent_home_upgrade_model">AI モデルを選択</string>
+    <string name="ragent_home_fix_runtime">設定を修復</string>
+    <string name="ragent_home_err_provider">選択したプロバイダーが利用できないかツールと一致しません。</string>
+    <string name="ragent_home_err_auth">プロバイダーの認証がないか期限切れです。</string>
+    <string name="ragent_home_err_catalog">このプロバイダーのモデル一覧を読み込めませんでした。</string>
+    <string name="ragent_home_err_model">選択したモデルは利用できません。</string>
+    <string name="ragent_home_err_effort">選択した推論強度はこのモデルに対応していません。</string>
+    <string name="ragent_home_err_broker">続行するにはデスクトップの Codex 制御サービスに接続してください。</string>
+    <string name="ragent_home_err_codex_account">先にこのパソコンで Codex アカウント認証を完了してください。</string>
+    <string name="ragent_home_err_isolated">このランタイムは分離されたアシスタント会話を実行できません。</string>
+    <string name="ragent_home_err_inference">応答を完了できませんでした。再試行してください。</string>
+    <string name="ragent_home_err_conflict">別の端末で設定が変更されたため最新状態を読み込みました。</string>
 </resources>

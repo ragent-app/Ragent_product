@@ -44,6 +44,39 @@ class ProviderManagementChoicesTest {
         rule.onNodeWithTag("provider-harness-unsupported").assertDoesNotExist()
     }
 
+    @Test fun refreshingRemoteInstancesDoesNotDisableToolsWhenSnapshotIsAvailable() {
+        val snapshot = ProviderInstanceSnapshot(
+            instance = ProviderInstance("win", "Windows"),
+            loading = false,
+            available = true,
+            snapshot = WebParitySnapshot(
+                providers = listOf(WebProvider("glm", "glm", "Codex", true)),
+                harnesses = listOf(
+                    WebHarness("codex", "Codex", installed = true),
+                    WebHarness("claude", "Claude Code", installed = true),
+                    WebHarness("qwen-code", "Qwen Code", installed = true, providerProtocols = listOf("openai-chat")),
+                ),
+                providerHarnessesLoaded = true,
+            ),
+        )
+        val slowRemote = ProviderInstanceSnapshot(ProviderInstance("mac", "Mac"), loading = true, available = false)
+        val state = WebParityUiState(
+            page = WebParityPage.ModelProviders,
+            refreshing = true,
+            providerCrossInstance = true,
+            providerTargetId = "win",
+            providerInstances = listOf(snapshot, slowRemote),
+            providers = snapshot.snapshot.providers,
+            harnesses = snapshot.snapshot.harnesses,
+            providerHarnessesLoaded = true,
+        )
+        rule.setContent { RagentTheme { WebParitySurface(WebParityPage.ModelProviders, state, {}, {}) } }
+        rule.onNodeWithText("Add provider").performClick()
+        rule.onNodeWithTag("provider-harness-codex").assertIsDisplayed().assertIsEnabled()
+        rule.onNodeWithTag("provider-harness-claude").assertIsDisplayed().assertIsEnabled()
+        rule.onNodeWithTag("provider-harness-more-tools").performScrollTo().assertIsDisplayed().assertIsEnabled()
+    }
+
     @Test fun noInstalledHarnessCannotCreateAProvider() {
         val state = WebParityUiState(page = WebParityPage.ModelProviders)
         rule.setContent { RagentTheme { WebParitySurface(WebParityPage.ModelProviders, state, {}, {}) } }

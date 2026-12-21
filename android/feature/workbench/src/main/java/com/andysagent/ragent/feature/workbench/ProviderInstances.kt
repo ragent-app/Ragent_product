@@ -13,6 +13,9 @@ data class ProviderInstanceSnapshot(
     val snapshot: WebParitySnapshot = WebParitySnapshot(),
     val rotation: Pair<Boolean, List<String>>? = null,
     val failure: ProviderInstanceFailure? = null,
+    val stale: Boolean = false,
+    val rotationFailure: Boolean = false,
+    val generation: Long = 0L,
 )
 
 enum class ProviderInstanceFailureKind {

@@ -709,5 +709,106 @@ if (process.env.RAGENT_TEST_PWSH) {
     assert.equal((await readFile(utf8Target, 'utf8')).replace(/^\uFEFF/, ''), '中文');
   }
 }
+
+// Set-Location static modeling: workspace repo navigation, && propagation, fail-stop vs dual-cwd, and fail-closed rejections.
+{
+  const repoDir = path.join(workspace, 'folder');
+  const insideFile = path.join(repoDir, 'inside.txt');
+  await writeFile(insideFile, 'clean branch\n');
+  const literalRepo = psLiteral(repoDir);
+  for (const cmd of [
+    `Set-Location ${literalRepo}; git status | Select-String clean`,
+    `Set-Location ${literalRepo} && git status | Select-String clean`,
+    `cd folder && Get-Content inside.txt`,
+    `sl ${literalRepo} -ErrorAction Stop; Get-Content inside.txt`,
+    `chdir ${literalRepo}; git status`,
+  ]) {
+    const res = await inspect(cmd);
+    assert.equal(res.complete, true, `${cmd}: complete (${res.reason || ''})`);
+    assert.equal(res.decision, 'allow', `${cmd}: allow`);
+    for (const riskMode of ['recommended', 'full-auto', 'conservative-auto', 'safe']) {
+      const gateRes = await decideWindowsApproval({
+        approvalId: 'ps-cd-allow',
+        providerMethod: 'session/request_permission',
+        kind: 'command',
+        params: { acpCommandTool: true, acpToolName: 'run_command', command: cmd, input: { command: cmd } },
+      }, {
+        provider: 'agy',
+        runtimeFamily: 'agy-acp',
+        cwd: workspace,
+        riskContext: context,
+        riskContextValid: true,
+        riskMode,
+      });
+      assert.equal(gateRes.decision, 'auto-allow', `${riskMode}: ${cmd}`);
+    }
+  }
+
+  // Non-fail-stop Set-Location with unattested initial cwd (Claude PowerShell) must fail under preCwd,
+  // whereas -ErrorAction Stop or && advances safely after resolving the explicit absolute target.
+  const unattestedCtx = { ...context, requireAbsolutePaths: true };
+  const nonFailStopRes = await analyzeWindowsPowerShell(`Set-Location ${literalRepo}; Get-Content inside.txt`, unattestedCtx);
+  assert.equal(nonFailStopRes.complete, false, '";" without -ErrorAction Stop must still check preCwd');
+  const failStopRes = await analyzeWindowsPowerShell(`Set-Location ${literalRepo} -ErrorAction Stop; Get-Content inside.txt`, unattestedCtx);
+  assert.equal(failStopRes.complete, true, '-ErrorAction Stop transitions unattested cwd after verified Set-Location');
+  assert.equal(decideWindowsPowerShellActions(failStopRes).decision, 'allow');
+  const andAndRes = await analyzeWindowsPowerShell(`Set-Location ${literalRepo} && Get-Content inside.txt`, unattestedCtx);
+  assert.equal(andAndRes.complete, true, '&& transitions unattested cwd after verified Set-Location');
+  assert.equal(decideWindowsPowerShellActions(andAndRes).decision, 'allow');
+
+  // Non-fail-stop Set-Location followed by reading a relative hard-linked sensitive target in preCwd must be blocked by dual-cwd check.
+  const dualDanger = await inspect(`Set-Location ${literalRepo}; Get-Content ordinary-link`);
+  assert.equal(dualDanger.decision, 'review', 'dual-cwd check catches hard link in preCwd');
+
+  // Dynamic, PSDrive, bare, pipeline, and out-of-workspace Set-Location must fail closed with windows_operand_unverified.
+  for (const unsafeCd of [
+    'Set-Location ..\\outside-folder; Get-Date',
+    'Set-Location HKLM:\\Software; Get-Date',
+    'Set-Location Env:; Get-Date',
+    'Set-Location $env:TEMP; Get-Date',
+    'Set-Location; Get-Date',
+    'Set-Location -; Get-Date',
+    "'folder' | Set-Location",
+  ]) {
+    const analyzed = await analyzeWindowsPowerShell(unsafeCd, context);
+    assert.equal(analyzed.complete, false, `${unsafeCd}: incomplete`);
+    const res = decideWindowsPowerShellActions(analyzed);
+    assert.equal(res.decision, 'review', `${unsafeCd}: review`);
+    const gateRes = await decideWindowsApproval({
+      approvalId: 'ps-cd-deny',
+      providerMethod: 'session/request_permission',
+      kind: 'command',
+      params: { acpCommandTool: true, acpToolName: 'run_command', command: unsafeCd, input: { command: unsafeCd } },
+    }, {
+      provider: 'agy',
+      runtimeFamily: 'agy-acp',
+      cwd: workspace,
+      riskContext: context,
+      riskContextValid: true,
+      riskMode: 'full-auto',
+    });
+    assert.equal(gateRes.decision, 'prompt', `${unsafeCd}: full-auto must deny`);
+    assert.equal(gateRes.risk?.reasons?.[0]?.code, 'windows_operand_unverified', `${unsafeCd}: windows_operand_unverified`);
+  }
+
+  // Protected / sensitive target produces policy prohibition, NOT recoverable windows_operand_unverified.
+  const sensitiveCd = `Set-Location ${psLiteral(path.join(workspace, 'sensitive-folder', '.ssh'))}; Get-Date`;
+  const sensitiveGate = await decideWindowsApproval({
+    approvalId: 'ps-cd-prot',
+    providerMethod: 'session/request_permission',
+    kind: 'command',
+    params: { acpCommandTool: true, acpToolName: 'run_command', command: sensitiveCd, input: { command: sensitiveCd } },
+  }, {
+    provider: 'agy',
+    runtimeFamily: 'agy-acp',
+    cwd: workspace,
+    riskContext: context,
+    riskContextValid: true,
+    riskMode: 'full-auto',
+  });
+  assert.equal(sensitiveGate.decision, 'prompt');
+  assert.notEqual(sensitiveGate.risk?.reasons?.[0]?.code, 'windows_operand_unverified');
+}
+
 await rm(root, { recursive: true, force: true });
 console.log('windows-powershell-actions: native AST and file policy checks passed');

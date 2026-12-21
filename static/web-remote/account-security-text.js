@@ -39,6 +39,16 @@ const labels = {
   lastChange: ['Verification settings updated','验证设置已更新','驗證設定已更新','認証設定を更新しました','인증 설정이 변경되었습니다','Verificación actualizada','Paramètres mis à jour'],
 };
 
+const AUTH_METHOD_ICONS = Object.freeze({
+  passkey: 'key-round',
+  email: 'mail',
+  totp: 'smartphone',
+});
+
+export function authMethodIcon(method) {
+  return AUTH_METHOD_ICONS[method] || 'key-round';
+}
+
 export function securityText(key) {
   const row = labels[key];
   return row?.[locales.indexOf(getLocale())] ?? row?.[0] ?? '';

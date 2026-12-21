@@ -6,7 +6,7 @@ import {
   renderMessageAttachments, uploadMessageAttachments,
 } from './chat-view.js';
 import { renderModelProvidersPage, providerIdentity } from './runtime-settings-view.js';
-import { ASSISTANT_TOOLS, createAssistantRuntime } from './assistant-runtime.js';
+import { ASSISTANT_TOOLS, assistantRuntimeErrorCopy, createAssistantRuntime } from './assistant-runtime.js';
 import { pearl, startMeter, stopMeter } from './assistant-art.js';
 
 const VOICE = '/api/responsibilities/voice/sessions';
@@ -74,7 +74,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     button.title = t(key);
   };
   let host = '', epoch = 0, session = '', recognition, mode = 'text', voiceGeneration = 0;
-  let pending = false, loading, initialized = false, providers, chosen, activeTurn;
+  let pending = false, loading, initialized = false, providers, chosen, activeTurn, readiness = null, lookupFailed = false;
   const failedTurns = new Set();
   let language, setupKey, accessMode, providerRequest = 0;
   const completed = new Set();
@@ -388,10 +388,12 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
   const mic = action('', () => mode === 'paused' ? startVoice() : pause());
   const close = action('', leave);
   controls.append(keyboard, signal, mic, close);
+  const runtimeBanner = el('div', 'assistant-runtime-banner');
+  runtimeBanner.hidden = true;
   composer.append(strip, add, field, expand, primary, controls, picker.imageInput, picker.fileInput, picker.captureInput);
   intro.append(ring, heading, guide, choices, firstModel, firstActions, next, hints, spoken);
   body.append(intro, history);
-  mount.append(body, composer, mirror);
+  mount.append(body, runtimeBanner, composer, mirror);
   const ready = () => state.connStatus === 'ready' && Boolean(state.activeComputer) && state.capabilities != null;
   const available = () => ready() && state.capabilities.assistantHome === true;
   const supportsRuntime = () => available() && state.capabilities.assistantRuntime === true;
@@ -403,7 +405,20 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }
       : { method: 'GET' });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.message || json.error || 'HTTP ' + res.status);
+    if (!res.ok) {
+      const err = new Error(json.message || json.error || 'HTTP ' + res.status);
+      Object.assign(err, {
+        status: res.status,
+        code: json.code || '',
+        failureStage: json.failureStage || null,
+        reasonCode: json.reasonCode || null,
+        invalidField: json.invalidField || null,
+        retryable: Boolean(json.retryable),
+        nextAction: json.nextAction || null,
+        requestId: json.requestId || null,
+      });
+      throw err;
+    }
     return json;
   }
   function renderIntro(portraitOrigin) {
@@ -424,8 +439,9 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     signal.classList.toggle('listening', mode === 'voice');
     if (moving) movePortrait(destination, from);
     updatePresence();
-    const empty = !history.childElementCount && !state.sessions.length;
-    const first = ready() && !voice && !completed.has(host) && empty;
+    const empty = !history.childElementCount;
+    const explicitBuiltin = readiness?.mode === 'builtin';
+    const first = ready() && !voice && !completed.has(host) && empty && !explicitBuiltin;
     const choosing = first && providers === false;
     const prepared = first && available() && providers === true && Boolean(chosen);
     const connecting = !state.directoryLoaded || state.connStatus === 'connecting' ||
@@ -452,6 +468,41 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     guide.textContent = t(choosing ? 'assistant.setup' : ready() ? assistantUnavailableKey(state.capabilities)
       : state.computers.length ? 'sessions.connect_prompt' : 'assistant.next');
     composer.hidden = choosing || !available();
+    const showRuntimeIssue = available() && !voice && !choosing && readiness?.mode === 'model' && readiness?.ready === false;
+    const showBuiltinHint = available() && !voice && !choosing && explicitBuiltin && !showRuntimeIssue;
+    const showLookupRetry = available() && !voice && lookupFailed && !showRuntimeIssue;
+    runtimeBanner.hidden = !showRuntimeIssue && !showBuiltinHint && !showLookupRetry;
+    runtimeBanner.classList.toggle('is-error', showRuntimeIssue || showLookupRetry);
+    if (showRuntimeIssue) {
+      const fixBtn = action('assistant-banner-btn', () => {
+        void runtime.openAtFailure(readiness, {
+          openTools,
+          onSelected: () => { initialized = false; update(); },
+          onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; },
+        });
+      });
+      fixBtn.textContent = t(readiness.retryable && readiness.nextAction === 'retry_catalog' ? 'devices.retry' : 'assistant.fix_runtime');
+      runtimeBanner.replaceChildren(
+        el('span', 'assistant-banner-text', assistantRuntimeErrorCopy(readiness) || t('assistant.err_provider')),
+        fixBtn,
+      );
+    } else if (showLookupRetry) {
+      const retryBtn = action('assistant-banner-btn', () => { lookupFailed = false; initialized = false; update(); });
+      retryBtn.textContent = t('devices.retry');
+      runtimeBanner.replaceChildren(el('span', 'assistant-banner-text', t('assistant.lookup_failed')), retryBtn);
+    } else if (showBuiltinHint) {
+      const upgradeBtn = action('assistant-banner-btn', () => {
+        runtime.choose({
+          openTools,
+          onSelected: () => { initialized = false; update(); },
+          onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; },
+        });
+      });
+      upgradeBtn.textContent = t('assistant.upgrade_model');
+      runtimeBanner.replaceChildren(el('span', 'assistant-banner-text', t('assistant.builtin_banner')), upgradeBtn);
+    } else {
+      runtimeBanner.replaceChildren();
+    }
     field.placeholder = t(canSteer() ? 'assistant.add_instruction' : 'assistant.ask');
     field.setAttribute('aria-label', field.placeholder);
     const hintKey = getLocale() + ':' + Boolean(state.projects.length);
@@ -702,13 +753,17 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
   }
   async function load(id) {
     try {
+      lookupFailed = false;
       // The singleton summary contains the runtime. Loading conversation history
       // must not block the settings or discard a saved choice on a history error.
-      const home = request(VOICE + '?assistantHome=1').then(result =>
+      const homeResult = request(VOICE + '?assistantHome=1');
+      const home = homeResult.then(result =>
         result.sessions?.find(s => s.contextSummary?.assistantHome === true) || null);
       if (supportsRuntime()) void runtime.refresh(null, home);
-      const saved = await home;
+      const result = await homeResult;
       if (!current(id)) return;
+      readiness = result.readiness || null;
+      const saved = result.sessions?.find(s => s.contextSummary?.assistantHome === true) || null;
       if (saved || session) {
         const detail = saved ? await request(VOICE + '/' + encodeURIComponent(saved.id) + '?turnLimit=100') : {};
         if (!current(id)) return;
@@ -741,7 +796,11 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       } else renderIntro();
       initialized = true;
     } catch (error) {
-      if (current(id)) showToast(error.message);
+      if (current(id)) {
+        lookupFailed = true;
+        renderIntro();
+        showToast(error.message);
+      }
     } finally {
       if (id === epoch) loading = null;
     }
@@ -1150,13 +1209,38 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       }
     } catch (error) {
       if (id !== epoch) return;
+      const msg = assistantRuntimeErrorCopy(error) || error.message;
+      const isRuntimeError = ['ASSISTANT_RUNTIME_UNAVAILABLE', 'ASSISTANT_RUNTIME_INVALID'].includes(error?.code) || Boolean(error?.nextAction);
+      if (isRuntimeError && error?.nextAction && error.nextAction !== 'retry_turn' && supportsRuntime()) {
+        // Update readiness banner and offer direct jump to the failing step while keeping the turn retryable.
+        readiness = {
+          ...(readiness || { mode: 'model' }),
+          mode: 'model',
+          ready: false,
+          failureStage: error.failureStage || null,
+          reasonCode: error.reasonCode || error.code || null,
+          invalidField: error.invalidField || null,
+          retryable: Boolean(error.retryable),
+          nextAction: error.nextAction,
+          requestId: error.requestId || null,
+        };
+        const fix = action('assistant-retry', () => {
+          void runtime.openAtFailure(error, {
+            openTools,
+            onSelected: () => showToast(t('assistant.model_ready')),
+            onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; },
+          });
+        });
+        fix.textContent = t('assistant.fix_runtime');
+        group.append(fix);
+      }
       // Keep already visible messages in order even if the transport drops.
       turn.retry = action('assistant-retry', () => void send(transcript, voice, turn));
       turn.retry.textContent = t('devices.retry');
       group.append(turn.retry);
       failedTurns.add(turn);
       if (voice) leave();
-      fit(); showToast(error.message);
+      fit(); showToast(msg);
     } finally {
       signalReady(null);
       previewing = false;
@@ -1249,7 +1333,8 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     if (!state.activeComputer) completed.clear();
     choices.dataset.detailToken = String(++providerRequest);
     choices.replaceChildren();
-    providers = chosen = setupKey = undefined;
+    providers = chosen = setupKey = readiness = undefined;
+    lookupFailed = false;
     release(drafts);
     drafts = [];
     for (const turn of [...failedTurns, activeTurn]) {
@@ -1284,6 +1369,7 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     // Providers and installed tools may have changed on another settings page.
     if (initialized && !loading && !pending && supportsRuntime()) void runtime.refresh();
     runtime.settings(target, { ...options, connect, openTools, first: !session && !completed.has(host),
+      onConfigSaved(res) { if (res?.readiness) readiness = res.readiness; renderIntro(); },
       home() {
         // An explicit start with the built-in assistant needs no AI provider.
         completed.add(host);

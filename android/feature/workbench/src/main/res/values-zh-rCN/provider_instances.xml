@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">此实例尚未安装对应运行工具，仍可编辑或删除配置。</string>
     <string name="pi_legacy">此实例尚未提供同步标识，配置暂时单独展示。</string>
     <string name="pi_offline_short">无法访问</string>
+    <string name="pi_target_switched_abort">已切换设备，请返回 %1$s 再提交保存。</string>
+    <string name="pi_rotation_error">轮换配置读取失败，不影响当前 Provider 使用。</string>
+    <string name="pi_stale_warning">刷新失败，当前展示的是上次读取的配置，请点击重试更新。</string>
 </resources>

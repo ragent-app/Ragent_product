@@ -155,7 +155,8 @@ data class AccountSessionDeviceDto(
 @Serializable
 data class CreateAccountSessionChallengeRequest(
     val requestId: String,
-    val device: AccountSessionDeviceDto,
+    val device: AccountSessionDeviceDto? = null,
+    val verifyOnly: Boolean = false,
 )
 
 @Serializable
@@ -168,6 +169,7 @@ data class CreateAccountSessionChallengeResponse(
     val browserTicket: String? = null,
     /** The Accounts server can redeliver the same signed completion within this bound. */
     val completionRecoveryWindowMs: Long = 0,
+    val verifyOnly: Boolean = false,
 )
 
 @Serializable
@@ -175,6 +177,28 @@ data class CompleteAccountSessionRequest(
     val transactionId: String,
     val requestId: String,
     val idToken: String,
+    val signature: String? = null,
+)
+
+@Serializable
+data class ProbeNativeLegacyDeviceRequest(
+    val bindingToken: String,
+    val legacyDeviceId: String,
+    val legacyPublicKeyFingerprint: String = "",
+)
+
+@Serializable
+data class ProbeNativeLegacyDeviceResponse(
+    val owned: Boolean = false,
+    val migratable: Boolean = false,
+    val accountOpaqueId: String = "",
+)
+
+@Serializable
+data class BindNativeDeviceSessionRequest(
+    val bindingToken: String,
+    val requestId: String,
+    val device: AccountSessionDeviceDto,
     val signature: String,
 )
 
@@ -197,6 +221,8 @@ data class CompleteAccountSessionResponse(
     val email: String? = null,
     /** Operator-owned demo presentation mode; absent servers retain restricted behavior. */
     val demoAccessMode: String? = null,
+    val accountOpaqueId: String? = null,
+    val registrationState: String? = null,
 )
 
 @Serializable
@@ -538,6 +564,8 @@ data class ConnectionBootstrapTurnReleaseResponseDto(
 data class ErrorResponseDto(
     val error: String? = null,
     val code: String? = null,
+    val recoveryAction: String? = null,
+    val retryAfterSeconds: Int? = null,
 )
 
 @Serializable

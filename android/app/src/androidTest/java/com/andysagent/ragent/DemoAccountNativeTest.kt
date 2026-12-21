@@ -72,7 +72,8 @@ class DemoAccountNativeTest {
             assertTrue(manager().logoutAccountSession())
             assertEquals(1, demoDisconnects)
             assertNull(config.accountSession.first()); assertNull(AndroidAccountCredentialStore(testContext).readToken())
-            assertEquals(normalDevice, manager().createGoogleChallenge("Normal phone").deviceId)
+            assertTrue(manager().createGoogleChallenge("Normal phone").verifyOnly)
+            assertEquals(normalDevice, config.getOrCreateAccountDeviceId())
             config.saveAccountSession(AccountSessionMetadata("acct_google_fixture", normalDevice, "cred_normal_fixture", "account-directory", "2099-01-01T00:00:00Z"))
             assertEquals(normalDevice, config.getOrCreateAccountDeviceId())
         } finally {

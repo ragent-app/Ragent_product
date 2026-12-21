@@ -22,8 +22,8 @@ function trimString(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function createError(code, message, statusCode = 400) {
-  return Object.assign(new Error(message), { code, statusCode });
+function createError(code, message, statusCode = 400, extra = {}) {
+  return Object.assign(new Error(message), { code, statusCode }, extra);
 }
 
 // Both stores return newest first. Use the same time window for enforcing
@@ -224,12 +224,18 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
         );
 
         const existingCred = (await client.query(
-          'select account_id from ragent_password_credentials where email_normalized = $1 limit 1',
+          `select c.account_id, a.deletion_requested_at,
+                  exists(select 1 from account_devices d where d.account_id = c.account_id and d.revoked_at is null) as has_active_device
+           from ragent_password_credentials c
+           join accounts a on a.account_id = c.account_id
+           where c.email_normalized = $1 limit 1`,
           [normalizedEmail],
         )).rows[0];
 
-        if (purpose === 'register' && existingCred) {
-          throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409);
+        if (purpose === 'register' && existingCred && (existingCred.has_active_device || existingCred.deletion_requested_at)) {
+          throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409, {
+            recoveryAction: 'sign_in',
+          });
         }
         if (purpose === 'reset_password' && !existingCred) {
           // Do not reveal whether an email is registered on password reset.
@@ -267,11 +273,90 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
 
       return transaction(async (client) => {
         const existing = (await client.query(
-          'select account_id from ragent_password_credentials where email_normalized = $1 for update',
+          `select c.*, a.provider, a.provider_subject, a.name as account_name, a.deletion_requested_at,
+                  exists(select 1 from account_devices d where d.account_id = c.account_id and d.revoked_at is null) as has_active_device
+           from ragent_password_credentials c
+           join accounts a on a.account_id = c.account_id
+           where c.email_normalized = $1 for update of c`,
           [normalizedEmail],
         )).rows[0];
+        if (existing && (existing.has_active_device || existing.deletion_requested_at)) {
+          throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409, {
+            recoveryAction: 'sign_in',
+          });
+        }
+
         if (existing) {
-          throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409);
+          const latest = (await client.query(
+            `select * from account_email_verifications
+             where email_normalized = $1 and purpose = 'register'
+             order by created_at desc limit 1 for update`,
+            [normalizedEmail],
+          )).rows[0];
+          if (!latest || new Date(latest.expires_at).getTime() <= nowMs) {
+            throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400, {
+              recoveryAction: 'resend_code',
+            });
+          }
+          if (!latest.consumed_at) {
+            if (latest.attempt_count >= latest.max_attempts) {
+              throw createError('ragent_auth_code_locked', 'Too many invalid verification attempts. Request a new code.', 429, {
+                recoveryAction: 'resend_code',
+              });
+            }
+            if (!sameHexHash(latest.code_hash, candidateHash)) {
+              await client.query(
+                'update account_email_verifications set attempt_count = attempt_count + 1 where verification_id = $1',
+                [latest.verification_id],
+              );
+              throw createError('ragent_auth_code_invalid', 'Incorrect verification code.', 400, {
+                recoveryAction: 'retry_code',
+              });
+            }
+            await client.query(
+              'update account_email_verifications set consumed_at = $2 where verification_id = $1',
+              [latest.verification_id, nowIso],
+            );
+            await client.query(
+              `update ragent_password_credentials
+               set password_hash = $2, password_salt = $3, password_algorithm = $4,
+                   password_updated_at = $5, updated_at = $5
+               where account_id = $1`,
+              [existing.account_id, passwordRecord.hash, passwordRecord.salt, passwordRecord.algorithm, nowIso],
+            );
+            if (trimString(displayName)) {
+              await client.query('update accounts set name = $2 where account_id = $1', [existing.account_id, safeName]);
+            }
+            return {
+              accountId: String(existing.account_id),
+              provider: String(existing.provider || 'ragent'),
+              providerSubject: String(existing.provider_subject || ''),
+              email: normalizedEmail,
+              name: trimString(displayName) ? safeName : String(existing.account_name || safeName),
+              registrationState: 'created_pending_binding',
+              recoveredPendingBinding: true,
+            };
+          }
+          const sameCode = sameHexHash(latest.code_hash, candidateHash);
+          const samePassword = sameCode && await verifyRagentPasswordHash(password, {
+            passwordHash: existing.password_hash,
+            passwordSalt: existing.password_salt,
+            passwordAlgorithm: existing.password_algorithm,
+          });
+          if (!samePassword) {
+            throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400, {
+              recoveryAction: 'resend_code',
+            });
+          }
+          return {
+            accountId: String(existing.account_id),
+            provider: String(existing.provider || 'ragent'),
+            providerSubject: String(existing.provider_subject || ''),
+            email: normalizedEmail,
+            name: String(existing.account_name || safeName),
+            registrationState: 'created_pending_binding',
+            recoveredPendingBinding: true,
+          };
         }
 
         const verification = (await client.query(
@@ -282,17 +367,23 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
         )).rows[0];
 
         if (!verification || new Date(verification.expires_at).getTime() <= nowMs) {
-          throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400);
+          throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400, {
+            recoveryAction: 'resend_code',
+          });
         }
         if (verification.attempt_count >= verification.max_attempts) {
-          throw createError('ragent_auth_code_locked', 'Too many invalid verification attempts. Request a new code.', 429);
+          throw createError('ragent_auth_code_locked', 'Too many invalid verification attempts. Request a new code.', 429, {
+            recoveryAction: 'resend_code',
+          });
         }
         if (!sameHexHash(verification.code_hash, candidateHash)) {
           await client.query(
             'update account_email_verifications set attempt_count = attempt_count + 1 where verification_id = $1',
             [verification.verification_id],
           );
-          throw createError('ragent_auth_code_invalid', 'Incorrect verification code.', 400);
+          throw createError('ragent_auth_code_invalid', 'Incorrect verification code.', 400, {
+            recoveryAction: 'retry_code',
+          });
         }
 
         const accountId = `acct_ragent_${randomBytes(24).toString('hex')}`;
@@ -320,6 +411,7 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
           providerSubject,
           email: normalizedEmail,
           name: safeName,
+          registrationState: 'created_pending_binding',
         };
       }, { lock: true });
     },
@@ -347,7 +439,10 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
       if (row?.locked_until && new Date(row.locked_until).getTime() > nowMs) {
         // Still run bounded KDF work to avoid leaking lock state via timing.
         await verifyRagentPasswordHash('invalid-ragent-password', null);
-        throw createError('ragent_auth_account_locked', 'Too many failed sign-in attempts. Try again later.', 429);
+        throw createError('ragent_auth_account_locked', 'Too many failed sign-in attempts. Try again later.', 429, {
+          recoveryAction: 'reset_password_or_wait',
+          retryAfterSeconds: Math.max(1, Math.ceil((new Date(row.locked_until).getTime() - nowMs) / 1000)),
+        });
       }
 
       const credentialView = row ? {
@@ -377,7 +472,9 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
             );
           });
         }
-        throw createError('ragent_auth_credentials_invalid', 'Incorrect email or password.', 401);
+        throw createError('ragent_auth_credentials_invalid', 'Incorrect email or password.', 401, {
+          recoveryAction: 'retry_or_reset',
+        });
       }
 
       await transaction(async (client) => {
@@ -545,7 +642,14 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
 
         const existingCred = creds.find((item) => item.emailNormalized === normalizedEmail);
         if (purpose === 'register' && existingCred) {
-          throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409);
+          const accountRow = draft.accounts?.find((item) => item.accountId === existingCred.accountId);
+          const hasActiveDevice = Array.isArray(draft.accountDevices)
+            && draft.accountDevices.some((device) => device.accountId === existingCred.accountId && !device.revokedAt);
+          if (hasActiveDevice || accountRow?.deletionRequestedAt) {
+            throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409, {
+              recoveryAction: 'sign_in',
+            });
+          }
         }
         if (purpose === 'reset_password' && !existingCred) {
           return { shouldSend: false, expiresAt: expiresAtIso };
@@ -588,8 +692,69 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
         const creds = getCreds(draft);
         const codes = getCodes(draft);
 
-        if (creds.some((item) => item.emailNormalized === normalizedEmail)) {
-          throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409);
+        const existingCred = creds.find((item) => item.emailNormalized === normalizedEmail);
+        if (existingCred) {
+          const accountRow = draft.accounts.find((item) => item.accountId === existingCred.accountId);
+          const hasActiveDevice = Array.isArray(draft.accountDevices)
+            && draft.accountDevices.some((device) => device.accountId === existingCred.accountId && !device.revokedAt);
+          if (hasActiveDevice || accountRow?.deletionRequestedAt) {
+            throw createError('ragent_auth_email_taken', 'An account with this email already exists.', 409, {
+              recoveryAction: 'sign_in',
+            });
+          }
+          const latest = codes
+            .filter((item) => item.emailNormalized === normalizedEmail && item.purpose === 'register')
+            .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+          if (!latest || Date.parse(latest.expiresAt || '') <= nowMs) {
+            throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400, {
+              recoveryAction: 'resend_code',
+            });
+          }
+          if (!latest.consumedAt) {
+            if (latest.attemptCount >= latest.maxAttempts) {
+              throw createError('ragent_auth_code_locked', 'Too many invalid verification attempts. Request a new code.', 429, {
+                recoveryAction: 'resend_code',
+              });
+            }
+            if (!sameHexHash(latest.codeHash, candidateHash)) {
+              latest.attemptCount += 1;
+              throw createError('ragent_auth_code_invalid', 'Incorrect verification code.', 400, {
+                recoveryAction: 'retry_code',
+              });
+            }
+            latest.consumedAt = nowIso;
+            existingCred.passwordHash = passwordRecord.hash;
+            existingCred.passwordSalt = passwordRecord.salt;
+            existingCred.passwordAlgorithm = passwordRecord.algorithm;
+            existingCred.passwordUpdatedAt = nowIso;
+            existingCred.updatedAt = nowIso;
+            if (accountRow && trimString(displayName)) accountRow.name = safeName;
+            return {
+              accountId: existingCred.accountId,
+              provider: String(accountRow?.provider || 'ragent'),
+              providerSubject: String(accountRow?.providerSubject || ''),
+              email: normalizedEmail,
+              name: accountRow?.name || safeName,
+              registrationState: 'created_pending_binding',
+              recoveredPendingBinding: true,
+            };
+          }
+          const sameCode = sameHexHash(latest.codeHash, candidateHash);
+          const samePassword = sameCode && await verifyRagentPasswordHash(password, existingCred);
+          if (!samePassword) {
+            throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400, {
+              recoveryAction: 'resend_code',
+            });
+          }
+          return {
+            accountId: existingCred.accountId,
+            provider: String(accountRow?.provider || 'ragent'),
+            providerSubject: String(accountRow?.providerSubject || ''),
+            email: normalizedEmail,
+            name: accountRow?.name || safeName,
+            registrationState: 'created_pending_binding',
+            recoveredPendingBinding: true,
+          };
         }
 
         const verification = codes
@@ -597,14 +762,20 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
 
         if (!verification || Date.parse(verification.expiresAt || '') <= nowMs) {
-          throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400);
+          throw createError('ragent_auth_code_expired', 'Verification code is invalid or expired.', 400, {
+            recoveryAction: 'resend_code',
+          });
         }
         if (verification.attemptCount >= verification.maxAttempts) {
-          throw createError('ragent_auth_code_locked', 'Too many invalid verification attempts. Request a new code.', 429);
+          throw createError('ragent_auth_code_locked', 'Too many invalid verification attempts. Request a new code.', 429, {
+            recoveryAction: 'resend_code',
+          });
         }
         if (!sameHexHash(verification.codeHash, candidateHash)) {
           verification.attemptCount += 1;
-          throw createError('ragent_auth_code_invalid', 'Incorrect verification code.', 400);
+          throw createError('ragent_auth_code_invalid', 'Incorrect verification code.', 400, {
+            recoveryAction: 'retry_code',
+          });
         }
 
         const accountId = `acct_ragent_${randomBytes(24).toString('hex')}`;
@@ -638,6 +809,7 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
           providerSubject,
           email: normalizedEmail,
           name: safeName,
+          registrationState: 'created_pending_binding',
         };
       });
     },
@@ -660,7 +832,10 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
       }
       if (snapshot.cred?.lockedUntil && Date.parse(snapshot.cred.lockedUntil) > nowMs) {
         await verifyRagentPasswordHash('invalid-ragent-password', null);
-        throw createError('ragent_auth_account_locked', 'Too many failed sign-in attempts. Try again later.', 429);
+        throw createError('ragent_auth_account_locked', 'Too many failed sign-in attempts. Try again later.', 429, {
+          recoveryAction: 'reset_password_or_wait',
+          retryAfterSeconds: Math.max(1, Math.ceil((Date.parse(snapshot.cred.lockedUntil) - nowMs) / 1000)),
+        });
       }
 
       const valid = await verifyRagentPasswordHash(password, snapshot.cred);
@@ -676,7 +851,9 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
             cred.updatedAt = nowIso;
           });
         }
-        throw createError('ragent_auth_credentials_invalid', 'Incorrect email or password.', 401);
+        throw createError('ragent_auth_credentials_invalid', 'Incorrect email or password.', 401, {
+          recoveryAction: 'retry_or_reset',
+        });
       }
 
       if (snapshot.cred.failedAttempts || snapshot.cred.lockedUntil) {

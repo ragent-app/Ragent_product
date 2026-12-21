@@ -40,4 +40,7 @@
     <string name="account_password_rate_error">Too many sign-in attempts. Wait one minute and try again.</string>
     <string name="account_password_network_error">Could not reach the sign-in service. Check your connection and try again.</string>
     <string name="account_password_dns_error">Your device could not find the sign-in server. Check your network or DNS settings and try again.</string>
+    <string name="ragent_auth_device_mismatch_error">This device key is already bound to another account. Retry sign-in to create a separate device binding.</string>
+    <string name="ragent_auth_binding_revoked_error">This device binding was revoked. Re-authenticate and confirm a new device binding.</string>
+    <string name="ragent_auth_binding_expired_error">The device binding session expired. Please sign in again.</string>
 </resources>

@@ -14,13 +14,16 @@ const challengeLimit = 4096;
 const token = () => randomBytes(32).toString('base64url');
 const digest = input => createHash('sha256').update(input).digest();
 const enabled = state => methods.filter(method => !!state[method]);
-const failure = (name, statusCode = 400) => Object.assign(new Error('Account verification could not be completed.'), {
-  code: 'ragent_mfa_' + name, statusCode,
+const failure = (name, statusCode = 400, extra = {}) => Object.assign(new Error('Account verification could not be completed.'), {
+  code: 'ragent_mfa_' + name, statusCode, ...extra,
 });
-const invalid = () => failure('invalid');
-const expired = () => failure('expired', 410);
-const limited = () => failure('rate_limited', 429);
-const unavailable = () => failure('unavailable', 503);
+const invalid = (recoveryAction = 'retry_factor') => failure('invalid', 400, { recoveryAction });
+const expired = () => failure('expired', 410, { recoveryAction: 'sign_in' });
+const limited = (retryAfterSeconds) => failure('rate_limited', 429, {
+  recoveryAction: 'wait',
+  ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? { retryAfterSeconds } : {}),
+});
+const unavailable = () => failure('unavailable', 503, { recoveryAction: 'choose_other_method' });
 
 // Only the Play App Signing and GitHub APK certificates in the production DAL.
 const androidOrigins = [
@@ -235,7 +238,7 @@ export function createLoginFactors({ passwordStore, emailSender, issuer, allowed
       const result = await withAccount(selector, async (identity, state, updated) => {
         if (kind !== 'direct') {
           current(entry, state, updated);
-          if (state.blockedUntil > clock()) throw limited();
+          if (state.blockedUntil > clock()) throw limited(Math.max(1, Math.ceil((state.blockedUntil - clock()) / 1000)));
         }
         if (entry.until <= clock()) throw expired();
         if (!await check(entry, answer, state, identity)) {
@@ -245,10 +248,11 @@ export function createLoginFactors({ passwordStore, emailSender, issuer, allowed
             if (state.failures.length >= 10) state.blockedUntil = clock() + lifetime;
             if (++entry.attempts >= 5 || state.blockedUntil > clock()) {
               pending.delete(entry.id);
-              return { error: limited() };
+              const retrySec = state.blockedUntil > clock() ? Math.max(1, Math.ceil((state.blockedUntil - clock()) / 1000)) : undefined;
+              return { error: limited(retrySec) };
             }
           }
-          return { error: invalid() };
+          return { error: invalid(kind === 'direct' ? 'use_password' : 'retry_factor') };
         }
         if (kind === 'setup') state.version = (state.version || 0) + 1;
         delete state.failures;
@@ -261,7 +265,7 @@ export function createLoginFactors({ passwordStore, emailSender, issuer, allowed
   }
   async function login({ channel, transactionId, proof, email, password, secondFactor, passkey }) {
     if (passkey) {
-      if (secondFactor || password) throw invalid();
+      if (secondFactor || password) throw invalid('use_password');
       const result = await consume('direct', JSON.stringify([channel,transactionId]), { ...passkey, method: 'passkey' });
       return result.identity;
     }

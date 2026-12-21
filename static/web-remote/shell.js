@@ -45,6 +45,7 @@ import { configureWelcome, openWelcomeGuide } from './onboarding.js';
 import { view, control, group, empty, projectHeader, projectGroup, sessionGroup } from './workbench-ui.js';
 
 const LAST_INSTANCE_KEY = 'ragent.webRemote.lastInstanceId';
+const AUTH_EPOCH_STORAGE_KEY = 'ragent.webRemote.authEpoch';
 const DESKTOP_BREAKPOINT = 1140;
 const STAGES = [
   'creating_rendezvous',
@@ -186,6 +187,7 @@ const els = {
 // ---- App State ----
 const state = {
   deviceIdentity: null,
+  accountOpaqueId: '',
   transport: null,
   currentChallenge: null,
   connectAbort: null,
@@ -1452,11 +1454,29 @@ async function refreshConnectionCapabilities() {
   if (state.tab === 'home' || (state.tab === 'settings' && state.settingsPage === 'assistant')) renderCurrentTab();
 }
 
-async function ensureTransport() {
-  if (!state.deviceIdentity && !isLocalHostMode) {
-    state.deviceIdentity = await loadOrCreateBrowserDeviceIdentity();
+function broadcastAuthEpoch(accountOpaqueId = '') {
+  try {
+    localStorage.setItem(AUTH_EPOCH_STORAGE_KEY, JSON.stringify({
+      accountOpaqueId: String(accountOpaqueId || ''),
+      at: Date.now(),
+    }));
+  } catch {}
+}
+
+async function ensureTransport({ accountOpaqueId = state.accountOpaqueId, knownLegacyDeviceId = '' } = {}) {
+  if (!isLocalHostMode && !state.deviceIdentity && accountOpaqueId) {
+    state.deviceIdentity = await loadOrCreateBrowserDeviceIdentity({
+      accountOpaqueId,
+      knownLegacyDeviceId,
+    });
+  }
+  if (state.transport && !isLocalHostMode && state.deviceIdentity
+    && state.transport.deviceIdentity?.deviceId !== state.deviceIdentity.deviceId) {
+    state.transport.disconnect?.({ releaseTurn: true, silent: true });
+    state.transport = null;
   }
   if (!state.transport) {
+    if (!isLocalHostMode && !state.deviceIdentity) return;
     const onAuthRequired = () => {
       clearSignedInState();
       void showLoginView(t('login.auth_invalid'));
@@ -3865,7 +3885,10 @@ function loginFeedback(message = '', source = '', success = false) {
 }
 
 function accountError(error, fallback) {
-  if (error?.code?.startsWith('ragent_auth_') || expiredLogin(error) ||
+  if (error?.code === 'owner_auth_account_device_mismatch') return t('login.device_mismatch');
+  if (error?.code === 'owner_auth_binding_revoked') return t('login.binding_revoked');
+  if (['owner_auth_binding_expired', 'owner_auth_binding_mismatch'].includes(error?.code)) return t('login.binding_expired');
+  if (error?.code?.startsWith('ragent_auth_') || error?.code?.startsWith('ragent_mfa_') || expiredLogin(error) ||
       error?.status === 429 || error?.status >= 500 || error instanceof TypeError) {
     return verificationError(error);
   }
@@ -3910,7 +3933,7 @@ async function loadFreshChallenge(generation) {
     void prepareGoogleLogin(challenge, generation);
     return challenge;
   } catch (err) {
-    if (generation === loginGeneration && !els.loginError.textContent) loginFeedback(t('login.service_unavailable'));
+    if (generation === loginGeneration && !els.loginError.textContent) loginFeedback(t('login.service_unavailable'), 'challenge_load');
     return null;
   }
 }
@@ -3936,7 +3959,7 @@ function googleLoginUnavailable() {
   // Loading GSI is independent of the user's current login method.
   if (els.loginView.dataset.page === 'account' && !els.loginView.hidden &&
       !passkeyLogin && !els.loginError.textContent) {
-    loginFeedback(t('login.google_load_failed'), 'google');
+    loginFeedback(t('login.google_load_failed'), 'google_load');
   }
 }
 
@@ -4015,8 +4038,6 @@ async function showLoginView(errorMessage = '') {
   els.resetPasswordForm.hidden = true;
 
   try {
-    await ensureTransport();
-    if (generation !== loginGeneration) return;
     const challenge = await ensureLoginChallenge();
     if (!challenge || generation !== loginGeneration) return;
     // The password form and registration must work while Google is loading
@@ -4031,7 +4052,7 @@ async function showLoginView(errorMessage = '') {
 
   } catch (error) {
     if (generation !== loginGeneration) return;
-    loginFeedback(t('login.service_unavailable'));
+    loginFeedback(t('login.service_unavailable'), 'challenge_load');
   }
 }
 
@@ -4049,11 +4070,11 @@ async function prepareGoogleLogin(challenge, generation) {
         if (!current() || !response?.credential || passkeyLogin || els.loginView.dataset.page !== 'account') return;
         loginFeedback();
         try {
-          await cloudAuth.loginWithGoogle({
+          const result = await cloudAuth.loginWithGoogle({
             challengeId: challenge.challengeId, nonce: challenge.nonce, csrfToken: challenge.csrfToken,
-            idToken: response.credential, deviceIdentity: state.deviceIdentity,
+            idToken: response.credential,
           });
-          await enterSignedInApp({ autoConnectLast: true });
+          await completeAuthenticatedSignIn(result, { autoConnectLast: true });
         } catch (err) {
           if (!current()) return;
           loginFeedback(accountError(err, 'login.google_failed'), 'google');
@@ -4067,6 +4088,23 @@ async function prepareGoogleLogin(challenge, generation) {
     console.error('[ragent-web-remote] Google Sign-In init failed:', gsiError);
     googleLoginUnavailable();
   }
+}
+
+async function completeAuthenticatedSignIn(result, { autoConnectLast = true } = {}) {
+  const nextAccountOpaqueId = String(result?.accountOpaqueId || result?.account?.accountOpaqueId || '').trim();
+  const nextIdentity = result?.deviceIdentity || null;
+  if (state.transport) {
+    state.transport.disconnect?.({ releaseTurn: true, silent: true });
+    state.transport = null;
+  }
+  state.accountOpaqueId = nextAccountOpaqueId;
+  state.deviceIdentity = nextIdentity;
+  await ensureTransport({
+    accountOpaqueId: nextAccountOpaqueId,
+    knownLegacyDeviceId: result?.device?.deviceId || '',
+  });
+  broadcastAuthEpoch(nextAccountOpaqueId);
+  await enterSignedInApp({ autoConnectLast });
 }
 
 async function enterSignedInApp({ autoConnectLast = true } = {}) {
@@ -4124,6 +4162,11 @@ function clearSignedInState() {
   els.settingsOverviewMount.replaceChildren();
   state.activeChatProjectId = '';
   state.transport?.disconnect?.({ releaseTurn: true, silent: true });
+  state.transport = null;
+  state.deviceIdentity = null;
+  state.accountOpaqueId = '';
+  state.realtimeUnsub?.();
+  state.realtimeUnsub = null;
   state.directoryLoaded = state.catalogLoading = false;
   state.allDevices = [];
   state.computers = [];
@@ -4157,6 +4200,7 @@ function clearSignedInState() {
 async function handleLogout() {
   clearSignedInState();
   await cloudAuth.logout().catch(() => {});
+  broadcastAuthEpoch('');
   await showLoginView();
 }
 
@@ -4292,11 +4336,11 @@ function wireEvents() {
       const credential = await usePasskey(options.publicKey, signal);
       if (signal.aborted) return;
       const result = await cloudAuth.loginWithPassword({
-        ...ch, passkey: {id: options.id, credential}, deviceIdentity: state.deviceIdentity, signal,
+        ...ch, passkey: {id: options.id, credential}, signal,
       });
       if (signal.aborted) return;
       if (result.status === 'verification_required') return continueLogin(result);
-      await enterSignedInApp({ autoConnectLast: true });
+      await completeAuthenticatedSignIn(result, { autoConnectLast: true });
     } catch (error) {
       if (signal.aborted) return;
       loginFeedback(verificationError(error), 'passkey');
@@ -4307,11 +4351,12 @@ function wireEvents() {
   });
 
   function continueLogin(result) {
-    verifyLogin(cloudAuth, result, () => enterSignedInApp({ autoConnectLast: true }), reason => {
+    verifyLogin(cloudAuth, result, (verified) => completeAuthenticatedSignIn(verified, { autoConnectLast: true }), (reason, err) => {
       const fromPasskey = els.loginView.dataset.page === 'account';
       loginFeedback(reason === 'expired' ? securityText('expired')
         : reason === 'limited' ? securityText('limit')
-          : reason === 'unavailable' ? t('login.service_unavailable') : '', fromPasskey ? 'passkey' : '');
+          : reason === 'error' ? accountError(err, 'login.password_failed')
+            : reason === 'unavailable' ? t('login.service_unavailable') : '', fromPasskey ? 'passkey' : '');
       (fromPasskey ? passkeyLoginButton : els.loginPassword)?.focus({ preventScroll: true });
       void renewLoginChallenge();
     });
@@ -4332,14 +4377,13 @@ function wireEvents() {
         csrfToken: ch.csrfToken,
         username: els.loginUsername.value.trim(),
         password: els.loginPassword.value,
-        deviceIdentity: state.deviceIdentity,
       });
       els.loginPassword.value = '';
       if (result.status === 'verification_required') {
         if (els.loginView.dataset.page === 'login') continueLogin(result);
         return;
       }
-      await enterSignedInApp({ autoConnectLast: true });
+      await completeAuthenticatedSignIn(result, { autoConnectLast: true });
     } catch (error) {
       if (els.loginView.dataset.page === 'login') loginFeedback(accountError(error, 'login.password_failed'));
       await renewLoginChallenge();
@@ -4356,7 +4400,7 @@ function wireEvents() {
     try {
       const ch = await ensureLoginChallenge();
       if (!ch || els.loginView.dataset.page !== 'register') return;
-      await cloudAuth.registerWithEmail({
+      const result = await cloudAuth.registerWithEmail({
         challengeId: ch.challengeId,
         nonce: ch.nonce,
         csrfToken: ch.csrfToken,
@@ -4364,10 +4408,9 @@ function wireEvents() {
         code: els.registerCode.value.trim(),
         password: els.registerPassword.value,
         displayName: els.registerDisplayName.value.trim(),
-        deviceIdentity: state.deviceIdentity,
       });
       els.registerPassword.value = '';
-      await enterSignedInApp({ autoConnectLast: true });
+      await completeAuthenticatedSignIn(result, { autoConnectLast: true });
     } catch (error) {
       if (els.loginView.dataset.page === 'register') loginFeedback(accountError(error, 'login.register_failed'));
       await renewLoginChallenge();
@@ -4545,6 +4588,22 @@ function wireEvents() {
     } else if (event.key === LANGUAGE_STORAGE_KEY) {
       state.language = applyShellLanguage(event.newValue || 'auto', { persist: false });
       applyLocaleRefresh();
+    } else if (event.key === AUTH_EPOCH_STORAGE_KEY && !isLocalHostMode) {
+      void (async () => {
+        const session = await cloudAuth.getSession().catch(() => null);
+        if (!session?.authenticated) {
+          if (!els.appShell.hidden || state.accountOpaqueId) {
+            clearSignedInState();
+            await showLoginView(t('login.expired'));
+          }
+          return;
+        }
+        const nextOpaqueId = String(session.account?.accountOpaqueId || session.accountOpaqueId || '').trim();
+        if (els.appShell.hidden || nextOpaqueId !== state.accountOpaqueId) {
+          clearSignedInState();
+          await completeAuthenticatedSignIn(session, { autoConnectLast: true });
+        }
+      })();
     }
   });
 
@@ -4587,13 +4646,12 @@ async function bootstrap() {
   applyShellTheme(state.theme, { persist: false });
   wireEvents();
   showTopLevelScreen('loading');
-  await ensureTransport();
   const session = await cloudAuth.getSession().catch(() => null);
   if (!session?.authenticated) {
     await showLoginView();
     return;
   }
-  await enterSignedInApp({ autoConnectLast: true });
+  await completeAuthenticatedSignIn(session, { autoConnectLast: true });
 }
 
 void bootstrap();

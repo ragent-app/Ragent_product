@@ -36,4 +36,7 @@
     <string name="account_password_rate_error">Trop de tentatives de connexion. Réessayez dans une minute.</string>
     <string name="account_password_network_error">Le service de connexion est inaccessible. Vérifiez votre connexion et réessayez.</string>
     <string name="account_password_dns_error">Impossible de trouver l’adresse du serveur de connexion. Vérifiez les paramètres réseau ou DNS et réessayez.</string>
+    <string name="ragent_auth_device_mismatch_error">Cette clé d’appareil est déjà liée à un autre compte. Reconnectez-vous pour créer une liaison d’appareil distincte.</string>
+    <string name="ragent_auth_binding_revoked_error">Cette liaison d’appareil a été révoquée. Réauthentifiez-vous et confirmez une nouvelle liaison d’appareil.</string>
+    <string name="ragent_auth_binding_expired_error">La session de liaison d’appareil a expiré. Veuillez vous reconnecter.</string>
 </resources>

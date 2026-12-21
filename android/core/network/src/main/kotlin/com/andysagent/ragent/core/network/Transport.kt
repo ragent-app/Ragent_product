@@ -94,6 +94,8 @@ class ApiException(
     /** Server-provided delay for retryable responses, in milliseconds. */
     val retryAfterMs: Long? = null,
     val headers: Map<String, String> = emptyMap(),
+    val errorDetails: Map<String, String> = emptyMap(),
+    val recoveryAction: String? = null,
 ) : RuntimeException(message)
 
 enum class ActiveCarrier {

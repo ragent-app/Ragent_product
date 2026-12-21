@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,40 +10,175 @@ import { error } from './responsibility-store.mjs';
 import { runDetachedAssistantPrompt } from './session-detached-assistant.mjs';
 import { prepareHomeAttachments } from './home-assistant-attachments.mjs';
 
-const invalid = () => error('Invalid assistant runtime selection', 400, 'ASSISTANT_RUNTIME_INVALID');
-const unavailable = () => error('The selected assistant runtime is unavailable', 409, 'ASSISTANT_RUNTIME_UNAVAILABLE');
+function runtimeError(message, statusCode, code, details = {}) {
+  const err = error(message, statusCode, code);
+  err.failureStage = details.failureStage || null;
+  err.reasonCode = details.reasonCode || null;
+  err.invalidField = details.invalidField || null;
+  err.retryable = Boolean(details.retryable);
+  err.nextAction = details.nextAction || null;
+  err.requestId = details.requestId || `req_${randomUUID().slice(0, 12)}`;
+  return err;
+}
+
+const invalid = (details = {}) => runtimeError('Invalid assistant runtime selection', 400, 'ASSISTANT_RUNTIME_INVALID', details);
+const unavailable = (message = 'The selected assistant runtime is unavailable', details = {}) =>
+  runtimeError(message, 409, 'ASSISTANT_RUNTIME_UNAVAILABLE', details);
 
 // An explicit null switches back to local rules. Only persist canonical public
 // catalog identifiers. Credentials, executable names and paths are host-owned.
-export async function resolveHomeRuntime(selection) {
+export async function resolveHomeRuntime(selection, { requestId = `req_${randomUUID().slice(0, 12)}` } = {}) {
   if (selection === null) return null;
-  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw invalid();
+  if (!selection || typeof selection !== 'object' || Array.isArray(selection)) {
+    throw invalid({ failureStage: 'harness', reasonCode: 'RUNTIME_SELECTION_INVALID', nextAction: 'select_harness', requestId });
+  }
   const { providerProfile, model = '', effort = '' } = selection;
   const tool = selection.tool === 'claude-bidi' ? 'claude' : selection.tool;
-  if (!['claude', 'codex'].includes(tool) || typeof providerProfile !== 'string'
-      || !/^[a-z0-9_.-]{1,160}$/i.test(providerProfile)
-      || typeof model !== 'string' || model.length > 512
-      || typeof effort !== 'string' || effort.length > 40) throw invalid();
+  if (!['claude', 'codex'].includes(tool)) {
+    throw invalid({ failureStage: 'harness', reasonCode: 'RUNTIME_SELECTION_INVALID', invalidField: 'tool', nextAction: 'select_harness', requestId });
+  }
+  if (typeof providerProfile !== 'string' || !/^[a-z0-9_.-]{1,160}$/i.test(providerProfile)) {
+    throw invalid({ failureStage: 'provider', reasonCode: 'PROVIDER_MISSING', invalidField: 'providerProfile', nextAction: 'configure_provider', requestId });
+  }
+  if (typeof model !== 'string' || model.length > 512) {
+    throw invalid({ failureStage: 'model', reasonCode: 'MODEL_MISSING', invalidField: 'model', nextAction: 'select_model', requestId });
+  }
+  if (typeof effort !== 'string' || effort.length > 40) {
+    throw invalid({ failureStage: 'effort', reasonCode: 'EFFORT_UNSUPPORTED', invalidField: 'effort', nextAction: 'select_effort', requestId });
+  }
 
   const registry = createNativeProviderRegistry({ configDir: CONFIG_DIR });
   const profile = await registry.getProviderProfile(providerProfile).catch(() => null);
-  if (!profile || profile.enabled === false || profile.agentType !== tool) throw unavailable();
+  if (!profile) {
+    throw unavailable('The selected assistant provider is unavailable', {
+      failureStage: 'provider', reasonCode: 'PROVIDER_MISSING', invalidField: 'providerProfile', nextAction: 'configure_provider', requestId,
+    });
+  }
+  if (profile.enabled === false || profile.status === 'disabled') {
+    throw unavailable('The selected assistant provider is disabled', {
+      failureStage: 'provider', reasonCode: 'PROVIDER_DISABLED', invalidField: 'providerProfile', nextAction: 'configure_provider', requestId,
+    });
+  }
+  if (profile.agentType !== tool) {
+    throw unavailable('The selected assistant provider does not match the tool', {
+      failureStage: 'provider', reasonCode: 'PROVIDER_HARNESS_MISMATCH', invalidField: 'providerProfile', nextAction: 'configure_provider', requestId,
+    });
+  }
   const auth = await registry.getAuthProfile(profile.authProfileId).catch(() => null);
-  if (!auth || auth.enabled === false) throw unavailable();
+  if (!auth) {
+    throw unavailable('Authorization for the selected provider is missing', {
+      failureStage: 'auth', reasonCode: 'AUTH_MISSING', invalidField: 'providerProfile', nextAction: 'reauthorize_provider', requestId,
+    });
+  }
+  if (auth.enabled === false || profile.status === 'needs-login' || profile.status === 'refresh-conflict') {
+    throw unavailable('Authorization for the selected provider has expired or is disabled', {
+      failureStage: 'auth', reasonCode: 'AUTH_EXPIRED', invalidField: 'providerProfile', nextAction: 'reauthorize_provider', requestId,
+    });
+  }
   assertWorkbenchExecution({ agentType: tool, providerProfileId: providerProfile, authType: auth.authType });
 
-  const catalog = await getModelsForTool(tool, { providerProfile }).catch(() => null);
+  let catalog = null;
+  let catalogFailed = false;
+  try {
+    catalog = await getModelsForTool(tool, { providerProfile });
+  } catch {
+    catalogFailed = true;
+  }
+  if (catalogFailed || !catalog || !Array.isArray(catalog.models)) {
+    throw unavailable('Could not load available models for the selected provider', {
+      failureStage: 'model_catalog', reasonCode: 'MODEL_CATALOG_FETCH_FAILED', invalidField: 'model', retryable: true, nextAction: 'retry_catalog', requestId,
+    });
+  }
   const suffix = '@' + providerProfile;
-  const entries = catalog?.models?.filter(entry => entry.id?.endsWith(suffix)) || [];
+  const entries = catalog.models.filter(entry => entry.id?.endsWith(suffix));
   const requested = model || profile.modelPolicy?.defaultModel || catalog?.defaultModel;
   const match = requested && entries.find(row => row.id === requested || row.id === requested + suffix);
   const selected = match || (!model && entries[0]);
-  if (!selected || !/^[a-z0-9][a-z0-9_.:/+@\[\]-]*$/i.test(selected.id)) throw unavailable();
+  if (!selected || !/^[a-z0-9][a-z0-9_.:/+@\[\]-]*$/i.test(selected.id)) {
+    throw unavailable('The selected model is unavailable for this provider', {
+      failureStage: 'model', reasonCode: 'MODEL_MISSING', invalidField: 'model', nextAction: 'select_model', requestId,
+    });
+  }
   const levels = selected.effortLevels?.length ? selected.effortLevels :
     selected.capabilities?.effort?.levels?.length ? selected.capabilities.effort.levels : selected.reasoning?.levels || [];
-  if (effort && (!/^[a-z0-9_-]+$/i.test(effort) || !levels.includes(effort))) throw invalid();
+  if (effort && (!/^[a-z0-9_-]+$/i.test(effort) || !levels.includes(effort))) {
+    throw invalid({
+      failureStage: 'effort', reasonCode: 'EFFORT_UNSUPPORTED', invalidField: 'effort', nextAction: 'select_effort', requestId,
+    });
+  }
   assertWorkbenchExecution({ agentType: tool, providerProfileId: providerProfile, authType: auth.authType, model: selected.id });
   return { tool, providerProfile, model: selected.id, effort };
+}
+
+export async function inspectHomeRuntimeReadiness(session = null, { requestId = `req_${randomUUID().slice(0, 12)}` } = {}) {
+  const summary = session?.contextSummary || {};
+  const configVersion = Number(session?.rowVersion || 0);
+  const runtimeSelection = summary.runtime || null;
+  const mode = summary.assistantMode === 'builtin'
+    ? 'builtin'
+    : (summary.assistantMode === 'model' || runtimeSelection)
+      ? 'model'
+      : 'unconfigured';
+  if (mode === 'unconfigured') {
+    return {
+      schemaVersion: 1,
+      requestId,
+      configVersion,
+      mode: 'unconfigured',
+      runtime: null,
+      ready: false,
+      failureStage: null,
+      reasonCode: null,
+      invalidField: null,
+      retryable: false,
+      nextAction: 'configure_runtime',
+    };
+  }
+  if (mode === 'builtin') {
+    return {
+      schemaVersion: 1,
+      requestId,
+      configVersion,
+      mode: 'builtin',
+      runtime: null,
+      ready: true,
+      failureStage: null,
+      reasonCode: null,
+      invalidField: null,
+      retryable: false,
+      nextAction: null,
+    };
+  }
+  try {
+    const resolved = await resolveHomeRuntime(runtimeSelection, { requestId });
+    return {
+      schemaVersion: 1,
+      requestId,
+      configVersion,
+      mode: 'model',
+      runtime: resolved,
+      ready: true,
+      failureStage: null,
+      reasonCode: null,
+      invalidField: null,
+      retryable: false,
+      nextAction: null,
+    };
+  } catch (cause) {
+    return {
+      schemaVersion: 1,
+      requestId: cause?.requestId || requestId,
+      configVersion,
+      mode: 'model',
+      runtime: runtimeSelection,
+      ready: false,
+      failureStage: cause?.failureStage || 'provider',
+      reasonCode: cause?.reasonCode || 'PROVIDER_MISSING',
+      invalidField: cause?.invalidField || null,
+      retryable: Boolean(cause?.retryable),
+      nextAction: cause?.nextAction || 'configure_provider',
+    };
+  }
 }
 
 // All app-authored instructions and metadata are English. Only the user's
@@ -98,7 +234,7 @@ function conversationHistory(turns, scope, runtime) {
   return history;
 }
 
-export async function answerHomeQuestion({ session, runtime, historyTurns, utterance, language, onTimeline, bindSteer, attachmentRefs = [] }) {
+export async function answerHomeQuestion({ session, runtime, historyTurns, utterance, language, onTimeline, bindSteer, attachmentRefs = [], requestId = `req_${randomUUID().slice(0, 12)}` }) {
   const { files, media, attachments } = await prepareHomeAttachments(session.id, attachmentRefs, runtime.tool);
   // A steer is acknowledged by its native input ID. Keep the original UI
   // text and public references separate from the expanded provider input.
@@ -142,14 +278,34 @@ export async function answerHomeQuestion({ session, runtime, historyTurns, utter
       bindSteer: bindSteer ? connect : undefined,
       usageTracking: { operation: 'home_assistant' },
     });
-    if (!response?.trim()) throw unavailable();
+    if (!response?.trim()) {
+      throw runtimeError('The assistant returned an empty reply', 503, 'ASSISTANT_INFERENCE_FAILED', {
+        failureStage: 'inference', reasonCode: 'INFERENCE_EMPTY', retryable: true, nextAction: 'retry_turn', requestId,
+      });
+    }
     return { text: response.trim(), conversationScope, timeline, attachments };
   } catch (cause) {
-    if (['CODEX_CONTROL_BROKER_REQUIRED', 'CODEX_CONTROL_ACCOUNT_UNVERIFIED',
-      'ASSISTANT_RUNTIME_UNAVAILABLE'].includes(cause?.code)) throw unavailable();
+    if (cause?.code === 'ASSISTANT_INFERENCE_FAILED' && cause?.failureStage) throw cause;
+    if (cause?.code === 'CODEX_CONTROL_BROKER_REQUIRED') {
+      throw unavailable('Codex desktop control connection is required', {
+        failureStage: 'control_broker', reasonCode: 'CODEX_CONTROL_BROKER_REQUIRED', retryable: true, nextAction: 'check_codex_broker', requestId,
+      });
+    }
+    if (cause?.code === 'CODEX_CONTROL_ACCOUNT_UNVERIFIED') {
+      throw unavailable('The selected Codex account could not be verified', {
+        failureStage: 'control_broker', reasonCode: 'CODEX_CONTROL_ACCOUNT_UNVERIFIED', retryable: false, nextAction: 'verify_codex_account', requestId,
+      });
+    }
+    if (cause?.code === 'ASSISTANT_RUNTIME_UNAVAILABLE') {
+      throw unavailable('The selected assistant runtime is unavailable', {
+        failureStage: 'harness', reasonCode: cause?.reasonCode || 'ISOLATED_THREAD_UNSUPPORTED', retryable: false, nextAction: 'switch_runtime', requestId,
+      });
+    }
     console.warn('[home-assistant] %s failed during %s', runtime.tool,
       conversationScope ? 'inference' : 'provider preparation');
-    throw error('The assistant could not complete this request', 503, 'ASSISTANT_INFERENCE_FAILED');
+    throw runtimeError('The assistant could not complete this request', 503, 'ASSISTANT_INFERENCE_FAILED', {
+      failureStage: 'inference', reasonCode: 'INFERENCE_FAILED', retryable: true, nextAction: 'retry_turn', requestId,
+    });
   } finally {
     if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
   }

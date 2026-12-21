@@ -36,4 +36,7 @@
     <string name="account_password_rate_error">登入嘗試次數過多，請稍候一分鐘再試。</string>
     <string name="account_password_network_error">無法連線至登入服務，請檢查網路後再試。</string>
     <string name="account_password_dns_error">手機無法解析登入服務的網域名稱。請檢查網路或 DNS 設定後再試。</string>
+    <string name="ragent_auth_device_mismatch_error">目前裝置金鑰已綁定至其他帳號，請重新登入以建立獨立的裝置綁定。</string>
+    <string name="ragent_auth_binding_revoked_error">此裝置綁定已被撤銷，請重新驗證並確認新的裝置綁定。</string>
+    <string name="ragent_auth_binding_expired_error">裝置綁定工作階段已過期，請重新登入。</string>
 </resources>

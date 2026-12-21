@@ -471,6 +471,11 @@ input,textarea {font-size:16px}
 .assistant-answer strong {font-weight:600}
 .assistant-turn.arriving .assistant-answer {opacity:0;animation:none}
 .assistant-retry {align-self:flex-end;min-height:44px;margin-top:-18px;padding-inline:12px;color:var(--rg-muted);font-size:14px}
+.assistant-runtime-banner {width:min(80%,656px);max-width:calc(100% - 28px);margin:0 auto 8px;padding:8px 12px 8px 14px;border-radius:16px;background:var(--rg-fill);display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;line-height:1.4;color:var(--rg-muted);z-index:2}
+.assistant-runtime-banner[hidden] {display:none}
+.assistant-runtime-banner.is-error {background:color-mix(in srgb,var(--rg-danger,#d93025) 11%,var(--rg-paper));color:var(--rg-ink)}
+.assistant-banner-text {flex:1;min-width:0}
+.assistant-banner-btn {flex:none;font-size:13px;font-weight:600;color:var(--rg-accent,#0078ff);padding:4px 8px;border-radius:10px;min-height:32px}
 .assistant-stage.has-history .assistant-intro {position:absolute;inset:0;justify-content:center;opacity:0;visibility:hidden;pointer-events:none;overflow-anchor:none;transition:opacity .09s ease-out,visibility 0s .09s}
 .assistant-stage.voice .assistant-form>:is(textarea,.assistant-primary,.assistant-expand,.assistant-add,.composer-attach-strip) {display:none}
 .assistant-primary {transition:opacity .14s ease}

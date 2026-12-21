@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">이 인스턴스에 해당 실행 도구가 없습니다. 설정은 편집하거나 삭제할 수 있습니다.</string>
     <string name="pi_legacy">이 인스턴스가 동기화 식별자를 제공하지 않아 설정을 별도로 표시합니다.</string>
     <string name="pi_offline_short">접근 불가</string>
+    <string name="pi_target_switched_abort">기기가 전환되었습니다. %1$s(으)로 돌아가 저장하세요.</string>
+    <string name="pi_rotation_error">순환 설정을 불러오지 못했지만 제공자는 계속 사용할 수 있습니다.</string>
+    <string name="pi_stale_warning">새로고침에 실패해 이전 설정을 표시하고 있습니다. 다시 시도를 눌러 업데이트하세요.</string>
 </resources>

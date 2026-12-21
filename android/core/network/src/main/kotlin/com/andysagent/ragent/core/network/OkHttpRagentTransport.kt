@@ -774,12 +774,15 @@ class OkHttpRagentTransport(
 
     private fun ApiResponse.toApiException(codec: ProtocolCodec): ApiException {
         val parsed = runCatching { codec.decode(serializer<ErrorResponseDto>(), body) }.getOrNull()
+        val bodyRetrySec = parsed?.retryAfterSeconds?.takeIf { it > 0 }?.let { it.toLong() * 1_000L }
+        val resolvedRetryAfterMs = listOfNotNull(retryAfterDelayMs(), bodyRetrySec).maxOrNull()
         return ApiException(
             statusCode = statusCode,
             code = parsed?.code,
             message = parsed?.error?.takeIf { it.isNotBlank() } ?: "Ragent request failed ($statusCode)",
-            retryAfterMs = retryAfterDelayMs(),
+            retryAfterMs = resolvedRetryAfterMs,
             headers = headers,
+            recoveryAction = parsed?.recoveryAction?.takeIf { it.isNotBlank() },
         )
     }
 

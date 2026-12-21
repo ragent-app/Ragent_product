@@ -5,6 +5,24 @@ import { control, group, view } from './workbench-ui.js';
 
 export const ASSISTANT_TOOLS = ['codex', 'claude'];
 
+export function assistantRuntimeErrorCopy(details) {
+  if (!details) return '';
+  const reason = details.reasonCode || details.code || '';
+  if (reason === 'PROVIDER_MISSING' || reason === 'PROVIDER_DISABLED' || reason === 'PROVIDER_HARNESS_MISMATCH') return t('assistant.err_provider');
+  if (reason === 'AUTH_MISSING' || reason === 'AUTH_EXPIRED') return t('assistant.err_auth');
+  if (reason === 'MODEL_CATALOG_FETCH_FAILED') return t('assistant.err_catalog');
+  if (reason === 'MODEL_MISSING') return t('assistant.err_model');
+  if (reason === 'EFFORT_UNSUPPORTED') return t('assistant.err_effort');
+  if (reason === 'CODEX_CONTROL_BROKER_REQUIRED') return t('assistant.err_broker');
+  if (reason === 'CODEX_CONTROL_ACCOUNT_UNVERIFIED') return t('assistant.err_codex_account');
+  if (reason === 'ISOLATED_THREAD_UNSUPPORTED' || reason === 'HARNESS_NOT_INSTALLED') return t('assistant.err_isolated');
+  if (reason === 'ASSISTANT_CONFIG_CONFLICT') return t('assistant.err_conflict');
+  if (reason === 'ASSISTANT_INFERENCE_FAILED' || reason === 'INFERENCE_EMPTY' || reason === 'INFERENCE_FAILED') return t('assistant.err_inference');
+  if (reason === 'ASSISTANT_RUNTIME_INVALID') return t('assistant.err_effort');
+  if (reason === 'ASSISTANT_RUNTIME_UNAVAILABLE') return t('assistant.err_provider');
+  return details.message || '';
+}
+
 // One instance belongs to one home conversation. Nothing is stored in browser
 // preferences. Older hosts accept a selection with the next successful turn.
 export function createAssistantRuntime({ state, request, openSheet, closeSheet, showToast, changed }) {
@@ -15,6 +33,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
   let tools = [];
   let catalog = null;
   let error = '';
+  let configVersion = null;
   let loading = null;
   let saving = null;
   let redraw;
@@ -23,7 +42,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     revision++;
     profiles = [];
     tools = [];
-    catalog = selection = loading = saving = redraw = null;
+    catalog = selection = loading = saving = redraw = configVersion = null;
     staged = false;
     error = '';
   }
@@ -75,7 +94,10 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
           request('/api/native-providers'), request('/api/harnesses'), homeSummary?.catch(() => undefined),
         ]);
         if (id !== revision) return;
-        if (home !== undefined) restore(home?.contextSummary?.runtime);
+        if (home !== undefined) {
+          if (Number.isSafeInteger(home?.rowVersion)) configVersion = home.rowVersion;
+          restore(home?.contextSummary?.runtime);
+        }
         tools = harnesses.harnesses.filter(h => ASSISTANT_TOOLS.includes(h.id)
           && (h.supportedOnPlatform !== false || isHarnessInstalled(h)));
         profiles = providers.providers.filter(p => p.id && p.enabled !== false && p.credentialOk === true &&
@@ -90,7 +112,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
         selection.model = current?.id || selection.model || catalog.models[0]?.id || '';
         if (!efforts().some(level => level.id === selection.effort)) selection.effort = '';
       } catch (err) {
-        if (id === revision) error = err.message || t('providers.load_failed');
+        if (id === revision) error = assistantRuntimeErrorCopy(err) || err.message || t('providers.load_failed');
       } finally {
         if (id === revision) {
           loading = null;
@@ -118,7 +140,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
   }
   // Both the settings page and a question awaiting configuration use the
   // same picker, validation and save path. Inline selection stays on Home.
-  function settings(mount, { connect, voice, home, first, openTools, onSelected }) {
+  function settings(mount, { connect, voice, home, first, openTools, onSelected, initialStep, onConfigSaved }) {
     const token = mount?.dataset.detailToken;
     const generation = state.connectGeneration;
     const active = () => generation === state.connectGeneration &&
@@ -142,8 +164,10 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
         try {
           const result = await request('/api/responsibilities/voice/sessions', {
             assistantHome: true, language: getLocale(), deviceType: 'web', runtime: next,
+            ...(Number.isSafeInteger(configVersion) ? { expectedConfigVersion: configVersion } : {}),
           });
           if (id !== revision || generation !== state.connectGeneration) return;
+          if (Number.isSafeInteger(result.session?.rowVersion)) configVersion = result.session.rowVersion;
           const summary = result.session?.contextSummary;
           const saved = summary?.runtime;
           if (!summary?.assistantHome || Boolean(next) !== Boolean(saved) ||
@@ -151,9 +175,17 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
           selection = next;
           catalog = models;
           staged = false;
+          onConfigSaved?.(result);
           if (active()) onSelected?.();
-        } catch {
-          if (id === revision && generation === state.connectGeneration) showToast(t('assistant.save_failed'));
+        } catch (err) {
+          if (id === revision && generation === state.connectGeneration) {
+            if (err?.code === 'ASSISTANT_CONFIG_CONFLICT') {
+              showToast(t('assistant.err_conflict'));
+              void refresh();
+            } else {
+              showToast(assistantRuntimeErrorCopy(err) || t('assistant.save_failed'));
+            }
+          }
         } finally {
           if (id === revision) {
             saving = null;
@@ -258,10 +290,43 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
       if (error) mount.append(control('rg-btn', () => void refresh(), t('nav.refresh')));
       else if (!loading && !saving && first) mount.append(control('rg-btn', home, t('assistant.begin')));
     }
-    if (!mount) return chooseTool();
+    if (!mount) {
+      if (initialStep === 'provider') return chooseProvider(selection?.tool);
+      if (initialStep === 'model') return profile() ? chooseModel(profile()) : chooseProvider(selection?.tool);
+      if (initialStep === 'effort') {
+        const p = profile();
+        const m = model();
+        if (p && m) return chooseEffort(p, m, catalog);
+        return p ? chooseModel(p) : chooseProvider(selection?.tool);
+      }
+      return chooseTool();
+    }
     redraw = draw;
     draw();
   }
-  return { reset, refresh, forTurn, accepted, settings,
+  async function openAtFailure(details, options = {}) {
+    await refresh();
+    const action = details?.nextAction || '';
+    const step = action === 'configure_provider' || action === 'reauthorize_provider' ? 'provider'
+      : action === 'select_model' || action === 'retry_catalog' ? 'model'
+      : action === 'select_effort' ? 'effort'
+      : null;
+    if (action === 'retry_catalog') {
+      const p = profile();
+      if (p) {
+        try {
+          catalog = await modelsFor(p);
+          showToast(t('assistant.model_ready'));
+          options.onSelected?.();
+          return;
+        } catch {
+          showToast(t('assistant.err_catalog'));
+        }
+      }
+    }
+    if (action === 'install_harness' && options.openTools) return options.openTools();
+    return settings(null, { ...options, initialStep: step });
+  }
+  return { reset, refresh, forTurn, accepted, settings, openAtFailure,
     choose: options => settings(null, options) };
 }

@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">このインスタンスには対応する実行ツールがありません。設定の編集や削除は可能です。</string>
     <string name="pi_legacy">このインスタンスは同期識別子を提供していないため、設定を個別に表示します。</string>
     <string name="pi_offline_short">アクセス不可</string>
+    <string name="pi_target_switched_abort">デバイスが切り替わりました。%1$s に戻ってから保存してください。</string>
+    <string name="pi_rotation_error">ローテーション設定を読み込めませんでしたが、プロバイダーは引き続き利用できます。</string>
+    <string name="pi_stale_warning">更新に失敗したため前回の設定を表示しています。再試行で更新してください。</string>
 </resources>

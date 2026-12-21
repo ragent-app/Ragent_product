@@ -317,5 +317,8 @@ internal fun RagentAuthError.messageId(): Int = when (this) {
     RagentAuthError.VerificationExpired -> R.string.mfa_expired
     RagentAuthError.VerificationFailed -> R.string.mfa_failed
     RagentAuthError.PasskeyUnavailable -> R.string.mfa_passkey_unavailable
+    RagentAuthError.DeviceMismatch -> R.string.ragent_auth_device_mismatch_error
+    RagentAuthError.BindingRevoked -> R.string.ragent_auth_binding_revoked_error
+    RagentAuthError.BindingExpired -> R.string.ragent_auth_binding_expired_error
     RagentAuthError.Failed -> R.string.ragent_login_failed_error
 }

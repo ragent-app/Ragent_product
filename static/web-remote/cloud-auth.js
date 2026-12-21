@@ -5,6 +5,7 @@ import {
   buildAccountCredentialRefreshMessage,
   buildAccountJoinIntentMessage,
   buildWebSessionBindMessage,
+  loadOrCreateBrowserDeviceIdentity,
 } from './device-key-store.js';
 
 function randomId(prefix, bytes = 12) {
@@ -66,10 +67,12 @@ export class RagentCloudAuthClient {
       const err = new Error(data?.error || `Accounts request failed (${res.status})`);
       err.status = res.status;
       err.code = data?.code || '';
-      if (res.status === 429) {
-        const wait = Number(res.headers?.get?.('Retry-After'));
-        if (Number.isSafeInteger(wait) && wait > 0) err.retryAfterSeconds = wait;
-      }
+      err.recoveryAction = typeof data?.recoveryAction === 'string' ? data.recoveryAction : '';
+      const bodyWait = Number(data?.retryAfterSeconds);
+      const headerWait = Number(res.headers?.get?.('Retry-After'));
+      const wait = Number.isSafeInteger(bodyWait) && bodyWait > 0 ? bodyWait
+        : (Number.isSafeInteger(headerWait) && headerWait > 0 ? headerWait : 0);
+      if (wait > 0) err.retryAfterSeconds = wait;
       throw err;
     }
     return data;
@@ -100,56 +103,81 @@ export class RagentCloudAuthClient {
       && Date.parse(challenge.expiresAt) > Date.now() + 15000);
   }
 
-  async loginWithGoogle({ challengeId, nonce, csrfToken, idToken, deviceIdentity }) {
-    const message = buildWebSessionBindMessage({
-      challengeId,
-      deviceId: deviceIdentity.deviceId,
-      publicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
-      nonce,
+  async _bindAfterPhase1({ challengeId, nonce, csrfToken, phase1Data, deviceIdentity = null, resolveDeviceIdentity = null, signal = null }) {
+    const resolvedChallengeId = phase1Data?.challengeId || challengeId;
+    const resolvedNonce = phase1Data?.nonce || nonce;
+    const resolveIdentity = typeof resolveDeviceIdentity === 'function'
+      ? resolveDeviceIdentity
+      : (opts) => loadOrCreateBrowserDeviceIdentity(opts);
+    const identity = deviceIdentity || await resolveIdentity({
+      accountOpaqueId: phase1Data?.accountOpaqueId || '',
+      migrateLegacyFromProbe: async ({ legacyDeviceId, legacyPublicKeyFingerprint }) => {
+        const probe = await this._json('/v1/owner-auth/web/session/probe-legacy', {
+          method: 'POST',
+          csrf: csrfToken,
+          signal,
+          body: {
+            challengeId: resolvedChallengeId,
+            bindingToken: phase1Data?.bindingToken,
+            legacyDeviceId,
+            legacyPublicKeyFingerprint,
+          },
+        });
+        return Boolean(probe?.owned && probe?.migratable);
+      },
     });
-    const signature = await deviceIdentity.signDerBase64(message);
-    const data = await this._json('/v1/owner-auth/web/session/google', {
+    const message = buildWebSessionBindMessage({
+      challengeId: resolvedChallengeId,
+      deviceId: identity.deviceId,
+      publicKeyFingerprint: identity.publicKeyFingerprint,
+      nonce: resolvedNonce,
+    });
+    const signature = await identity.signDerBase64(message);
+    const bound = await this._json('/v1/owner-auth/web/session/bind', {
       method: 'POST',
       csrf: csrfToken,
+      signal,
       body: {
-        challengeId,
-        idToken,
+        challengeId: resolvedChallengeId,
+        bindingToken: phase1Data?.bindingToken,
         signature,
         device: {
-          deviceId: deviceIdentity.deviceId,
-          publicKey: deviceIdentity.publicKeyPem,
-          alias: deviceIdentity.alias,
+          deviceId: identity.deviceId,
+          publicKey: identity.publicKeyPem,
+          alias: identity.alias,
           platform: 'web',
         },
       },
     });
-    this.session = data;
-    return data;
+    if (!bound.authenticated) throw new Error('Account device binding incomplete');
+    this.session = bound;
+    return { ...bound, deviceIdentity: identity };
   }
 
-  async loginWithPassword({ challengeId, nonce, csrfToken, expiresAt, username, email, password, passkey, deviceIdentity, signal }) {
-    const message = buildWebSessionBindMessage({
-      challengeId,
-      deviceId: deviceIdentity.deviceId,
-      publicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
-      nonce,
+  async loginWithGoogle({ challengeId, nonce, csrfToken, idToken, deviceIdentity = null, resolveDeviceIdentity = null, signal = null }) {
+    const data = await this._json('/v1/owner-auth/web/session/google', {
+      method: 'POST',
+      csrf: csrfToken,
+      signal,
+      body: {
+        challengeId,
+        idToken,
+      },
     });
-    const signature = await deviceIdentity.signDerBase64(message);
-    // Keep only the original signed binding for step two. The password and
-    // assertion never become part of the pending challenge or session.
+    if (data?.status === 'binding_required') {
+      return this._bindAfterPhase1({ challengeId, nonce, csrfToken, phase1Data: data, deviceIdentity, resolveDeviceIdentity, signal });
+    }
+    this.session = data;
+    return { ...data, deviceIdentity };
+  }
+
+  async loginWithPassword({ challengeId, nonce, csrfToken, expiresAt, username, email, password, passkey, deviceIdentity = null, resolveDeviceIdentity = null, signal }) {
     const binding = {
       challengeId,
       ...(email ? { email } : {}),
       ...(username ? { username } : {}),
-      signature,
-      device: {
-        deviceId: deviceIdentity.deviceId,
-        publicKey: deviceIdentity.publicKeyPem,
-        alias: deviceIdentity.alias,
-        platform: 'web',
-      },
     };
-    return this._submitWebLogin({ csrfToken, expiresAt, binding }, passkey ? { passkey } : { password }, signal);
+    return this._submitWebLogin({ csrfToken, expiresAt, nonce, binding, deviceIdentity, resolveDeviceIdentity }, passkey ? { passkey } : { password }, signal);
   }
 
   async _submitWebLogin(pending, proof, signal) {
@@ -157,9 +185,20 @@ export class RagentCloudAuthClient {
       method: 'POST', csrf: pending.csrfToken, signal, body: { ...pending.binding, ...proof },
     });
     if (data.status === 'verification_required' && !proof.secondFactor) return { ...data, pending };
+    if (data.status === 'binding_required') {
+      return this._bindAfterPhase1({
+        challengeId: pending.binding.challengeId,
+        nonce: pending.nonce,
+        csrfToken: pending.csrfToken,
+        phase1Data: data,
+        deviceIdentity: pending.deviceIdentity,
+        resolveDeviceIdentity: pending.resolveDeviceIdentity,
+        signal,
+      });
+    }
     if (!data.authenticated) throw new Error('Account verification incomplete');
     this.session = data;
-    return data;
+    return { ...data, deviceIdentity: pending.deviceIdentity };
   }
 
   verifyWebLogin(pending, secondFactor, signal) {
@@ -192,14 +231,7 @@ export class RagentCloudAuthClient {
     });
   }
 
-  async registerWithEmail({ challengeId, nonce, csrfToken, email, code, password, displayName = '', deviceIdentity }) {
-    const message = buildWebSessionBindMessage({
-      challengeId,
-      deviceId: deviceIdentity.deviceId,
-      publicKeyFingerprint: deviceIdentity.publicKeyFingerprint,
-      nonce,
-    });
-    const signature = await deviceIdentity.signDerBase64(message);
+  async registerWithEmail({ challengeId, nonce, csrfToken, email, code, password, displayName = '', deviceIdentity = null, resolveDeviceIdentity = null }) {
     const data = await this._json('/v1/owner-auth/web/register/complete', {
       method: 'POST',
       csrf: csrfToken,
@@ -209,17 +241,13 @@ export class RagentCloudAuthClient {
         code,
         password,
         displayName,
-        signature,
-        device: {
-          deviceId: deviceIdentity.deviceId,
-          publicKey: deviceIdentity.publicKeyPem,
-          alias: deviceIdentity.alias,
-          platform: 'web',
-        },
       },
     });
+    if (data?.status === 'binding_required') {
+      return this._bindAfterPhase1({ challengeId, nonce, csrfToken, phase1Data: data, deviceIdentity, resolveDeviceIdentity });
+    }
     this.session = data;
-    return data;
+    return { ...data, deviceIdentity };
   }
 
   async sendPasswordResetCode({ challengeId, csrfToken, email, locale = '' }) {

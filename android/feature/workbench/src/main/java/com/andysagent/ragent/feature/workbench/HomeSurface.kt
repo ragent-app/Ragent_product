@@ -87,8 +87,10 @@ import com.andysagent.ragent.core.model.SessionStatus
 import com.andysagent.ragent.core.navigation.AgentoWindowSizeClass
 import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.core.protocol.AttachmentItemDto
+import com.andysagent.ragent.feature.organization.data.AssistantRuntimeIssue
 import com.andysagent.ragent.feature.organization.data.RealButlerRepository
 import com.andysagent.ragent.feature.organization.data.VoiceTurnDto
+import com.andysagent.ragent.feature.organization.data.assistantRuntime
 import com.andysagent.ragent.feature.organization.data.assistantTimeline
 import com.andysagent.ragent.feature.organization.presentation.AssistantDraftMessage
 import com.andysagent.ragent.feature.organization.presentation.ButlerUiState
@@ -288,6 +290,7 @@ fun HomeSurface(
         onEditing(value)
     }
     var guide by remember(model, isActivePage, connected, picking) { mutableStateOf(false) }
+    var guideIssue by remember(model, isActivePage, connected, picking) { mutableStateOf<AssistantRuntimeIssue?>(null) }
     LaunchedEffect(model, isActivePage, connected, picking, lifecycle) {
         if (!isActivePage || !connected || picking || model == null) return@LaunchedEffect
         model.runtimeSetupRequests.collect {
@@ -295,6 +298,19 @@ fun HomeSurface(
                 focus.clearFocus()
                 edit(false)
                 adding = false
+                guideIssue = null
+                guide = true
+            }
+        }
+    }
+    LaunchedEffect(model, isActivePage, connected, picking, lifecycle) {
+        if (!isActivePage || !connected || picking || model == null) return@LaunchedEffect
+        model.runtimeRecoveryRequests.collect { issue ->
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                focus.clearFocus()
+                edit(false)
+                adding = false
+                guideIssue = issue
                 guide = true
             }
         }
@@ -332,7 +348,9 @@ fun HomeSurface(
     }
     val restricted = LocalRestrictedDemoEnvironment.current
     val firstUse = connected && !restricted && empty && !voice &&
-        (ui.needsProvider || (ui.assistantAvailable == true && state.sessions.isEmpty()))
+        ui.assistantMode != "builtin" &&
+        (ui.needsProvider || ui.assistantMode == "unconfigured" ||
+            (ui.assistantMode == null && ui.assistantAvailable == true && ui.voiceSession?.assistantRuntime() == null))
     val providerModel = rememberFirstConnectionModel(
         settingsSource, transport.takeIf { firstUse }, state.activeRemoteTargetId,
     )
@@ -482,7 +500,8 @@ fun HomeSurface(
                 }
             }
         }
-        val failedChoice = ui.assistantRuntimeFailure?.takeIf { !voice && !busy && ui.voiceError == null && !ui.steeringFailed }
+        val runtimeIssue = ui.assistantRuntimeIssue?.takeIf { !voice && !busy && !showSetup }
+        val failedChoice = ui.assistantRuntimeFailure?.takeIf { !voice && !busy && ui.voiceError == null && !ui.steeringFailed && runtimeIssue == null }
         val error = when {
             docked && voice -> null
             denied -> stringResource(R.string.voice_error_microphone_permission)
@@ -491,21 +510,46 @@ fun HomeSurface(
             ui.attachmentUploadFailed -> stringResource(R.string.ragent_home_upload_failed)
             ui.failedSteer != null -> stringResource(R.string.ragent_home_steer_stashed)
             ui.steeringFailed -> stringResource(R.string.ragent_home_steer_failed)
+            runtimeIssue != null -> stringResource(localizedAssistantRuntimeIssue(runtimeIssue))
             failedChoice != null -> stringResource(R.string.ml_assistant_save_failed)
+            ui.assistantLookupFailed && ui.turns.isNotEmpty() -> stringResource(R.string.ml_assistant_lookup_failed)
             else -> ui.voiceError
         }
         if (error != null) {
             Text(error, Modifier.padding(RagentSpacing.Compact), color = colors.error,
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
             if (denied) AgentoTextAction(stringResource(R.string.settings_title), ::openPermissions)
-            if (ui.assistantAvailable == false) AgentoTextAction(stringResource(R.string.ragent_home_retry), { model?.refreshHome() })
-            else if (ui.failedSteer != null && !ui.steeringInFlight) {
+            if (ui.assistantAvailable == false || (ui.assistantLookupFailed && ui.turns.isNotEmpty())) {
+                AgentoTextAction(stringResource(R.string.ragent_home_retry), { model?.refreshHome() })
+            } else if (ui.failedSteer != null && !ui.steeringInFlight) {
                 Row(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Gutter)) {
                     AgentoTextAction(stringResource(R.string.ragent_home_retry), { model?.retryFailedSteer() })
                     AgentoTextAction(stringResource(R.string.ragent_home_steer_remove), { model?.dismissFailedSteer() })
                 }
+            } else if (runtimeIssue != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Gutter)) {
+                    if (runtimeIssue.nextAction != "retry_turn") {
+                        AgentoTextAction(stringResource(R.string.ragent_home_fix_runtime), {
+                            guideIssue = runtimeIssue
+                            guide = true
+                        })
+                    }
+                    if (ui.failedHomeTurn != null && (runtimeIssue.retryable || runtimeIssue.nextAction == "retry_turn")) {
+                        AgentoTextAction(stringResource(R.string.ragent_home_retry), { model?.retryFailedHomeTurn() })
+                    }
+                }
             } else if (failedChoice != null) AgentoTextAction(stringResource(R.string.ragent_home_retry),
                 { model?.selectAssistantRuntime(failedChoice) })
+        } else if (!showSetup && !voice && ui.assistantAvailable == true && ui.assistantMode == "builtin" && ui.turns.isNotEmpty()) {
+            Row(Modifier.padding(horizontal = RagentSpacing.Compact, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.ragent_home_builtin_banner), color = colors.secondaryContent,
+                    style = MaterialTheme.typography.bodySmall)
+                AgentoTextAction(stringResource(R.string.ragent_home_upgrade_model), {
+                    guideIssue = null
+                    guide = true
+                })
+            }
         }
         if (!showSetup && model != null && ui.assistantAvailable == true) {
             val steerTarget = ui.pendingHomeTurn?.takeIf { ui.assistantSteerSupported }
@@ -594,7 +638,8 @@ fun HomeSurface(
         }
     }
     if (guide && model != null && ui.pendingApprovalCard == null) {
-        AssistantInferenceSettings(model, transport, onEvent, onGuideClosed = { guide = false })
+        AssistantInferenceSettings(model, transport, onEvent, onGuideClosed = { guide = false; guideIssue = null },
+            initialIssue = guideIssue)
     }
     if (isActivePage && model != null) ui.pendingApprovalCard?.let { card ->
         ButlerVisualApprovalDialog(card, ui.approvalConfirmBusy, ui.approvalConfirmError,

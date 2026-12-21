@@ -298,7 +298,9 @@ export function isProviderSuccessfulTerminalPayload(payload, runtimeFamily = '',
     return ['done', 'completed'].includes(String(payload.type || '').trim().toLowerCase());
   }
   if (family === 'agy-acp' || family === 'qwen-code-acp' || family === 'kimi-code-acp' || family === 'hermes-acp' || family === 'deepseek-harness-acp') {
-    if (payload.id !== 'ragent-prompt' || payload.error || !payload.result) return false;
+    const isPromptId = payload.id === 'ragent-prompt'
+      || (typeof payload.id === 'string' && payload.id.startsWith('ragent-prompt-'));
+    if (!isPromptId || payload.error || !payload.result) return false;
     const stopReason = String(payload.result?.stopReason || payload.result?.stop_reason || '').trim().toLowerCase();
     return !['cancelled', 'canceled', 'refusal', 'max_tokens', 'max_turn_requests', 'error', 'failed', 'aborted', 'interrupted', 'timeout'].includes(stopReason);
   }

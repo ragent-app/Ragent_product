@@ -41,4 +41,17 @@
     <string name="ragent_home_upload_failed">Échec de l’envoi de la pièce jointe. Réessayez.</string>
     <string name="ragent_home_steer_stashed">Précisions non envoyées. Votre nouveau brouillon est intact.</string>
     <string name="ragent_home_steer_remove">Retirer</string>
+    <string name="ragent_home_builtin_banner">Le mode intégré ne répond qu’à des requêtes locales limitées.</string>
+    <string name="ragent_home_upgrade_model">Choisir un modèle IA</string>
+    <string name="ragent_home_fix_runtime">Corriger</string>
+    <string name="ragent_home_err_provider">Le fournisseur sélectionné est indisponible ou incompatible.</string>
+    <string name="ragent_home_err_auth">L’autorisation du fournisseur est manquante ou expirée.</string>
+    <string name="ragent_home_err_catalog">Impossible de charger les modèles pour ce fournisseur.</string>
+    <string name="ragent_home_err_model">Le modèle sélectionné n’est plus disponible.</string>
+    <string name="ragent_home_err_effort">Ce modèle ne prend pas en charge l’effort de raisonnement choisi.</string>
+    <string name="ragent_home_err_broker">Connectez le service de contrôle Codex sur l’ordinateur pour continuer.</string>
+    <string name="ragent_home_err_codex_account">Vérifiez d’abord votre compte Codex sur cet ordinateur.</string>
+    <string name="ragent_home_err_isolated">Cet environnement ne prend pas en charge les conversations isolées de l’assistant.</string>
+    <string name="ragent_home_err_inference">L’assistant n’a pas pu terminer cette réponse. Réessayez.</string>
+    <string name="ragent_home_err_conflict">Les paramètres ont été modifiés ailleurs ; état rechargé.</string>
 </resources>

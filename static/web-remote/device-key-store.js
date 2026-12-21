@@ -4,7 +4,12 @@
 
 const DEFAULT_DB_NAME = 'ragent-web-identity-v1';
 const STORE_NAME = 'device_keys';
-const RECORD_KEY = 'primary';
+const LEGACY_RECORD_KEY = 'primary';
+
+function accountRecordKey(accountOpaqueId) {
+  const normalized = trimString(accountOpaqueId);
+  return normalized ? `account:${normalized}` : LEGACY_RECORD_KEY;
+}
 
 function trimString(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -207,6 +212,15 @@ function idbPut(db, key, value) {
   });
 }
 
+function idbDelete(db, key) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const req = tx.objectStore(STORE_NAME).delete(key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error || new Error('IndexedDB delete failed'));
+  });
+}
+
 export async function createEphemeralBrowserDeviceIdentity({
   alias = detectBrowserAlias(),
   deviceId = '',
@@ -264,20 +278,31 @@ function wrapIdentityRecord({
   });
 }
 
+function isValidIdentityRecord(record) {
+  return Boolean(record?.deviceId && record?.privateKey && record?.publicKey && record?.publicKeyPem && record?.publicKeyFingerprint);
+}
+
 export async function loadOrCreateBrowserDeviceIdentity({
   dbName = DEFAULT_DB_NAME,
   alias = detectBrowserAlias(),
+  accountOpaqueId = '',
+  knownLegacyDeviceId = '',
+  migrateLegacyFromProbe = null,
   indexedDBImpl = globalThis.indexedDB,
   cryptoImpl = globalThis.crypto,
 } = {}) {
+  const normalizedAccountOpaqueId = trimString(accountOpaqueId);
+  const recordKey = accountRecordKey(normalizedAccountOpaqueId);
+  const resolvedAlias = trimString(alias) || detectBrowserAlias();
   if (!indexedDBImpl) {
-    return createEphemeralBrowserDeviceIdentity({ alias, cryptoImpl });
+    return createEphemeralBrowserDeviceIdentity({ alias: resolvedAlias, cryptoImpl });
   }
   let db = null;
+  let probeError = null;
   try {
     db = await openIdentityDb(indexedDBImpl, dbName);
-    const existing = await idbGet(db, RECORD_KEY);
-    if (existing?.deviceId && existing?.privateKey && existing?.publicKey && existing?.publicKeyPem && existing?.publicKeyFingerprint) {
+    const existing = await idbGet(db, recordKey);
+    if (isValidIdentityRecord(existing)) {
       return wrapIdentityRecord({
         deviceId: existing.deviceId,
         privateKey: existing.privateKey,
@@ -289,6 +314,43 @@ export async function loadOrCreateBrowserDeviceIdentity({
         cryptoImpl,
       });
     }
+    if (normalizedAccountOpaqueId) {
+      const legacy = await idbGet(db, LEGACY_RECORD_KEY);
+      if (isValidIdentityRecord(legacy)) {
+        let shouldMigrate = false;
+        if (trimString(knownLegacyDeviceId) && legacy.deviceId === trimString(knownLegacyDeviceId)) {
+          shouldMigrate = true;
+        } else if (typeof migrateLegacyFromProbe === 'function') {
+          try {
+            shouldMigrate = Boolean(await migrateLegacyFromProbe({
+              legacyDeviceId: legacy.deviceId,
+              legacyPublicKeyFingerprint: legacy.publicKeyFingerprint,
+            }));
+          } catch (err) {
+            probeError = err;
+            throw err;
+          }
+        }
+        if (shouldMigrate) {
+          await idbPut(db, recordKey, {
+            ...legacy,
+            accountOpaqueId: normalizedAccountOpaqueId,
+            migratedAt: new Date().toISOString(),
+          });
+          await idbDelete(db, LEGACY_RECORD_KEY).catch(() => {});
+          return wrapIdentityRecord({
+            deviceId: legacy.deviceId,
+            privateKey: legacy.privateKey,
+            publicKey: legacy.publicKey,
+            publicKeyPem: legacy.publicKeyPem,
+            publicKeyFingerprint: legacy.publicKeyFingerprint,
+            alias: trimString(alias) || legacy.alias || detectBrowserAlias(),
+            persistent: true,
+            cryptoImpl,
+          });
+        }
+      }
+    }
     const keyPair = await cryptoImpl.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
       false,
@@ -298,9 +360,9 @@ export async function loadOrCreateBrowserDeviceIdentity({
     const publicKeyPem = spkiDerToPem(spkiDer);
     const publicKeyFingerprint = await computeSpkiFingerprintHex(spkiDer, cryptoImpl);
     const deviceId = generateWebDeviceId(cryptoImpl);
-    const resolvedAlias = trimString(alias) || detectBrowserAlias();
-    await idbPut(db, RECORD_KEY, {
+    await idbPut(db, recordKey, {
       deviceId,
+      ...(normalizedAccountOpaqueId ? { accountOpaqueId: normalizedAccountOpaqueId } : {}),
       privateKey: keyPair.privateKey,
       publicKey: keyPair.publicKey,
       publicKeyPem,
@@ -318,8 +380,9 @@ export async function loadOrCreateBrowserDeviceIdentity({
       persistent: true,
       cryptoImpl,
     });
-  } catch {
-    return createEphemeralBrowserDeviceIdentity({ alias, cryptoImpl });
+  } catch (err) {
+    if (probeError || err === probeError) throw err;
+    return createEphemeralBrowserDeviceIdentity({ alias: resolvedAlias, cryptoImpl });
   } finally {
     try { db?.close?.(); } catch {}
   }

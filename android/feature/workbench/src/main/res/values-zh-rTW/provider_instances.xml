@@ -37,4 +37,7 @@
     <string name="pi_harness_missing">此執行個體尚未安裝對應執行工具，仍可編輯或刪除設定。</string>
     <string name="pi_legacy">此執行個體尚未提供同步識別碼，設定暫時單獨顯示。</string>
     <string name="pi_offline_short">無法存取</string>
+    <string name="pi_target_switched_abort">已切換裝置，請返回 %1$s 再提交儲存。</string>
+    <string name="pi_rotation_error">輪換設定讀取失敗，不影響目前 Provider 使用。</string>
+    <string name="pi_stale_warning">重新整理失敗，目前顯示上次讀取的設定，請點擊重試更新。</string>
 </resources>

@@ -67,6 +67,7 @@ const BUILTIN_ALIASES = new Map([
   ['echo', 'write-output'], ['write', 'write-output'], ['sleep', 'start-sleep'], ['sort', 'sort-object'],
   ['ft', 'format-table'], ['fl', 'format-list'], ['fw', 'format-wide'], ['fc', 'format-custom'],
   ['where', 'where-object'], ['?', 'where-object'],
+  ['cd', 'set-location'], ['sl', 'set-location'], ['chdir', 'set-location'],
 ]);
 const FILTERS = new Set(['select-object', 'sort-object', 'format-table', 'format-list', 'format-wide', 'format-custom', 'measure-object', 'out-null', 'out-string', 'write-output', 'get-date', 'get-location', 'get-service', 'get-process', 'get-command']);
 const SAFE_FILTER_PARAMS = new Set(['first', 'last', 'skip', 'unique', 'property', 'descending', 'width', 'column', 'line', 'name', 'displayname', 'noenumerate', 'id', 'module', 'commandtype', 'all', 'listimported', 'includeusername', 'autosize', 'erroraction']);
@@ -939,6 +940,101 @@ export function scanWindowsPowerShellLexicalRedlines(commandText, context = {}) 
   return hard || recommended;
 }
 
+const SET_LOCATION_PARAMS = new Set(['path', 'literalpath', 'stackname', 'erroraction', 'ea']);
+const SET_LOCATION_SWITCHES = new Set(['passthru']);
+const SET_LOCATION_ERROR_ACTIONS = new Set(['stop', 'continue', 'silentlycontinue', 'ignore', 'inquire', 'suspend', 'break']);
+
+function psContextKey(ctx = {}) {
+  return `${typeof ctx.cwd === 'string' ? win.resolve(ctx.cwd).toLowerCase() : ''}|${Boolean(ctx.requireAbsolutePaths)}`;
+}
+
+function dedupePsContexts(contexts = []) {
+  const seen = new Map();
+  for (const ctx of contexts) {
+    if (!ctx) continue;
+    const key = psContextKey(ctx);
+    if (!seen.has(key)) seen.set(key, ctx);
+  }
+  return [...seen.values()];
+}
+
+function parseSetLocationCommand(elements) {
+  const args = parseArguments(elements, SET_LOCATION_PARAMS, SET_LOCATION_SWITCHES);
+  if (!args || args.named.has('stackname') || args.named.has('passthru')) return null;
+  if (args.named.has('erroraction') && args.named.has('ea')) return null;
+  const rawErrorAction = args.named.has('erroraction')
+    ? args.named.get('erroraction')
+    : args.named.get('ea');
+  const errorAction = typeof rawErrorAction === 'string' ? rawErrorAction.trim().toLowerCase() : '';
+  if (rawErrorAction !== undefined && !SET_LOCATION_ERROR_ACTIONS.has(errorAction)) return null;
+  if (args.named.has('path') && args.named.has('literalpath')) return null;
+  const namedPath = args.named.has('literalpath')
+    ? args.named.get('literalpath')
+    : (args.named.has('path') ? args.named.get('path') : undefined);
+  if (namedPath !== undefined && args.positional.length > 0) return null;
+  if (namedPath === undefined && args.positional.length !== 1) return null;
+  const rawTarget = namedPath !== undefined ? namedPath : args.positional[0];
+  if (typeof rawTarget !== 'string' || !rawTarget || rawTarget === '-' || rawTarget === '+') return null;
+  if (/^[a-z0-9_.-]{2,}:/i.test(rawTarget) || /^[a-z]:$/i.test(rawTarget)) return null;
+  return { rawTarget, failStop: errorAction === 'stop' };
+}
+
+async function resolveSafeSetLocationTarget(rawTarget, ctx, fsApi) {
+  if (lacksAttestedAbsolutePath(rawTarget, ctx)) {
+    return { ok: false, reason: 'working directory is not attested' };
+  }
+  const target = await resolveTarget(rawTarget, ctx.cwd, fsApi, ctx);
+  if (!target || !target.exists || !target.directory) {
+    return { ok: false, reason: 'Set-Location target cannot be resolved as a local directory' };
+  }
+  try {
+    const lexInfo = await fsApi.lstat(target.lexical);
+    if (lexInfo.isSymbolicLink?.() || !lexInfo.isDirectory?.()) {
+      return { ok: false, reason: 'Set-Location target is a reparse point or non-directory' };
+    }
+  } catch {
+    return { ok: false, reason: 'Set-Location target cannot be inspected' };
+  }
+  if (isProtectedRootPath(target.lexical, ctx) || isProtectedRootPath(target.actual, ctx)) {
+    return {
+      ok: false,
+      reason: 'protected control-plane path requires owner approval',
+      redline: { hardRedline: true, recommendedRedline: true, code: 'protected_control_path', reason: 'protected control-plane path requires owner approval' },
+    };
+  }
+  if (isProtected(target, ctx, { allowProgramDataWorkspaceRead: true })) {
+    return {
+      ok: false,
+      reason: 'sensitive path requires owner approval',
+      redline: { hardRedline: true, recommendedRedline: true, code: 'windows_high_risk_target', reason: 'sensitive path requires owner approval' },
+    };
+  }
+  const boundRoot = typeof ctx.trustedWorkspaceRoot === 'string' ? ctx.trustedWorkspaceRoot.trim() : '';
+  if (!boundRoot) {
+    return { ok: false, reason: 'Set-Location requires a trusted workspace root' };
+  }
+  const inWorkspace = inside(target.lexical, boundRoot) && inside(target.actual, boundRoot);
+  if (!inWorkspace) {
+    return { ok: false, reason: 'Set-Location target is outside the trusted workspace' };
+  }
+  const action = {
+    kind: 'read',
+    program: 'set-location',
+    target,
+    protected: false,
+    workspace: true,
+    workspaceRoot: win.resolve(target.actual).toLowerCase() === win.resolve(boundRoot).toLowerCase(),
+    directory: true,
+    recursive: false,
+  };
+  return {
+    ok: true,
+    target,
+    action,
+    nextContext: { ...ctx, cwd: target.actual, requireAbsolutePaths: false },
+  };
+}
+
 /** Converts native AST into bounded effects. It never executes the command. */
 export async function analyzeWindowsPowerShell(command, context = {}, { parse = parseWindowsPowerShellAst, expandGlob = expandWindowsPowerShellGlob, fsApi = { lstat, realpath, readdir }, executable } = {}) {
   let ast;
@@ -962,7 +1058,8 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
   // parse and independently classify every segment with the same AST policy.
   // `||`, nested operators, malformed segments, and any unsafe segment remain
   // review requests. This keeps compatibility without evaluating command text.
-  if (ast.errors.length && Array.isArray(ast.chainOperators) && ast.chainOperators.length
+  if ((ast.errors.length || !(ast.dynamicNodes || []).length)
+      && Array.isArray(ast.chainOperators) && ast.chainOperators.length
       && ast.chainOperators.every((item) => item.operator === 'AndAnd') && ast.chainOperators.length <= 16) {
     const segments = [];
     let offset = 0;
@@ -973,8 +1070,64 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
     segments.push(command.slice(offset).trim());
     if (segments.every(Boolean)) {
       const results = [];
-      for (const segment of segments) results.push(await analyzeWindowsPowerShell(segment, context, { parse, expandGlob, fsApi, executable }));
-      const chainAstParsed = results.every((result) => result.ast && (!Array.isArray(result.ast.errors) || !result.ast.errors.length));
+      let chainContexts = Array.isArray(context._activeContexts) && context._activeContexts.length
+        ? dedupePsContexts(context._activeContexts)
+        : [context];
+      for (const segment of segments) {
+        if (chainContexts.length === 1) {
+          const segRes = await analyzeWindowsPowerShell(segment, chainContexts[0], { parse, expandGlob, fsApi, executable });
+          results.push(segRes);
+          if (!segRes.complete || !segRes.actions?.length) break;
+          chainContexts = dedupePsContexts(
+            segRes.terminalSetLocationContexts?.length
+              ? segRes.terminalSetLocationContexts
+              : (segRes.activeContexts?.length ? segRes.activeContexts : chainContexts),
+          );
+          if (chainContexts.length > 4) {
+            results.push({ complete: false, actions: [], reason: 'directory branching exceeded safe limit', ast: segRes.ast });
+            break;
+          }
+          continue;
+        }
+        const segRuns = [];
+        const nextContexts = [];
+        for (const ctx of chainContexts) {
+          const segRes = await analyzeWindowsPowerShell(segment, ctx, { parse, expandGlob, fsApi, executable });
+          segRuns.push(segRes);
+          if (!segRes.complete || !segRes.actions?.length) break;
+          nextContexts.push(...(
+            segRes.terminalSetLocationContexts?.length
+              ? segRes.terminalSetLocationContexts
+              : (segRes.activeContexts?.length ? segRes.activeContexts : [ctx])
+          ));
+        }
+        const failedRun = segRuns.find((r) => !r.complete || !r.actions?.length);
+        if (failedRun) {
+          results.push(failedRun);
+          break;
+        }
+        const mergedSegAst = segRuns.every((r) => r.ast && (!Array.isArray(r.ast.errors) || !r.ast.errors.length))
+          ? segRuns[0].ast
+          : null;
+        results.push({
+          complete: true,
+          actions: segRuns.flatMap((r) => r.actions),
+          ast: mergedSegAst || segRuns[0].ast,
+          redline: segRuns.find((r) => r.redline?.hardRedline)?.redline || segRuns.find((r) => r.redline?.recommendedRedline)?.redline || null,
+          activeContexts: dedupePsContexts(nextContexts),
+          terminalSetLocationContexts: segRuns.every((r) => r.terminalSetLocationContexts?.length)
+            ? dedupePsContexts(segRuns.flatMap((r) => r.terminalSetLocationContexts))
+            : null,
+        });
+        chainContexts = dedupePsContexts(nextContexts);
+        if (chainContexts.length > 4) {
+          results.push({ complete: false, actions: [], reason: 'directory branching exceeded safe limit', ast: mergedSegAst || segRuns[0].ast });
+          break;
+        }
+      }
+      const chainComplete = results.length === segments.length && results.every((result) => result.complete && result.actions.length);
+      const chainAstParsed = results.length === segments.length
+        && results.every((result) => result.ast && (!Array.isArray(result.ast.errors) || !result.ast.errors.length));
       const mergedRedline = results.find((result) => result.redline?.hardRedline)?.redline
         || results.find((result) => result.redline?.recommendedRedline)?.redline
         || null;
@@ -986,12 +1139,15 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
         commands: results.flatMap((result) => result.ast?.commands || []),
         expressions: results.flatMap((result) => result.ast?.expressions || []),
       } : ast;
-      if (results.every((result) => result.complete && result.actions.length)) {
+      if (chainComplete) {
         return { complete: true, actions: results.flatMap((result) => result.actions),
           parserVersion: ast.parserVersion, psVersion: ast.psVersion, chainOperator: 'AndAnd',
-          ast: mergedAst, redline: mergedRedline };
+          ast: mergedAst, redline: mergedRedline,
+          activeContexts: chainContexts,
+          terminalSetLocationContexts: results[results.length - 1]?.terminalSetLocationContexts || null };
       }
-      if (chainAstParsed) {
+      if (chainAstParsed || results.some((result) => result.ast)) {
+        const effectiveAst = chainAstParsed ? mergedAst : (results.find((result) => result.ast && !result.complete)?.ast || ast);
         return {
           complete: false,
           actions: results.flatMap((result) => result.actions || []),
@@ -999,7 +1155,7 @@ export async function analyzeWindowsPowerShell(command, context = {}, { parse = 
           parserVersion: ast.parserVersion,
           psVersion: ast.psVersion,
           chainOperator: 'AndAnd',
-          ast: mergedAst,
+          ast: effectiveAst,
           redline: mergedRedline,
         };
       }
@@ -1044,7 +1200,7 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       ast.commands[0].pipelineInput === false && ast.commands[0].redirections === 0 &&
       !ast.commands[0].elements.some(element => element.kind === 'literal_list'),
   });
-  const appendRedirects = async (entry, program) => {
+  const appendRedirectsForContext = async (entry, program, activeCtx) => {
     if (!entry.redirections) return null;
     if (!Array.isArray(entry.redirectFacts) || entry.redirectFacts.length !== entry.redirections || entry.redirectFacts.length > 8) {
       return { complete: false, actions, reason: 'redirection details unavailable' };
@@ -1058,52 +1214,23 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       if (redirect.type !== 'FileRedirectionAst' || !['StringConstantExpressionAst', 'ConstantExpressionAst'].includes(redirect.locationType)) {
         return { complete: false, actions, reason: 'dynamic or unsupported redirection' };
       }
-      if (lacksAttestedAbsolutePath(redirect.location, context)) {
+      if (lacksAttestedAbsolutePath(redirect.location, activeCtx)) {
         return { complete: false, actions, reason: 'working directory is not attested',
           allowOrdinaryFallback: ast.assignmentCount === 0 && !ast.dynamicNodes.length &&
             ast.commands.length + expressions.length === 1 && entry.redirections === 1 &&
             (program === 'write-output' || program === 'literal') };
       }
-      const target = await resolveTarget(redirect.location, context.cwd, fsApi, context);
+      const target = await resolveTarget(redirect.location, activeCtx.cwd, fsApi, activeCtx);
       if (!target) return { complete: false, actions, reason: 'redirection target cannot be resolved' };
-      actions.push({ kind: 'write', program, target, protected: isProtected(target, context),
-        workspace: inside(target.lexical, context.trustedWorkspaceRoot) && inside(target.actual, context.trustedWorkspaceRoot), recursive: false });
+      actions.push({ kind: 'write', program, target, protected: isProtected(target, activeCtx),
+        workspace: inside(target.lexical, activeCtx.trustedWorkspaceRoot) && inside(target.actual, activeCtx.trustedWorkspaceRoot), recursive: false });
     }
     return null;
   };
-  for (const expression of expressions) {
-    if (expression.expressionType === 'ParenExpressionAst' || (expression.expressionType === 'UnaryExpressionAst' && expression.safeLogicalNegation === true)) {
-      // The native AST walk also reports commands and expressions inside the
-      // parentheses, including those under a logical negation. Check each.
-      const failure = await appendRedirects(expression, 'parenthesized');
-      if (failure) return failure;
-      continue;
-    }
-    if (expression.expressionType === 'InvokeMemberExpressionAst' && expression.staticFileCall) {
-      const call = expression.staticFileCall;
-      if (!['read', 'write', 'delete'].includes(call.kind) || typeof call.path !== 'string' || !call.path) {
-        return { complete: false, actions, reason: 'static file call is invalid' };
-      }
-      // .NET resolves relative paths against the process directory, which can
-      // differ from PowerShell's current location. Do not guess that binding.
-      if (!/^[a-z]:[\\/]/i.test(call.path)) {
-        return { complete: false, actions, reason: 'static file call requires an absolute path' };
-      }
-      const analyzed = await analyzeWindowsFileChanges([{ path: call.path, kind: call.kind }], context, { fsApi });
-      if (!analyzed.complete) return { ...analyzed, actions: [...actions, ...analyzed.actions] };
-      actions.push(...analyzed.actions);
-      const failure = await appendRedirects(expression, 'static-file');
-      if (failure) return failure;
-      continue;
-    }
-    if (!['StringConstantExpressionAst', 'ConstantExpressionAst'].includes(expression.expressionType) && !(expression.expressionType === 'ExpandableStringExpressionAst' && expression.safeContextExpansion === true)) return { complete: false, actions, reason: 'dynamic or unsupported expression' };
-    const failure = await appendRedirects(expression, 'literal');
-    if (failure) return failure;
-    actions.push({ kind: 'read', program: 'literal', target: null });
-  }
-  // Expand static lists only for cmdlets whose path argument independently
-  // identifies each read or removal target. The normal policy still checks
-  // every removal and rejects unpinned recursive or wildcard deletion.
+  let activeContexts = [context];
+  const observedContexts = new Map([[psContextKey(context), context]]);
+  let endedWithSetLocation = false;
+  let terminalSetLocationContexts = null;
   const commands = [];
   for (const entry of ast.commands) {
     const lists = entry.elements.map((element, index) => element.kind === 'literal_list' ? index : -1).filter(index => index >= 0);
@@ -1148,8 +1275,49 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     if (!program || entry.invocation !== 'Unknown' || entry.elements.some((x) => x.kind === 'dynamic')) {
       return { complete: false, actions, reason: 'dynamic command, invocation, or redirection' };
     }
-    const redirectFailure = await appendRedirects(entry, program);
-    if (redirectFailure) return redirectFailure;
+    for (const activeCtx of activeContexts) {
+      const redirectFailure = await appendRedirectsForContext(entry, program, activeCtx);
+      if (redirectFailure) return redirectFailure;
+    }
+    if (program === 'set-location') {
+      if (entry.pipelineInput !== false) {
+        return { complete: false, actions, reason: 'Set-Location pipeline input is unsupported' };
+      }
+      const parsedSetLocation = parseSetLocationCommand(entry.elements);
+      if (!parsedSetLocation) {
+        return { complete: false, actions, reason: 'Set-Location arguments or target are dynamic or unsupported' };
+      }
+      const postContexts = [];
+      for (const activeCtx of activeContexts) {
+        const resolved = await resolveSafeSetLocationTarget(parsedSetLocation.rawTarget, activeCtx, fsApi);
+        if (!resolved.ok) {
+          return {
+            complete: false,
+            actions,
+            reason: resolved.reason,
+            ...(resolved.redline ? { redline: resolved.redline } : {}),
+          };
+        }
+        actions.push(resolved.action);
+        postContexts.push(resolved.nextContext);
+        observedContexts.set(psContextKey(resolved.nextContext), resolved.nextContext);
+      }
+      const uniquePost = dedupePsContexts(postContexts);
+      if (!uniquePost.length || uniquePost.length > 4) {
+        return { complete: false, actions, reason: 'Set-Location target resolution is ambiguous' };
+      }
+      activeContexts = parsedSetLocation.failStop
+        ? uniquePost
+        : dedupePsContexts([...activeContexts, ...uniquePost]);
+      if (activeContexts.length > 4) {
+        return { complete: false, actions, reason: 'Set-Location directory branching exceeded safe limit' };
+      }
+      endedWithSetLocation = true;
+      terminalSetLocationContexts = uniquePost;
+      continue;
+    }
+    endedWithSetLocation = false;
+    terminalSetLocationContexts = null;
     const versionArgs = staticExternalArguments(entry.elements);
     const version = entry.pipelineInput === false && versionArgs && analyzeWindowsVersion(entry.name, versionArgs);
     if (version) { actions.push(version); continue; }
@@ -1175,9 +1343,11 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       if (args.named.has('outfile')) {
         const output = args.named.get('outfile');
         if (!output) return { complete: false, actions, reason: 'web output target is unavailable' };
-        const checked = await analyzeWindowsFileChanges([{ path: output, kind: 'write' }], context, { fsApi });
-        if (!checked.complete) return { ...checked, actions: [...actions, ...(checked.actions || [])] };
-        actions.push(...checked.actions);
+        for (const activeCtx of activeContexts) {
+          const checked = await analyzeWindowsFileChanges([{ path: output, kind: 'write' }], activeCtx, { fsApi });
+          if (!checked.complete) return { ...checked, actions: [...actions, ...(checked.actions || [])] };
+          actions.push(...checked.actions);
+        }
       }
       actions.push({ kind: 'read', program: 'PowerShell web request', target: null, caution: true, reason: 'verified web request' }); continue;
     }
@@ -1187,16 +1357,27 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     if (entry.pipelineInput === false && isWingetListQuery(program, versionArgs)) {
       actions.push({ kind: 'read', program: 'winget list', target: null }); continue;
     }
-    const ripgrep = await analyzeRipgrepCommand(entry, context, fsApi);
-    if (ripgrep) {
-      if (!ripgrep.complete) return ordinaryFallback(ripgrep.reason, [...actions, ...ripgrep.actions]);
-      actions.push(...ripgrep.actions);
-      continue;
+    if (['rg', 'rg.exe'].includes(rawProgram)) {
+      let handledRg = false;
+      for (const activeCtx of activeContexts) {
+        const ripgrep = await analyzeRipgrepCommand(entry, activeCtx, fsApi);
+        if (!ripgrep) break;
+        handledRg = true;
+        if (!ripgrep.complete) return ordinaryFallback(ripgrep.reason, [...actions, ...ripgrep.actions]);
+        actions.push(...ripgrep.actions);
+      }
+      if (handledRg) continue;
     }
-    const workspaceTask = await analyzeWorkspaceScriptTask(entry, context, fsApi);
-    if (workspaceTask) {
-      if (context.requireAbsolutePaths) return ordinaryFallback('working directory is not attested');
-      actions.push(workspaceTask); continue;
+    {
+      let handledTask = false;
+      for (const activeCtx of activeContexts) {
+        const workspaceTask = await analyzeWorkspaceScriptTask(entry, activeCtx, fsApi);
+        if (!workspaceTask) break;
+        handledTask = true;
+        if (activeCtx.requireAbsolutePaths) return ordinaryFallback('working directory is not attested');
+        actions.push(workspaceTask);
+      }
+      if (handledTask) continue;
     }
     if (program === 'git' || program === 'git.exe') {
       if (entry.pipelineInput !== false || entry.elements[0]?.kind !== 'literal'
@@ -1204,26 +1385,28 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
             && (element.kind !== 'parameter' || element.argumentType || element.value != null))) {
         return { complete: false, actions, reason: 'Git arguments are dynamic or come from pipeline input' };
       }
-      let args = staticExternalArguments(entry.elements); let gitContext = context; let directoryActions = [];
-      if (args?.[0] === '-C' && args.length >= 3) {
-        const checked = await analyzeWindowsFileChanges([{ path: args[1], kind: 'read' }], context, { fsApi });
-        const target = checked.actions?.[0];
-        if (!checked.complete || checked.actions.length !== 1 || !target?.directory || target.protected || !target.target?.actual)
-          return { complete: false, actions: [...actions, ...(checked.actions || [])], reason: 'Git working directory needs review' };
-        gitContext = { ...context, cwd: target.target.actual };
-        directoryActions = checked.actions; args = args.slice(2);
+      for (const activeCtx of activeContexts) {
+        let args = staticExternalArguments(entry.elements); let gitContext = activeCtx; let directoryActions = [];
+        if (args?.[0] === '-C' && args.length >= 3) {
+          const checked = await analyzeWindowsFileChanges([{ path: args[1], kind: 'read' }], activeCtx, { fsApi });
+          const target = checked.actions?.[0];
+          if (!checked.complete || checked.actions.length !== 1 || !target?.directory || target.protected || !target.target?.actual)
+            return { complete: false, actions: [...actions, ...(checked.actions || [])], reason: 'Git working directory needs review' };
+          gitContext = { ...activeCtx, cwd: target.target.actual };
+          directoryActions = checked.actions; args = args.slice(2);
+        }
+        const readonly = args && analyzeWindowsReadOnlyGit([entry.name, ...args]);
+        const local = !readonly && args && analyzeWindowsLocalGit([entry.name, ...args]);
+        if (local && activeCtx.requireAbsolutePaths) return ordinaryFallback('working directory is not attested');
+        const git = readonly || local;
+        if (!git) return ordinaryFallback('Git command is not on the read-only allowlist');
+        if (git.pathspecs) {
+          const files = await analyzeWindowsFileChanges(git.pathspecs.map(value => ({ path: value, kind: 'read', recursive: true })), gitContext, { fsApi });
+          if (!files.complete) return { ...files, actions: [...actions, ...git.actions, ...files.actions] };
+          git.actions.push(...files.actions);
+        }
+        actions.push(...directoryActions, ...git.actions);
       }
-      const readonly = args && analyzeWindowsReadOnlyGit([entry.name, ...args]);
-      const local = !readonly && args && analyzeWindowsLocalGit([entry.name, ...args]);
-      if (local && context.requireAbsolutePaths) return ordinaryFallback('working directory is not attested');
-      const git = readonly || local;
-      if (!git) return ordinaryFallback('Git command is not on the read-only allowlist');
-      if (git.pathspecs) {
-        const files = await analyzeWindowsFileChanges(git.pathspecs.map(value => ({ path: value, kind: 'read', recursive: true })), gitContext, { fsApi });
-        if (!files.complete) return { ...files, actions: [...actions, ...git.actions, ...files.actions] };
-        git.actions.push(...files.actions);
-      }
-      actions.push(...directoryActions, ...git.actions);
       continue;
     }
     if (program === 'select-string') {
@@ -1239,9 +1422,11 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
         if (!args.named.has('literalpath') && /[*?\[\]]/.test(filePath)) {
           return { complete: false, actions, reason: 'wildcard search requires bound targets' };
         }
-        const files = await analyzeWindowsFileChanges([{ path: filePath, kind: 'read' }], context, { fsApi });
-        if (!files.complete) return { ...files, actions: [...actions, ...files.actions] };
-        actions.push(...files.actions.map(action => ({ ...action, program })));
+        for (const activeCtx of activeContexts) {
+          const files = await analyzeWindowsFileChanges([{ path: filePath, kind: 'read' }], activeCtx, { fsApi });
+          if (!files.complete) return { ...files, actions: [...actions, ...files.actions] };
+          actions.push(...files.actions.map(action => ({ ...action, program })));
+        }
         continue;
       }
       actions.push({ kind: 'read', program, target: null }); continue;
@@ -1334,7 +1519,8 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       }
     }
     if (kind === 'rename' && (!destination || destination === '.' || destination === '..' || /[\\/]/.test(destination) || win.basename(destination) !== destination)) return { complete: false, actions, reason: 'rename destination is not a literal file name' };
-    if (lacksAttestedAbsolutePath(source, context) || (destination && kind !== 'rename' && lacksAttestedAbsolutePath(destination, context))) {
+    for (const activeCtx of activeContexts) {
+      if (lacksAttestedAbsolutePath(source, activeCtx) || (destination && kind !== 'rename' && lacksAttestedAbsolutePath(destination, activeCtx))) {
       const reason = 'working directory is not attested';
       if (!source || args.named.has('recurse') || args.named.has('depth') ||
           [source, destination].some(value => value && (/[*?\[\]]/.test(value) ||
@@ -1349,10 +1535,10 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     if (program === 'remove-item' && !args.named.has('literalpath') && /(?:^|[\\/])\*$/.test(source)) {
       if ([...args.named.keys()].some(key => !['path', 'recurse', 'force'].includes(key))) return { complete: false, actions, reason: 'wildcard delete has unsupported options' };
       const parentText = source === '*' ? '.' : source.slice(0, -1).replace(/[\\/]+$/, '') || source.slice(0, -1);
-      const parent = await resolveTarget(parentText, context.cwd, fsApi, context);
-      if (!parent || !context.trustedWorkspaceRoot || !inside(parent.lexical, context.trustedWorkspaceRoot) ||
-          !inside(parent.actual, context.trustedWorkspaceRoot) || isProtected(parent, context) ||
-          win.resolve(parent.actual).toLowerCase() === win.resolve(context.trustedWorkspaceRoot).toLowerCase()) {
+        const parent = await resolveTarget(parentText, activeCtx.cwd, fsApi, activeCtx);
+        if (!parent || !activeCtx.trustedWorkspaceRoot || !inside(parent.lexical, activeCtx.trustedWorkspaceRoot) ||
+            !inside(parent.actual, activeCtx.trustedWorkspaceRoot) || isProtected(parent, activeCtx) ||
+            win.resolve(parent.actual).toLowerCase() === win.resolve(activeCtx.trustedWorkspaceRoot).toLowerCase()) {
         return { complete: false, actions, reason: 'wildcard delete parent is not a safe workspace directory' };
       }
       let children;
@@ -1364,7 +1550,7 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       if (!children.length || children.length > 1024 || children.some(name => typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/]/.test(name))) {
         return { complete: false, actions, reason: 'wildcard delete targets are empty or exceed the limit' };
       }
-      const expanded = await analyzeWindowsFileChanges(children.map(name => ({ path: win.join(parent.lexical, name), kind: 'delete' })), context, { fsApi });
+      const expanded = await analyzeWindowsFileChanges(children.map(name => ({ path: win.join(parent.lexical, name), kind: 'delete' })), activeCtx, { fsApi });
       if (!expanded.complete) return { complete: false, actions, reason: expanded.reason };
       // The shell would expand * again after this analysis. A newly created
       // child could otherwise be deleted without having been inspected.
@@ -1373,7 +1559,7 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       actions.push(...expanded.actions.map(action => ({ ...action, program, requiresPinnedExecution: true })));
       continue;
     }
-    const sourceTarget = await resolveTarget(source, context.cwd, fsApi, context);
+    const sourceTarget = await resolveTarget(source, activeCtx.cwd, fsApi, activeCtx);
     if (!sourceTarget) return { complete: false, actions, reason: 'file target cannot be resolved' };
     const recursive = args.named.has('recurse') || (program === 'get-childitem' && args.named.has('depth'));
     const allowShallowDirectoryListing = kind === 'read' && !recursive &&
@@ -1381,15 +1567,15 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     const add = (action, target) => actions.push({ kind: action, program, target,
       // Test-Path reports existence, and a shallow Get-ChildItem reports
       // directory-entry metadata. Neither reads the file contents.
-      protected: isProtected(target, context, { allowProgramDataWorkspaceRead: action === 'read', allowShallowDirectoryListing, allowOrdinarySystemRead: action === 'read' && target.file }),
+      protected: isProtected(target, activeCtx, { allowProgramDataWorkspaceRead: action === 'read', allowShallowDirectoryListing, allowOrdinarySystemRead: action === 'read' && target.file }),
       directory: sourceTarget.directory === true,
-      workspace: inside(target.lexical, context.trustedWorkspaceRoot) && inside(target.actual, context.trustedWorkspaceRoot),
-      workspaceRoot: Boolean(context.trustedWorkspaceRoot) && win.resolve(target.actual).toLowerCase() === win.resolve(context.trustedWorkspaceRoot).toLowerCase(),
+      workspace: inside(target.lexical, activeCtx.trustedWorkspaceRoot) && inside(target.actual, activeCtx.trustedWorkspaceRoot),
+      workspaceRoot: Boolean(activeCtx.trustedWorkspaceRoot) && win.resolve(target.actual).toLowerCase() === win.resolve(activeCtx.trustedWorkspaceRoot).toLowerCase(),
       recursive });
     if (kind === 'copy' || kind === 'move' || kind === 'rename') {
       const destTarget = kind === 'rename'
-        ? await resolveTarget(win.join(win.dirname(sourceTarget.lexical), destination), context.cwd, fsApi, context)
-        : await resolveCopyDestination(destination, source, context, fsApi);
+        ? await resolveTarget(win.join(win.dirname(sourceTarget.lexical), destination), activeCtx.cwd, fsApi, activeCtx)
+        : await resolveCopyDestination(destination, source, activeCtx, fsApi);
       if (!destTarget) return { complete: false, actions, reason: 'destination cannot be resolved' };
       add(kind === 'copy' ? 'read' : 'delete', sourceTarget); add('write', destTarget);
     } else add(kind, sourceTarget);
@@ -1397,7 +1583,7 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       // Read and copy may traverse protected descendants even when their root
       // itself is ordinary. Copy also needs to inspect an existing destination.
       const recursiveActions = kind === 'copy' ? actions.slice(-2) : actions.slice(-1);
-      for (const action of recursiveActions) action.recursiveVerified = await inspectRecursiveTarget(action.target, context, fsApi,
+      for (const action of recursiveActions) action.recursiveVerified = await inspectRecursiveTarget(action.target, activeCtx, fsApi,
         { allowWorkspaceRoot: true, requireWorkspace: false, allowProgramDataWorkspaceRead: action.kind === 'read' });
     }
     if (kind === 'delete' || kind === 'move' || kind === 'rename') {
@@ -1415,9 +1601,43 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
     if (kind === 'delete' || kind === 'move' || kind === 'rename') {
       const action = actions[actions.length - (kind === 'move' || kind === 'rename' ? 2 : 1)];
       if (action.recursive && !action.regularFile) {
-        action.recursiveVerified = action.workspace && await inspectRecursiveTarget(action.target, context, fsApi, { checkHardLinks: false });
+        action.recursiveVerified = action.workspace && await inspectRecursiveTarget(action.target, activeCtx, fsApi, { checkHardLinks: false });
       }
     }
+    }
+  }
+  const allExpressionContexts = [...observedContexts.values()];
+  for (const expression of expressions) {
+    if (expression.expressionType === 'ParenExpressionAst' || (expression.expressionType === 'UnaryExpressionAst' && expression.safeLogicalNegation === true)) {
+      for (const exprCtx of allExpressionContexts) {
+        const failure = await appendRedirectsForContext(expression, 'parenthesized', exprCtx);
+        if (failure) return failure;
+      }
+      continue;
+    }
+    if (expression.expressionType === 'InvokeMemberExpressionAst' && expression.staticFileCall) {
+      const call = expression.staticFileCall;
+      if (!['read', 'write', 'delete'].includes(call.kind) || typeof call.path !== 'string' || !call.path) {
+        return { complete: false, actions, reason: 'static file call is invalid' };
+      }
+      if (!/^[a-z]:[\\/]/i.test(call.path)) {
+        return { complete: false, actions, reason: 'static file call requires an absolute path' };
+      }
+      const analyzed = await analyzeWindowsFileChanges([{ path: call.path, kind: call.kind }], context, { fsApi });
+      if (!analyzed.complete) return { ...analyzed, actions: [...actions, ...analyzed.actions] };
+      actions.push(...analyzed.actions);
+      for (const exprCtx of allExpressionContexts) {
+        const failure = await appendRedirectsForContext(expression, 'static-file', exprCtx);
+        if (failure) return failure;
+      }
+      continue;
+    }
+    if (!['StringConstantExpressionAst', 'ConstantExpressionAst'].includes(expression.expressionType) && !(expression.expressionType === 'ExpandableStringExpressionAst' && expression.safeContextExpansion === true)) return { complete: false, actions, reason: 'dynamic or unsupported expression' };
+    for (const exprCtx of allExpressionContexts) {
+      const failure = await appendRedirectsForContext(expression, 'literal', exprCtx);
+      if (failure) return failure;
+    }
+    actions.push({ kind: 'read', program: 'literal', target: null });
   }
   for (const action of actions) {
     if (!action.target) continue;
@@ -1428,7 +1648,14 @@ async function analyzeWindowsPowerShellWithAst(ast, context = {}, { expandGlob =
       if (error?.code !== 'ENOENT') return { complete: false, actions, reason: 'file target cannot be inspected' };
     }
   }
-  return { complete: true, actions, parserVersion: ast.parserVersion, psVersion: ast.psVersion };
+  return {
+    complete: true,
+    actions,
+    parserVersion: ast.parserVersion,
+    psVersion: ast.psVersion,
+    activeContexts,
+    terminalSetLocationContexts: endedWithSetLocation ? terminalSetLocationContexts : null,
+  };
 }
 
 export function decideWindowsPowerShellActions(result, { safeOnly = false, conservative = false, allowNetworkCaution = false } = {}) {

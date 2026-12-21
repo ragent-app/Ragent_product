@@ -29,7 +29,11 @@ import { createReplayStore, verifySignalJoinToken } from '../lib/browser-connect
 import { decryptRelayStream, encryptRelayRecord } from '../chat/file-asset-relay-crypto.mjs';
 import { createAccountsServer } from '../accounts/server.mjs';
 import { buildWebRemoteBundle } from '../scripts/build-web-remote.mjs';
-import { createEphemeralBrowserDeviceIdentity } from '../static/web-remote/device-key-store.js';
+import {
+  createEphemeralBrowserDeviceIdentity,
+  loadOrCreateBrowserDeviceIdentity,
+} from '../static/web-remote/device-key-store.js';
+import { RagentCloudAuthClient } from '../static/web-remote/cloud-auth.js';
 import {
   decryptBytesFromRelay,
   encryptBytesForRelay,
@@ -785,6 +789,184 @@ async function testTransportStabilityAndAutoReconnect() {
   assert.ok(releasedConnections.includes('tconn_1'));
 }
 
+function createFakeIndexedDb() {
+  const stores = new Map();
+  return {
+    snapshot(storeName = 'device_keys') {
+      return stores.get(storeName) || new Map();
+    },
+    open() {
+      const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: (name) => stores.has(name) },
+          createObjectStore: (name) => {
+            if (!stores.has(name)) stores.set(name, new Map());
+          },
+          transaction: (name) => {
+            if (!stores.has(name)) stores.set(name, new Map());
+            const map = stores.get(name);
+            return {
+              objectStore: () => ({
+                get: (key) => {
+                  const r = { result: undefined, error: null, onsuccess: null, onerror: null };
+                  queueMicrotask(() => { r.result = map.get(key) || null; r.onsuccess?.(); });
+                  return r;
+                },
+                put: (value, key) => {
+                  const r = { result: key, error: null, onsuccess: null, onerror: null };
+                  queueMicrotask(() => { map.set(key, value); r.onsuccess?.(); });
+                  return r;
+                },
+                delete: (key) => {
+                  const r = { result: undefined, error: null, onsuccess: null, onerror: null };
+                  queueMicrotask(() => { map.delete(key); r.onsuccess?.(); });
+                  return r;
+                },
+              }),
+            };
+          },
+          close() {},
+        };
+        req.result = db;
+        req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+}
+
+async function testWebDeviceKeyStoreAndCloudAuthTwoPhase() {
+  const indexedDBImpl = createFakeIndexedDb();
+
+  // 1. Seed a legacy 'primary' identity, then verify foreign account creates an isolated key without consuming 'primary'
+  const legacyIdentity = await loadOrCreateBrowserDeviceIdentity({ indexedDBImpl, alias: 'Legacy Browser' });
+  assert.ok(indexedDBImpl.snapshot().has('primary'));
+
+  let foreignProbed = false;
+  const foreignIdentity = await loadOrCreateBrowserDeviceIdentity({
+    indexedDBImpl,
+    accountOpaqueId: 'aopq_foreign_account',
+    migrateLegacyFromProbe: async ({ legacyDeviceId, legacyPublicKeyFingerprint }) => {
+      foreignProbed = true;
+      assert.equal(legacyDeviceId, legacyIdentity.deviceId);
+      assert.equal(legacyPublicKeyFingerprint, legacyIdentity.publicKeyFingerprint);
+      return false;
+    },
+  });
+  assert.equal(foreignProbed, true);
+  assert.notEqual(foreignIdentity.deviceId, legacyIdentity.deviceId);
+  assert.ok(indexedDBImpl.snapshot().has('primary'), 'Foreign probe must leave legacy primary intact for true owner');
+
+  // 2. Owner account migrates 'primary' once and retains the exact deviceId
+  const ownerIdentity = await loadOrCreateBrowserDeviceIdentity({
+    indexedDBImpl,
+    accountOpaqueId: 'aopq_owner_account',
+    migrateLegacyFromProbe: async ({ legacyDeviceId }) => legacyDeviceId === legacyIdentity.deviceId,
+  });
+  assert.equal(ownerIdentity.deviceId, legacyIdentity.deviceId);
+  assert.equal(ownerIdentity.publicKeyFingerprint, legacyIdentity.publicKeyFingerprint);
+  assert.equal(indexedDBImpl.snapshot().has('primary'), false, 'Legacy primary removed once claimed by owner');
+
+  // 3. Re-loading owner returns the exact migrated device without generating a new key
+  const ownerReload = await loadOrCreateBrowserDeviceIdentity({
+    indexedDBImpl,
+    accountOpaqueId: 'aopq_owner_account',
+  });
+  assert.equal(ownerReload.deviceId, ownerIdentity.deviceId);
+
+  // 4. Revoked probe error propagates (never falls back to silent key regeneration)
+  const revokedIdb = createFakeIndexedDb();
+  await loadOrCreateBrowserDeviceIdentity({ indexedDBImpl: revokedIdb });
+  await assert.rejects(
+    loadOrCreateBrowserDeviceIdentity({
+      indexedDBImpl: revokedIdb,
+      accountOpaqueId: 'aopq_revoked_owner',
+      migrateLegacyFromProbe: async () => {
+        const err = new Error('Revoked binding');
+        err.status = 403;
+        err.code = 'owner_auth_binding_revoked';
+        err.recoveryAction = 'rebind_new_device';
+        throw err;
+      },
+    }),
+    (err) => err?.code === 'owner_auth_binding_revoked' && err?.recoveryAction === 'rebind_new_device',
+  );
+  assert.equal(revokedIdb.snapshot().has('account:aopq_revoked_owner'), false);
+
+  // 5. RagentCloudAuthClient parses retryAfterSeconds/recoveryAction and completes Phase 1 -> probe -> bind
+  const probeCalls = [];
+  let boundPayload = null;
+  const mockClient = new RagentCloudAuthClient({
+    accountsBasePath: '/accounts',
+    fetchImpl: async (url, init) => {
+      const parsedBody = init?.body ? JSON.parse(init.body) : {};
+      if (url.endsWith('/v1/owner-auth/web/session/password') && parsedBody.email === 'cooldown@example.com') {
+        return new Response(
+          JSON.stringify({ code: 'ragent_auth_code_cooldown', error: 'Slow down', recoveryAction: 'wait', retryAfterSeconds: 42 }),
+          { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '30' } },
+        );
+      }
+      if (url.endsWith('/v1/owner-auth/web/session/password')) {
+        return new Response(
+          JSON.stringify({
+            status: 'binding_required',
+            accountOpaqueId: 'aopq_cloud_1',
+            bindingToken: 'wbind_cloud_1',
+            challengeId: 'ch_cloud_1',
+            nonce: 'nonce_cloud_1',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/owner-auth/web/session/probe-legacy')) {
+        probeCalls.push(parsedBody);
+        return new Response(
+          JSON.stringify({ owned: true, migratable: true, accountOpaqueId: 'aopq_cloud_1' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/v1/owner-auth/web/session/bind')) {
+        boundPayload = parsedBody;
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            csrfToken: 'csrf_bound_1',
+            registrationState: 'session_established',
+            accountOpaqueId: 'aopq_cloud_1',
+            account: { accountId: 'acct_ragent_' + 'e'.repeat(48), provider: 'ragent' },
+            device: parsedBody.device,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      throw new Error(`Unexpected mock URL: ${url}`);
+    },
+  });
+
+  await assert.rejects(
+    mockClient.loginWithPassword({ challengeId: 'ch_0', nonce: 'n_0', csrfToken: 'csrf_0', email: 'cooldown@example.com', password: 'Password123!' }),
+    (err) => err?.code === 'ragent_auth_code_cooldown' && err?.recoveryAction === 'wait' && err?.retryAfterSeconds === 42,
+  );
+
+  const cloudDb = createFakeIndexedDb();
+  const cloudLegacy = await loadOrCreateBrowserDeviceIdentity({ indexedDBImpl: cloudDb });
+  const loginRes = await mockClient.loginWithPassword({
+    challengeId: 'ch_cloud_1',
+    nonce: 'nonce_cloud_1',
+    csrfToken: 'csrf_cloud_1',
+    email: 'owner@example.com',
+    password: 'Password123!',
+    resolveDeviceIdentity: (opts) => loadOrCreateBrowserDeviceIdentity({ ...opts, indexedDBImpl: cloudDb }),
+  });
+  assert.equal(loginRes.authenticated, true);
+  assert.equal(probeCalls.length, 1);
+  assert.equal(probeCalls[0].legacyDeviceId, cloudLegacy.deviceId);
+  assert.equal(boundPayload.device.deviceId, cloudLegacy.deviceId);
+  assert.equal(mockClient.csrfToken, 'csrf_bound_1');
+}
+
 try {
   await testWebCryptoToNodeSignatureCrossVerification();
   console.log('  [pass] WebCrypto P-256 P1363->DER <-> Node device-auth-protocol');
@@ -794,6 +976,8 @@ try {
   console.log('  [pass] AGR2 binary gzip response assembler + AGB3 chunk framing');
   await testAccountsWebRemoteFlow();
   console.log('  [pass] Accounts web session, CSRF/Origin, live presence, rendezvous + signalJoinToken, logout');
+  await testWebDeviceKeyStoreAndCloudAuthTwoPhase();
+  console.log('  [pass] Browser per-account device key isolation, legacy migration, revoked propagation & cloud-auth');
   await testBuildWebRemoteBundle();
   console.log('  [pass] Static web-remote bundle build integrity');
   await testTransportStabilityAndAutoReconnect();

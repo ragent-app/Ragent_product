@@ -41,4 +41,17 @@
     <string name="ragent_home_upload_failed">Attachment upload failed. Please try again.</string>
     <string name="ragent_home_steer_stashed">Follow-up not delivered. Your new draft is unchanged.</string>
     <string name="ragent_home_steer_remove">Remove</string>
+    <string name="ragent_home_builtin_banner">Built-in mode only answers limited local queries.</string>
+    <string name="ragent_home_upgrade_model">Choose AI model</string>
+    <string name="ragent_home_fix_runtime">Fix setup</string>
+    <string name="ragent_home_err_provider">The selected provider is unavailable or incompatible with this tool.</string>
+    <string name="ragent_home_err_auth">Provider authorization is missing or expired.</string>
+    <string name="ragent_home_err_catalog">Couldn’t load models for this provider.</string>
+    <string name="ragent_home_err_model">The selected model is no longer available.</string>
+    <string name="ragent_home_err_effort">This model doesn’t support the selected reasoning effort.</string>
+    <string name="ragent_home_err_broker">Connect the desktop Codex control service to continue.</string>
+    <string name="ragent_home_err_codex_account">Verify your Codex account on this computer first.</string>
+    <string name="ragent_home_err_isolated">This runtime cannot run isolated assistant conversations.</string>
+    <string name="ragent_home_err_inference">The assistant couldn’t complete this reply. Try again.</string>
+    <string name="ragent_home_err_conflict">Assistant settings changed elsewhere; reloaded latest state.</string>
 </resources>

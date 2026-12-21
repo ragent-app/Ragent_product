@@ -1,28 +1,31 @@
 import { createIconSvg as icon } from './icons.js';
 import { view, control, group } from './workbench-ui.js';
 import { t, getLocale } from './i18n.js';
-import { securityText as label } from './account-security-text.js';
+import { authMethodIcon, securityText as label } from './account-security-text.js';
 
 const methods = ['passkey', 'email', 'totp'];
-const glyph = { passkey: 'fingerprint', email: 'mail', totp: 'smartphone' };
 
 export function expiredLogin(error) {
   return ['web_csrf_invalid', 'web_login_challenge_expired', 'web_login_state_invalid',
-    'web_login_challenge_invalid', 'owner_auth_web_challenge_invalid', 'ragent_mfa_expired'].includes(error?.code);
+    'web_login_challenge_invalid', 'owner_auth_web_challenge_invalid', 'ragent_mfa_expired',
+    'owner_auth_binding_expired'].includes(error?.code);
 }
 
 export function verificationError(error) {
+  if (error?.code === 'owner_auth_account_device_mismatch') return t('login.device_mismatch');
+  if (error?.code === 'owner_auth_binding_revoked') return t('login.binding_revoked');
+  if (['owner_auth_binding_expired', 'owner_auth_binding_mismatch'].includes(error?.code)) return t('login.binding_expired');
   if (error?.code === 'ragent_auth_email_invalid') return label('emailInvalid');
   if (error?.code === 'ragent_auth_email_taken') return label('emailTaken');
   if (error?.code === 'ragent_auth_code_invalid') return label('codeInvalid');
   if (['ragent_auth_code_expired', 'ragent_auth_code_locked'].includes(error?.code)) return label('codeExpired');
-  if (['NotAllowedError', 'AbortError', 'InvalidStateError'].includes(error.name)) return label('canceled');
-  if (['SecurityError', 'NotSupportedError'].includes(error.name)) return label('unavailable');
+  if (['NotAllowedError', 'AbortError', 'InvalidStateError'].includes(error?.name)) return label('canceled');
+  if (['SecurityError', 'NotSupportedError'].includes(error?.name)) return label('unavailable');
   if (expiredLogin(error)) return label('expired');
-  if (error.code === 'ragent_mfa_unavailable') return label('unavailable');
-  if (error.status === 429 || error.code === 'ragent_mfa_rate_limited') return label('limit');
-  if (error.code === 'ragent_auth_credentials_invalid') return t('login.password_failed');
-  if (error instanceof TypeError || error.status >= 500) return t('login.service_unavailable');
+  if (error?.code === 'ragent_mfa_unavailable') return label('unavailable');
+  if (error?.status === 429 || error?.code === 'ragent_mfa_rate_limited') return label('limit');
+  if (error?.code === 'ragent_auth_credentials_invalid') return t('login.password_failed');
+  if (error instanceof TypeError || error?.status >= 500) return t('login.service_unavailable');
   return label('invalid');
 }
 
@@ -49,7 +52,7 @@ export async function usePasskey(options, signal, create = false) {
 
 export function verificationChoices(choose, allowed = methods) {
   return group('', methods.filter(method => allowed.includes(method)).map(method => ({
-    title: label(method), icon: glyph[method], subtitle: label(method + 'Hint'),
+    title: label(method), icon: authMethodIcon(method), subtitle: label(method + 'Hint'),
     value: method === 'passkey' ? label('recommended') : '', onClick: () => choose(method),
   })));
 }
@@ -93,14 +96,14 @@ function openVerificationDialog(client, onClose, loginCurrent) {
   dialog.setAttribute('aria-labelledby', title.id);
   const body = view('div', 'rg-factor-body');
   const feedback = statusLine();
-  function finish(reason) {
+  function finish(reason, error = null) {
     if (signal.aborted) return;
     abort.abort();
     clearInterval(timer);
     dismiss = null;
     dialog.close();
     dialog.remove();
-    onClose?.(reason);
+    onClose?.(reason, error);
   }
   dismiss = finish;
   window.addEventListener('pagehide', finish, { once: true, signal });
@@ -133,7 +136,7 @@ function openVerificationDialog(client, onClose, loginCurrent) {
     try { await action(); }
     catch (error) {
       if (!signal.aborted && expiredLogin(error)) {
-        if (onClose) return finish('expired');
+        if (onClose) return finish('expired', error);
         // An expired settings challenge can never accept another code. Restart
         // at password confirmation and discard the stale proof and QR payload.
         restartManagement?.();
@@ -284,21 +287,22 @@ export function verifyLogin(client, result, success, cancel) {
   let verified = false;
   const loginCurrent = () => client.isCurrentLoginChallenge(result.pending)
     && Date.parse(result.verification.expiresAt) > Date.now();
-  const dialog = openVerificationDialog(client, reason => { if (!verified) cancel(reason); }, loginCurrent);
+  const dialog = openVerificationDialog(client, (reason, err) => { if (!verified) cancel(reason, err); }, loginCurrent);
   dialog.selectFactor(result.verification, async (secondFactor, signal) => {
     if (!loginCurrent()) return dialog.finish('expired');
+    let loginResult;
     try {
-      await client.verifyWebLogin(result.pending, secondFactor, signal);
+      loginResult = await client.verifyWebLogin(result.pending, secondFactor, signal);
     } catch (error) {
       // The broker only keeps the login binding for a retryable invalid code.
       // Delivery cooldowns are handled separately and don't consume a login.
       if (signal.aborted || error.code === 'ragent_mfa_invalid') throw error;
-      return dialog.finish(error.status === 429 ? 'limited' : expiredLogin(error) ? 'expired' : 'unavailable');
+      return dialog.finish(error.status === 429 ? 'limited' : expiredLogin(error) ? 'expired' : 'error', error);
     }
     if (signal.aborted) return;
     verified = true;
     dialog.finish();
-    await success();
+    await success(loginResult);
   });
 }
 
@@ -315,7 +319,7 @@ export function renderSecuritySettings(mount, client) {
       const enabled = status.methods.includes(method);
       const usable = enabled || status.supported.includes(method);
       return {
-        icon: glyph[method], title: label(method), subtitle: label(method + 'Hint'),
+        icon: authMethodIcon(method), title: label(method), subtitle: label(method + 'Hint'),
         value: enabled ? label('enabled') : !usable ? label('unavailable') :
           method === 'passkey' ? label('recommended') : label('configure'),
         disabled: !usable,

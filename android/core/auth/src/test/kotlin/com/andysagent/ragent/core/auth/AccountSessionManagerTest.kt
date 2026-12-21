@@ -352,37 +352,52 @@ class AccountSessionManagerTest {
 
     @Test fun `demo exchange uses signed Accounts-only login and never persists a Google identity`() = runBlocking {
         val accountId = "acct_demo_" + "a".repeat(48)
+        val demoOpaqueId = "aopq_demo_" + "a".repeat(24)
         val identity = FakeDeviceIdentityStore()
         val credentials = FakeAccountCredentialStore()
         val metadata = FakeAccountSessionMetadataStore("adev_test")
-        var challengeDeviceId = ""
+        var boundDeviceId = ""
         val anonymous = RecordingTransport { request -> when {
             request.path.endsWith("/challenge") -> {
-                challengeDeviceId = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject["device"]!!.jsonObject["deviceId"]!!.jsonPrimitive.content
-                ApiResponse(201, """{"contractVersion":2,"transactionId":"transaction_demo_fixture","nonce":"nonce_demo_fixture","expiresAt":"2099-01-01T00:00:00Z"}""")
+                val req = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
+                assertTrue(req["verifyOnly"]!!.jsonPrimitive.content.toBoolean())
+                assertEquals(null, req["device"])
+                ApiResponse(201, """{"contractVersion":2,"verifyOnly":true,"transactionId":"oasv_demo_fixture","nonce":"nonce_demo_fixture","expiresAt":"2099-01-01T00:00:00Z"}""")
             }
             request.path.endsWith("/demo") -> {
                 val body = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
                 assertEquals("review-fixture", body["username"]!!.jsonPrimitive.content)
                 assertEquals("fixture-password-long", body["password"]!!.jsonPrimitive.content)
                 assertEquals(null, body["idToken"])
-                verifySignature(identity, buildAccountSessionCompleteMessage("transaction_demo_fixture", body["requestId"]!!.jsonPrimitive.content,
-                    challengeDeviceId, devicePublicKeyFingerprint(identity.publicKeyEncoded()), "nonce_demo_fixture"), body["signature"]!!.jsonPrimitive.content)
-                assertTrue(challengeDeviceId.startsWith("adev_demo_"))
-                ApiResponse(200, """{"contractVersion":2,"accountId":"$accountId","deviceId":"$challengeDeviceId","credential":{"type":"Bearer","token":"rac_demo_fixture","credentialId":"cred_demo_fixture","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+                assertEquals(null, body["signature"])
+                ApiResponse(200, """{"status":"binding_required","contractVersion":2,"accountOpaqueId":"$demoOpaqueId","bindingToken":"bind_demo_fixture","nonce":"bind_nonce_demo","demoAccessMode":"restricted","expiresAt":"2099-01-01T00:00:00Z"}""")
             }
-            else -> error("Unexpected request")
+            request.path.endsWith("/bind") -> {
+                val body = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
+                val dev = body["device"]!!.jsonObject
+                boundDeviceId = dev["deviceId"]!!.jsonPrimitive.content
+                assertTrue(boundDeviceId.startsWith("adev_demo_"))
+                val keyScope = "demo:$demoOpaqueId"
+                assertEquals(identity.publicKeyEncoded(keyScope), dev["publicKey"]!!.jsonPrimitive.content)
+                verifySignature(identity, buildAccountSessionCompleteMessage("bind_demo_fixture", body["requestId"]!!.jsonPrimitive.content,
+                    boundDeviceId, devicePublicKeyFingerprint(identity.publicKeyEncoded(keyScope)), "bind_nonce_demo"),
+                    body["signature"]!!.jsonPrimitive.content, accountScope = keyScope)
+                ApiResponse(200, """{"contractVersion":2,"registrationState":"session_established","accountId":"$accountId","accountOpaqueId":"$demoOpaqueId","deviceId":"$boundDeviceId","demoAccessMode":"restricted","credential":{"type":"Bearer","token":"rac_demo_fixture","credentialId":"cred_demo_fixture","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+            }
+            else -> error("Unexpected request: ${request.path}")
         } }
         val session = manager(anonymous, RecordingTransport { error("No target or authenticated request before sign-in") }, identity, credentials, metadata)
         assertEquals(accountId, session.signInDemoAccount("review-fixture", "fixture-password-long", "Fixture phone").accountId)
         assertEquals("rac_demo_fixture", credentials.token)
         assertEquals(accountId, metadata.accountSession.value?.accountId)
-        assertEquals(2, anonymous.requests.size)
+        assertEquals("demo:$demoOpaqueId", metadata.accountSession.value?.identityKeyScope)
+        assertEquals(3, anonymous.requests.size)
         assertFailsWith<AccountSessionException> { session.signInDemoAccount("review-fixture", "fixture-password-long", "Fixture phone") }
-        assertEquals(2, anonymous.requests.size)
+        assertEquals(3, anonymous.requests.size)
         session.clearLocalSession()
-        session.createGoogleChallenge("Normal phone")
-        assertEquals("adev_test", challengeDeviceId, "Google retains its original installation identity after demo logout")
+        val googleChallenge = session.createGoogleChallenge("Normal phone")
+        assertTrue(googleChallenge.verifyOnly)
+        assertEquals("adev_test", metadata.getOrCreateAccountDeviceId(), "Google retains its original installation identity after demo logout")
     }
 
     private fun turnId(suffix: Char) = "turn_${"a".repeat(32)}_1790000000000_${suffix.toString().repeat(32)}"
@@ -539,29 +554,36 @@ class AccountSessionManagerTest {
     @Test
     fun `only advertised delivery recovery retries a frozen completion after transport loss`() = runBlocking {
         for ((window, status) in listOf(120_000L to 0, 0L to 0, 120_000L to 403, 120_000L to 429)) {
-            var attempts = 0
+            var bindAttempts = 0
             val transport = RecordingTransport { request ->
-                if (request.path.endsWith("/challenge")) ApiResponse(200,
-                    """{"contractVersion":2,"transactionId":"txn_1","nonce":"google_nonce","expiresAt":"2026-08-25T00:05:00Z","completionRecoveryWindowMs":$window}""")
-                else {
-                    if (++attempts == 1) throw ApiException(status, "delivery_failed", "Transport failed", retryable = true)
-                    ApiResponse(200, """{"contractVersion":2,"accountId":"acct_1","deviceId":"adev_test","credential":{"type":"Bearer","token":"rac_recovered","credentialId":"cred_1","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+                when {
+                    request.path.endsWith("/challenge") -> ApiResponse(200,
+                        """{"contractVersion":2,"verifyOnly":true,"transactionId":"oasv_recovery_1","nonce":"google_nonce","expiresAt":"2026-08-25T00:05:00Z","completionRecoveryWindowMs":$window}""")
+                    request.path.endsWith("/complete") -> ApiResponse(200,
+                        """{"status":"binding_required","contractVersion":2,"accountOpaqueId":"aopq_recovery_1","bindingToken":"bind_recovery_1","nonce":"bind_nonce_1","expiresAt":"2026-08-25T00:05:00Z"}""")
+                    request.path.endsWith("/bind") -> {
+                        if (++bindAttempts == 1) throw ApiException(status, "delivery_failed", "Transport failed", retryable = true)
+                        val body = Json.parseToJsonElement(request.body!!).jsonObject
+                        val devId = body["device"]!!.jsonObject["deviceId"]!!.jsonPrimitive.content
+                        ApiResponse(200, """{"contractVersion":2,"registrationState":"session_established","accountId":"acct_1","accountOpaqueId":"aopq_recovery_1","deviceId":"$devId","credential":{"type":"Bearer","token":"rac_recovered","credentialId":"cred_1","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+                    }
+                    else -> error("Unexpected path: ${request.path}")
                 }
             }
             val credentials = FakeAccountCredentialStore()
-            val metadata = FakeAccountSessionMetadataStore("adev_test")
+            val metadata = FakeAccountSessionMetadataStore("adev_test", hasLegacyDevice = false)
             val manager = manager(transport, transport, FakeDeviceIdentityStore(), credentials, metadata)
             val challenge = manager.createGoogleChallenge("Phone")
             if (window > 0 && status == 0) {
                 manager.completeBrowserVerifiedChallenge(challenge)
-                assertEquals(2, attempts)
-                val requests = transport.requests.filter { it.path.endsWith("/complete") }
+                assertEquals(2, bindAttempts)
+                val requests = transport.requests.filter { it.path.endsWith("/bind") }
                 assertEquals(requests[0].body, requests[1].body)
                 assertEquals(requests[0].idempotencyKey, requests[1].idempotencyKey)
                 assertEquals("rac_recovered", credentials.token)
             } else {
                 assertFailsWith<AccountSessionException> { manager.completeBrowserVerifiedChallenge(challenge) }
-                assertEquals(1, attempts)
+                assertEquals(1, bindAttempts)
                 assertEquals(null, credentials.token)
             }
         }
@@ -591,20 +613,34 @@ class AccountSessionManagerTest {
         }
     }
 
-    @Test fun `demo QR and password use the same isolated phone identity`() = runBlocking {
+    @Test fun `demo QR and password use isolated demo phone identities`() = runBlocking {
         val identity = FakeDeviceIdentityStore()
         val credentials = FakeAccountCredentialStore()
         val metadata = FakeAccountSessionMetadataStore("adev_test")
         val accountId = "acct_demo_" + "a".repeat(48)
+        val demoOpaqueId = "aopq_demo_" + "b".repeat(24)
         var challengeDeviceId = ""
         val transport = RecordingTransport { request ->
-            if (request.path.endsWith("/challenge")) {
-                challengeDeviceId = Json.parseToJsonElement(request.body!!).jsonObject.getValue("device").jsonObject.getValue("deviceId").jsonPrimitive.content
-                ApiResponse(200, """{"contractVersion":2,"transactionId":"transaction_demo_qr","nonce":"nonce_demo_qr","expiresAt":"2099-01-01T00:00:00Z"}""")
-            } else {
-                val session = """{"contractVersion":2,"accountId":"$accountId","demoAccessMode":"full","deviceId":"$challengeDeviceId","credential":{"credentialId":"cred_demo_qr","token":"rac_demo_qr","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}"""
-                if (request.path.endsWith("/demo")) ApiResponse(200, session)
-                else ApiResponse(200, """{"instanceId":"inst_protocol_test_0001","invitationId":"rpinv_protocol_test_0001","status":"APPROVED","expiresAt":${now.plusSeconds(120).toEpochMilli()},"session":$session}""")
+            when {
+                request.path.endsWith("/challenge") -> {
+                    val reqObj = Json.parseToJsonElement(request.body!!).jsonObject
+                    val deviceObj = reqObj["device"]?.jsonObject
+                    if (deviceObj != null) {
+                        challengeDeviceId = deviceObj.getValue("deviceId").jsonPrimitive.content
+                        ApiResponse(200, """{"contractVersion":2,"transactionId":"transaction_demo_qr","nonce":"nonce_demo_qr","expiresAt":"2099-01-01T00:00:00Z"}""")
+                    } else {
+                        ApiResponse(201, """{"contractVersion":2,"verifyOnly":true,"transactionId":"oasv_demo_pwd","nonce":"nonce_demo_pwd","expiresAt":"2099-01-01T00:00:00Z"}""")
+                    }
+                }
+                request.path.endsWith("/demo") -> ApiResponse(200, """{"status":"binding_required","contractVersion":2,"accountOpaqueId":"$demoOpaqueId","bindingToken":"bind_demo_qr","nonce":"bind_nonce_demo","demoAccessMode":"full","expiresAt":"2099-01-01T00:00:00Z"}""")
+                request.path.endsWith("/bind") -> {
+                    val devId = Json.parseToJsonElement(request.body!!).jsonObject.getValue("device").jsonObject.getValue("deviceId").jsonPrimitive.content
+                    ApiResponse(200, """{"contractVersion":2,"accountId":"$accountId","accountOpaqueId":"$demoOpaqueId","demoAccessMode":"full","deviceId":"$devId","credential":{"credentialId":"cred_demo_pwd","token":"rac_demo_pwd","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+                }
+                else -> {
+                    val session = """{"contractVersion":2,"accountId":"$accountId","demoAccessMode":"full","deviceId":"$challengeDeviceId","credential":{"credentialId":"cred_demo_qr","token":"rac_demo_qr","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}"""
+                    ApiResponse(200, """{"instanceId":"inst_protocol_test_0001","invitationId":"rpinv_protocol_test_0001","status":"APPROVED","expiresAt":${now.plusSeconds(120).toEpochMilli()},"session":$session}""")
+                }
             }
         }
         val session = manager(transport, RecordingTransport { error("No Google or target request") }, identity, credentials, metadata)
@@ -613,9 +649,9 @@ class AccountSessionManagerTest {
         val invitation = PairingUriDto(4, "inst_protocol_test_0001", "", "rpi_secret", now.plusSeconds(120).toString(),
             accountInvitationId = "rpinv_protocol_test_0001", accountType = "demo")
         val qr = session.acceptDesktopAccount(invitation, "Phone")
-        assertEquals(password.credential.deviceId, qr.credential.deviceId)
-        assertEquals("full", qr.credential.demoAccessMode)
+        assertTrue(password.credential.deviceId.startsWith("adev_demo_"))
         assertTrue(qr.credential.deviceId.startsWith("adev_demo_"))
+        assertEquals("full", qr.credential.demoAccessMode)
         assertEquals("adev_test", metadata.getOrCreateAccountDeviceId(), "Google namespace stays unchanged")
         session.clearLocalSession()
         assertEquals("account_pairing_account_type_mismatch", assertFailsWith<AccountSessionException> {
@@ -699,32 +735,43 @@ class AccountSessionManagerTest {
     }
 
     @Test
-    fun `challenge and complete bind Google nonce to the keystore proof and persist only rac separately`() = runBlocking {
+    fun `challenge and complete bind Google nonce to per-account proof after Phase 1 verification`() = runBlocking {
+        val opaqueId = "aopq_google_" + "1".repeat(20)
         val anonymous = RecordingTransport { request ->
             when (request.path) {
                 "/v1/owner-auth/native/session/challenge" -> ApiResponse(
-                    200,
-                    """{"contractVersion":2,"transactionId":"txn_1","nonce":"google_nonce","expiresAt":"2026-08-25T00:05:00Z"}""",
+                    201,
+                    """{"contractVersion":2,"verifyOnly":true,"transactionId":"oasv_google_1","nonce":"google_nonce","expiresAt":"2026-08-25T00:05:00Z"}""",
                 )
                 "/v1/owner-auth/native/session/complete" -> ApiResponse(
                     200,
-                    """{"contractVersion":2,"accountId":"acct_1","deviceId":"adev_test","credential":{"type":"Bearer","token":"rac_issued_once","credentialId":"cred_1","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""",
+                    """{"status":"binding_required","contractVersion":2,"accountOpaqueId":"$opaqueId","bindingToken":"bind_google_1","nonce":"bind_nonce_1","expiresAt":"2026-08-25T00:05:00Z"}""",
                 )
+                "/v1/owner-auth/native/session/bind" -> {
+                    val devId = Json.parseToJsonElement(request.body!!).jsonObject["device"]!!.jsonObject["deviceId"]!!.jsonPrimitive.content
+                    ApiResponse(
+                        200,
+                        """{"contractVersion":2,"registrationState":"session_established","accountId":"acct_1","accountOpaqueId":"$opaqueId","deviceId":"$devId","credential":{"type":"Bearer","token":"rac_issued_once","credentialId":"cred_1","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""",
+                    )
+                }
                 else -> error("Unexpected anonymous request: ${request.path}")
             }
         }
         val authenticated = RecordingTransport { error("No authenticated call expected") }
         val identity = FakeDeviceIdentityStore()
         val credentials = FakeAccountCredentialStore()
-        val metadata = FakeAccountSessionMetadataStore(deviceId = "adev_test")
+        val metadata = FakeAccountSessionMetadataStore(deviceId = "adev_test", hasLegacyDevice = false)
         val manager = manager(anonymous, authenticated, identity, credentials, metadata)
 
         val challenge = manager.createGoogleChallenge("Pixel Test")
+        assertTrue(challenge.verifyOnly)
         val result = manager.completeGoogleChallenge(challenge, "google-id-token")
 
         assertEquals("rac_issued_once", credentials.token)
         assertEquals("cred_1", metadata.accountSession.value?.credentialId)
         assertEquals("account-directory", metadata.accountSession.value?.scope)
+        assertEquals(opaqueId, metadata.accountSession.value?.accountOpaqueId)
+        assertEquals(opaqueId, metadata.accountSession.value?.identityKeyScope)
         assertEquals("acct_1", result.accountId)
         assertTrue(authenticated.requests.isEmpty(), "Session challenge/complete must not attach rac_")
 
@@ -732,23 +779,188 @@ class AccountSessionManagerTest {
         assertEquals("/v1/owner-auth/native/session/challenge", challengeRequest.path)
         val challengeBody = json.parseToJsonElement(challengeRequest.body!!).jsonObject
         assertEquals(challenge.requestId, challengeBody["requestId"]?.jsonPrimitive?.contentOrNull)
-        assertEquals("adev_test", challengeBody["device"]?.jsonObject?.get("deviceId")?.jsonPrimitive?.contentOrNull)
-        assertEquals(identity.publicKeyEncoded(), challengeBody["device"]?.jsonObject?.get("publicKey")?.jsonPrimitive?.contentOrNull)
+        assertEquals("true", challengeBody["verifyOnly"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(null, challengeBody["device"])
 
         val completeRequest = anonymous.requests[1]
         val completeBody = json.parseToJsonElement(completeRequest.body!!).jsonObject
         assertEquals("google-id-token", completeBody["idToken"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(null, completeBody["signature"])
+
+        val bindRequest = anonymous.requests[2]
+        assertEquals("/v1/owner-auth/native/session/bind", bindRequest.path)
+        val bindBody = json.parseToJsonElement(bindRequest.body!!).jsonObject
+        val boundDev = bindBody["device"]!!.jsonObject
+        val boundDevId = boundDev["deviceId"]!!.jsonPrimitive.content
+        assertNotEquals("adev_test", boundDevId)
+        assertEquals(identity.publicKeyEncoded(opaqueId), boundDev["publicKey"]!!.jsonPrimitive.content)
         verifySignature(
             identity,
             buildAccountSessionCompleteMessage(
-                transactionId = challenge.transactionId,
-                requestId = challenge.requestId,
-                deviceId = challenge.deviceId,
-                publicKeyFingerprint = challenge.publicKeyFingerprint,
-                nonce = challenge.nonce,
+                transactionId = "bind_google_1",
+                requestId = bindBody["requestId"]!!.jsonPrimitive.content,
+                deviceId = boundDevId,
+                publicKeyFingerprint = devicePublicKeyFingerprint(identity.publicKeyEncoded(opaqueId)),
+                nonce = "bind_nonce_1",
             ),
-            completeBody["signature"]!!.jsonPrimitive.content,
+            bindBody["signature"]!!.jsonPrimitive.content,
+            accountScope = opaqueId,
         )
+    }
+
+    @Test
+    fun `same phone isolates distinct Ragent accounts, probes legacy ownership once, and never bypasses revoked bindings`() = runBlocking {
+        val identity = FakeDeviceIdentityStore()
+        val credentials = FakeAccountCredentialStore()
+        val metadata = FakeAccountSessionMetadataStore(deviceId = "adev_legacy_0001", hasLegacyDevice = true)
+        val acctA = "acct_ragent_" + "a".repeat(48)
+        val acctB = "acct_ragent_" + "b".repeat(48)
+        val opaqueA = "aopq_ragent_a"
+        val opaqueB = "aopq_ragent_b"
+        val opaqueC = "aopq_ragent_c"
+        val acctC = "acct_ragent_" + "c".repeat(48)
+        val legacyFp = devicePublicKeyFingerprint(identity.publicKeyEncoded(null))
+        var probes = 0
+        val refreshSignScopes = mutableListOf<String>()
+
+        val anonymous = RecordingTransport { request ->
+            val body = json.parseToJsonElement(request.body!!).jsonObject
+            when (request.path) {
+                "/v1/owner-auth/native/session/challenge" -> ApiResponse(
+                    201,
+                    """{"contractVersion":2,"verifyOnly":true,"transactionId":"oasv_${body["requestId"]!!.jsonPrimitive.content.take(8)}","nonce":"nonce_1","expiresAt":"2099-01-01T00:00:00Z"}""",
+                )
+                "/v1/owner-auth/native/session/password" -> {
+                    val email = body["email"]!!.jsonPrimitive.content
+                    val (opaque, token) = when (email) {
+                        "a@example.com" -> opaqueA to "bind_a"
+                        "b@example.com" -> opaqueB to "bind_b"
+                        else -> opaqueC to "bind_c"
+                    }
+                    ApiResponse(
+                        200,
+                        """{"status":"binding_required","contractVersion":2,"accountOpaqueId":"$opaque","bindingToken":"$token","nonce":"bn_$opaque","expiresAt":"2099-01-01T00:00:00Z"}""",
+                    )
+                }
+                "/v1/owner-auth/native/session/probe-legacy" -> {
+                    probes++
+                    assertEquals("adev_legacy_0001", body["legacyDeviceId"]!!.jsonPrimitive.content)
+                    assertEquals(legacyFp, body["legacyPublicKeyFingerprint"]!!.jsonPrimitive.content)
+                    when (body["bindingToken"]!!.jsonPrimitive.content) {
+                        "bind_b" -> ApiResponse(200, """{"owned":false,"migratable":false,"accountOpaqueId":"$opaqueB"}""")
+                        "bind_a" -> ApiResponse(200, """{"owned":true,"migratable":true,"accountOpaqueId":"$opaqueA"}""")
+                        "bind_c" -> throw ApiException(403, "owner_auth_binding_revoked", "Device binding revoked.", recoveryAction = "rebind_new_device")
+                        else -> error("Unexpected probe token")
+                    }
+                }
+                "/v1/owner-auth/native/session/bind" -> {
+                    val token = body["bindingToken"]!!.jsonPrimitive.content
+                    val dev = body["device"]!!.jsonObject
+                    val devId = dev["deviceId"]!!.jsonPrimitive.content
+                    val pub = dev["publicKey"]!!.jsonPrimitive.content
+                    val expectedScope = if (token == "bind_a") null else opaqueB
+                    assertEquals(identity.publicKeyEncoded(expectedScope), pub)
+                    verifySignature(
+                        identity,
+                        buildAccountSessionCompleteMessage(
+                            token,
+                            body["requestId"]!!.jsonPrimitive.content,
+                            devId,
+                            devicePublicKeyFingerprint(pub),
+                            "bn_${if (token == "bind_a") opaqueA else opaqueB}",
+                        ),
+                        body["signature"]!!.jsonPrimitive.content,
+                        accountScope = expectedScope,
+                    )
+                    val (acctId, opaque) = if (token == "bind_a") acctA to opaqueA else acctB to opaqueB
+                    ApiResponse(
+                        200,
+                        """{"contractVersion":2,"registrationState":"session_established","accountId":"$acctId","accountOpaqueId":"$opaque","deviceId":"$devId","credential":{"type":"Bearer","token":"rac_$opaque","credentialId":"cred_$opaque","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""",
+                    )
+                }
+                "/v1/owner-auth/native/session/refresh" -> {
+                    val devId = body["deviceId"]!!.jsonPrimitive.content
+                    val scope = if (devId == "adev_legacy_0001") null else opaqueB
+                    refreshSignScopes += (scope ?: "legacy")
+                    verifySignature(
+                        identity,
+                        buildAccountSessionRefreshMessage(
+                            body["credentialId"]!!.jsonPrimitive.content,
+                            devId,
+                            body["requestId"]!!.jsonPrimitive.content,
+                            body["issuedAt"]!!.jsonPrimitive.content,
+                            body["nonce"]!!.jsonPrimitive.content,
+                        ),
+                        body["signature"]!!.jsonPrimitive.content,
+                        accountScope = scope,
+                    )
+                    val opaque = if (devId == "adev_legacy_0001") opaqueA else opaqueB
+                    val acctId = if (devId == "adev_legacy_0001") acctA else acctB
+                    ApiResponse(
+                        200,
+                        """{"accountId":"$acctId","deviceId":"$devId","credential":{"type":"Bearer","token":"rac_rot_$opaque","credentialId":"cred_rot_$opaque","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""",
+                    )
+                }
+                else -> error("Unexpected request: ${request.path}")
+            }
+        }
+        val session = manager(
+            anonymous,
+            RecordingTransport { error("No authenticated call") },
+            identity,
+            credentials,
+            metadata,
+            wallClock = { Instant.parse("2026-08-25T00:00:00Z") },
+        )
+
+        // 1. Account B signs in first on a device whose legacy adev belongs to A -> probe returns owned=false, B gets fresh key & preserves legacy for A.
+        val estB = session.signInRagentPasswordAccount("b@example.com", "StrongPass10!", "Pixel Phone")
+        assertNotEquals("adev_legacy_0001", estB.credential.deviceId)
+        assertEquals(opaqueB, metadata.accountSession.value?.identityKeyScope)
+        assertEquals(1, probes)
+        metadata.saveAccountSession(metadata.accountSession.value!!.copy(expiresAt = "2026-08-25T00:01:00Z"))
+        assertEquals("rac_rot_$opaqueB", session.ensureActiveCredential().token)
+
+        // 2. After signing out of B, Account A signs in -> probe returns owned=true, A migrates legacy adev_legacy_0001 + legacy keystore key.
+        session.clearLocalSession()
+        val estA = session.signInRagentPasswordAccount("a@example.com", "StrongPass10!", "Pixel Phone")
+        assertEquals("adev_legacy_0001", estA.credential.deviceId)
+        assertEquals(null, metadata.accountSession.value?.identityKeyScope)
+        assertEquals(2, probes)
+        metadata.saveAccountSession(metadata.accountSession.value!!.copy(expiresAt = "2026-08-25T00:01:00Z"))
+        assertEquals("rac_rot_$opaqueA", session.ensureActiveCredential().token)
+        assertEquals(listOf(opaqueB, "legacy"), refreshSignScopes)
+
+        // 3. Once legacy adev was claimed by A, another un-migrated device never probes or reuses A's legacy device.
+        session.clearLocalSession()
+        val probeCountBeforeC = probes
+        val anonC = RecordingTransport { req ->
+            val path = req.path
+            when (path) {
+                "/v1/owner-auth/native/session/challenge" -> ApiResponse(201, """{"contractVersion":2,"verifyOnly":true,"transactionId":"oasv_c_1","nonce":"nonce_c","expiresAt":"2099-01-01T00:00:00Z"}""")
+                "/v1/owner-auth/native/session/password" -> ApiResponse(200, """{"status":"binding_required","contractVersion":2,"accountOpaqueId":"$opaqueC","bindingToken":"bind_c","nonce":"bn_c","expiresAt":"2099-01-01T00:00:00Z"}""")
+                "/v1/owner-auth/native/session/bind" -> {
+                    val devId = json.parseToJsonElement(req.body!!).jsonObject["device"]!!.jsonObject["deviceId"]!!.jsonPrimitive.content
+                    ApiResponse(200, """{"contractVersion":2,"registrationState":"session_established","accountId":"$acctC","accountOpaqueId":"$opaqueC","deviceId":"$devId","credential":{"type":"Bearer","token":"rac_c","credentialId":"cred_c","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+                }
+                else -> error("Legacy should not be probed again: $path")
+            }
+        }
+        val sessionAfterMigration = manager(anonC, RecordingTransport { error("No auth") }, identity, credentials, metadata)
+        val estC = sessionAfterMigration.signInRagentPasswordAccount("c@example.com", "StrongPass10!", "Pixel Phone")
+        assertNotEquals("adev_legacy_0001", estC.credential.deviceId)
+        assertNotEquals(estB.credential.deviceId, estC.credential.deviceId)
+        assertEquals(probeCountBeforeC, probes)
+
+        // 4. Revoked legacy probe fails explicitly (no silent bypass).
+        val revokedMetadata = FakeAccountSessionMetadataStore(deviceId = "adev_legacy_0001", hasLegacyDevice = true)
+        val revokedSession = manager(anonymous, RecordingTransport { error("No auth") }, identity, FakeAccountCredentialStore(), revokedMetadata)
+        val revokedError = assertFailsWith<AccountSessionException> {
+            revokedSession.signInRagentPasswordAccount("c@example.com", "StrongPass10!", "Pixel Phone")
+        }
+        assertEquals(403, revokedError.statusCode)
+        assertEquals("owner_auth_binding_revoked", revokedError.code)
+        assertEquals("rebind_new_device", revokedError.recoveryAction)
     }
 
     @Test
@@ -1489,8 +1701,8 @@ class AccountSessionManagerTest {
             beforeRendezvousGrant = beforeGrant, monotonicMillis = monotonicMillis, wallClock = wallClock) to transport
     }
 
-    private fun verifySignature(identity: DeviceIdentityStore, message: String, signature: String) {
-        val der = Base64.getDecoder().decode(identity.publicKeyEncoded().lineSequence()
+    private fun verifySignature(identity: DeviceIdentityStore, message: String, signature: String, accountScope: String? = null) {
+        val der = Base64.getDecoder().decode(identity.publicKeyEncoded(accountScope).lineSequence()
             .filterNot { it.startsWith("-----") }
             .joinToString(""))
         val verifier = Signature.getInstance("SHA256withECDSA")
@@ -1509,12 +1721,29 @@ class AccountSessionManagerTest {
     private class FakeAccountSessionMetadataStore(
         private val deviceId: String,
         initial: AccountSessionMetadata? = null,
+        private val hasLegacyDevice: Boolean = true,
     ) : AccountSessionMetadataStore {
         private val state = MutableStateFlow(initial)
+        private val scopedDevices = mutableMapOf<String, com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord>()
         override val accountSession: StateFlow<AccountSessionMetadata?> = state
         override suspend fun getOrCreateAccountDeviceId(): String = deviceId
         override suspend fun saveAccountSession(value: AccountSessionMetadata) { state.value = value }
         override suspend fun clearAccountSession() { state.value = null }
+        override suspend fun readLegacyAccountDeviceId(): String? =
+            if (!hasLegacyDevice || scopedDevices.values.any { it.useLegacyKey }) null else deviceId
+        override suspend fun readScopedAccountDevice(accountOpaqueId: String): com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord? =
+            scopedDevices[accountOpaqueId]
+        override suspend fun migrateLegacyAccountDevice(accountOpaqueId: String, legacyDeviceId: String): com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord =
+            com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord(legacyDeviceId, useLegacyKey = true).also {
+                scopedDevices[accountOpaqueId] = it
+            }
+        override suspend fun getOrCreateScopedAccountDevice(accountOpaqueId: String, demo: Boolean): com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord =
+            scopedDevices.getOrPut(accountOpaqueId) {
+                com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord(
+                    deviceId = (if (demo) "adev_demo_" else "adev_") + java.util.UUID.randomUUID(),
+                    useLegacyKey = false,
+                )
+            }
     }
 
     private class RecordingTransport(

@@ -1,7 +1,7 @@
 // Accounts 侧 owner 身份 broker 的纯业务层。
 // HTTP/UI 层只负责：以 tx + bootstrap 打开受控 Accounts 页面、用 GIS 提交 ID token、
 // 再把 opaque grant 回跳给实例。本模块不接触 Google client secret 或 refresh token。
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createRendezvousInboxWait } from './rendezvous-inbox-wait.mjs';
 import { generateEmailVerificationCode } from './ragent-password-store.mjs';
 import { createLoginFactors } from './login-factors.mjs';
@@ -255,10 +255,11 @@ export function deriveDesktopReplayValues({ transactionId, bootstrap, deliveryMo
   };
 }
 
-function createError(code, message, statusCode = 400) {
+function createError(code, message, statusCode = 400, extra = {}) {
   const error = new Error(message);
   error.code = code;
   error.statusCode = statusCode;
+  if (extra && typeof extra === 'object') Object.assign(error, extra);
   return error;
 }
 
@@ -984,6 +985,7 @@ export function createOwnerAuthBroker({
   demoAccountAuth = null,
   ragentPasswordStore = null,
   factorKey,
+  accountOpaqueSecret = null,
   allowedWebOrigins = [],
   emailSender = null,
   registrationEnabled = true,
@@ -1004,6 +1006,136 @@ export function createOwnerAuthBroker({
   if (typeof verifyNativeGoogleCredential !== 'function') throw new Error('Owner auth broker requires native Google verification');
   if (typeof resolveAccountImpl !== 'function') throw new Error('Owner auth broker requires account resolution');
   if (typeof signAssertion !== 'function') throw new Error('Owner auth broker requires assertion signing');
+  const opaqueSecret = Buffer.isBuffer(accountOpaqueSecret)
+    ? accountOpaqueSecret
+    : createHash('sha256').update(`ragent-account-opaque-fallback-v1\n${trimString(issuer) || 'ragent-accounts'}`, 'utf8').digest();
+  function deriveAccountOpaqueId(accountId) {
+    const normalized = trimString(accountId);
+    if (!normalized) return '';
+    return `aopq_${createHmac('sha256', opaqueSecret).update(normalized, 'utf8').digest('hex').slice(0, 32)}`;
+  }
+  const ACCOUNT_BINDING_TOKEN_TTL_MS = 5 * 60 * 1000;
+  const pendingBindingTokens = new Map();
+  const pendingNativeVerifyChallenges = new Map();
+  function sweepEphemeralAuthState(nowMs = clock()) {
+    for (const [token, entry] of pendingBindingTokens) {
+      if (entry.expiresAtMs <= nowMs) pendingBindingTokens.delete(token);
+    }
+    while (pendingBindingTokens.size >= 4096) {
+      pendingBindingTokens.delete(pendingBindingTokens.keys().next().value);
+    }
+    for (const [txId, ch] of pendingNativeVerifyChallenges) {
+      if (Date.parse(ch.expiresAt || '') <= nowMs) pendingNativeVerifyChallenges.delete(txId);
+    }
+    while (pendingNativeVerifyChallenges.size >= 4096) {
+      pendingNativeVerifyChallenges.delete(pendingNativeVerifyChallenges.keys().next().value);
+    }
+  }
+  function createBindingToken({
+    channel,
+    challengeId = '',
+    transactionId = '',
+    requestId = '',
+    nonce = '',
+    browserStateHash = '',
+    accountId,
+    provider = 'ragent',
+    email = '',
+    displayName = '',
+    plan = 'free',
+    demoAccessMode = '',
+    registrationState = 'session_established',
+  }) {
+    const nowMs = clock();
+    sweepEphemeralAuthState(nowMs);
+    const token = makeId('obind');
+    const accountOpaqueId = deriveAccountOpaqueId(accountId);
+    const expiresAtMs = nowMs + ACCOUNT_BINDING_TOKEN_TTL_MS;
+    const entry = {
+      token,
+      channel,
+      challengeId: trimString(challengeId),
+      transactionId: trimString(transactionId),
+      requestId: trimString(requestId),
+      nonce: trimString(nonce) || makeId('nonce'),
+      browserStateHash: trimString(browserStateHash),
+      accountId: trimString(accountId),
+      accountOpaqueId,
+      provider: trimString(provider) || 'ragent',
+      email: trimString(email),
+      displayName: trimString(displayName),
+      plan: trimString(plan) || 'free',
+      demoAccessMode: trimString(demoAccessMode),
+      registrationState: trimString(registrationState) || 'session_established',
+      createdAtMs: nowMs,
+      expiresAtMs,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      consumedAtMs: 0,
+    };
+    pendingBindingTokens.set(token, entry);
+    return entry;
+  }
+  function peekBindingToken(rawToken, { channel, challengeId = '', browserState = '', allowConsumed = false } = {}) {
+    const token = trimString(rawToken);
+    if (!token) {
+      throw createError('owner_auth_binding_expired', 'Device binding session expired. Sign in again.', 410, {
+        recoveryAction: 'sign_in',
+      });
+    }
+    const nowMs = clock();
+    sweepEphemeralAuthState(nowMs);
+    const entry = pendingBindingTokens.get(token);
+    if (!entry || entry.expiresAtMs <= nowMs || (!allowConsumed && entry.consumedAtMs > 0)) {
+      throw createError('owner_auth_binding_expired', 'Device binding session expired. Sign in again.', 410, {
+        recoveryAction: 'sign_in',
+      });
+    }
+    if (entry.channel !== channel) {
+      throw createError('owner_auth_binding_mismatch', 'Device binding session does not match this sign-in channel.', 403, {
+        recoveryAction: 'sign_in',
+      });
+    }
+    if (channel === 'web') {
+      const normalizedState = trimString(browserState);
+      if (entry.challengeId !== trimString(challengeId) || !normalizedState
+        || entry.browserStateHash !== hashSecret(normalizedState)) {
+        throw createError('owner_auth_binding_mismatch', 'Device binding session does not match this browser.', 403, {
+          recoveryAction: 'sign_in',
+        });
+      }
+    }
+    return entry;
+  }
+  function inspectLegacyDeviceOwnershipInDraft(draft, { accountId, legacyDeviceId, legacyPublicKeyFingerprint = '' }) {
+    const deviceId = trimString(legacyDeviceId);
+    const fingerprint = trimString(legacyPublicKeyFingerprint);
+    if (!isProtocolField(deviceId, { min: 8, max: 160 })) {
+      return { owned: false, migratable: false, reason: 'invalid_device_id' };
+    }
+    const device = getAccountDevices(draft).find((item) => item.deviceId === deviceId);
+    if (!device) return { owned: false, migratable: false, reason: 'unknown_device' };
+    if (device.accountId !== accountId) {
+      return { owned: false, migratable: false, reason: 'different_account' };
+    }
+    if (device.revokedAt) {
+      throw createError('owner_auth_binding_revoked', 'This device binding has been revoked.', 403, {
+        recoveryAction: 'rebind_new_device',
+      });
+    }
+    if (fingerprint) {
+      const keys = getAccountDeviceKeys(draft).filter((item) => item.accountId === accountId && item.deviceId === deviceId);
+      const matchingKey = keys.find((item) => item.fingerprint === fingerprint);
+      if (matchingKey?.revokedAt) {
+        throw createError('owner_auth_binding_revoked', 'This device key binding has been revoked.', 403, {
+          recoveryAction: 'rebind_new_device',
+        });
+      }
+      if (keys.some((item) => !item.revokedAt) && !matchingKey) {
+        return { owned: false, migratable: false, reason: 'key_mismatch' };
+      }
+    }
+    return { owned: true, migratable: true, deviceId };
+  }
   const factors = ragentPasswordStore && ragentPasswordLoginEnabled
     ? createLoginFactors({ passwordStore: ragentPasswordStore, getKey: factorKey, issuer,
       allowedOrigins: allowedWebOrigins, emailSender, audit, clock }) : null;
@@ -1809,6 +1941,62 @@ export function createOwnerAuthBroker({
 
   async function createAccountSessionChallenge(input) {
     const requestId = trimString(input?.requestId);
+    const verifyOnly = input?.verifyOnly === true || !input?.device;
+    if (verifyOnly) {
+      if (!isProtocolField(requestId, { min: 16, max: 128 })) {
+        throw createError('owner_auth_account_session_invalid', 'Invalid account session challenge request.', 400);
+      }
+      const nowMs = clock();
+      sweepEphemeralAuthState(nowMs);
+      sweepAccountSessionBrowserState(nowMs);
+      for (const existing of pendingNativeVerifyChallenges.values()) {
+        if (existing.requestId === requestId) {
+          if (existing.consumedAt) {
+            throw createError('owner_auth_account_session_consumed', 'Account session challenge was already completed.', 409);
+          }
+          let browserTicket = accountSessionBrowserTickets.get(existing.transactionId)?.ticket || '';
+          if (!browserTicket) {
+            browserTicket = makeId('obv');
+            accountSessionBrowserTickets.set(existing.transactionId, { ticket: browserTicket, expiresMs: Date.parse(existing.expiresAt) });
+          }
+          return {
+            contractVersion: 2,
+            verifyOnly: true,
+            capabilities: { accountSessions: true, accountJoinGrants: true, browserSignIn: true, twoPhaseBinding: true },
+            transactionId: existing.transactionId,
+            nonce: existing.nonce,
+            expiresAt: existing.expiresAt,
+            browserTicket,
+            completionRecoveryWindowMs: 120_000,
+          };
+        }
+      }
+      const now = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + ACCOUNT_SESSION_CHALLENGE_TTL_MS).toISOString();
+      const record = {
+        transactionId: makeId('oasv'),
+        requestId,
+        nonce: makeId('nonce'),
+        createdAt: now,
+        expiresAt,
+        consumedAt: '',
+        verifyOnly: true,
+      };
+      pendingNativeVerifyChallenges.set(record.transactionId, record);
+      const browserTicket = makeId('obv');
+      accountSessionBrowserTickets.set(record.transactionId, { ticket: browserTicket, expiresMs: Date.parse(expiresAt) });
+      audit({ event: 'account_session.verify_challenge_created', transactionId: record.transactionId });
+      return {
+        contractVersion: 2,
+        verifyOnly: true,
+        capabilities: { accountSessions: true, accountJoinGrants: true, browserSignIn: true, twoPhaseBinding: true },
+        transactionId: record.transactionId,
+        nonce: record.nonce,
+        expiresAt: record.expiresAt,
+        browserTicket,
+        completionRecoveryWindowMs: 120_000,
+      };
+    }
     const device = input?.device && typeof input.device === 'object' ? input.device : {};
     const deviceId = trimString(device.deviceId);
     const normalizedKey = normalizeDevicePublicKey(device.publicKey);
@@ -1934,10 +2122,137 @@ export function createOwnerAuthBroker({
 
   /** Reads a live account-session challenge without mutating anything. */
   async function findAccountSessionChallenge(transactionId) {
+    const nowMs = clock();
+    sweepEphemeralAuthState(nowMs);
+    const verifyOnly = pendingNativeVerifyChallenges.get(trimString(transactionId));
+    if (verifyOnly) return verifyOnly;
     return store.mutate(async (draft) => {
       pruneAccountSessionRecords(draft, clock());
       return getAccountSessionChallenges(draft).find((item) => item.transactionId === transactionId) || null;
     });
+  }
+
+  function resolveVerifyOnlyNativeChallenge(transactionId, requestId) {
+    const txId = trimString(transactionId);
+    const reqId = trimString(requestId);
+    if (!isProtocolField(txId, { min: 16, max: 128 }) || !isProtocolField(reqId, { min: 16, max: 128 })) {
+      throw createError('owner_auth_account_session_invalid', 'Invalid account session verification.', 400);
+    }
+    sweepEphemeralAuthState(clock());
+    const challenge = pendingNativeVerifyChallenges.get(txId);
+    if (!challenge) return null;
+    const expiresMs = Date.parse(challenge.expiresAt || '');
+    if (!Number.isFinite(expiresMs) || expiresMs <= clock()) {
+      throw createError('owner_auth_account_session_expired', 'Account session challenge is expired or unknown.', 410);
+    }
+    if (challenge.requestId !== reqId) {
+      throw createError('owner_auth_account_session_replay', 'Account session request does not match its challenge.', 409);
+    }
+    if (challenge.consumedAt) {
+      throw createError('owner_auth_account_session_consumed', 'Account session challenge was already completed.', 409);
+    }
+    return challenge;
+  }
+
+  function issueNativeBindingResult({
+    challenge,
+    accountId,
+    provider = 'ragent',
+    email = '',
+    displayName = '',
+    demoAccessMode = '',
+    registrationState = 'session_established',
+  }) {
+    challenge.consumedAt = nowIso(clock);
+    accountSessionBrowserTickets.delete(challenge.transactionId);
+    accountSessionBrowserVerified.delete(challenge.transactionId);
+    const entry = createBindingToken({
+      channel: 'native',
+      transactionId: challenge.transactionId,
+      requestId: challenge.requestId,
+      accountId,
+      provider,
+      email,
+      displayName,
+      demoAccessMode,
+      registrationState,
+    });
+    return {
+      status: 'binding_required',
+      contractVersion: 2,
+      accountOpaqueId: entry.accountOpaqueId,
+      bindingToken: entry.token,
+      nonce: entry.nonce,
+      registrationState: entry.registrationState,
+      expiresAt: entry.expiresAt,
+      ...(entry.email ? { email: entry.email } : {}),
+      ...(entry.demoAccessMode ? { demoAccessMode: entry.demoAccessMode } : {}),
+    };
+  }
+
+  function bindNativeAccountDeviceInDraft(draft, {
+    accountId,
+    deviceId,
+    normalizedKey,
+    publicKeyFingerprint,
+    deviceAlias,
+    platform,
+    strictBindingErrors = false,
+  }) {
+    const devices = getAccountDevices(draft);
+    const keys = getAccountDeviceKeys(draft);
+    const credentials = getAccountCredentials(draft);
+    const currentDevice = devices.find((item) => item.deviceId === deviceId);
+    if (currentDevice && currentDevice.accountId !== accountId) {
+      throw createError('owner_auth_account_device_mismatch', 'This Android installation belongs to another Account.', 403, {
+        recoveryAction: 'rebind_new_device',
+      });
+    }
+    if (currentDevice?.revokedAt) {
+      throw createError(
+        strictBindingErrors ? 'owner_auth_binding_revoked' : 'owner_auth_account_device_revoked',
+        'This Android installation has been revoked.',
+        403,
+        { recoveryAction: 'rebind_new_device' },
+      );
+    }
+    const now = nowIso(clock);
+    let accountDevice = currentDevice;
+    if (!accountDevice) {
+      accountDevice = {
+        deviceId, accountId, alias: deviceAlias, platform,
+        createdAt: now, lastSeenAt: now, unboundAt: '', revokedAt: '',
+      };
+      devices.push(accountDevice);
+    } else {
+      accountDevice.alias = deviceAlias || accountDevice.alias;
+      accountDevice.platform = platform || accountDevice.platform;
+      accountDevice.lastSeenAt = now;
+      accountDevice.unboundAt = '';
+    }
+    let key = keys.find((item) => item.accountId === accountId && item.fingerprint === publicKeyFingerprint);
+    if (key) {
+      key.deviceId = deviceId;
+      key.revokedAt = '';
+    } else {
+      for (const oldKey of keys.filter((item) => item.accountId === accountId && item.deviceId === deviceId && !item.revokedAt)) oldKey.revokedAt = now;
+      for (const oldCredential of credentials.filter((item) => item.accountId === accountId && item.deviceId === deviceId && !item.revokedAt)) oldCredential.revokedAt = now;
+      key = {
+        keyId: accountSessionKeyId(accountId, normalizedKey), accountId, deviceId,
+        publicKey: normalizedKey.publicKey, fingerprint: publicKeyFingerprint, createdAt: now, revokedAt: '',
+      };
+      keys.push(key);
+    }
+    for (const oldCredential of credentials.filter((item) => item.accountId === accountId && item.deviceId === deviceId && !item.revokedAt)) oldCredential.revokedAt = now;
+    const rawCredential = makeAccountCredential();
+    const expiresAt = new Date(clock() + ACCOUNT_CREDENTIAL_TTL_MS).toISOString();
+    const credential = {
+      credentialId: makeId('racid'), tokenHash: hashSecret(rawCredential), accountId,
+      deviceId, keyId: key.keyId, scope: 'account-directory',
+      issuedAt: now, expiresAt, revokedAt: '', lastUsedAt: now,
+    };
+    credentials.push(credential);
+    return { rawCredential, credential, key };
   }
 
   async function completeDemoAccountSession(input) {
@@ -1945,6 +2260,23 @@ export function createOwnerAuthBroker({
     if (input?.idToken || input?.desktopProof) throw createError('owner_auth_account_session_invalid', 'Mixed sign-in methods.', 400);
     // Expensive password verification happens outside the store transaction.
     const demoIdentity = await demoAccountAuth.verify({ username: input?.username, password: input?.password });
+    const verifyChallenge = !input?.signature ? resolveVerifyOnlyNativeChallenge(input?.transactionId, input?.requestId) : null;
+    if (verifyChallenge) {
+      await store.mutate(async (draft) => {
+        if (!Array.isArray(draft.accounts)) draft.accounts = [];
+        if (!draft.accounts.some((account) => account.accountId === demoIdentity.accountId)) {
+          draft.accounts.push({ accountId: demoIdentity.accountId, provider: 'demo', providerSubject: demoIdentity.username, createdAt: nowIso(clock) });
+        }
+        demoAccountAuth.assertAccount(draft, demoIdentity.accountId);
+      });
+      return issueNativeBindingResult({
+        challenge: verifyChallenge,
+        accountId: demoIdentity.accountId,
+        provider: 'demo',
+        displayName: demoIdentity.username,
+        demoAccessMode: demoAccountAuth.accessMode,
+      });
+    }
     return completeAccountSession({ transactionId: input?.transactionId, requestId: input?.requestId,
       signature: input?.signature }, { demoIdentity });
   }
@@ -1992,7 +2324,10 @@ export function createOwnerAuthBroker({
       throw createError('ragent_auth_registration_unavailable', 'Ragent account registration is unavailable.', 403);
     }
     if (input?.idToken || input?.desktopProof) throw createError('owner_auth_account_session_invalid', 'Mixed sign-in methods.', 400);
-    await verifyNativeSessionChallengeInput(input);
+    const verifyChallenge = !input?.signature ? resolveVerifyOnlyNativeChallenge(input?.transactionId, input?.requestId) : null;
+    if (!verifyChallenge) {
+      await verifyNativeSessionChallengeInput(input);
+    }
     const ragentIdentity = await ragentPasswordStore.registerAccount({
       email: input?.email,
       code: input?.code,
@@ -2000,6 +2335,16 @@ export function createOwnerAuthBroker({
       displayName: input?.displayName,
     });
     audit({ event: 'ragent_account.registered', accountId: ragentIdentity.accountId, channel: 'native' });
+    if (verifyChallenge) {
+      return issueNativeBindingResult({
+        challenge: verifyChallenge,
+        accountId: ragentIdentity.accountId,
+        provider: 'ragent',
+        email: ragentIdentity.email,
+        displayName: ragentIdentity.name,
+        registrationState: 'created_pending_binding',
+      });
+    }
     return completeAccountSession({
       transactionId: input?.transactionId,
       requestId: input?.requestId,
@@ -2012,14 +2357,35 @@ export function createOwnerAuthBroker({
       throw createError('ragent_auth_unavailable', 'Ragent account sign-in is unavailable.', 403);
     }
     if (input?.idToken || input?.desktopProof) throw createError('owner_auth_account_session_invalid', 'Mixed sign-in methods.', 400);
-    const challenge = await verifyNativeSessionChallengeInput(input);
+    const verifyChallenge = !input?.signature ? resolveVerifyOnlyNativeChallenge(input?.transactionId, input?.requestId) : null;
+    const challenge = verifyChallenge || await verifyNativeSessionChallengeInput(input);
+    const proof = verifyChallenge
+      ? hashSecret(`${challenge.requestId}:${challenge.transactionId}`)
+      : challenge.publicKeyFingerprint;
     const ragentIdentity = await loginFactors().login({
       channel: 'native', transactionId: challenge.transactionId || input.transactionId,
-      proof: challenge.publicKeyFingerprint, secondFactor: input.secondFactor, passkey: input.passkey,
+      proof, secondFactor: input.secondFactor, passkey: input.passkey,
       email: input?.email,
       password: input?.password,
     });
-    if (ragentIdentity.status === 'verification_required') return ragentIdentity;
+    if (ragentIdentity.status === 'verification_required') {
+      return { ...ragentIdentity, recoveryAction: 'verify_second_factor' };
+    }
+    if (verifyChallenge) {
+      await store.mutate(async (draft) => {
+        if (!Array.isArray(draft.accounts) || !draft.accounts.some((account) => account.accountId === ragentIdentity.accountId)) {
+          throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
+        }
+        assertAccountNotDeleting(draft, ragentIdentity.accountId);
+      });
+      return issueNativeBindingResult({
+        challenge: verifyChallenge,
+        accountId: ragentIdentity.accountId,
+        provider: 'ragent',
+        email: ragentIdentity.email,
+        displayName: ragentIdentity.name,
+      });
+    }
     return completeAccountSession({
       transactionId: input?.transactionId,
       requestId: input?.requestId,
@@ -2027,10 +2393,157 @@ export function createOwnerAuthBroker({
     }, { ragentIdentity });
   }
 
+  async function probeNativeLegacyDevice({ bindingToken, legacyDeviceId, legacyPublicKeyFingerprint = '' } = {}) {
+    const entry = peekBindingToken(bindingToken, { channel: 'native' });
+    return store.mutate(async (draft) => ({
+      ...inspectLegacyDeviceOwnershipInDraft(draft, {
+        accountId: entry.accountId,
+        legacyDeviceId,
+        legacyPublicKeyFingerprint,
+      }),
+      accountOpaqueId: entry.accountOpaqueId,
+    }));
+  }
+
+  async function bindNativeDeviceSession(input) {
+    const bindingToken = trimString(input?.bindingToken);
+    const requestId = trimString(input?.requestId);
+    const dev = input?.device && typeof input.device === 'object' ? input.device : {};
+    const deviceId = trimString(dev.deviceId);
+    const normalizedKey = normalizeDevicePublicKey(dev.publicKey);
+    const deviceAlias = normalizeDeviceAlias(dev.alias) || 'Android device';
+    const platform = trimString(dev.platform).slice(0, 32) || 'android';
+    if (!bindingToken || !isProtocolField(requestId, { min: 16, max: 128 })
+      || !isProtocolField(deviceId, { min: 8, max: 160 }) || !normalizedKey || !trimString(input?.signature)) {
+      throw createError('owner_auth_account_session_invalid', 'Invalid account session device binding request.', 400);
+    }
+    const entry = peekBindingToken(bindingToken, { channel: 'native', allowConsumed: true });
+    const recoveryKey = `bind:${bindingToken}`;
+    const publicKeyFingerprint = createDevicePublicKeyFingerprint(normalizedKey.publicKey);
+    if (!verifyDeviceAuthSignature({
+      publicKey: normalizedKey.publicKey,
+      algorithm: normalizedKey.algorithm,
+      message: buildAccountSessionMessage({
+        transactionId: bindingToken,
+        requestId,
+        deviceId,
+        publicKeyFingerprint,
+        nonce: entry.nonce,
+      }),
+      signature: input.signature,
+    })) {
+      throw createError('owner_auth_account_session_signature_invalid', 'Invalid account session device signature.', 401);
+    }
+    if (entry.accountId.startsWith('acct_demo_') !== deviceId.startsWith('adev_demo_')) {
+      throw createError('owner_auth_account_device_namespace_mismatch', 'Device ID namespace does not match account type.', 409, {
+        recoveryAction: 'rebind_new_device',
+      });
+    }
+    const result = await store.mutate(async (draft) => {
+      pruneAccountSessionRecords(draft, clock());
+      if (entry.consumedAtMs > 0) {
+        const delivery = accountSessionDeliveries.get(recoveryKey);
+        if (!delivery || delivery.expiresAt <= clock() || delivery.requestId !== requestId) {
+          forgetAccountSessionDelivery(recoveryKey);
+          throw createError('owner_auth_binding_expired', 'Device binding token was already consumed.', 410, {
+            recoveryAction: 'sign_in',
+          });
+        }
+        const authenticated = authenticateAccountCredential(draft, delivery.result.rawCredential, 'account-directory');
+        if (authenticated.device.deviceId !== deviceId || authenticated.key.fingerprint !== publicKeyFingerprint
+          || authenticated.credential.credentialId !== delivery.result.credential.credentialId) {
+          throw createError('owner_auth_account_device_mismatch', 'Account session delivery identity changed.', 403, {
+            recoveryAction: 'rebind_new_device',
+          });
+        }
+        return { ...delivery.result, recovered: true };
+      }
+      assertDemoAccount(draft, entry.accountId);
+      assertAccountNotDeleting(draft, entry.accountId);
+      const bound = bindNativeAccountDeviceInDraft(draft, {
+        accountId: entry.accountId,
+        deviceId,
+        normalizedKey,
+        publicKeyFingerprint,
+        deviceAlias,
+        platform,
+        strictBindingErrors: true,
+      });
+      entry.consumedAtMs = clock();
+      return {
+        rawCredential: bound.rawCredential,
+        credential: bound.credential,
+        accountId: entry.accountId,
+        deviceId,
+        keyFingerprint: bound.key.fingerprint,
+        email: entry.email,
+        recoveryExpiresAt: Math.min(entry.expiresAtMs, clock() + 120_000),
+      };
+    });
+    if (!result.recovered) rememberAccountSessionDelivery(recoveryKey, { ...result, requestId });
+    audit({ event: result.recovered ? 'account_session.bind_delivery_recovered' : 'account_session.bound', accountId: result.accountId, deviceId: result.deviceId });
+    return {
+      contractVersion: 2,
+      capabilities: { accountSessions: true, accountJoinGrants: true },
+      registrationState: 'session_established',
+      accountId: result.accountId,
+      accountOpaqueId: entry.accountOpaqueId,
+      ...(entry.demoAccessMode ? { demoAccessMode: entry.demoAccessMode } : {}),
+      deviceId: result.deviceId,
+      keyFingerprint: result.keyFingerprint,
+      email: result.email,
+      credential: {
+        type: 'Bearer',
+        token: result.rawCredential,
+        credentialId: result.credential.credentialId,
+        scope: result.credential.scope,
+        expiresAt: result.credential.expiresAt,
+      },
+    };
+  }
+
   async function completeAccountSession(input, { desktopAuthorization = false, demoIdentity = null, ragentIdentity = null, transaction = store.mutate.bind(store) } = {}) {
     const transactionId = trimString(input?.transactionId);
     const requestId = trimString(input?.requestId);
     const idToken = trimString(input?.idToken);
+    if (!desktopAuthorization && !demoIdentity && !ragentIdentity && !trimString(input?.signature)) {
+      const verifyChallenge = resolveVerifyOnlyNativeChallenge(transactionId, requestId);
+      if (verifyChallenge) {
+        let googleIdentity;
+        if (idToken) {
+          googleIdentity = await verifyNativeGoogleCredential({ idToken, nonce: verifyChallenge.nonce });
+        } else {
+          const browserVerified = accountSessionBrowserVerified.get(transactionId) || null;
+          if (!browserVerified?.subject) {
+            throw createError('owner_auth_account_session_browser_pending', 'Finish Google sign-in in the browser to continue.', 409);
+          }
+          googleIdentity = { sub: browserVerified.subject, email: trimString(browserVerified.email) };
+        }
+        const verifiedAccount = await store.mutate(async (draft) => {
+          const account = await resolveAccount({
+            draft,
+            googleIdentity: {
+              ...googleIdentity,
+              providerSubject: trimString(googleIdentity?.providerSubject || googleIdentity?.sub),
+            },
+          });
+          const accountId = trimString(account?.accountId || account?.id);
+          if (!accountId) throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
+          return {
+            accountId,
+            email: trimString(googleIdentity?.email || account?.email || ''),
+            displayName: trimString(googleIdentity?.name || account?.name || ''),
+          };
+        });
+        return issueNativeBindingResult({
+          challenge: verifyChallenge,
+          accountId: verifiedAccount.accountId,
+          provider: 'google',
+          email: verifiedAccount.email,
+          displayName: verifiedAccount.displayName,
+        });
+      }
+    }
     // idToken is the native Credential Manager path; an empty idToken selects
     // the browser-verified handoff recorded on the challenge (non-GMS devices).
     if (!isProtocolField(transactionId, { min: 16, max: 128 })
@@ -2130,61 +2643,19 @@ export function createOwnerAuthBroker({
       }
       if (!accountId) throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
       assertDemoAccount(draft, accountId);
-      const devices = getAccountDevices(draft);
-      const keys = getAccountDeviceKeys(draft);
-      const credentials = getAccountCredentials(draft);
-      const currentDevice = devices.find((item) => item.deviceId === challenge.deviceId);
-      if (currentDevice && currentDevice.accountId !== accountId) {
-        throw createError('owner_auth_account_device_mismatch', 'This Android installation belongs to another Account.', 403);
-      }
-      if (currentDevice?.revokedAt) {
-        throw createError('owner_auth_account_device_revoked', 'This Android installation has been revoked.', 403);
-      }
-      const now = nowIso(clock);
-      let accountDevice = currentDevice;
-      if (!accountDevice) {
-        accountDevice = {
-          deviceId: challenge.deviceId, accountId, alias: challenge.deviceAlias, platform: challenge.platform,
-          createdAt: now, lastSeenAt: now, unboundAt: '', revokedAt: '',
-        };
-        devices.push(accountDevice);
-      } else {
-        accountDevice.alias = challenge.deviceAlias || accountDevice.alias;
-        accountDevice.platform = challenge.platform || accountDevice.platform;
-        accountDevice.lastSeenAt = now;
-        accountDevice.unboundAt = '';
-      }
-      let key = keys.find((item) => item.accountId === accountId
-        && item.fingerprint === challenge.publicKeyFingerprint);
-      if (key) {
-        key.deviceId = challenge.deviceId;
-        key.revokedAt = '';
-      } else {
-        // A new key for the same Android installation is an explicit Google
-        // reauthentication/key-rotation event.  Retire old keys and RACs.
-        for (const oldKey of keys.filter((item) => item.accountId === accountId
-          && item.deviceId === challenge.deviceId && !item.revokedAt)) oldKey.revokedAt = now;
-        for (const oldCredential of credentials.filter((item) => item.accountId === accountId
-          && item.deviceId === challenge.deviceId && !item.revokedAt)) oldCredential.revokedAt = now;
-        key = {
-          keyId: accountSessionKeyId(accountId, normalizedKey), accountId, deviceId: challenge.deviceId,
-          publicKey: normalizedKey.publicKey, fingerprint: challenge.publicKeyFingerprint, createdAt: now, revokedAt: '',
-        };
-        keys.push(key);
-      }
-      // A fresh Google exchange is a deliberate re-login; only one live RAC
-      // is retained for this account-device to make loss/revocation decisive.
-      for (const oldCredential of credentials.filter((item) => item.accountId === accountId
-        && item.deviceId === challenge.deviceId && !item.revokedAt)) oldCredential.revokedAt = now;
-      const rawCredential = makeAccountCredential();
-      const expiresAt = new Date(clock() + ACCOUNT_CREDENTIAL_TTL_MS).toISOString();
-      const credential = {
-        credentialId: makeId('racid'), tokenHash: hashSecret(rawCredential), accountId,
-        deviceId: challenge.deviceId, keyId: key.keyId, scope: 'account-directory',
-        issuedAt: now, expiresAt, revokedAt: '', lastUsedAt: now,
-      };
-      credentials.push(credential);
-      challenge.consumedAt = now;
+      const bound = bindNativeAccountDeviceInDraft(draft, {
+        accountId,
+        deviceId: challenge.deviceId,
+        normalizedKey,
+        publicKeyFingerprint: challenge.publicKeyFingerprint,
+        deviceAlias: challenge.deviceAlias,
+        platform: challenge.platform,
+        strictBindingErrors: false,
+      });
+      const rawCredential = bound.rawCredential;
+      const credential = bound.credential;
+      const key = bound.key;
+      challenge.consumedAt = nowIso(clock);
       accountSessionBrowserTickets.delete(transactionId);
       accountSessionBrowserVerified.delete(transactionId);
       return {
@@ -2199,6 +2670,7 @@ export function createOwnerAuthBroker({
       contractVersion: 2,
       capabilities: { accountSessions: true, accountJoinGrants: true },
       accountId: result.accountId,
+      accountOpaqueId: deriveAccountOpaqueId(result.accountId),
       ...(result.accountId === demoAccountAuth?.accountId ? { demoAccessMode: demoAccountAuth.accessMode } : {}),
       deviceId: result.deviceId,
       keyFingerprint: result.keyFingerprint,
@@ -2263,6 +2735,7 @@ export function createOwnerAuthBroker({
     return {
       contractVersion: 2,
       accountId: result.accountId,
+      accountOpaqueId: deriveAccountOpaqueId(result.accountId),
       ...(result.accountId === demoAccountAuth?.accountId ? { demoAccessMode: demoAccountAuth.accessMode } : {}),
       deviceId: result.deviceId,
       keyFingerprint: result.keyFingerprint,
@@ -4718,6 +5191,8 @@ export function createOwnerAuthBroker({
       expiresAtMs,
       expiresAt: new Date(expiresAtMs).toISOString(),
       used: false,
+      phase1InFlight: false,
+      phase1Verified: false,
     });
     return {
       challengeId,
@@ -4735,11 +5210,176 @@ export function createOwnerAuthBroker({
     return entry.csrfToken;
   }
 
-  async function finalizeWebSession({ challengeId, browserState, device, signature, resolveVerifiedIdentity }) {
+  async function resolveOrUpsertWebAccountInDraft(draft, verified) {
+    let accountId = trimString(verified.accountId);
+    let accountEmail = trimString(verified.email);
+    let displayName = trimString(verified.name || verified.username || '');
+    let provider = trimString(verified.provider || '');
+    if (!accountId) {
+      const account = await resolveAccount({
+        draft,
+        googleIdentity: {
+          providerSubject: trimString(verified.providerSubject || verified.sub),
+          email: accountEmail,
+          name: displayName,
+        },
+      });
+      accountId = trimString(account?.accountId || account?.id);
+      provider = trimString(account?.provider || 'google');
+      if (accountEmail && account && !account.email) account.email = accountEmail;
+      if (displayName && account && !account.name) account.name = displayName;
+    } else {
+      if (!Array.isArray(draft.accounts)) draft.accounts = [];
+      let account = draft.accounts.find((item) => item.accountId === accountId);
+      if (!account) {
+        account = {
+          accountId,
+          provider: provider || 'demo',
+          providerSubject: verified.providerSubject || verified.username || accountId,
+          email: accountEmail,
+          name: displayName,
+          createdAt: nowIso(clock),
+        };
+        draft.accounts.push(account);
+      }
+      provider = trimString(account.provider || provider || 'ragent');
+    }
+    if (!accountId) throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
+    assertAccountNotDeleting(draft, accountId);
+    assertDemoAccount(draft, accountId);
+    const entitlement = resolveEntitlement(draft, accountId, clock());
+    return { accountId, accountEmail, displayName, provider, entitlement };
+  }
+
+  async function verifyWebIdentityPhase1({
+    challengeId,
+    browserState,
+    registrationState = 'session_established',
+    resolveVerifiedIdentity,
+  }) {
     const nowMs = clock();
     sweepWebLoginChallenges(nowMs);
     const entry = webLoginChallenges.get(trimString(challengeId));
-    if (!entry || entry.used || entry.expiresAtMs <= nowMs) {
+    if (!entry || entry.used || entry.phase1Verified || entry.expiresAtMs <= nowMs) {
+      throw createError('web_login_challenge_expired', 'Web login challenge is expired or unknown.', 410, {
+        recoveryAction: 'sign_in',
+      });
+    }
+    if (entry.phase1InFlight) {
+      throw createError('web_login_challenge_expired', 'Web login challenge is already verifying.', 409, {
+        recoveryAction: 'sign_in',
+      });
+    }
+    const normalizedState = trimString(browserState);
+    if (!normalizedState || entry.browserStateHash !== hashSecret(normalizedState)) {
+      throw createError('web_login_state_invalid', 'Web login browser state mismatch.', 403);
+    }
+    entry.phase1InFlight = true;
+    let verified;
+    try {
+      verified = await resolveVerifiedIdentity(entry.nonce, hashSecret(normalizedState), '');
+      if (verified?.status === 'verification_required') {
+        entry.phase1InFlight = false;
+        return { ...verified, recoveryAction: 'verify_second_factor' };
+      }
+    } catch (error) {
+      entry.phase1InFlight = false;
+      throw error;
+    }
+    entry.phase1InFlight = false;
+    entry.phase1Verified = true;
+    const resolvedAccount = await store.mutate(async (draft) => resolveOrUpsertWebAccountInDraft(draft, verified));
+    const binding = createBindingToken({
+      channel: 'web',
+      challengeId: entry.challengeId,
+      nonce: entry.nonce,
+      browserStateHash: entry.browserStateHash,
+      accountId: resolvedAccount.accountId,
+      provider: resolvedAccount.provider,
+      email: resolvedAccount.accountEmail,
+      displayName: resolvedAccount.displayName,
+      plan: resolvedAccount.entitlement.plan,
+      demoAccessMode: resolvedAccount.accountId === demoAccountAuth?.accountId ? demoAccountAuth.accessMode : '',
+      registrationState,
+    });
+    return {
+      status: 'binding_required',
+      accountOpaqueId: binding.accountOpaqueId,
+      bindingToken: binding.token,
+      challengeId: entry.challengeId,
+      nonce: entry.nonce,
+      registrationState: binding.registrationState,
+      expiresAt: binding.expiresAt,
+      account: {
+        accountOpaqueId: binding.accountOpaqueId,
+        email: binding.email,
+        displayName: binding.displayName,
+        plan: binding.plan,
+      },
+    };
+  }
+
+  async function probeWebLegacyDevice({
+    challengeId,
+    browserState,
+    bindingToken,
+    legacyDeviceId,
+    legacyPublicKeyFingerprint = '',
+  }) {
+    const entry = peekBindingToken(bindingToken, { channel: 'web', challengeId, browserState });
+    return store.mutate(async (draft) => ({
+      ...inspectLegacyDeviceOwnershipInDraft(draft, {
+        accountId: entry.accountId,
+        legacyDeviceId,
+        legacyPublicKeyFingerprint,
+      }),
+      accountOpaqueId: entry.accountOpaqueId,
+    }));
+  }
+
+  async function bindWebDeviceSession({
+    challengeId,
+    browserState,
+    bindingToken,
+    device,
+    signature,
+  }) {
+    const pending = peekBindingToken(bindingToken, { channel: 'web', challengeId, browserState });
+    const result = await finalizeWebSession({
+      challengeId,
+      browserState,
+      device,
+      signature,
+      strictBindingErrors: true,
+      skipPhase1Check: true,
+      resolveVerifiedIdentity: async () => ({
+        accountId: pending.accountId,
+        provider: pending.provider,
+        email: pending.email,
+        name: pending.displayName,
+      }),
+    });
+    pending.consumedAtMs = clock();
+    return {
+      ...result,
+      registrationState: pending.registrationState,
+      accountOpaqueId: pending.accountOpaqueId,
+    };
+  }
+
+  async function finalizeWebSession({
+    challengeId,
+    browserState,
+    device,
+    signature,
+    resolveVerifiedIdentity,
+    strictBindingErrors = false,
+    skipPhase1Check = false,
+  }) {
+    const nowMs = clock();
+    sweepWebLoginChallenges(nowMs);
+    const entry = webLoginChallenges.get(trimString(challengeId));
+    if (!entry || entry.used || (!skipPhase1Check && (entry.phase1Verified || entry.phase1InFlight)) || entry.expiresAtMs <= nowMs) {
       throw createError('web_login_challenge_expired', 'Web login challenge is expired or unknown.', 410);
     }
     if (!trimString(browserState) || entry.browserStateHash !== hashSecret(trimString(browserState))) {
@@ -4785,49 +5425,24 @@ export function createOwnerAuthBroker({
     }
     const result = await store.mutate(async (draft) => {
       pruneAccountSessionRecords(draft, clock());
-      let accountId = trimString(verified.accountId);
-      let accountEmail = trimString(verified.email);
-      let displayName = trimString(verified.name || verified.username || '');
-      if (!accountId) {
-        const account = await resolveAccount({
-          draft,
-          googleIdentity: {
-            providerSubject: trimString(verified.providerSubject || verified.sub),
-            email: accountEmail,
-            name: displayName,
-          },
-        });
-        accountId = trimString(account?.accountId || account?.id);
-        if (accountEmail && account && !account.email) account.email = accountEmail;
-        if (displayName && account && !account.name) account.name = displayName;
-      } else {
-        if (!Array.isArray(draft.accounts)) draft.accounts = [];
-        let account = draft.accounts.find((item) => item.accountId === accountId);
-        if (!account) {
-          account = {
-            accountId,
-            provider: verified.provider || 'demo',
-            providerSubject: verified.providerSubject || verified.username || accountId,
-            email: accountEmail,
-            name: displayName,
-            createdAt: nowIso(clock),
-          };
-          draft.accounts.push(account);
-        }
-      }
-      if (!accountId) throw createError('owner_auth_account_invalid', 'Unable to resolve Account identity.', 502);
-      assertAccountNotDeleting(draft, accountId);
-      assertDemoAccount(draft, accountId);
+      const { accountId, accountEmail, displayName, entitlement } = await resolveOrUpsertWebAccountInDraft(draft, verified);
 
       const devices = getAccountDevices(draft);
       const keys = getAccountDeviceKeys(draft);
       const credentials = getAccountCredentials(draft);
       const existingDevice = devices.find((item) => item.deviceId === deviceId);
       if (existingDevice && existingDevice.accountId !== accountId) {
-        throw createError('owner_auth_account_device_mismatch', 'This browser installation belongs to another Account.', 403);
+        throw createError('owner_auth_account_device_mismatch', 'This browser installation belongs to another Account.', 403, {
+          recoveryAction: 'rebind_new_device',
+        });
       }
       if (existingDevice?.revokedAt) {
-        throw createError('owner_auth_account_device_revoked', 'This browser device has been revoked.', 403);
+        throw createError(
+          strictBindingErrors ? 'owner_auth_binding_revoked' : 'owner_auth_account_device_revoked',
+          'This browser device has been revoked.',
+          403,
+          { recoveryAction: 'rebind_new_device' },
+        );
       }
       const now = nowIso(clock);
       let accountDevice = existingDevice;
@@ -4889,12 +5504,12 @@ export function createOwnerAuthBroker({
         lastUsedAt: now,
       };
       credentials.push(credential);
-      const entitlement = resolveEntitlement(draft, accountId, clock());
       return {
         rawCredential,
         credentialId: credential.credentialId,
         expiresAt,
         accountId,
+        accountOpaqueId: deriveAccountOpaqueId(accountId),
         email: accountEmail,
         displayName,
         plan: entitlement.plan,
@@ -4910,20 +5525,24 @@ export function createOwnerAuthBroker({
   async function completeWebGoogleSession({ challengeId, browserState, idToken, device, signature }) {
     const token = trimString(idToken);
     if (!token || Buffer.byteLength(token) > 16_384) {
-      throw createError('web_login_google_invalid', 'Google ID token is required.', 400);
+      throw createError('web_login_google_invalid', 'Google ID token is required.', 400, { recoveryAction: 'sign_in' });
+    }
+    const resolveVerifiedIdentity = async (nonce) => {
+      try {
+        return await verifyGoogleCredential({ idToken: token, nonce });
+      } catch {
+        throw createError('web_login_google_invalid', 'Google sign-in verification failed.', 401, { recoveryAction: 'sign_in' });
+      }
+    };
+    if (!device && !signature) {
+      return verifyWebIdentityPhase1({ challengeId, browserState, resolveVerifiedIdentity });
     }
     return finalizeWebSession({
       challengeId,
       browserState,
       device,
       signature,
-      resolveVerifiedIdentity: async (nonce) => {
-        try {
-          return await verifyGoogleCredential({ idToken: token, nonce });
-        } catch {
-          throw createError('web_login_google_invalid', 'Google sign-in verification failed.', 401);
-        }
-      },
+      resolveVerifiedIdentity,
     });
   }
 
@@ -4970,16 +5589,25 @@ export function createOwnerAuthBroker({
     if (!ragentPasswordStore || !registrationEnabled || !emailSender?.configured) {
       throw createError('ragent_auth_registration_unavailable', 'Ragent account registration is unavailable.', 403);
     }
+    const resolveVerifiedIdentity = async () => {
+      const created = await ragentPasswordStore.registerAccount({ email, code, password, displayName });
+      audit({ event: 'ragent_account.registered', accountId: created.accountId, channel: 'web' });
+      return created;
+    };
+    if (!device && !signature) {
+      return verifyWebIdentityPhase1({
+        challengeId,
+        browserState,
+        registrationState: 'created_pending_binding',
+        resolveVerifiedIdentity,
+      });
+    }
     return finalizeWebSession({
       challengeId,
       browserState,
       device,
       signature,
-      resolveVerifiedIdentity: async () => {
-        const created = await ragentPasswordStore.registerAccount({ email, code, password, displayName });
-        audit({ event: 'ragent_account.registered', accountId: created.accountId, channel: 'web' });
-        return created;
-      },
+      resolveVerifiedIdentity,
     });
   }
 
@@ -4990,39 +5618,54 @@ export function createOwnerAuthBroker({
       if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
         throw createError('ragent_auth_unavailable', 'Ragent password login is unavailable.', 403);
       }
+      const resolveVerifiedIdentity = async (_nonce, fingerprint, deviceId) => loginFactors().login({
+        channel: 'web',
+        transactionId: challengeId,
+        proof: deviceId ? [fingerprint, deviceId] : fingerprint,
+        email: identifier,
+        password,
+        secondFactor,
+        passkey,
+      });
+      if (!device && !signature) {
+        return verifyWebIdentityPhase1({ challengeId, browserState, resolveVerifiedIdentity });
+      }
       return finalizeWebSession({
         challengeId,
         browserState,
         device,
         signature,
-        resolveVerifiedIdentity: async (_nonce, fingerprint, deviceId) => loginFactors().login({
-          channel: 'web', transactionId: challengeId, proof: [fingerprint, deviceId],
-          email: identifier, password, secondFactor, passkey,
-        }),
+        resolveVerifiedIdentity,
       });
     }
     if (!demoAccountAuth || demoAccountAuth.instanceAccess !== 'account') {
       if (ragentPasswordStore && ragentPasswordLoginEnabled) {
-        throw createError('ragent_auth_credentials_invalid', 'Please sign in with your registered email address and password.', 401);
+        throw createError('ragent_auth_credentials_invalid', 'Please sign in with your registered email address and password.', 401, {
+          recoveryAction: 'retry_or_reset',
+        });
       }
       throw createError('owner_auth_demo_unavailable', 'Ragent password login is unavailable.', 403);
+    }
+    const resolveVerifiedIdentity = async () => {
+      const verified = await demoAccountAuth.verify({ username: identifier, password });
+      return {
+        accountId: verified.accountId,
+        provider: 'demo',
+        providerSubject: verified.username,
+        username: verified.username,
+        email: '',
+        name: verified.username,
+      };
+    };
+    if (!device && !signature) {
+      return verifyWebIdentityPhase1({ challengeId, browserState, resolveVerifiedIdentity });
     }
     return finalizeWebSession({
       challengeId,
       browserState,
       device,
       signature,
-      resolveVerifiedIdentity: async () => {
-        const verified = await demoAccountAuth.verify({ username: identifier, password });
-        return {
-          accountId: verified.accountId,
-          provider: 'demo',
-          providerSubject: verified.username,
-          username: verified.username,
-          email: '',
-          name: verified.username,
-        };
-      },
+      resolveVerifiedIdentity,
     });
   }
 
@@ -5034,6 +5677,7 @@ export function createOwnerAuthBroker({
       return {
         account: {
           accountId: authenticated.credential.accountId,
+          accountOpaqueId: deriveAccountOpaqueId(authenticated.credential.accountId),
           email: trimString(account?.email || ''),
           displayName: trimString(account?.name || account?.providerSubject || ''),
           plan: entitlement.plan,
@@ -5092,11 +5736,16 @@ export function createOwnerAuthBroker({
     completeDelegatedAccountSessionInTransaction: (input, draft) => completeAccountSession(input,
       { desktopAuthorization: true, transaction: (fn) => fn(draft) }),
     refreshAccountSession,
+    deriveAccountOpaqueId,
+    probeNativeLegacyDevice,
+    bindNativeDeviceSession,
     createWebSessionChallenge,
     peekWebLoginCsrfToken,
     completeWebGoogleSession,
     completeWebPasswordSession,
     registerRagentWebSession,
+    probeWebLegacyDevice,
+    bindWebDeviceSession,
     getWebSessionInfo,
     getInstancePresence,
     createAccountJoinIntent,

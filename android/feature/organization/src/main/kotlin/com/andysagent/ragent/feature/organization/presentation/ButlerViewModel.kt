@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.andysagent.ragent.core.domain.OutboundAttachment
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.feature.organization.data.AssistantAttachmentRef
+import com.andysagent.ragent.feature.organization.data.AssistantReadinessDto
+import com.andysagent.ragent.feature.organization.data.AssistantRuntimeIssue
 import com.andysagent.ragent.feature.organization.data.ButlerBucket
 import com.andysagent.ragent.feature.organization.data.ButlerOverviewItemDto
 import com.andysagent.ragent.feature.organization.data.ButlerOverviewResponseDto
@@ -15,9 +17,11 @@ import com.andysagent.ragent.feature.organization.data.VoiceAdaptersResponseDto
 import com.andysagent.ragent.feature.organization.data.AssistantRuntime
 import com.andysagent.ragent.feature.organization.data.AssistantTimelineItemDto
 import com.andysagent.ragent.feature.organization.data.AssistantTurnPreviewDto
+import com.andysagent.ragent.feature.organization.data.assistantMode
 import com.andysagent.ragent.feature.organization.data.assistantRuntime
 import com.andysagent.ragent.feature.organization.data.legacyAssistantTimeline
 import com.andysagent.ragent.feature.organization.data.requiresRuntimeSetup
+import com.andysagent.ragent.feature.organization.data.toRuntimeIssue
 import com.andysagent.ragent.feature.organization.data.VoiceApprovalCardDto
 import com.andysagent.ragent.feature.organization.data.VoiceAsrInputDto
 import com.andysagent.ragent.feature.organization.data.VoiceHandoffDto
@@ -128,6 +132,10 @@ data class ButlerUiState(
     val assistantRuntimeWritable: Boolean = false,
     val assistantRuntimeSaving: Boolean = false,
     val assistantRuntimeFailure: AssistantRuntime? = null,
+    val assistantRuntimeIssue: AssistantRuntimeIssue? = null,
+    val assistantMode: String? = null,
+    val assistantConfigVersion: Long? = null,
+    val assistantReadiness: AssistantReadinessDto? = null,
     val pendingAssistantRuntime: AssistantRuntime? = null,
     val needsProvider: Boolean = false,
     val organizationId: String = "",
@@ -182,6 +190,8 @@ class ButlerViewModel(
     // Keep the draft across navigation. Never replay the prompt on a later visit.
     private val runtimeSetup = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val runtimeSetupRequests = runtimeSetup.asSharedFlow()
+    private val runtimeRecovery = MutableSharedFlow<AssistantRuntimeIssue>(extraBufferCapacity = 1)
+    val runtimeRecoveryRequests = runtimeRecovery.asSharedFlow()
 
     private val voiceMutex = Mutex()
     private var activeListenJob: Job? = null
@@ -202,22 +212,49 @@ class ButlerViewModel(
     }
 
     private var loadingHome: Job? = null
+    private var homeConnectionGeneration = 0L
     private var supportsTurnPreview = false
     private var restoredSteer: AssistantDraftMessage? = null
     private var deferredSetup: Job? = null
+
+    private fun ApiException.toRuntimeIssue(): AssistantRuntimeIssue? {
+        val code = code
+        val reason = errorDetails["reasonCode"]
+        val next = errorDetails["nextAction"]
+        val isAssistantError = code in setOf(
+            "ASSISTANT_RUNTIME_UNAVAILABLE", "ASSISTANT_RUNTIME_INVALID",
+            "ASSISTANT_INFERENCE_FAILED", "ASSISTANT_CONFIG_CONFLICT",
+        ) || reason != null || next != null
+        if (!isAssistantError) return null
+        return AssistantRuntimeIssue(
+            statusCode = statusCode,
+            code = code,
+            failureStage = errorDetails["failureStage"],
+            reasonCode = reason ?: code,
+            invalidField = errorDetails["invalidField"],
+            retryable = errorDetails["retryable"] == "true" || retryable,
+            nextAction = next,
+            requestId = errorDetails["requestId"],
+        )
+    }
 
     fun refreshHome() {
         val state = _uiState.value
         if (!assistantHome || loadingHome?.isActive == true || state.assistantRuntimeSaving ||
             state.pendingHomeTurn != null || state.voiceSheetOpen) return
+        val generation = ++homeConnectionGeneration
         loadingHome = viewModelScope.launch {
             repository.assistantConnection().onSuccess { connection ->
                 currentCoroutineContext().ensureActive()
+                if (generation != homeConnectionGeneration) return@onSuccess
                 supportsTurnPreview = connection.supportsTurnPreview
                 val idle = _uiState.value.voicePhase == ButlerVoicePhase.IDLE
                 // On cold open, don't expose an empty, sendable transcript while fetching existing turns.
                 val loadHistoryFirst = idle && connection.sessionId != null && state.assistantAvailable == null
                 if (loadHistoryFirst) resumeVoiceSessionInternal(requireNotNull(connection.sessionId))
+                val readiness = connection.readiness
+                val resolvedMode = readiness?.mode ?: connection.session?.assistantMode()
+                val resolvedIssue = readiness?.toRuntimeIssue()
                 _uiState.update {
                     it.copy(assistantAvailable = connection.available, needsProvider = connection.needsProvider,
                         assistantLegacyHost = connection.legacyHost, assistantLookupFailed = false,
@@ -225,6 +262,10 @@ class ButlerViewModel(
                         assistantSteerSupported = connection.supportsTurnSteer,
                         assistantAttachmentsSupported = connection.supportsAttachments,
                         assistantRuntimeWritable = connection.savesRuntime,
+                        assistantMode = resolvedMode ?: it.assistantMode,
+                        assistantConfigVersion = readiness?.configVersion ?: connection.session?.rowVersion ?: it.assistantConfigVersion,
+                        assistantReadiness = readiness ?: it.assistantReadiness,
+                        assistantRuntimeIssue = if (readiness != null) resolvedIssue else it.assistantRuntimeIssue,
                         voiceSession = it.voiceSession ?: connection.session.takeIf { idle },
                         pendingAssistantRuntime = it.pendingAssistantRuntime.takeIf { connection.supportsRuntime })
                 }
@@ -232,10 +273,17 @@ class ButlerViewModel(
             }.onFailure { error ->
                 currentCoroutineContext().ensureActive()
                 if (error is CancellationException) throw error
-                _uiState.update { it.copy(voiceError = error.message, assistantAvailable = false,
-                    assistantLookupFailed = true, assistantLegacyHost = false,
-                    assistantRuntimeSupported = false, assistantRuntimeWritable = false, assistantSteerSupported = false,
-                    assistantAttachmentsSupported = false) }
+                if (generation != homeConnectionGeneration) return@onFailure
+                _uiState.update {
+                    val keepReady = it.assistantAvailable == true && it.voiceSession != null
+                    it.copy(voiceError = error.message,
+                        assistantAvailable = if (keepReady) true else false,
+                        assistantLookupFailed = true, assistantLegacyHost = false,
+                        assistantRuntimeSupported = if (keepReady) it.assistantRuntimeSupported else false,
+                        assistantRuntimeWritable = if (keepReady) it.assistantRuntimeWritable else false,
+                        assistantSteerSupported = if (keepReady) it.assistantSteerSupported else false,
+                        assistantAttachmentsSupported = if (keepReady) it.assistantAttachmentsSupported else false)
+                }
             }
         }
     }
@@ -245,7 +293,7 @@ class ButlerViewModel(
         if (!assistantHome || !state.assistantRuntimeSupported || state.assistantRuntimeSaving ||
             state.pendingHomeTurn != null) return
         if (!state.assistantRuntimeWritable) {
-            _uiState.update { it.copy(pendingAssistantRuntime = runtime, assistantRuntimeFailure = null) }
+            _uiState.update { it.copy(pendingAssistantRuntime = runtime, assistantRuntimeFailure = null, assistantRuntimeIssue = null) }
             return
         }
         _uiState.update { it.copy(assistantRuntimeSaving = true, assistantRuntimeFailure = null) }
@@ -256,15 +304,30 @@ class ButlerViewModel(
                     assistantHome = true, language = java.util.Locale.getDefault().toLanguageTag(),
                     deviceId = deviceIdentity.deviceId, deviceType = deviceIdentity.deviceType,
                     deviceLabel = deviceIdentity.deviceLabel, runtime = runtime.payload(),
+                    expectedConfigVersion = _uiState.value.assistantConfigVersion,
                 ))
-                val session = result.getOrElse { if (it is CancellationException) throw it else null }?.session
+                val detail = result.getOrElse { if (it is CancellationException) throw it else null }
+                val session = detail?.session
                 val saved = session != null && session.id.isNotBlank() &&
                     session.assistantRuntime() == runtime.takeUnless { it.tool == "builtin" }
+                val issue = (result.exceptionOrNull() as? ApiException)?.toRuntimeIssue()
                 _uiState.update { current ->
-                    if (saved) current.copy(voiceSession = session, assistantRuntimeSaving = false,
-                        pendingAssistantRuntime = null, assistantRuntimeFailure = null)
-                    else current.copy(assistantRuntimeSaving = false, assistantRuntimeFailure = runtime)
+                    if (saved) current.copy(
+                        voiceSession = session,
+                        assistantRuntimeSaving = false,
+                        pendingAssistantRuntime = null,
+                        assistantRuntimeFailure = null,
+                        assistantRuntimeIssue = detail?.readiness?.toRuntimeIssue(),
+                        assistantMode = detail?.readiness?.mode ?: session?.assistantMode() ?: (if (runtime.tool == "builtin") "builtin" else "model"),
+                        assistantConfigVersion = detail?.readiness?.configVersion ?: session?.rowVersion ?: current.assistantConfigVersion,
+                        assistantReadiness = detail?.readiness ?: current.assistantReadiness,
+                    ) else current.copy(
+                        assistantRuntimeSaving = false,
+                        assistantRuntimeFailure = runtime,
+                        assistantRuntimeIssue = issue ?: current.assistantRuntimeIssue,
+                    )
                 }
+                if (issue?.code == "ASSISTANT_CONFIG_CONFLICT") refreshHome()
             }
         }
     }
@@ -901,6 +964,10 @@ class ButlerViewModel(
             _uiState.update { current ->
                 current.copy(
                     voiceSession = detail.session,
+                    assistantMode = detail.readiness?.mode ?: detail.session.assistantMode() ?: current.assistantMode,
+                    assistantConfigVersion = detail.readiness?.configVersion ?: detail.session.rowVersion.takeIf { it > 0L } ?: current.assistantConfigVersion,
+                    assistantReadiness = detail.readiness ?: current.assistantReadiness,
+                    assistantRuntimeIssue = detail.readiness?.toRuntimeIssue() ?: current.assistantRuntimeIssue,
                     boundResponsibilityId = detail.session.responsibilityId ?: current.boundResponsibilityId,
                     turns = detail.turns,
                     handoffs = detail.handoffs,
@@ -929,6 +996,10 @@ class ButlerViewModel(
             _uiState.update { current ->
                 current.copy(
                     voiceSession = detail.session,
+                    assistantMode = detail.readiness?.mode ?: detail.session.assistantMode() ?: current.assistantMode,
+                    assistantConfigVersion = detail.readiness?.configVersion ?: detail.session.rowVersion.takeIf { it > 0L } ?: current.assistantConfigVersion,
+                    assistantReadiness = detail.readiness ?: current.assistantReadiness,
+                    assistantRuntimeIssue = detail.readiness?.toRuntimeIssue() ?: current.assistantRuntimeIssue,
                     boundResponsibilityId = detail.session.responsibilityId ?: current.boundResponsibilityId,
                     turns = detail.turns,
                     handoffs = detail.handoffs,
@@ -1160,13 +1231,22 @@ class ButlerViewModel(
         if (pending != null && pending !== _uiState.value.pendingHomeTurn) return
         result.onFailure { err ->
             if (err is CancellationException && !assistantHome) throw err
+            val issue = (err as? ApiException)?.toRuntimeIssue()
             _uiState.update {
                 it.recoverHomeTurn().copy(
                     voicePhase = if (fallbackRetryPrompt != null) ButlerVoicePhase.ASR_ERROR else ButlerVoicePhase.IDLE,
                     asrErrorBanner = fallbackRetryPrompt,
                     attachmentUploadFailed = uploadFailed,
-                    voiceError = if (!uploadFailed && fallbackRetryPrompt == null) (err.message ?: "Voice request failed") else null,
+                    assistantRuntimeIssue = issue ?: it.assistantRuntimeIssue,
+                    voiceError = when {
+                        uploadFailed || fallbackRetryPrompt != null -> null
+                        issue != null -> null
+                        else -> err.message ?: "Voice request failed"
+                    },
                 )
+            }
+            if (issue != null && issue.nextAction != null && issue.nextAction != "retry_turn") {
+                runtimeRecovery.tryEmit(issue)
             }
             if (assistantHome && (err as? ApiException)?.code == "VOICE_GENERATION_CONFLICT") refreshHome()
             return
@@ -1207,6 +1287,9 @@ class ButlerViewModel(
                 current.draftText.isEmpty() && current.draftAttachments.isEmpty()
             current.copy(
                 voiceSession = response.session,
+                assistantMode = response.session.assistantMode() ?: current.assistantMode,
+                assistantConfigVersion = response.session.rowVersion.takeIf { it > 0L } ?: current.assistantConfigVersion,
+                assistantRuntimeIssue = if (!setupRequired && !isAsrRejected) null else current.assistantRuntimeIssue,
                 pendingAssistantRuntime = current.pendingAssistantRuntime.takeUnless {
                     it == selection && !isAsrRejected &&
                         response.session.assistantRuntime() == selection?.takeUnless { choice -> choice.tool == "builtin" }

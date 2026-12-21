@@ -283,9 +283,36 @@ data class ResponsibilitySnapshotDto(
 )
 
 @Serializable
+data class AssistantReadinessDto(
+    val schemaVersion: Int = 1,
+    val requestId: String? = null,
+    val configVersion: Long = 0L,
+    val mode: String = "unconfigured",
+    val runtime: JsonObject? = null,
+    val ready: Boolean = false,
+    val failureStage: String? = null,
+    val reasonCode: String? = null,
+    val invalidField: String? = null,
+    val retryable: Boolean = false,
+    val nextAction: String? = null,
+)
+
+data class AssistantRuntimeIssue(
+    val statusCode: Int = 409,
+    val code: String? = null,
+    val failureStage: String? = null,
+    val reasonCode: String? = null,
+    val invalidField: String? = null,
+    val retryable: Boolean = false,
+    val nextAction: String? = null,
+    val requestId: String? = null,
+)
+
+@Serializable
 data class VoiceSessionListResponseDto(
     val schemaVersion: Int = 1,
     val sessions: List<VoiceSessionDto> = emptyList(),
+    val readiness: AssistantReadinessDto? = null,
 )
 
 @Serializable
@@ -294,6 +321,7 @@ data class VoiceSessionDetailResponseDto(
     val replayed: Boolean = false,
     val handoff: VoiceHandoffDto? = null,
     val session: VoiceSessionDto = VoiceSessionDto(),
+    val readiness: AssistantReadinessDto? = null,
     val turns: List<VoiceTurnDto> = emptyList(),
     val handoffs: List<VoiceHandoffDto> = emptyList(),
     val responsibilitySnapshot: ResponsibilitySnapshotDto? = null,
@@ -315,6 +343,9 @@ data class CreateVoiceSessionRequestDto(
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val runtime: JsonElement? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val expectedConfigVersion: Long? = null,
 )
 
 @Serializable
@@ -396,12 +427,28 @@ internal fun legacyAssistantTimeline(reply: String?, steering: List<String> = em
     if (!reply.isNullOrBlank()) add(AssistantTimelineItemDto("legacy-assistant", "assistant", reply))
 }
 
+fun VoiceSessionDto.assistantMode(): String? =
+    (contextSummary?.get("assistantMode") as? JsonPrimitive)?.contentOrNull
+
 fun VoiceSessionDto.assistantRuntime(): AssistantRuntime? {
     val selection = contextSummary?.get("runtime") as? JsonObject ?: return null
     fun field(name: String) = (selection[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
     return AssistantRuntime(field("tool"), field("providerProfile"), field("model"), field("effort"))
         .takeIf { it.tool in setOf("codex", "claude") && it.providerProfile.isNotBlank() && it.model.isNotBlank() }
 }
+
+fun AssistantReadinessDto.toRuntimeIssue(): AssistantRuntimeIssue? = if (mode == "model" && !ready) {
+    AssistantRuntimeIssue(
+        statusCode = if (reasonCode == "EFFORT_UNSUPPORTED") 400 else 409,
+        code = if (reasonCode == "EFFORT_UNSUPPORTED") "ASSISTANT_RUNTIME_INVALID" else "ASSISTANT_RUNTIME_UNAVAILABLE",
+        failureStage = failureStage,
+        reasonCode = reasonCode,
+        invalidField = invalidField,
+        retryable = retryable,
+        nextAction = nextAction,
+        requestId = requestId,
+    )
+} else null
 
 @Serializable
 data class AssistantAttachmentRef(

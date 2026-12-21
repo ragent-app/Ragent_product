@@ -46,11 +46,19 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import java.time.Instant
 
-private enum class Method(val wire: String, val title: Int, val glyph: AgentoWebGlyph) {
-    Passkey("passkey", R.string.mfa_passkey, AgentoWebGlyph.Fingerprint),
-    Email("email", R.string.mfa_email, AgentoWebGlyph.Mail),
-    Totp("totp", R.string.mfa_totp, AgentoWebGlyph.ShieldSolid);
+internal fun authMethodGlyph(method: String): AgentoWebGlyph = when (method) {
+    "passkey" -> AgentoWebGlyph.Key
+    "email" -> AgentoWebGlyph.Mail
+    "totp" -> AgentoWebGlyph.ShieldSolid
+    else -> AgentoWebGlyph.Key
+}
 
+private enum class Method(val wire: String, val title: Int) {
+    Passkey("passkey", R.string.mfa_passkey),
+    Email("email", R.string.mfa_email),
+    Totp("totp", R.string.mfa_totp);
+
+    val glyph get() = authMethodGlyph(wire)
     val supportedHere get() = this != Passkey || Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 }
 

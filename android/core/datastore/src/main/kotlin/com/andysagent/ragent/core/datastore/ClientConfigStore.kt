@@ -54,7 +54,83 @@ data class AccountSessionMetadata(
     val scope: String,
     val expiresAt: String,
     val demoAccessMode: String? = null,
+    val accountOpaqueId: String? = null,
+    val identityKeyScope: String? = null,
 )
+
+@Serializable
+data class ScopedAccountDeviceRecord(
+    val deviceId: String,
+    val useLegacyKey: Boolean = false,
+)
+
+internal object ScopedAccountDeviceStorage {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val accountDeviceIdPattern = Regex("^adev_[A-Za-z0-9_-]{4,156}$")
+    private val scopedKey = stringPreferencesKey("scoped_account_devices_v1")
+    private val accountDeviceIdKey = stringPreferencesKey("account_device_id")
+    private val sessionAccountIdKey = stringPreferencesKey("account_session_account_id")
+    private val sessionDeviceIdKey = stringPreferencesKey("account_session_device_id")
+
+    private fun normalizeScopedKey(value: String): String? =
+        value.trim().takeIf { it.isNotEmpty() && !it.contains('\n') && !it.contains('\r') && it.length <= 160 }
+
+    private fun decode(raw: String?): Map<String, ScopedAccountDeviceRecord> = raw.orEmpty()
+        .takeIf { it.isNotBlank() }
+        ?.let { runCatching { json.decodeFromString<Map<String, ScopedAccountDeviceRecord>>(it) }.getOrNull() }
+        .orEmpty()
+        .filter { (key, record) -> normalizeScopedKey(key) != null && accountDeviceIdPattern.matches(record.deviceId) }
+
+    fun readLegacyAccountDeviceId(prefs: Preferences): String? {
+        val scoped = decode(prefs[scopedKey])
+        if (scoped.values.any { it.useLegacyKey }) return null
+        return prefs[accountDeviceIdKey]?.trim()
+            ?.takeIf { accountDeviceIdPattern.matches(it) }
+            ?: prefs[sessionDeviceIdKey]?.trim()?.takeIf {
+                accountDeviceIdPattern.matches(it) && !prefs[sessionAccountIdKey].orEmpty().startsWith("acct_demo_")
+            }
+    }
+
+    fun readScopedAccountDevice(prefs: Preferences, accountOpaqueId: String): ScopedAccountDeviceRecord? {
+        val key = normalizeScopedKey(accountOpaqueId) ?: return null
+        return decode(prefs[scopedKey])[key]
+    }
+
+    fun migrateLegacyAccountDevice(
+        prefs: MutablePreferences,
+        accountOpaqueId: String,
+        legacyDeviceId: String,
+    ): ScopedAccountDeviceRecord {
+        val key = requireNotNull(normalizeScopedKey(accountOpaqueId)) { "Account opaque id must not be blank" }
+        val normalizedDeviceId = legacyDeviceId.trim()
+        require(accountDeviceIdPattern.matches(normalizedDeviceId)) { "Legacy account device id must be an adev_ identifier" }
+        val current = decode(prefs[scopedKey]).toMutableMap()
+        return current[key] ?: run {
+            check(current.values.none { it.useLegacyKey }) { "Legacy account device identity was already migrated" }
+            ScopedAccountDeviceRecord(deviceId = normalizedDeviceId, useLegacyKey = true).also {
+                current[key] = it
+                prefs[scopedKey] = json.encodeToString(current)
+            }
+        }
+    }
+
+    fun getOrCreateScopedAccountDevice(
+        prefs: MutablePreferences,
+        accountOpaqueId: String,
+        demo: Boolean = false,
+    ): ScopedAccountDeviceRecord {
+        val key = requireNotNull(normalizeScopedKey(accountOpaqueId)) { "Account opaque id must not be blank" }
+        val prefix = if (demo) "adev_demo_" else "adev_"
+        val current = decode(prefs[scopedKey]).toMutableMap()
+        return current[key] ?: ScopedAccountDeviceRecord(
+            deviceId = "$prefix${UUID.randomUUID()}",
+            useLegacyKey = false,
+        ).also {
+            current[key] = it
+            prefs[scopedKey] = json.encodeToString(current)
+        }
+    }
+}
 
 /**
  * Android 8+ scopes ANDROID_ID to the signing key, Android user and device.
@@ -179,12 +255,15 @@ class ClientConfigStore private constructor(private val context: Context, privat
         val googleAccountEmail = stringPreferencesKey("google_account_email")
         val googleAccountPhotoUrl = stringPreferencesKey("google_account_photo_url")
         val accountDeviceId = stringPreferencesKey("account_device_id")
+        val scopedAccountDevices = stringPreferencesKey("scoped_account_devices_v1")
         val accountSessionAccountId = stringPreferencesKey("account_session_account_id")
         val accountSessionDeviceId = stringPreferencesKey("account_session_device_id")
         val accountSessionCredentialId = stringPreferencesKey("account_session_credential_id")
         val accountSessionScope = stringPreferencesKey("account_session_scope")
         val accountSessionExpiresAt = stringPreferencesKey("account_session_expires_at")
         val accountSessionDemoAccessMode = stringPreferencesKey("account_session_demo_access_mode")
+        val accountSessionAccountOpaqueId = stringPreferencesKey("account_session_account_opaque_id")
+        val accountSessionIdentityKeyScope = stringPreferencesKey("account_session_identity_key_scope")
     }
 
     /** The complete remote computer directory and the selected target. */
@@ -271,7 +350,16 @@ class ClientConfigStore private constructor(private val context: Context, privat
             || scope.isNullOrBlank() || expiresAt.isNullOrBlank()) {
             null
         } else {
-            AccountSessionMetadata(accountId, deviceId, credentialId, scope, expiresAt, prefs[Keys.accountSessionDemoAccessMode])
+            AccountSessionMetadata(
+                accountId = accountId,
+                deviceId = deviceId,
+                credentialId = credentialId,
+                scope = scope,
+                expiresAt = expiresAt,
+                demoAccessMode = prefs[Keys.accountSessionDemoAccessMode],
+                accountOpaqueId = prefs[Keys.accountSessionAccountOpaqueId],
+                identityKeyScope = prefs[Keys.accountSessionIdentityKeyScope],
+            )
         }
     }
 
@@ -596,6 +684,29 @@ class ClientConfigStore private constructor(private val context: Context, privat
         return result
     }
 
+    /** Returns an un-migrated legacy installation device ID for one-time ownership probing, or null once claimed. */
+    suspend fun readLegacyAccountDeviceId(): String? =
+        ScopedAccountDeviceStorage.readLegacyAccountDeviceId(preferences.data.first())
+
+    suspend fun readScopedAccountDevice(accountOpaqueId: String): ScopedAccountDeviceRecord? =
+        ScopedAccountDeviceStorage.readScopedAccountDevice(preferences.data.first(), accountOpaqueId)
+
+    suspend fun migrateLegacyAccountDevice(accountOpaqueId: String, legacyDeviceId: String): ScopedAccountDeviceRecord {
+        lateinit var resolved: ScopedAccountDeviceRecord
+        preferences.edit { prefs ->
+            resolved = ScopedAccountDeviceStorage.migrateLegacyAccountDevice(prefs, accountOpaqueId, legacyDeviceId)
+        }
+        return resolved
+    }
+
+    suspend fun getOrCreateScopedAccountDevice(accountOpaqueId: String, demo: Boolean = false): ScopedAccountDeviceRecord {
+        lateinit var resolved: ScopedAccountDeviceRecord
+        preferences.edit { prefs ->
+            resolved = ScopedAccountDeviceStorage.getOrCreateScopedAccountDevice(prefs, accountOpaqueId, demo)
+        }
+        return resolved
+    }
+
     suspend fun saveAccountSession(value: AccountSessionMetadata) {
         require(value.accountId.isNotBlank()) { "Account id must not be blank" }
         require(accountDeviceIdPattern.matches(value.deviceId)) { "Account device id must be an adev_ identifier" }
@@ -610,11 +721,13 @@ class ClientConfigStore private constructor(private val context: Context, privat
             prefs[Keys.accountSessionScope] = value.scope
             prefs[Keys.accountSessionExpiresAt] = value.expiresAt
             value.demoAccessMode?.let { prefs[Keys.accountSessionDemoAccessMode] = it } ?: prefs.remove(Keys.accountSessionDemoAccessMode)
-            // If the server accepted the locally-generated device ID, keep it
-            // as the source for future challenge and refresh proofs.
-            // Demo sessions use a separate account-device namespace. Keep the
-            // normal installation ID for a later Google login after sign-out.
-            if (!value.accountId.startsWith("acct_demo_")) prefs[Keys.accountDeviceId] = value.deviceId
+            setOrRemove(prefs, Keys.accountSessionAccountOpaqueId, value.accountOpaqueId)
+            setOrRemove(prefs, Keys.accountSessionIdentityKeyScope, value.identityKeyScope)
+            // Keep legacy account_device_id isolated from newly bound per-account
+            // identities; legacy non-scoped flows only persist when no opaque scope is set.
+            if (value.accountOpaqueId.isNullOrBlank() && !value.accountId.startsWith("acct_demo_")) {
+                prefs[Keys.accountDeviceId] = value.deviceId
+            }
         }
     }
 
@@ -627,6 +740,8 @@ class ClientConfigStore private constructor(private val context: Context, privat
             prefs.remove(Keys.accountSessionScope)
             prefs.remove(Keys.accountSessionExpiresAt)
             prefs.remove(Keys.accountSessionDemoAccessMode)
+            prefs.remove(Keys.accountSessionAccountOpaqueId)
+            prefs.remove(Keys.accountSessionIdentityKeyScope)
         }
     }
 

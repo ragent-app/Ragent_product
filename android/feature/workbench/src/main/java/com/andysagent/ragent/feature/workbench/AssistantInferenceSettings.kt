@@ -9,12 +9,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andysagent.ragent.core.agentui.runtimeEffortLabel
 import com.andysagent.ragent.core.designsystem.*
 import com.andysagent.ragent.core.model.RuntimeModelOption
 import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.feature.organization.data.AssistantRuntime
+import com.andysagent.ragent.feature.organization.data.AssistantRuntimeIssue
 import com.andysagent.ragent.feature.organization.data.assistantRuntime
 import com.andysagent.ragent.feature.organization.presentation.ButlerViewModel
 import com.andysagent.ragent.feature.organization.presentation.ButlerUiState
@@ -22,11 +26,33 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-private enum class InferenceField(val title: Int) {
+internal enum class InferenceField(val title: Int) {
     Tool(R.string.ct_tool),
     Provider(R.string.ct_provider),
     Model(R.string.ml_assistant_model),
     Effort(R.string.ml_assistant_effort),
+}
+
+internal fun localizedAssistantRuntimeIssue(issue: AssistantRuntimeIssue): Int = when (issue.reasonCode ?: issue.code) {
+    "PROVIDER_MISSING", "PROVIDER_DISABLED", "PROVIDER_HARNESS_MISMATCH" -> R.string.ragent_home_err_provider
+    "AUTH_MISSING", "AUTH_EXPIRED" -> R.string.ragent_home_err_auth
+    "MODEL_CATALOG_FETCH_FAILED" -> R.string.ragent_home_err_catalog
+    "MODEL_MISSING" -> R.string.ragent_home_err_model
+    "EFFORT_UNSUPPORTED", "ASSISTANT_RUNTIME_INVALID" -> R.string.ragent_home_err_effort
+    "CODEX_CONTROL_BROKER_REQUIRED" -> R.string.ragent_home_err_broker
+    "CODEX_CONTROL_ACCOUNT_UNVERIFIED" -> R.string.ragent_home_err_codex_account
+    "ISOLATED_THREAD_UNSUPPORTED", "HARNESS_NOT_INSTALLED" -> R.string.ragent_home_err_isolated
+    "ASSISTANT_CONFIG_CONFLICT" -> R.string.ragent_home_err_conflict
+    "ASSISTANT_INFERENCE_FAILED", "INFERENCE_EMPTY", "INFERENCE_FAILED" -> R.string.ragent_home_err_inference
+    else -> R.string.ragent_home_err_provider
+}
+
+private fun AssistantRuntimeIssue.initialInferenceField(): InferenceField? = when (nextAction) {
+    "configure_provider", "reauthorize_provider" -> InferenceField.Provider
+    "select_model", "retry_catalog" -> InferenceField.Model
+    "select_effort" -> InferenceField.Effort
+    "install_harness", "switch_runtime", "select_harness" -> InferenceField.Tool
+    else -> null
 }
 
 @Composable
@@ -46,6 +72,7 @@ internal fun AssistantInferenceSettings(
     transport: RagentTransport?,
     onEvent: (WorkbenchEvent) -> Unit,
     onGuideClosed: (() -> Unit)? = null,
+    initialIssue: AssistantRuntimeIssue? = null,
 ) {
     val ui = model?.uiState?.collectAsStateWithLifecycle()?.value
     val repository = remember(transport) { transport?.let { WebParityRepository(it) } }
@@ -55,14 +82,29 @@ internal fun AssistantInferenceSettings(
     val builtIn = selected.tool == "builtin"
     val builtinName = stringResource(R.string.ml_assistant_builtin)
     val defaultName = stringResource(R.string.settings_permission_default)
-    var page by remember { mutableStateOf<InferenceField?>(null) }
-    var draft by remember { mutableStateOf(selected) }
+    var page by remember(initialIssue) { mutableStateOf(initialIssue?.initialInferenceField()) }
+    var draft by remember(initialIssue) { mutableStateOf(selected) }
     var tools by remember { mutableStateOf<List<WebHarness>?>(null) }
     var providers by remember { mutableStateOf<List<WebProvider>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     val guided = onGuideClosed != null
     val introduction = guided && page == null
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, guided, available, introduction, model) {
+        var leftForeground = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                leftForeground = true
+            } else if (event == Lifecycle.Event.ON_RESUME && leftForeground) {
+                leftForeground = false
+                if (!guided) model?.refreshHome()
+                if (!introduction && available) retry += 1
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(model) { if (!guided) model?.refreshHome() }
     LaunchedEffect(available, retry, introduction) {
         if (introduction || !available || repository == null) return@LaunchedEffect
@@ -117,9 +159,11 @@ internal fun AssistantInferenceSettings(
                     }
                 })
         }
+        val runtimeIssue = ui?.assistantRuntimeIssue
         val note = when {
             !connected -> R.string.workbench_connect_device_detail
             ui?.assistantAvailable != null && !available -> ui.assistantUnavailableText()
+            runtimeIssue != null -> localizedAssistantRuntimeIssue(runtimeIssue)
             ui?.assistantRuntimeFailure != null -> R.string.ml_assistant_save_failed
             builtIn -> R.string.ml_assistant_note
             else -> R.string.ml_assistant_runtime_note
@@ -152,12 +196,24 @@ internal fun AssistantInferenceSettings(
     })
     ConnectionSheet(stringResource(stage?.title ?: R.string.ragent_home_model_title), ::close, onBack = back) {
         val dismiss = LocalModalBottomSheetDismiss.current ?: { close() }
+        val activeIssue = initialIssue ?: ui?.assistantRuntimeIssue
+        if (activeIssue != null) {
+            Text(stringResource(localizedAssistantRuntimeIssue(activeIssue)),
+                color = LocalRagentColors.current.error, style = MaterialTheme.typography.bodySmall)
+        }
         if (stage == null) {
-            Text(stringResource(R.string.ragent_home_model_detail),
-                color = LocalRagentColors.current.secondaryContent, style = MaterialTheme.typography.bodyMedium)
-            AgentoButton(stringResource(R.string.ragent_home_model_choose), { page = InferenceField.Tool },
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
-            AgentoTextAction(stringResource(R.string.welcome_not_now), dismiss, Modifier.align(Alignment.CenterHorizontally))
+            if (activeIssue?.nextAction in setOf("check_codex_broker", "verify_codex_account")) {
+                AgentoButton(stringResource(R.string.settings_model_providers), { manage(SettingsPage.ModelProviders) },
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+                AgentoTextAction(stringResource(R.string.ragent_home_retry), { model.refreshHome(); close() },
+                    Modifier.align(Alignment.CenterHorizontally))
+            } else {
+                Text(stringResource(R.string.ragent_home_model_detail),
+                    color = LocalRagentColors.current.secondaryContent, style = MaterialTheme.typography.bodyMedium)
+                AgentoButton(stringResource(R.string.ragent_home_model_choose), { page = InferenceField.Tool },
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+                AgentoTextAction(stringResource(R.string.welcome_not_now), dismiss, Modifier.align(Alignment.CenterHorizontally))
+            }
             return@ConnectionSheet
         }
         if (stage == InferenceField.Provider && draft.tool == "builtin") {
@@ -178,8 +234,14 @@ internal fun AssistantInferenceSettings(
                     color = LocalRagentColors.current.secondaryContent)
                 ManagementAction(stringResource(R.string.ragent_home_retry), { model.refreshHome() }, emphasized = true)
             }
-            failed || (needsModels && modelFailure) ->
-                ManagementAction(stringResource(R.string.runtime_retry_load_error), { retry++ }, emphasized = true)
+            failed || (needsModels && modelFailure) -> {
+                Text(stringResource(R.string.ragent_home_err_catalog), color = LocalRagentColors.current.error,
+                    style = MaterialTheme.typography.bodySmall)
+                ManagementAction(stringResource(R.string.runtime_retry_load_error), {
+                    modelFailure = false
+                    retry++
+                }, emphasized = true)
+            }
             !available || loading ->
                 AgentoProgress(modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
             else -> {
@@ -207,6 +269,9 @@ internal fun AssistantInferenceSettings(
                             ManagementAction(stringResource(R.string.runtime_provider_none_settings),
                                 { manage(SettingsPage.ModelProviders) }, emphasized = true)
                         }
+                    }
+                    if (stage == InferenceField.Provider) {
+                        ManagementAction(stringResource(R.string.sp_add_provider), { manage(SettingsPage.ModelProviders) }, emphasized = true)
                     }
                 } else {
                     Column(Modifier.fillMaxWidth()) {

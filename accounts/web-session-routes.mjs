@@ -127,6 +127,10 @@ export async function handleWebSessionRoutes({
         device: body?.device,
         signature: body?.signature,
       });
+      if (completed.status === 'binding_required') {
+        jsonResponse(res, 200, completed);
+        return true;
+      }
       const csrfToken = computeWebCsrfToken(webCsrfSecret, completed.rawCredential);
       const maxAgeSeconds = Math.max(60, Math.floor((Date.parse(completed.expiresAt) - Date.now()) / 1000));
       jsonResponse(
@@ -134,9 +138,12 @@ export async function handleWebSessionRoutes({
         200,
         {
           authenticated: true,
+          registrationState: 'session_established',
           csrfToken,
+          accountOpaqueId: completed.accountOpaqueId,
           account: {
             accountId: completed.accountId,
+            accountOpaqueId: completed.accountOpaqueId,
             email: completed.email,
             displayName: completed.displayName,
             plan: completed.plan,
@@ -184,7 +191,7 @@ export async function handleWebSessionRoutes({
         device: body?.device,
         signature: body?.signature,
       });
-      if (completed.status === 'verification_required') {
+      if (completed.status === 'verification_required' || completed.status === 'binding_required') {
         jsonResponse(res, 200, completed);
         return true;
       }
@@ -195,9 +202,12 @@ export async function handleWebSessionRoutes({
         200,
         {
           authenticated: true,
+          registrationState: 'session_established',
           csrfToken,
+          accountOpaqueId: completed.accountOpaqueId,
           account: {
             accountId: completed.accountId,
+            accountOpaqueId: completed.accountOpaqueId,
             email: completed.email,
             displayName: completed.displayName,
             plan: completed.plan,
@@ -260,6 +270,10 @@ export async function handleWebSessionRoutes({
         device: body?.device,
         signature: body?.signature,
       });
+      if (completed.status === 'binding_required') {
+        jsonResponse(res, 201, completed);
+        return true;
+      }
       const csrfToken = computeWebCsrfToken(webCsrfSecret, completed.rawCredential);
       const maxAgeSeconds = Math.max(60, Math.floor((Date.parse(completed.expiresAt) - Date.now()) / 1000));
       jsonResponse(
@@ -267,9 +281,85 @@ export async function handleWebSessionRoutes({
         201,
         {
           authenticated: true,
+          registrationState: 'session_established',
           csrfToken,
+          accountOpaqueId: completed.accountOpaqueId,
           account: {
             accountId: completed.accountId,
+            accountOpaqueId: completed.accountOpaqueId,
+            email: completed.email,
+            displayName: completed.displayName,
+            plan: completed.plan,
+          },
+          device: {
+            deviceId: completed.deviceId,
+            keyFingerprint: completed.keyFingerprint,
+            alias: completed.alias,
+            platform: 'web',
+          },
+          credential: {
+            credentialId: completed.credentialId,
+            expiresAt: completed.expiresAt,
+          },
+        },
+        {
+          'Set-Cookie': [
+            ...buildClearWebLoginCookies({ secure: secureCookie }),
+            ...buildWebSessionCookies({
+              rawCredential: completed.rawCredential,
+              csrfToken,
+              secure: secureCookie,
+              maxAgeSeconds,
+            }),
+          ],
+        },
+      );
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/web/session/probe-legacy' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const challengeId = trimString(body?.challengeId);
+      const browserState = readWebLoginStateCookie(req, challengeId);
+      const expectedCsrf = broker.peekWebLoginCsrfToken(challengeId, browserState);
+      assertWebLoginCsrf(req, publicBaseUrl, expectedCsrf, { allowedWebOrigins });
+      const result = await broker.probeWebLegacyDevice({
+        challengeId,
+        browserState,
+        bindingToken: body?.bindingToken,
+        legacyDeviceId: body?.legacyDeviceId,
+        legacyPublicKeyFingerprint: body?.legacyPublicKeyFingerprint,
+      });
+      jsonResponse(res, 200, result);
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/web/session/bind' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const challengeId = trimString(body?.challengeId);
+      const browserState = readWebLoginStateCookie(req, challengeId);
+      const expectedCsrf = broker.peekWebLoginCsrfToken(challengeId, browserState);
+      assertWebLoginCsrf(req, publicBaseUrl, expectedCsrf, { allowedWebOrigins });
+      const completed = await broker.bindWebDeviceSession({
+        challengeId,
+        browserState,
+        bindingToken: body?.bindingToken,
+        device: body?.device,
+        signature: body?.signature,
+      });
+      const csrfToken = computeWebCsrfToken(webCsrfSecret, completed.rawCredential);
+      const maxAgeSeconds = Math.max(60, Math.floor((Date.parse(completed.expiresAt) - Date.now()) / 1000));
+      jsonResponse(
+        res,
+        completed.registrationState === 'created_pending_binding' ? 201 : 200,
+        {
+          authenticated: true,
+          registrationState: 'session_established',
+          csrfToken,
+          accountOpaqueId: completed.accountOpaqueId,
+          account: {
+            accountId: completed.accountId,
+            accountOpaqueId: completed.accountOpaqueId,
             email: completed.email,
             displayName: completed.displayName,
             plan: completed.plan,
@@ -355,6 +445,7 @@ export async function handleWebSessionRoutes({
       jsonResponse(res, 200, {
         authenticated: true,
         ...(csrfToken ? { csrfToken } : {}),
+        accountOpaqueId: info.account?.accountOpaqueId || '',
         account: info.account,
         device: info.device,
         credential: info.credential,
@@ -393,6 +484,7 @@ export async function handleWebSessionRoutes({
         {
           authenticated: true,
           csrfToken,
+          accountOpaqueId: refreshed.accountOpaqueId || '',
           device: {
             deviceId: refreshed.deviceId,
             keyFingerprint: refreshed.keyFingerprint,
@@ -452,8 +544,11 @@ export async function handleWebSessionRoutes({
     const clearCookies = statusCode === 401 && path === '/v1/owner-auth/web/session/me'
       ? { 'Set-Cookie': buildClearWebSessionCookies({ secure: secureCookie }) }
       : {};
-    if (statusCode === 429 && Number.isSafeInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
-      clearCookies['Retry-After'] = String(error.retryAfterSeconds);
+    const recoveryAction = trimString(error?.recoveryAction);
+    const retryAfterSeconds = Number.isSafeInteger(error?.retryAfterSeconds) && error.retryAfterSeconds > 0
+      ? error.retryAfterSeconds : null;
+    if (retryAfterSeconds) {
+      clearCookies['Retry-After'] = String(retryAfterSeconds);
     }
     jsonResponse(
       res,
@@ -461,6 +556,8 @@ export async function handleWebSessionRoutes({
       {
         error: statusCode >= 500 ? 'Web session service failure.' : (error?.message || 'Request rejected.'),
         code,
+        ...(recoveryAction ? { recoveryAction } : {}),
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
       },
       clearCookies,
     );

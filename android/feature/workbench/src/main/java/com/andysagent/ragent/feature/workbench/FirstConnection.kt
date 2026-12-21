@@ -227,7 +227,7 @@ internal fun FirstConnectionIntro(
         advertisedProviderHarnessChoices(state?.harnesses.orEmpty(), firstConnection = true)
     }
     var tool by remember(targetId, isActive) { mutableStateOf<ProviderHarnessChoice?>(null) }
-    val busy = state == null || state.loading || state.refreshing || state.actionInProgress
+    val busy = state == null || state.actionInProgress || (!state.providerHarnessesLoaded && (state.loading || state.refreshing))
     val select = tool
     val header = stringResource(R.string.first_connected)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),

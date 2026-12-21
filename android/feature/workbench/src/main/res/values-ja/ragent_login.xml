@@ -36,4 +36,7 @@
     <string name="account_password_rate_error">ログインの試行回数が多すぎます。1 分後にもう一度お試しください。</string>
     <string name="account_password_network_error">ログインサービスに接続できません。ネットワーク接続を確認し、もう一度お試しください。</string>
     <string name="account_password_dns_error">ログインサーバーのアドレスが見つかりません。ネットワークまたは DNS の設定を確認し、もう一度お試しください。</string>
+    <string name="ragent_auth_device_mismatch_error">このデバイス鍵は別のアカウントにバインドされています。再度サインインして新しいデバイスバインドを作成してください。</string>
+    <string name="ragent_auth_binding_revoked_error">このデバイスバインドは取り消されました。再認証して新しいデバイスバインドを確認してください。</string>
+    <string name="ragent_auth_binding_expired_error">デバイスバインドのセッションが期限切れです。もう一度サインインしてください。</string>
 </resources>

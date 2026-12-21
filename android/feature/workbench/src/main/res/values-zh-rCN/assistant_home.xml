@@ -41,4 +41,17 @@
     <string name="ragent_home_upload_failed">附件上传失败，请重试。</string>
     <string name="ragent_home_steer_stashed">补充内容未送达，新草稿已保留。</string>
     <string name="ragent_home_steer_remove">移除</string>
+    <string name="ragent_home_builtin_banner">内置模式仅支持有限的本地信息查询。</string>
+    <string name="ragent_home_upgrade_model">选择 AI 模型</string>
+    <string name="ragent_home_fix_runtime">修复配置</string>
+    <string name="ragent_home_err_provider">所选提供商不可用或与当前运行工具不匹配。</string>
+    <string name="ragent_home_err_auth">提供商授权缺失或已失效，请重新授权。</string>
+    <string name="ragent_home_err_catalog">无法读取该提供商的模型列表。</string>
+    <string name="ragent_home_err_model">所选模型已不可用，请重新选择。</string>
+    <string name="ragent_home_err_effort">所选推理强度不受当前模型支持。</string>
+    <string name="ragent_home_err_broker">需要连接电脑端 Codex 控制服务。</string>
+    <string name="ragent_home_err_codex_account">请先在这台电脑上完成 Codex 账号验证。</string>
+    <string name="ragent_home_err_isolated">当前运行环境不支持隔离助手会话，请更换配置。</string>
+    <string name="ragent_home_err_inference">助手未能完成本次回复，请重试。</string>
+    <string name="ragent_home_err_conflict">助手配置已在其他端更新，已读取最新设置。</string>
 </resources>

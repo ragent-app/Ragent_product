@@ -177,14 +177,16 @@ if (scenario.mode === 'stream-json') {
         update: { sessionUpdate: 'usage_update', used: 120, size: 100000 },
       },
     });
-    send({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId,
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP turn ok' } },
-      },
-    });
+    if ((!scenario.omitAssistantReplyOnFirstPrompt || promptRequestId !== 'ragent-prompt') && !scenario.omitAssistantReply) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP turn ok' } },
+        },
+      });
+    }
     send({
       jsonrpc: '2.0',
       id: promptRequestId,
@@ -283,6 +285,9 @@ if (scenario.mode === 'stream-json') {
 
     if (msg.method === 'session/prompt') {
       promptRequestId = msg.id;
+      if (msg.id === 'ragent-prompt-recover-1' && Array.isArray(scenario.recoverPermissions)) {
+        permissions.push(...scenario.recoverPermissions);
+      }
       sendNextPermissionOrFinish();
       return;
     }
@@ -1598,6 +1603,142 @@ try {
       assert.match(finalRun.failureReason || '', /max_turn_requests/);
     } finally {
       if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+  }
+
+  // ---- Scenario 14: Recoverable windows_operand_unverified triggers single recovery re-plan, then completes ----
+  if (process.platform === 'win32') {
+    const scenarioDir = join(workRootDir, 's14');
+    mkdirSync(scenarioDir, { recursive: true });
+    writeFileSync(join(scenarioDir, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s14',
+      omitAssistantReplyOnFirstPrompt: true,
+      permissions: [
+        {
+          id: 'perm-s14-unverified',
+          toolCall: {
+            toolCallId: 'tc-s14-1',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Unverified dynamic PS target',
+            rawInput: { CommandLine: 'Set-Location $env:TEMP; git status' },
+          },
+          options: [
+            { optionId: 'allow-s14-1', kind: 'allow_once' },
+            { optionId: 'reject-s14-1', kind: 'reject_once' },
+          ],
+        },
+      ],
+      recoverPermissions: [
+        {
+          id: 'perm-s14-fixed',
+          toolCall: {
+            toolCallId: 'tc-s14-2',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Verified workspace git status',
+            rawInput: { CommandLine: `Set-Location '${scenarioDir.replaceAll("'", "''")}'; git status` },
+          },
+          options: [
+            { optionId: 'allow-s14-2', kind: 'allow_once' },
+            { optionId: 'reject-s14-2', kind: 'reject_once' },
+          ],
+        },
+      ],
+    }));
+    const runId = 'run_agy_acp_s14';
+    await runs.createRun({
+      status: { id: runId, sessionId: 'sess_s14', requestId: 'req-s14', state: 'accepted' },
+      manifest: {
+        id: runId, sessionId: 'sess_s14', requestId: 'req-s14', tool: 'agy', folder: scenarioDir,
+        ...buildExecutionScope(scenarioDir),
+        prompt: 'Inspect status safely',
+        options: { runtimeFamily: 'agy-acp', riskMode: 'full-auto' },
+      },
+    });
+    const sidecar = await spawnSidecar(runId, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const exit = await sidecar.exited;
+      assert.equal(exit.code, 0, sidecar.logs());
+      const finalRun = await runs.getRun(runId);
+      assert.equal(finalRun.state, 'completed');
+      const trace = JSON.parse(readFileSync(join(scenarioDir, '.fake-agy-trace.json'), 'utf8'));
+      const prompts = trace.requests.filter((r) => r.method === 'session/prompt');
+      assert.equal(prompts.length, 2, 'recoverable windows_operand_unverified must dispatch single recovery prompt');
+      assert.equal(prompts[1].id, 'ragent-prompt-recover-1');
+      assert.match(prompts[1].params.prompt[0].text, /windows_operand_unverified/);
+      assert.deepEqual(
+        trace.permissionOutcomes.map((o) => [o.id, o.result?.outcome]),
+        [
+          ['perm-s14-unverified', { outcome: 'selected', optionId: 'reject-s14-1' }],
+          ['perm-s14-fixed', { outcome: 'selected', optionId: 'allow-s14-2' }],
+        ],
+      );
+    } finally {
+      if (sidecar.child.exitCode === null) sidecar.child.kill();
+    }
+
+    // ---- Scenario 15: Second recoverable failure stops cleanly without looping ----
+    const scenarioDir15 = join(workRootDir, 's15');
+    mkdirSync(scenarioDir15, { recursive: true });
+    writeFileSync(join(scenarioDir15, '.fake-agy-scenario.json'), JSON.stringify({
+      sessionId: 'agy-s15',
+      omitAssistantReply: true,
+      permissions: [
+        {
+          id: 'perm-s15-1',
+          toolCall: {
+            toolCallId: 'tc-s15-1',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'First unverified PS command',
+            rawInput: { CommandLine: 'Set-Location $env:TEMP; git status' },
+          },
+          options: [
+            { optionId: 'allow-s15-1', kind: 'allow_once' },
+            { optionId: 'reject-s15-1', kind: 'reject_once' },
+          ],
+        },
+      ],
+      recoverPermissions: [
+        {
+          id: 'perm-s15-2',
+          toolCall: {
+            toolCallId: 'tc-s15-2',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Second unverified PS command',
+            rawInput: { CommandLine: 'Set-Location HKLM:\\Software; Get-Date' },
+          },
+          options: [
+            { optionId: 'allow-s15-2', kind: 'allow_once' },
+            { optionId: 'reject-s15-2', kind: 'reject_once' },
+          ],
+        },
+      ],
+    }));
+    const runId15 = 'run_agy_acp_s15';
+    await runs.createRun({
+      status: { id: runId15, sessionId: 'sess_s15', requestId: 'req-s15', state: 'accepted' },
+      manifest: {
+        id: runId15, sessionId: 'sess_s15', requestId: 'req-s15', tool: 'agy', folder: scenarioDir15,
+        ...buildExecutionScope(scenarioDir15),
+        prompt: 'Stop cleanly on second failure',
+        options: { runtimeFamily: 'agy-acp', riskMode: 'full-auto' },
+      },
+    });
+    const sidecar15 = await spawnSidecar(runId15, { RAGENT_AGY_HOME_DIR: agyHomeDir });
+    try {
+      const exit = await sidecar15.exited;
+      assert.notEqual(exit.code, 0, 'second recoverable failure must stop with failure');
+      const finalRun15 = await runs.getRun(runId15);
+      assert.equal(finalRun15.state, 'failed');
+      assert.match(finalRun15.failureReason || '', /windows_operand_unverified/);
+      const trace15 = JSON.parse(readFileSync(join(scenarioDir15, '.fake-agy-trace.json'), 'utf8'));
+      const prompts15 = trace15.requests.filter((r) => r.method === 'session/prompt');
+      assert.equal(prompts15.length, 2, 'must not exceed 1 recovery prompt');
+    } finally {
+      if (sidecar15.child.exitCode === null) sidecar15.child.kill();
     }
   }
 

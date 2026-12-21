@@ -35,6 +35,9 @@ enum class RagentAuthError {
     VerificationExpired,
     VerificationFailed,
     PasskeyUnavailable,
+    DeviceMismatch,
+    BindingRevoked,
+    BindingExpired,
     Failed,
 }
 
@@ -125,11 +128,13 @@ class RagentAccountAuthViewModel(
     fun selectMode(mode: RagentAuthMode) {
         val current = mutableState.value
         if (current.busy || current.sendingCode || current.mode == mode || current.verification != null) return
+        clearPending()
         mutableState.value = current.copy(
             mode = mode,
             password = "",
             code = "",
             error = null,
+            codeCooldownSeconds = 0,
             infoCodeSent = false,
             infoPasswordReset = false,
         )
@@ -212,10 +217,17 @@ class RagentAccountAuthViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                val mapped = accountAuthError(error)
+                val cooldownSeconds = (error as? AccountSessionException)
+                    ?.takeIf { mapped == RagentAuthError.CodeCooldown && (it.retryAfterMs ?: 0L) > 0L }
+                    ?.retryAfterMs
+                    ?.let { ((it + 999L) / 1000L).toInt().coerceIn(1, 300) }
                 mutableState.value = mutableState.value.copy(
                     sendingCode = false,
-                    error = accountAuthError(error),
+                    error = mapped,
+                    codeCooldownSeconds = cooldownSeconds ?: mutableState.value.codeCooldownSeconds,
                 )
+                if (cooldownSeconds != null) startCooldown(cooldownSeconds)
             }
         }
     }
@@ -371,6 +383,9 @@ internal fun accountAuthError(error: Exception): RagentAuthError {
         "ragent_mfa_rate_limited" -> RagentAuthError.RateLimited
         "ragent_mfa_unavailable" -> RagentAuthError.Unavailable
         "ragent_passkey_invalid", "ragent_passkey_unavailable" -> RagentAuthError.PasskeyUnavailable
+        "owner_auth_account_device_mismatch", "owner_auth_account_device_namespace_mismatch" -> RagentAuthError.DeviceMismatch
+        "owner_auth_binding_revoked" -> RagentAuthError.BindingRevoked
+        "owner_auth_binding_expired", "owner_auth_binding_mismatch" -> RagentAuthError.BindingExpired
         "account_session_response_invalid" -> RagentAuthError.Failed
         "demo_existing_connections" -> RagentAuthError.ExistingConnections
         "ragent_auth_email_taken" -> RagentAuthError.EmailTaken

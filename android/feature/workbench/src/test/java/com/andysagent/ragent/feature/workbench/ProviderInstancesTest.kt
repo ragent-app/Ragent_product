@@ -221,4 +221,24 @@ class ProviderInstancesTest {
             assertEquals(2, accountProviderGroups(vm.state.value.providerInstances).single().copies.size)
         } finally { Dispatchers.resetMain() }
     }
+
+    @Test fun `target mismatch rejects cross-device submit and mutation only refreshes target instance`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val backend = Backend(); val vm = backend.viewModel()
+            vm.onEvent(WebParityEvent.OpenPage(WebParityPage.ModelProviders)); advanceUntilIdle()
+            vm.onEvent(WebParityEvent.SelectProviderInstance("b")); advanceUntilIdle()
+            backend.requests.clear()
+            vm.onEvent(WebParityEvent.CreateProviderApiKey("codex", "B Key", "https://example.test", "secret", "model", "responses", targetId = "a"))
+            advanceUntilIdle()
+            assertTrue(backend.requests.none { it.second.method != "GET" })
+            assertTrue(vm.state.value.error?.contains("Office") == true)
+
+            backend.requests.clear()
+            vm.onEvent(WebParityEvent.CreateProviderApiKey("codex", "B Key", "https://example.test", "secret", "model", "responses", targetId = "b"))
+            advanceUntilIdle()
+            assertTrue(backend.requests.all { it.first == "b" })
+            assertEquals("Studio", vm.state.value.providerSavedTarget)
+        } finally { Dispatchers.resetMain() }
+    }
 }

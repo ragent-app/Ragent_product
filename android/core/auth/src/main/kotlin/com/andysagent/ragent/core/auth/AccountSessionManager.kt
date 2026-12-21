@@ -2,6 +2,7 @@ package com.andysagent.ragent.core.auth
 
 import com.andysagent.ragent.core.datastore.AccountSessionMetadata
 import com.andysagent.ragent.core.datastore.ClientConfigStore
+import com.andysagent.ragent.core.datastore.ScopedAccountDeviceRecord
 import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.network.ApiRequest
@@ -13,10 +14,13 @@ import com.andysagent.ragent.core.protocol.AccountAsrConsentResponseDto
 import com.andysagent.ragent.core.protocol.AccountAsrConsentStateDto
 import com.andysagent.ragent.core.protocol.ACCOUNT_ASR_CONSENT_POLICY_VERSION
 import com.andysagent.ragent.core.protocol.AccountSessionCredentialDto
+import com.andysagent.ragent.core.protocol.BindNativeDeviceSessionRequest
 import com.andysagent.ragent.core.protocol.CompleteAccountSessionRequest
 import com.andysagent.ragent.core.protocol.CompleteAccountSessionResponse
 import com.andysagent.ragent.core.protocol.CreateAccountSessionChallengeRequest
 import com.andysagent.ragent.core.protocol.CreateAccountSessionChallengeResponse
+import com.andysagent.ragent.core.protocol.ProbeNativeLegacyDeviceRequest
+import com.andysagent.ragent.core.protocol.ProbeNativeLegacyDeviceResponse
 import com.andysagent.ragent.core.protocol.AccountJoinIntentDto
 import com.andysagent.ragent.core.protocol.AccountSessionDeviceDto
 import com.andysagent.ragent.core.protocol.CreateAccountRendezvousRequest
@@ -75,13 +79,16 @@ private val ACCOUNT_COMPUTER_ID_PATTERN = Regex("^inst_[A-Za-z0-9_-]{4,156}$")
 data class AccountSessionChallenge(
     val transactionId: String,
     val requestId: String,
-    val deviceId: String,
-    val publicKeyFingerprint: String,
+    val deviceId: String = "",
+    val publicKeyFingerprint: String = "",
     val nonce: String,
     val expiresAt: String,
     /** One-time ticket for the browser sign-in page (non-GMS handoff). */
     val browserTicket: String = "",
     val completionRecoveryWindowMs: Long = 0,
+    val verifyOnly: Boolean = false,
+    val alias: String = "Android device",
+    val platform: String = "android",
 )
 
 data class AccountSessionCredential(
@@ -168,6 +175,15 @@ interface AccountSessionMetadataStore {
     suspend fun getOrCreateAccountDeviceId(): String
     suspend fun saveAccountSession(value: AccountSessionMetadata)
     suspend fun clearAccountSession()
+    suspend fun readLegacyAccountDeviceId(): String? = null
+    suspend fun readScopedAccountDevice(accountOpaqueId: String): ScopedAccountDeviceRecord? = null
+    suspend fun migrateLegacyAccountDevice(accountOpaqueId: String, legacyDeviceId: String): ScopedAccountDeviceRecord =
+        ScopedAccountDeviceRecord(deviceId = legacyDeviceId, useLegacyKey = true)
+    suspend fun getOrCreateScopedAccountDevice(accountOpaqueId: String, demo: Boolean = false): ScopedAccountDeviceRecord =
+        ScopedAccountDeviceRecord(
+            deviceId = (if (demo) "adev_demo_" else "adev_") + UUID.randomUUID(),
+            useLegacyKey = false,
+        )
 }
 
 class ClientConfigAccountSessionStore(
@@ -177,6 +193,13 @@ class ClientConfigAccountSessionStore(
     override suspend fun getOrCreateAccountDeviceId(): String = configStore.getOrCreateAccountDeviceId()
     override suspend fun saveAccountSession(value: AccountSessionMetadata) = configStore.saveAccountSession(value)
     override suspend fun clearAccountSession() = configStore.clearAccountSession()
+    override suspend fun readLegacyAccountDeviceId(): String? = configStore.readLegacyAccountDeviceId()
+    override suspend fun readScopedAccountDevice(accountOpaqueId: String): ScopedAccountDeviceRecord? =
+        configStore.readScopedAccountDevice(accountOpaqueId)
+    override suspend fun migrateLegacyAccountDevice(accountOpaqueId: String, legacyDeviceId: String): ScopedAccountDeviceRecord =
+        configStore.migrateLegacyAccountDevice(accountOpaqueId, legacyDeviceId)
+    override suspend fun getOrCreateScopedAccountDevice(accountOpaqueId: String, demo: Boolean): ScopedAccountDeviceRecord =
+        configStore.getOrCreateScopedAccountDevice(accountOpaqueId, demo)
 }
 
 class AccountSessionException(
@@ -186,6 +209,7 @@ class AccountSessionException(
     val retryable: Boolean = false,
     val retryAfterMs: Long? = null,
     cause: Throwable? = null,
+    val recoveryAction: String? = null,
 ) : RuntimeException(message, cause)
 
 private fun AccountSessionException.rejectsAccountCredential(): Boolean =
@@ -312,7 +336,48 @@ class AccountSessionManager(
     suspend fun createGoogleChallenge(
         alias: String,
         platform: String = "android",
-    ): AccountSessionChallenge = createSessionChallenge(alias, platform, metadataStore.getOrCreateAccountDeviceId())
+    ): AccountSessionChallenge = createVerifyChallenge(alias, platform)
+
+    private suspend fun createVerifyChallenge(
+        alias: String,
+        platform: String = "android",
+    ): AccountSessionChallenge {
+        val requestId = UUID.randomUUID().toString()
+        val normalizedAlias = alias.replace(Regex("[\\r\\n]+"), " ").trim().ifBlank { "Android device" }
+        val normalizedPlatform = platform.trim().ifBlank { "android" }
+        validateCanonicalField("requestId", requestId)
+        val response = executeAnonymous(
+            ApiRequest(
+                method = "POST",
+                path = "/v1/owner-auth/native/session/challenge",
+                body = json.encodeToString(
+                    CreateAccountSessionChallengeRequest(
+                        requestId = requestId,
+                        verifyOnly = true,
+                    ),
+                ),
+                requestId = requestId,
+                idempotencyKey = requestId,
+            ),
+        ).let { body ->
+            decode<CreateAccountSessionChallengeResponse>(body)
+        }
+        requireV2(response.contractVersion)
+        validateCanonicalField("transactionId", response.transactionId)
+        validateCanonicalField("nonce", response.nonce)
+        validateFutureExpiry(response.expiresAt, "Account session challenge")
+        return AccountSessionChallenge(
+            transactionId = response.transactionId,
+            requestId = requestId,
+            nonce = response.nonce,
+            expiresAt = response.expiresAt,
+            browserTicket = response.browserTicket.orEmpty(),
+            completionRecoveryWindowMs = response.completionRecoveryWindowMs.coerceIn(0L, 120_000L),
+            verifyOnly = true,
+            alias = normalizedAlias,
+            platform = normalizedPlatform,
+        )
+    }
 
     private suspend fun createSessionChallenge(
         alias: String,
@@ -385,8 +450,7 @@ class AccountSessionManager(
             if (!Regex("^[a-z0-9._-]{3,80}$").matches(username) || password.length !in 16..256) {
                 throw AccountSessionException(400, "account_session_demo_input_invalid", "Check the demo account credentials.")
             }
-            val demoId = demoAccountDeviceId()
-            completeAccountSession(createSessionChallenge(alias, "android", demoId), idToken = "", demoUsername = username, demoPassword = password)
+            completeAccountSession(createVerifyChallenge(alias, "android"), idToken = "", demoUsername = username, demoPassword = password)
         }
 
     private suspend fun demoAccountDeviceId(): String = "adev_demo_" + java.security.MessageDigest.getInstance("SHA-256")
@@ -463,7 +527,7 @@ class AccountSessionManager(
         if (password.length !in 10..256 || password.isBlank()) {
             throw AccountSessionException(400, "ragent_auth_password_invalid", "Password must be 10–256 characters.")
         }
-        val challenge = createSessionChallenge(alias, "android", metadataStore.getOrCreateAccountDeviceId())
+        val challenge = createVerifyChallenge(alias, "android")
         completeRagentPasswordSession(
             challenge = challenge,
             path = "/v1/owner-auth/native/session/register",
@@ -488,7 +552,7 @@ class AccountSessionManager(
         if (!trimmedEmail.contains("@") || trimmedEmail.length > 254 || password.length !in 10..256) {
             throw AccountSessionException(400, "ragent_auth_credentials_invalid", "Check your email and password.")
         }
-        val challenge = createSessionChallenge(alias, "android", metadataStore.getOrCreateAccountDeviceId())
+        val challenge = createVerifyChallenge(alias, "android")
         completeRagentPasswordSession(
             challenge = challenge,
             path = "/v1/owner-auth/native/session/password",
@@ -526,15 +590,17 @@ class AccountSessionManager(
     }
 
     private suspend fun requireSignedOutDevice(deviceId: String) {
-        if (metadataStore.accountSession.first() != null || deviceId != metadataStore.getOrCreateAccountDeviceId()) {
+        if (metadataStore.accountSession.first() != null) {
+            throw AccountSessionException(409, "account_session_already_signed_in", "Account or device has changed.")
+        }
+        if (deviceId.isNotBlank() && deviceId != metadataStore.getOrCreateAccountDeviceId()) {
             throw AccountSessionException(409, "account_session_already_signed_in", "Account or device has changed.")
         }
     }
 
     suspend fun beginRagentPasskeyLogin(alias: String): RagentPasskeyLogin {
-        val deviceId = metadataStore.getOrCreateAccountDeviceId()
-        requireSignedOutDevice(deviceId)
-        val challenge = createSessionChallenge(alias, "android", deviceId)
+        requireSignedOutDevice("")
+        val challenge = createVerifyChallenge(alias, "android")
         val payload = buildJsonObject {
             put("channel", "native")
             put("transactionId", challenge.transactionId)
@@ -582,11 +648,13 @@ class AccountSessionManager(
     ): AccountSessionEstablishment {
         validateCanonicalField("transactionId", challenge.transactionId)
         validateCanonicalField("requestId", challenge.requestId)
-        validateAccountDeviceId(challenge.deviceId)
-        validateCanonicalField("publicKeyFingerprint", challenge.publicKeyFingerprint)
+        if (!challenge.verifyOnly) {
+            validateAccountDeviceId(challenge.deviceId)
+            validateCanonicalField("publicKeyFingerprint", challenge.publicKeyFingerprint)
+        }
         validateCanonicalField("nonce", challenge.nonce)
         validateFutureExpiry(challenge.expiresAt, "Account session challenge")
-        val signature = originalSignature ?: identity.sign(
+        val signature = if (challenge.verifyOnly) null else (originalSignature ?: identity.sign(
             buildAccountSessionCompleteMessage(
                 transactionId = challenge.transactionId,
                 requestId = challenge.requestId,
@@ -594,14 +662,14 @@ class AccountSessionManager(
                 publicKeyFingerprint = challenge.publicKeyFingerprint,
                 nonce = challenge.nonce,
             ),
-        )
+        ))
         val payload = buildJsonObject {
             put("transactionId", challenge.transactionId)
             put("requestId", challenge.requestId)
-            put("signature", signature)
+            if (signature != null) put("signature", signature)
             for ((k, v) in extraFields) put(k, v)
         }.toString()
-        val response = executeAccountSessionCompletion(
+        val body = executeAccountSessionCompletion(
             ApiRequest(
                 method = "POST",
                 path = path,
@@ -610,19 +678,21 @@ class AccountSessionManager(
                 idempotencyKey = challenge.requestId,
             ),
             challenge,
-        ).let { body ->
-            val result = decode<JsonObject>(body)
-            if (result["status"]?.jsonPrimitive?.contentOrNull == "verification_required") {
-                val verification = decode<RagentMfaResponse>(body).verification
-                    ?: throw invalid("Missing second factor challenge.")
-                val email = extraFields["email"]?.jsonPrimitive?.contentOrNull
-                    ?: throw invalid("Unexpected second factor challenge.")
-                validateCanonicalField("verification id", verification.id)
-                validateFutureExpiry(verification.expiresAt, "Account verification")
-                throw RagentMfaRequired(verification, challenge, signature, email)
-            }
-            decode<CompleteAccountSessionResponse>(body)
+        )
+        val result = decode<JsonObject>(body)
+        if (result["status"]?.jsonPrimitive?.contentOrNull == "verification_required") {
+            val verification = decode<RagentMfaResponse>(body).verification
+                ?: throw invalid("Missing second factor challenge.")
+            val email = extraFields["email"]?.jsonPrimitive?.contentOrNull
+                ?: throw invalid("Unexpected second factor challenge.")
+            validateCanonicalField("verification id", verification.id)
+            validateFutureExpiry(verification.expiresAt, "Account verification")
+            throw RagentMfaRequired(verification, challenge, signature.orEmpty(), email)
         }
+        if (result["status"]?.jsonPrimitive?.contentOrNull == "binding_required") {
+            return bindTwoPhaseFromJson(challenge, result, isDemo = false, expectedAccountPrefix = "acct_ragent_")
+        }
+        val response = decode<CompleteAccountSessionResponse>(body)
         requireV2(response.contractVersion)
         if (response.deviceId != challenge.deviceId) {
             throw AccountSessionException(401, "account_session_device_mismatch", "Accounts returned a different phone device id.")
@@ -635,6 +705,7 @@ class AccountSessionManager(
             deviceId = response.deviceId,
             credential = response.credential,
             demoAccessMode = null,
+            accountOpaqueId = response.accountOpaqueId,
         )
         return AccountSessionEstablishment(
             credential = credential,
@@ -651,11 +722,13 @@ class AccountSessionManager(
     ): AccountSessionEstablishment {
         validateCanonicalField("transactionId", challenge.transactionId)
         validateCanonicalField("requestId", challenge.requestId)
-        validateAccountDeviceId(challenge.deviceId)
-        validateCanonicalField("publicKeyFingerprint", challenge.publicKeyFingerprint)
+        if (!challenge.verifyOnly) {
+            validateAccountDeviceId(challenge.deviceId)
+            validateCanonicalField("publicKeyFingerprint", challenge.publicKeyFingerprint)
+        }
         validateCanonicalField("nonce", challenge.nonce)
         validateFutureExpiry(challenge.expiresAt, "Account session challenge")
-        val signature = identity.sign(
+        val signature = if (challenge.verifyOnly) null else identity.sign(
             buildAccountSessionCompleteMessage(
                 transactionId = challenge.transactionId,
                 requestId = challenge.requestId,
@@ -664,14 +737,14 @@ class AccountSessionManager(
                 nonce = challenge.nonce,
             ),
         )
-        val response = executeAccountSessionCompletion(
+        val body = executeAccountSessionCompletion(
             ApiRequest(
                 method = "POST",
                 path = if (demoUsername == null) "/v1/owner-auth/native/session/complete" else "/v1/owner-auth/native/session/demo",
                 body = if (demoUsername != null) buildJsonObject {
                     put("transactionId", challenge.transactionId)
                     put("requestId", challenge.requestId)
-                    put("signature", signature)
+                    if (signature != null) put("signature", signature)
                     put("username", demoUsername)
                     put("password", requireNotNull(demoPassword))
                 }.toString() else json.encodeToString(
@@ -686,7 +759,17 @@ class AccountSessionManager(
                 idempotencyKey = challenge.requestId,
             ),
             challenge,
-        ).let { body -> decode<CompleteAccountSessionResponse>(body) }
+        )
+        val result = decode<JsonObject>(body)
+        if (result["status"]?.jsonPrimitive?.contentOrNull == "binding_required") {
+            return bindTwoPhaseFromJson(
+                challenge = challenge,
+                result = result,
+                isDemo = demoUsername != null,
+                expectedAccountPrefix = if (demoUsername != null) "acct_demo_" else null,
+            )
+        }
+        val response = decode<CompleteAccountSessionResponse>(body)
         requireV2(response.contractVersion)
         if (response.deviceId != challenge.deviceId) {
             throw AccountSessionException(401, "account_session_device_mismatch", "Accounts returned a different phone device id.")
@@ -699,6 +782,137 @@ class AccountSessionManager(
             deviceId = response.deviceId,
             credential = response.credential,
             demoAccessMode = response.demoAccessMode,
+            accountOpaqueId = response.accountOpaqueId,
+        )
+        return AccountSessionEstablishment(
+            credential = credential,
+            accountId = response.accountId,
+            email = response.email?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    private suspend fun bindTwoPhaseFromJson(
+        challenge: AccountSessionChallenge,
+        result: JsonObject,
+        isDemo: Boolean,
+        expectedAccountPrefix: String?,
+    ): AccountSessionEstablishment {
+        val accountOpaqueId = result["accountOpaqueId"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val bindingToken = result["bindingToken"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val bindNonce = result["nonce"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val bindExpiresAt = result["expiresAt"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        if (accountOpaqueId.isBlank() || bindingToken.isBlank() || bindNonce.isBlank() || bindExpiresAt.isBlank()) {
+            throw AccountSessionException(0, "account_session_response_invalid", "Accounts returned an invalid binding challenge.")
+        }
+        return bindTwoPhaseAccountSession(
+            challenge = challenge,
+            accountOpaqueId = accountOpaqueId,
+            bindingToken = bindingToken,
+            bindNonce = bindNonce,
+            bindExpiresAt = bindExpiresAt,
+            isDemo = isDemo,
+            expectedAccountPrefix = expectedAccountPrefix,
+        )
+    }
+
+    private suspend fun bindTwoPhaseAccountSession(
+        challenge: AccountSessionChallenge,
+        accountOpaqueId: String,
+        bindingToken: String,
+        bindNonce: String,
+        bindExpiresAt: String,
+        isDemo: Boolean,
+        expectedAccountPrefix: String?,
+    ): AccountSessionEstablishment {
+        validateCanonicalField("accountOpaqueId", accountOpaqueId)
+        validateCanonicalField("bindingToken", bindingToken)
+        validateCanonicalField("bindNonce", bindNonce)
+        validateFutureExpiry(bindExpiresAt, "Account device binding")
+        val scopeKey = if (isDemo) "demo:$accountOpaqueId" else accountOpaqueId
+        var scoped = metadataStore.readScopedAccountDevice(scopeKey)
+        if (scoped == null && !isDemo) {
+            val legacyDeviceId = metadataStore.readLegacyAccountDeviceId()
+            if (legacyDeviceId != null) {
+                val legacyPublicKey = identity.publicKeyEncoded(null)
+                val legacyFingerprint = devicePublicKeyFingerprint(legacyPublicKey)
+                // Propagate probe failures (especially 403 owner_auth_binding_revoked)
+                // instead of silently bypassing revoked device checks with a fresh key.
+                val probe = executeAnonymous(
+                    ApiRequest(
+                        method = "POST",
+                        path = "/v1/owner-auth/native/session/probe-legacy",
+                        body = json.encodeToString(
+                            ProbeNativeLegacyDeviceRequest(
+                                bindingToken = bindingToken,
+                                legacyDeviceId = legacyDeviceId,
+                                legacyPublicKeyFingerprint = legacyFingerprint,
+                            ),
+                        ),
+                    ),
+                ).let { decode<ProbeNativeLegacyDeviceResponse>(it) }
+                if (probe.owned && probe.migratable) {
+                    scoped = metadataStore.migrateLegacyAccountDevice(scopeKey, legacyDeviceId)
+                }
+            }
+        }
+        val resolvedDevice = scoped ?: metadataStore.getOrCreateScopedAccountDevice(scopeKey, demo = isDemo)
+        val keyScope = if (resolvedDevice.useLegacyKey) null else scopeKey
+        val publicKey = identity.publicKeyEncoded(keyScope)
+        val fingerprint = devicePublicKeyFingerprint(publicKey)
+        val bindRequestId = UUID.randomUUID().toString()
+        validateCanonicalField("bindRequestId", bindRequestId)
+        validateAccountDeviceId(resolvedDevice.deviceId)
+        val signature = identity.sign(
+            buildAccountSessionCompleteMessage(
+                transactionId = bindingToken,
+                requestId = bindRequestId,
+                deviceId = resolvedDevice.deviceId,
+                publicKeyFingerprint = fingerprint,
+                nonce = bindNonce,
+            ),
+            accountScope = keyScope,
+        )
+        val response = executeWithRecovery(
+            request = ApiRequest(
+                method = "POST",
+                path = "/v1/owner-auth/native/session/bind",
+                body = json.encodeToString(
+                    BindNativeDeviceSessionRequest(
+                        bindingToken = bindingToken,
+                        requestId = bindRequestId,
+                        device = AccountSessionDeviceDto(
+                            deviceId = resolvedDevice.deviceId,
+                            publicKey = publicKey,
+                            alias = challenge.alias.ifBlank { "Android device" },
+                            platform = challenge.platform.ifBlank { "android" },
+                        ),
+                        signature = signature,
+                    ),
+                ),
+                requestId = bindRequestId,
+                idempotencyKey = bindRequestId,
+            ),
+            expiresAt = bindExpiresAt,
+            recoveryWindowMs = challenge.completionRecoveryWindowMs,
+            label = "Account device binding",
+        ).let { decode<CompleteAccountSessionResponse>(it) }
+        requireV2(response.contractVersion)
+        if (response.deviceId != resolvedDevice.deviceId) {
+            throw AccountSessionException(401, "account_session_device_mismatch", "Accounts returned a different phone device id.")
+        }
+        if (expectedAccountPrefix == "acct_demo_" && !Regex("^acct_demo_[a-f0-9]{48}$").matches(response.accountId)) {
+            throw AccountSessionException(401, "account_session_demo_identity_invalid", "Accounts returned an invalid demo identity.")
+        }
+        if (expectedAccountPrefix == "acct_ragent_" && !Regex("^acct_ragent_[a-f0-9]{48}$").matches(response.accountId)) {
+            throw AccountSessionException(401, "ragent_auth_identity_invalid", "Accounts returned an invalid Ragent account identity.")
+        }
+        val credential = persistCredential(
+            accountId = response.accountId,
+            deviceId = response.deviceId,
+            credential = response.credential,
+            demoAccessMode = response.demoAccessMode,
+            accountOpaqueId = response.accountOpaqueId ?: accountOpaqueId,
+            identityKeyScope = keyScope,
         )
         return AccountSessionEstablishment(
             credential = credential,
@@ -791,9 +1005,11 @@ class AccountSessionManager(
         // carries the requesting phone's `adev_`, while the computer is
         // identified by the signed instance identity. An existing-enrollment
         // upgrade may keep only this phone's own adev_ and installation key.
+        val sessionMeta = metadataStore.accountSession.first()
         val ownPhoneEnrollment = existingEnrollment && intent.deviceId == accountSession.deviceId
         if (rendezvous || ownPhoneEnrollment) validateAccountDeviceId(intent.deviceId) else validateTargetDeviceId(intent.deviceId)
-        if (existingEnrollment && intent.devicePublicKeyFingerprint != devicePublicKeyFingerprint(identity.publicKeyEncoded())) {
+        val expectedKeyScope = if (ownPhoneEnrollment) sessionMeta?.identityKeyScope else null
+        if (existingEnrollment && intent.devicePublicKeyFingerprint != devicePublicKeyFingerprint(identity.publicKeyEncoded(expectedKeyScope))) {
             throw AccountSessionException(400, "account_join_device_scope_invalid", "Existing enrollment must use this installation key.")
         }
         if (!rendezvous && !ownPhoneEnrollment && intent.deviceId == accountSession.deviceId) {
@@ -1348,6 +1564,7 @@ class AccountSessionManager(
                 issuedAt = issuedAt,
                 nonce = nonce,
             ),
+            accountScope = metadata.identityKeyScope,
         )
         val body = executeAnonymous(
             ApiRequest(
@@ -1375,7 +1592,15 @@ class AccountSessionManager(
         if (deviceId != metadata.deviceId) {
             throw AccountSessionException(401, "account_session_device_mismatch", "Accounts returned a different phone device id.")
         }
-        return persistCredential(accountId, deviceId, credential, element["demoAccessMode"]?.jsonPrimitive?.contentOrNull, expectedCredentialId = metadata.credentialId)
+        return persistCredential(
+            accountId = accountId,
+            deviceId = deviceId,
+            credential = credential,
+            demoAccessMode = element["demoAccessMode"]?.jsonPrimitive?.contentOrNull,
+            expectedCredentialId = metadata.credentialId,
+            accountOpaqueId = metadata.accountOpaqueId,
+            identityKeyScope = metadata.identityKeyScope,
+        )
     }
 
     private suspend fun persistCredential(
@@ -1384,6 +1609,8 @@ class AccountSessionManager(
         credential: AccountSessionCredentialDto,
         demoAccessMode: String? = null,
         expectedCredentialId: String? = null,
+        accountOpaqueId: String? = null,
+        identityKeyScope: String? = null,
     ): AccountSessionCredential {
         val verifiedDemoAccessMode = if (accountId.matches(Regex("^acct_demo_[a-f0-9]{48}$"))) {
             if (demoAccessMode == "full") "full" else "restricted"
@@ -1410,6 +1637,8 @@ class AccountSessionManager(
                 scope = credential.scope,
                 expiresAt = credential.expiresAt,
                 demoAccessMode = verifiedDemoAccessMode,
+                accountOpaqueId = accountOpaqueId,
+                identityKeyScope = identityKeyScope,
             ),
         )
                 } catch (error: Throwable) {
@@ -1437,12 +1666,25 @@ class AccountSessionManager(
     private suspend fun executeAnonymous(request: ApiRequest): String = execute(anonymousTransport, request)
 
     /** Retry only this server-advertised, phone-bound delivery operation. */
-    private suspend fun executeAccountSessionCompletion(request: ApiRequest, challenge: AccountSessionChallenge): String {
-        val window = challenge.completionRecoveryWindowMs.coerceIn(0L, 120_000L)
-        val deadline = minOf(Instant.parse(challenge.expiresAt).toEpochMilli(), clock().toEpochMilli() + window)
+    private suspend fun executeAccountSessionCompletion(request: ApiRequest, challenge: AccountSessionChallenge): String =
+        executeWithRecovery(
+            request = request,
+            expiresAt = challenge.expiresAt,
+            recoveryWindowMs = challenge.completionRecoveryWindowMs,
+            label = "Account session challenge",
+        )
+
+    private suspend fun executeWithRecovery(
+        request: ApiRequest,
+        expiresAt: String,
+        recoveryWindowMs: Long,
+        label: String,
+    ): String {
+        val window = recoveryWindowMs.coerceIn(0L, 120_000L)
+        val deadline = minOf(Instant.parse(expiresAt).toEpochMilli(), clock().toEpochMilli() + window)
         var retries = 0
         while (true) {
-            validateFutureExpiry(challenge.expiresAt, "Account session challenge")
+            validateFutureExpiry(expiresAt, label)
             try { return executeAnonymous(request) }
             catch (error: AccountSessionException) {
                 if (window == 0L || retries >= 1 || error.statusCode != 0 || !error.retryable ||
@@ -1493,6 +1735,7 @@ class AccountSessionManager(
                 retryable = false,
                 retryAfterMs = error.retryAfterMs,
                 cause = error,
+                recoveryAction = error.recoveryAction,
             )
         }
         throw AccountSessionException(
@@ -1502,6 +1745,7 @@ class AccountSessionManager(
             error.retryable,
             error.retryAfterMs,
             error,
+            recoveryAction = error.recoveryAction,
         )
     } catch (error: CancellationException) {
         throw error

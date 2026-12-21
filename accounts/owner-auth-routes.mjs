@@ -1218,6 +1218,18 @@ export async function handleOwnerAuthRoutes({
       return true;
     }
 
+    if (path === '/v1/owner-auth/native/session/probe-legacy' && req.method === 'POST') {
+      const result = await broker.probeNativeLegacyDevice(await readJsonBody(req));
+      jsonResponse(res, 200, result, { 'Cache-Control': 'no-store' });
+      return true;
+    }
+
+    if (path === '/v1/owner-auth/native/session/bind' && req.method === 'POST') {
+      const result = await broker.bindNativeDeviceSession(await readJsonBody(req));
+      jsonResponse(res, 200, result, { 'Cache-Control': 'no-store' });
+      return true;
+    }
+
     if (path === '/v1/owner-auth/native/session/demo' && req.method === 'POST') {
       const result = await broker.completeDemoAccountSession(await readJsonBody(req));
       jsonResponse(res, 200, result, { 'Cache-Control': 'no-store' });
@@ -1516,9 +1528,13 @@ export async function handleOwnerAuthRoutes({
   } catch (error) {
     audit({ event: 'security.rejected', code: error?.code || 'owner_auth_failed', path });
     const retryAfter = error?.code === 'owner_auth_rendezvous_wait_busy' ? 1 : error?.retryAfterSeconds;
+    const recoveryAction = trimString(error?.recoveryAction);
     jsonResponse(res, error?.statusCode || 500, {
       code: error?.code || 'owner_auth_failed',
       error: 'Owner authentication could not be completed.',
+      ...(recoveryAction ? { recoveryAction } : {}),
+      ...(Number.isSafeInteger(retryAfter) && retryAfter > 0 ? { retryAfterSeconds: retryAfter } : {}),
+      ...(error?.code === 'owner_auth_rendezvous_wait_busy' ? { retryAfterMs: 1000 } : {}),
       ...(error?.details && typeof error.details === 'object' ? { details: error.details } : {}),
     }, Number.isSafeInteger(retryAfter) && retryAfter > 0 ? { 'Retry-After': String(retryAfter) } : {});
     return true;

@@ -40,4 +40,7 @@
     <string name="account_password_rate_error">登录尝试次数过多，请稍等一分钟后重试。</string>
     <string name="account_password_network_error">无法连接登录服务，请检查网络后重试。</string>
     <string name="account_password_dns_error">手机无法解析登录服务的域名。请检查网络或 DNS 设置后重试。</string>
+    <string name="ragent_auth_device_mismatch_error">当前设备密钥已绑定到其他账号，请重新登录以建立独立的设备绑定。</string>
+    <string name="ragent_auth_binding_revoked_error">该设备绑定已被吊销，请重新验证并确认新的设备绑定。</string>
+    <string name="ragent_auth_binding_expired_error">设备绑定会话已过期，请重新登录。</string>
 </resources>
