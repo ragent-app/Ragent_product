@@ -2457,6 +2457,8 @@ export async function handleRequest(req, res) {
       assistantHome: Boolean(assistantOwner.actor),
       assistantRuntime: Boolean(assistantOwner.actor),
       assistantAgentSession: Boolean(assistantOwner.actor),
+      assistantMemory: Boolean(assistantOwner.actor),
+      assistantCoordination: Boolean(assistantOwner.actor),
       assistantRuntimeSettings: Boolean(assistantOwner.actor),
       assistantTurnPreview: Boolean(assistantOwner.actor),
       assistantTurnSteer: Boolean(assistantOwner.actor),

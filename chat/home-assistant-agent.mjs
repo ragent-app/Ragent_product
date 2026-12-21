@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CONFIG_DIR } from '../lib/config.mjs';
+import { computeProviderBindingKey, recordProviderBinding } from './home-assistant-memory.mjs';
 import { buildAssistantCapabilitiesManifest, resolveHomeRuntime } from './home-assistant-runtime.mjs';
 import { error } from './responsibility-store.mjs';
 import { getRun } from './runs.mjs';
@@ -46,6 +47,7 @@ export async function ensureHomeAssistantSession({
   runtime,
   existingSessionId = '',
   language = 'en',
+  deviceId = 'local',
 } = {}, deps = {}) {
   const pid = trimText(principalId) || 'owner';
   const getSessionFn = deps.getSession || getSession;
@@ -54,6 +56,14 @@ export async function ensureHomeAssistantSession({
   const updatePrefsFn = deps.updateSessionRuntimePreferences || updateSessionRuntimePreferences;
   const getRunFn = deps.getRun || getRun;
   const ensureWorkspaceFn = deps.ensureWorkspaceDir || ensureWorkspaceDir;
+  const computeBindingFn = deps.computeProviderBindingKey || computeProviderBindingKey;
+  const recordBindingFn = deps.recordProviderBinding || recordProviderBinding;
+  const bindingKey = computeBindingFn({
+    principalId: pid,
+    deviceId,
+    tool: runtime?.tool,
+    providerProfile: runtime?.providerProfile,
+  });
 
   let session = null;
   if (trimText(existingSessionId)) {
@@ -75,28 +85,49 @@ export async function ensureHomeAssistantSession({
     const activeRunId = trimText(session.activeRunId);
     const activeRun = activeRunId ? await getRunFn(activeRunId).catch(() => null) : null;
     const isRunning = Boolean(activeRun && !TERMINAL_RUN_STATES.has(trimText(activeRun.state).toLowerCase()));
-    if (!isRunning) {
-      const needsUpdate = (
-        session.tool !== runtime.tool
-        || trimText(session.providerProfile) !== trimText(runtime.providerProfile)
-        || trimText(session.model) !== trimText(runtime.model)
-        || trimText(session.effort) !== trimText(runtime.effort)
-      );
-      if (needsUpdate) {
-        const updated = await updatePrefsFn(session.id, {
-          tool: runtime.tool,
-          providerProfile: runtime.providerProfile || '',
-          model: runtime.model || '',
-          effort: runtime.effort || '',
-        }).catch(() => null);
-        if (updated) session = updated;
-      }
+    if (isRunning) {
+      return {
+        ...session,
+        runtimeSwitchDeferred: true,
+        contextReset: false,
+        providerBindingKey: bindingKey,
+      };
     }
-    return session;
+    const needsUpdate = (
+      session.tool !== runtime.tool
+      || trimText(session.providerProfile) !== trimText(runtime.providerProfile)
+      || trimText(session.model) !== trimText(runtime.model)
+      || trimText(session.effort) !== trimText(runtime.effort)
+    );
+    if (needsUpdate) {
+      const updated = await updatePrefsFn(session.id, {
+        tool: runtime.tool,
+        providerProfile: runtime.providerProfile || '',
+        model: runtime.model || '',
+        effort: runtime.effort || '',
+      }).catch(() => null);
+      if (updated) session = updated;
+    }
+    const binding = await recordBindingFn({
+      principalId: pid,
+      deviceId,
+      sessionId: session.id,
+      bindingKey,
+      tool: runtime.tool,
+      providerProfile: runtime.providerProfile || '',
+      ...(deps.configDir ? { configDir: deps.configDir } : {}),
+    });
+    return {
+      ...session,
+      providerBindingKey: binding.bindingKey,
+      contextEpoch: binding.contextEpoch,
+      contextReset: binding.changed === true,
+      runtimeSwitchDeferred: false,
+    };
   }
 
   const workspaceDir = await ensureWorkspaceFn(pid);
-  return await createSessionFn(workspaceDir, runtime.tool, 'Ragent Assistant', {
+  const created = await createSessionFn(workspaceDir, runtime.tool, 'Ragent Assistant', {
     sessionKind: 'assistant_home',
     assistantPrincipalId: pid,
     userAddressable: false,
@@ -108,6 +139,22 @@ export async function ensureHomeAssistantSession({
     projectDetached: true,
     uiLanguage: trimText(language) || 'en',
   });
+  const binding = await recordBindingFn({
+    principalId: pid,
+    deviceId,
+    sessionId: created.id,
+    bindingKey,
+    tool: runtime.tool,
+    providerProfile: runtime.providerProfile || '',
+    ...(deps.configDir ? { configDir: deps.configDir } : {}),
+  });
+  return {
+    ...created,
+    providerBindingKey: binding.bindingKey,
+    contextEpoch: binding.contextEpoch,
+    contextReset: false,
+    runtimeSwitchDeferred: false,
+  };
 }
 
 function collectPendingApprovals(displayEvents = [], runId = '') {
@@ -193,17 +240,35 @@ export async function runHomeAssistantAgentTurn({
 
   const resolvedRuntime = await resolveRuntimeFn(runtime, { requestId });
   const principalId = trimText(actor?.assistantPrincipalId || actor?.principalId || voiceSession?.ownerPrincipalId) || 'owner';
-  const agentSession = await ensureHomeAssistantSession({
+  const ensureSessionFn = deps.ensureHomeAssistantSession || ensureHomeAssistantSession;
+  const agentSession = await ensureSessionFn({
     principalId,
     runtime: resolvedRuntime,
     existingSessionId: trimText(voiceSession?.contextSummary?.agentSessionId),
     language,
+    deviceId: trimText(voiceSession?.activeDeviceId) || 'local',
   }, deps);
   const capabilities = await capabilitiesFn({
     mode: 'model',
     runtime: resolvedRuntime,
     authSession,
   });
+
+  if (agentSession.runtimeSwitchDeferred === true) {
+    return {
+      agentSessionId: agentSession.id,
+      runId: trimText(agentSession.activeRunId) || null,
+      status: 'running',
+      deferredSwitch: true,
+      responseText: '',
+      timeline: [],
+      pendingApprovals: [],
+      attachments: [],
+      capabilities,
+      providerBindingKey: agentSession.providerBindingKey || '',
+      contextEpoch: agentSession.contextEpoch || 1,
+    };
+  }
 
   const dispatch = await sendMessageFn(agentSession.id, utterance, [], {
     requestId,
@@ -258,6 +323,8 @@ export async function runHomeAssistantAgentTurn({
         pendingApprovals,
         attachments: projection.attachments,
         capabilities,
+        providerBindingKey: agentSession.providerBindingKey || '',
+        contextEpoch: agentSession.contextEpoch || 1,
       };
     }
 
@@ -280,6 +347,8 @@ export async function runHomeAssistantAgentTurn({
         pendingApprovals: [],
         attachments: projection.attachments,
         capabilities,
+        providerBindingKey: agentSession.providerBindingKey || '',
+        contextEpoch: agentSession.contextEpoch || 1,
       };
     }
 
@@ -293,6 +362,8 @@ export async function runHomeAssistantAgentTurn({
         pendingApprovals: [],
         attachments: projection.attachments,
         capabilities,
+        providerBindingKey: agentSession.providerBindingKey || '',
+        contextEpoch: agentSession.contextEpoch || 1,
       };
     }
     await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));

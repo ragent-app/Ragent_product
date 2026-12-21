@@ -43,6 +43,16 @@ import {
   interruptVoiceTurn,
   handoffVoiceSession,
 } from './responsibility-voice-assistant.mjs';
+import {
+  clearAssistantMemory,
+  getAssistantMemory,
+  recordHistorySummary,
+  setAssistantPreference,
+} from './home-assistant-memory.mjs';
+import {
+  coordinateSessionAction,
+  queryAssistantOverview,
+} from './home-assistant-coordinator.mjs';
 
 async function loadResponsibilityStage2Summary(responsibility, actor) {
   const [watermarks, links] = await Promise.all([
@@ -150,9 +160,11 @@ export async function handleResponsibilityRoutes({req,res,pathname,authSession,w
   const butlerOverview=/^\/api\/responsibilities\/butler-overview$/.exec(String(pathname||''));
   const voiceAdapters=/^\/api\/responsibilities\/voice\/adapters$/.exec(String(pathname||''));
   const voiceSessions=/^\/api\/responsibilities\/voice\/sessions(?:\/([^/]+)(?:\/(turn|interrupt|handoff))?)?$/.exec(String(pathname||''));
-  const notificationBinding=/^\/api\/responsibilities\/notification-subscriptions(?:\/([a-f0-9]{64})\/(revoke))?$/.exec(String(pathname||'')); if(!match&&!review&&!sessionContext&&!memoryRevision&&!memoryConflicts&&!ownerUserMemory&&!ownerEpisodicMemory&&!scopedUserMemory&&!scopedEpisodicMemory&&!scopedMemoryAudit&&!plans&&!notificationBinding&&!triggerBinding&&!butlerOverview&&!voiceAdapters&&!voiceSessions) return false;
+  const assistantMemory=/^\/api\/responsibilities\/voice\/assistant-memory$/.exec(String(pathname||''));
+  const assistantCoordinate=/^\/api\/responsibilities\/voice\/assistant-coordinate$/.exec(String(pathname||''));
+  const notificationBinding=/^\/api\/responsibilities\/notification-subscriptions(?:\/([a-f0-9]{64})\/(revoke))?$/.exec(String(pathname||'')); if(!match&&!review&&!sessionContext&&!memoryRevision&&!memoryConflicts&&!ownerUserMemory&&!ownerEpisodicMemory&&!scopedUserMemory&&!scopedEpisodicMemory&&!scopedMemoryAudit&&!plans&&!notificationBinding&&!triggerBinding&&!butlerOverview&&!voiceAdapters&&!voiceSessions&&!assistantMemory&&!assistantCoordinate) return false;
   if(authSession?.role!=='owner'||['run_capability','target_runtime_gateway','temporary_device','provisional_device'].includes(authSession?.principalKind)) {writeJson(res,403,{error:'Owner access required'});return true;}
-  const {actor,reason}=await (voiceSessions ? inspectAssistantActor : inspectResponsibilityActor)(req,authSession);
+  const {actor,reason}=await ((voiceSessions || assistantMemory || assistantCoordinate) ? inspectAssistantActor : inspectResponsibilityActor)(req,authSession);
   if(!actor) {
     const trustedDevice=authSession?.principalKind==='trusted_device'
       && req?._bearerAuthSession?.principalKind==='trusted_device'
@@ -319,6 +331,69 @@ export async function handleResponsibilityRoutes({req,res,pathname,authSession,w
         writeJson(res,200,await handoffVoiceSession(voiceSessionId,body,actor,authSession));
         return true;
       }
+    }
+    if(assistantMemory) {
+      if(authSession?.workspaceAccess) {writeJson(res,403,{code:'ASSISTANT_MEMORY_FORBIDDEN',error:'Owner access required'});return true;}
+      const reqUrl=new URL(req.url||pathname,'http://localhost');
+      const principalId=actor?.assistantPrincipalId||actor?.principalId||'owner';
+      const deviceId=reqUrl.searchParams.get('deviceId')||'local';
+      if(req.method==='GET') {
+        writeJson(res,200,await getAssistantMemory({principalId,deviceId}));
+        return true;
+      }
+      if(req.method==='DELETE') {
+        if(!mutationSourceAllowed(req)) {writeJson(res,403,{error:'Owner JSON request required'});return true;}
+        writeJson(res,200,await clearAssistantMemory({
+          principalId,
+          deviceId,
+          key:reqUrl.searchParams.get('key')||'',
+          clearSummaries:reqUrl.searchParams.get('clearSummaries')!=='0',
+        }));
+        return true;
+      }
+      if(req.method!=='POST') {writeJson(res,405,{error:'Method not allowed'});return true;}
+      if(!mutationSourceAllowed(req)) {writeJson(res,403,{error:'Owner JSON request required'});return true;}
+      const body=await readJsonBodyOrRespond(req,res,writeJson,65536);
+      if(!body) return true;
+      const targetDevice=body.deviceId||deviceId;
+      if(Object.prototype.hasOwnProperty.call(body,'key')) {
+        writeJson(res,200,await setAssistantPreference({
+          principalId,
+          deviceId:targetDevice,
+          key:body.key,
+          value:body.value,
+          optIn:Object.prototype.hasOwnProperty.call(body,'optIn')?body.optIn:true,
+        }));
+        return true;
+      }
+      if(Object.prototype.hasOwnProperty.call(body,'sourceKey')) {
+        writeJson(res,200,await recordHistorySummary({
+          principalId,
+          deviceId:targetDevice,
+          sourceKey:body.sourceKey,
+          summary:body.summary,
+        }));
+        return true;
+      }
+      writeJson(res,400,{code:'ASSISTANT_MEMORY_PAYLOAD_INVALID',error:'key or sourceKey is required'});
+      return true;
+    }
+    if(assistantCoordinate) {
+      const reqUrl=new URL(req.url||pathname,'http://localhost');
+      if(req.method==='GET') {
+        writeJson(res,200,await queryAssistantOverview({
+          actor,
+          authSession,
+          limit:Number(reqUrl.searchParams.get('limit')||10),
+        }));
+        return true;
+      }
+      if(req.method!=='POST') {writeJson(res,405,{error:'Method not allowed'});return true;}
+      if(!mutationSourceAllowed(req)) {writeJson(res,403,{error:'Owner JSON request required'});return true;}
+      const body=await readJsonBodyOrRespond(req,res,writeJson,65536);
+      if(!body) return true;
+      writeJson(res,200,await coordinateSessionAction({...body,actor,authSession}));
+      return true;
     }
     const id=match[1]?decodeURIComponent(match[1]):'', action=match[2]||'', url=new URL(req.url||pathname,'http://localhost'); let result;
     if(action==='code-baseline') {if(req.method!=='POST'||!mutationSourceAllowed(req)) {writeJson(res,403,{error:'Owner JSON request required'});return true;}const current=await getResponsibility(id,actor);writeJson(res,200,{schemaVersion:1,baseline:await captureResponsibilityCodeBaseline(current.responsibility.organizationId,current.responsibility.projectId)});return true;}
