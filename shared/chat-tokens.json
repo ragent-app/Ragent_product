@@ -1,0 +1,23 @@
+{
+  "userBubble": {
+    "outerCorner": 14,
+    "innerCorner": 4,
+    "horizontalPadding": 12,
+    "verticalPadding": 8,
+    "minHeight": 34,
+    "groupGap": 2,
+    "maxWidthPercent": 85,
+    "maxWidthPx": 520
+  },
+  "statusHeader": {
+    "minHeight": 32,
+    "gap": 6,
+    "chevronSize": 14,
+    "dotSize": 4,
+    "fadeDurationMs": 220
+  },
+  "edgeFade": {
+    "topHeight": 64,
+    "bottomMinHeight": 94
+  }
+}

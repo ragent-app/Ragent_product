@@ -268,6 +268,38 @@ class RunActionFormatterTest {
         )
     }
 
+    @Test
+    fun activeOperationCountScopingAndServerRetryMetadata() {
+        val json = kotlinx.serialization.json.Json
+        val activity = json.parseToJsonElement(
+            """{"state":"working","kind":"execute","operationId":"op-2","activeOperationCount":3,"runId":"run-cur"}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val otherRunOp = TimelineItem.Operation(
+            id = "op-other",
+            seq = 1,
+            kind = TimelineOperationKind.Command,
+            title = "Old",
+            detail = "ls",
+            status = TimelineOperationStatus.InProgress,
+            runId = "run-other",
+        )
+        val projected = RunActionFormatter.project(
+            RunActionFormatter.RunActionStatus.Working,
+            null,
+            listOf(otherRunOp),
+            activity,
+            "run-cur",
+        )
+        assertEquals(3, projected?.activeOperationCount)
+
+        val retryActivity = json.parseToJsonElement(
+            """{"state":"working","kind":"provider_retry","providerRetry":{"reason":"network","attempt":2,"maxAttempts":5,"retryAfterMs":4000}}""",
+        ) as kotlinx.serialization.json.JsonObject
+        val retryState = RunActionFormatter.fromServer(retryActivity)
+        assertEquals("Reconnecting to model service · 2/5 (4s)", retryState?.sentence)
+        assertEquals(1, retryState?.activeOperationCount)
+    }
+
     private fun format(command: String): RunActionUiState? = RunActionFormatter.forRun(
         status = RunActionFormatter.RunActionStatus.Working,
         phase = null,

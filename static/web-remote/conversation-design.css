@@ -15,7 +15,7 @@
 @media (prefers-color-scheme:dark) {
   :root:not([data-theme]) .chat-pane { --chat-canvas: #090a0d; --chat-glow: #121827; --ct-chip-fill: #1b1b1e; }
 }
-.chat-pane .chat-top-gradient-mask { top: 0; height: calc(64px + var(--safe-top)); }
+.chat-pane .chat-top-gradient-mask { top: 0; height: calc(var(--ragent-edge-fade-top, 64px) + var(--safe-top)); pointer-events: none; }
 .chat-pane .chat-horizon-aura { display: none; }
 /* Match the quiet, floating controls of an open Android conversation.
    The new-session header keeps the back chevron and its draft spacing. */
@@ -45,18 +45,40 @@
 .native-chat-root .chat-timeline-inner.is-empty-state { padding-block: 0 2px; justify-content: safe center; }
 .native-chat-root .chat-bottom-gradient-mask,
 .assistant-stage.has-history::after {
-  height: max(17%, var(--chat-foot, 94px));
+  height: max(17%, var(--chat-foot, var(--ragent-edge-fade-bottom-min, 94px)));
   background: linear-gradient(to top, var(--chat-glow), transparent);
+  pointer-events: none;
 }
 .native-chat-root .turn-user-bubble {
   width: fit-content;
   min-width: 0;
-  max-width: min(85%, 520px);
-  padding: 10px 14px;
-  border-radius: 20px 20px 6px 20px;
+  max-width: min(var(--ragent-bubble-max-width-pct, 85%), var(--ragent-bubble-max-width-px, 520px));
+  min-height: var(--ragent-bubble-min-height, 34px);
+  padding: var(--ragent-bubble-pad-y, 8px) var(--ragent-bubble-pad-x, 12px);
+  border-radius: var(--ragent-bubble-outer-corner, 14px);
   background: color-mix(in srgb, var(--user-bubble-bg) 75%, var(--chat-canvas));
   color: var(--rg-ink);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   overflow-wrap: anywhere;
+}
+.native-chat-root .turn-user-row.is-group-first .turn-user-bubble {
+  border-end-end-radius: var(--ragent-bubble-inner-corner, 4px);
+}
+.native-chat-root .turn-user-row.is-group-middle .turn-user-bubble {
+  border-start-end-radius: var(--ragent-bubble-inner-corner, 4px);
+  border-end-end-radius: var(--ragent-bubble-inner-corner, 4px);
+}
+.native-chat-root .turn-user-row.is-group-last .turn-user-bubble {
+  border-start-end-radius: var(--ragent-bubble-inner-corner, 4px);
+}
+.native-chat-root .turn-group > .turn-user-row.is-group-middle,
+.native-chat-root .turn-group > .turn-user-row.is-group-last {
+  margin-top: calc(var(--ragent-bubble-group-gap, 2px) - 10px);
+}
+.native-chat-root .turn-group.is-continued-user-group {
+  margin-top: calc(var(--ragent-bubble-group-gap, 2px) - 28px);
 }
 .native-chat-root .turn-user-text, .native-chat-root .turn-assistant-prose {
   font: 400 16px/25px var(--font-sans);
@@ -893,4 +915,97 @@
 }
 .turn-user-row.is-steer-segment {
   margin-top: 10px;
+}
+.turn-user-row.is-steer-segment.is-group-middle,
+.turn-user-row.is-steer-segment.is-group-last {
+  margin-top: calc(var(--ragent-bubble-group-gap, 2px) - 10px);
+}
+.native-chat-root .turn-status-header {
+  display: flex;
+  align-items: center;
+  gap: var(--ragent-status-header-gap, 6px);
+  min-height: var(--ragent-status-header-min-height, 32px);
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--rg-muted);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.native-chat-root .turn-status-header.is-waiting {
+  color: var(--rg-ink);
+}
+.native-chat-root .turn-status-header.is-failed {
+  color: var(--rg-danger, #c62828);
+}
+.native-chat-root .turn-status-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.native-chat-root .turn-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity var(--ragent-status-fade-ms, 220ms) ease;
+}
+.native-chat-root .turn-status-text.is-updating {
+  animation: ragentStatusFade var(--ragent-status-fade-ms, 220ms) ease both;
+}
+@keyframes ragentStatusFade {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+.native-chat-root .turn-status-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+.native-chat-root .turn-status-dots > span {
+  width: var(--ragent-status-dot-size, 4px);
+  height: var(--ragent-status-dot-size, 4px);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+  animation: ragentDotPulse 1.2s infinite ease-in-out;
+}
+.native-chat-root .turn-status-dots > span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+.native-chat-root .turn-status-dots > span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+@keyframes ragentDotPulse {
+  0%, 80%, 100% { opacity: 0.28; transform: translateY(0); }
+  40% { opacity: 0.92; transform: translateY(-1px); }
+}
+.native-chat-root .turn-status-timer {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rg-muted);
+}
+.native-chat-root .turn-status-chevron {
+  flex: 0 0 auto;
+  width: var(--ragent-status-chevron-size, 14px);
+  height: var(--ragent-status-chevron-size, 14px);
+  color: var(--rg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .native-chat-root .turn-status-dots > span {
+    animation: none;
+    opacity: 0.55;
+  }
 }

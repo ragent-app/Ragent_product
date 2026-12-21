@@ -1,11 +1,19 @@
 package com.andysagent.ragent.feature.workbench
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -51,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
@@ -70,7 +79,10 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -81,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.andysagent.ragent.core.agentui.AgentRunStatus
 import com.andysagent.ragent.core.agentui.AgentMarkdown
 import com.andysagent.ragent.core.agentui.AgentoMarkdownTokens
 import com.andysagent.ragent.core.agentui.AgentMessageActionBar
@@ -112,6 +125,9 @@ import com.andysagent.ragent.core.designsystem.AgentoDropdownMenuItem
 import com.andysagent.ragent.core.designsystem.AgentoMotion
 import com.andysagent.ragent.core.designsystem.AgentoShapes
 import com.andysagent.ragent.core.designsystem.AgentoSpacing
+import com.andysagent.ragent.core.designsystem.ChatDesignTokens
+import com.andysagent.ragent.core.designsystem.MotionPreference
+import com.andysagent.ragent.core.designsystem.motionPolicy
 import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
 import com.andysagent.ragent.core.designsystem.AgentoWebIcon
 import com.andysagent.ragent.core.designsystem.RagentTextStyles
@@ -123,6 +139,7 @@ import com.andysagent.ragent.core.model.AsyncQuestionReply
 import com.andysagent.ragent.core.protocol.QuestionReplyEnvelopeCodec
 import com.andysagent.ragent.core.timeline.FileChangeItem
 import com.andysagent.ragent.core.timeline.PlanStepItem
+import com.andysagent.ragent.core.timeline.RunActionUiState
 import com.andysagent.ragent.core.timeline.TimelineItem
 import com.andysagent.ragent.core.timeline.TimelineOperationStatus
 import com.andysagent.ragent.core.timeline.TimelineRole
@@ -166,7 +183,17 @@ fun TurnTimelineView(
     actionablePlanId: String? = null,
     onOpenRunSettings: (() -> Unit)? = null,
     pendingAnswers: PendingAnswers = remember { PendingAnswers() },
+    activeActionState: RunActionUiState? = null,
+    runSending: Boolean = false,
+    settledTerminalStatus: AgentRunStatus? = null,
+    elapsedSecondsProvider: (() -> Long)? = null,
+    settledDurationMillis: Long? = null,
+    settledDurationFormatted: String? = null,
+    hasSettledDurationHeader: Boolean = false,
+    onFocusPendingRequest: (() -> Unit)? = null,
+    onOpenRunDetails: (() -> Unit)? = null,
 ) {
+    val colors = LocalRagentColors.current
     val timelineUriHandler = LocalTimelineUriHandler.current ?: LocalUriHandler.current
     CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) {
     Column(
@@ -188,10 +215,10 @@ fun TurnTimelineView(
             )
         }
 
-        if (turn.entries.isNotEmpty() || runActive || runDuration != null) {
+        if (turn.entries.isNotEmpty() || runActive || runDuration != null || hasSettledDurationHeader || settledTerminalStatus != null) {
             val timelineEntries = remember(turn.entries) { deduplicateAssistantAttachmentMirrors(turn.entries) }
-            val pendingSteerUsers = timelineEntries.filter {
-                it is TimelineItem.Message && it.role == TimelineRole.User &&
+            val pendingSteerUsers = timelineEntries.filterIsInstance<TimelineItem.Message>().filter {
+                it.role == TimelineRole.User &&
                     com.andysagent.ragent.core.timeline.TimelineOrderHelper.isPendingOrFailedDelivery(it.deliveryState)
             }
             val settledEntries = if (pendingSteerUsers.isEmpty()) timelineEntries else timelineEntries.filterNot { it in pendingSteerUsers }
@@ -212,7 +239,7 @@ fun TurnTimelineView(
                 slices += TurnSegmentSlice(currentPrompt, buffer.toList())
                 slices.toList()
             }
-            val segmentedViews = remember(segmentSlices, runActive, turn.isLive, runDuration, turn.finalAnswer) {
+            val segmentedViews = remember(segmentSlices, runActive, turn.isLive, runDuration, hasSettledDurationHeader, turn.finalAnswer) {
                 segmentSlices.mapIndexed { segIdx, slice ->
                     val segActive = runActive && segIdx == segmentSlices.lastIndex
                     val (segProcess, segOutside) = if (segActive) {
@@ -226,7 +253,7 @@ fun TurnTimelineView(
                         splitTurnEntries(
                             slice.items,
                             allowTerminalFallback = segIdx < segmentSlices.lastIndex ||
-                                (!turn.isLive && (runDuration != null || turn.finalAnswer?.completed == true)),
+                                (!turn.isLive && (runDuration != null || hasSettledDurationHeader || turn.finalAnswer?.completed == true)),
                         ).let { (process, outside) -> process.filterNot { it is TimelineItem.Operation } to outside }
                     }
                     Triple(slice.steerPrompt, segProcess, segOutside)
@@ -334,20 +361,144 @@ fun TurnTimelineView(
             } }
             fun TimelineItem.alwaysVisible() = this is TimelineItem.Notice &&
                 (id.startsWith("collaboration:") || text.isBrokerFailure() || text.isRunCancellation())
-            if (processEntries.any { !it.alwaysVisible() }) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 36.dp)
-                    .clickable { expanded = !expanded; userToggled = true }
-                    .testTag("turn-process-toggle")
-                    .semantics { contentDescription = toggleDescription },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (runDuration != null) runDuration() else Text(stringResource(R.string.timeline_process),
-                        style = MaterialTheme.typography.labelSmall, color = LocalRagentColors.current.secondaryContent)
-                    AgentoWebIcon(if (expanded) AgentoWebGlyph.ChevronDown else AgentoWebGlyph.ChevronRight,
-                        null, Modifier.size(14.dp), tint = LocalRagentColors.current.secondaryContent)
+            val hasProcessToggle = processEntries.any { !it.alwaysVisible() }
+            val hasUnansweredQuestion = outsideEntries.any { entry ->
+                entry is TimelineItem.Message &&
+                    ("followup:${entry.asyncQuestionMessageId ?: entry.id}" !in answeredAsyncIds) &&
+                    entry.asyncQuestions.any { q -> !q.isAnswered }
+            }
+            val inferredTerminalStatus = settledTerminalStatus ?: when {
+                turn.notices.any { it.text.isBrokerFailure() } -> AgentRunStatus.Failed
+                turn.notices.any { it.text.isRunCancellation() } -> AgentRunStatus.Cancelled
+                else -> null
+            }
+            val showUnifiedTopHeader = hasProcessToggle || runActive || activeAction != null ||
+                runDuration != null || hasSettledDurationHeader || inferredTerminalStatus != null
+            if (showUnifiedTopHeader) {
+                val waitingForUser = runActive && (runWaitingApproval || hasUnansweredQuestion)
+                val headerClick: (() -> Unit)? = when {
+                    waitingForUser && onFocusPendingRequest != null -> onFocusPendingRequest
+                    hasProcessToggle -> ({ expanded = !expanded; userToggled = true })
+                    onOpenRunDetails != null -> onOpenRunDetails
+                    else -> null
                 }
-            } else {
-                runDuration?.invoke()
+                val baseRowModifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ChatDesignTokens.StatusHeaderMinHeight)
+                    .let { base -> if (hasProcessToggle) base.testTag("turn-process-toggle") else base }
+                    .let { base -> if (headerClick != null) base.clickable(onClick = headerClick) else base }
+                    .let { base -> if (hasProcessToggle) base.semantics { contentDescription = toggleDescription } else base }
+                Box(modifier = Modifier.fillMaxWidth().testTag("turn-status-header")) {
+                    Row(
+                        modifier = baseRowModifier,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ChatDesignTokens.StatusHeaderGap),
+                    ) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            when {
+                                runActive && activeActionState == null && !runSending && !waitingForUser && activeAction != null -> {
+                                    activeAction()
+                                }
+                                runActive -> {
+                                    val isGenericWorking = !runSending && !waitingForUser && (
+                                        activeActionState == null ||
+                                            (activeActionState.kind == "working" &&
+                                                activeActionState.presentationVerb == "working" &&
+                                                activeActionState.sentence == "Working on the task")
+                                    )
+                                    val baseSentence = when {
+                                        runSending -> stringResource(R.string.workbench_status_sending)
+                                        waitingForUser -> stringResource(R.string.timeline_status_waiting_confirm)
+                                        isGenericWorking -> stringResource(R.string.timeline_status_working)
+                                        activeActionState != null -> presentRunAction(activeActionState)
+                                        else -> stringResource(R.string.timeline_status_working)
+                                    }
+                                    val concurrentCount = activeActionState?.activeOperationCount ?: 1
+                                    val displayText = if (!isGenericWorking && !waitingForUser && !runSending &&
+                                        concurrentCount > 1 &&
+                                        activeActionState?.kind !in setOf("approval", "question", "provider_retry", "queued")
+                                    ) {
+                                        stringResource(R.string.timeline_status_concurrent, baseSentence, concurrentCount)
+                                    } else baseSentence
+                                    val motion = motionPolicy()
+                                    val fadeMs = if (motion.preference == MotionPreference.Full) {
+                                        ChatDesignTokens.StatusHeaderFadeDurationMs
+                                    } else 0
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = displayText,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                            transitionSpec = {
+                                                fadeIn(tween(fadeMs)) togetherWith fadeOut(tween(fadeMs))
+                                            },
+                                            label = "turn-status-text-fade",
+                                        ) { targetText ->
+                                            Text(
+                                                text = targetText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.5.sp),
+                                                color = if (waitingForUser) colors.primaryContent else colors.secondaryContent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .testTag("active-run-action")
+                                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                            )
+                                        }
+                                        if (isGenericWorking) {
+                                            TopStatusAnimatedDots(color = colors.secondaryContent)
+                                        }
+                                    }
+                                }
+                                hasSettledDurationHeader || inferredTerminalStatus != null -> {
+                                    val statusWord = when (inferredTerminalStatus) {
+                                        AgentRunStatus.Failed -> stringResource(R.string.timeline_status_failed)
+                                        AgentRunStatus.Cancelled -> stringResource(R.string.timeline_status_stopped)
+                                        else -> stringResource(R.string.timeline_status_completed)
+                                    }
+                                    val durationClock = when {
+                                        settledDurationMillis != null && settledDurationMillis >= 0L ->
+                                            formatStatusHeaderClock(settledDurationMillis / 1_000L)
+                                        !settledDurationFormatted.isNullOrBlank() -> settledDurationFormatted
+                                        else -> ""
+                                    }
+                                    val settledText = if (durationClock.isNotEmpty()) {
+                                        stringResource(R.string.timeline_status_with_duration, statusWord, durationClock)
+                                    } else statusWord
+                                    Text(
+                                        text = settledText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (inferredTerminalStatus == AgentRunStatus.Failed) colors.error else colors.secondaryContent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("run-elapsed"),
+                                    )
+                                }
+                                runDuration != null -> runDuration()
+                                else -> Text(
+                                    text = stringResource(R.string.timeline_process),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.secondaryContent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (runActive && elapsedSecondsProvider != null) {
+                            TopStatusElapsedTimer(elapsedSecondsProvider = elapsedSecondsProvider, color = colors.secondaryContent)
+                        }
+                        if (hasProcessToggle || runActive || onOpenRunDetails != null || hasSettledDurationHeader) {
+                            AgentoWebIcon(
+                                glyph = if (hasProcessToggle && expanded) AgentoWebGlyph.ChevronDown else AgentoWebGlyph.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(ChatDesignTokens.StatusHeaderChevronSize),
+                                tint = colors.secondaryContent,
+                            )
+                        }
+                    }
+                }
             }
             segmentedViews.forEach { (steerPrompt, segProcess, segOutside) ->
                 if (steerPrompt != null) renderEntry(steerPrompt)
@@ -360,8 +511,51 @@ fun TurnTimelineView(
                 }
                 segOutside.forEach { renderEntry(it) }
             }
-            pendingSteerUsers.forEach { renderEntry(it) }
-            if (runActive) activeAction?.invoke()
+            if (pendingSteerUsers.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(ChatDesignTokens.UserBubbleGroupGap),
+                ) {
+                    pendingSteerUsers.forEachIndexed { idx, pendingMsg ->
+                        val groupPos = when {
+                            pendingSteerUsers.size <= 1 -> BubbleGroupPosition.Single
+                            idx == 0 -> BubbleGroupPosition.First
+                            idx == pendingSteerUsers.lastIndex -> BubbleGroupPosition.Last
+                            else -> BubbleGroupPosition.Middle
+                        }
+                        key(pendingMsg.id) {
+                            UserPromptBlock(
+                                prompt = TurnUserPrompt(
+                                    id = pendingMsg.id,
+                                    text = pendingMsg.text,
+                                    seq = pendingMsg.seq,
+                                    requestId = pendingMsg.requestId,
+                                    deliveryState = pendingMsg.deliveryState,
+                                    attachments = pendingMsg.attachments.mapIndexed { attIdx, att ->
+                                        ComposerAttachment(
+                                            id = att.assetId ?: "att-$attIdx",
+                                            name = att.originalName ?: att.filename ?: "attachment",
+                                            mimeType = att.mimeType ?: "application/octet-stream",
+                                            sizeBytes = att.sizeBytes ?: 0L,
+                                            previewUrl = att.downloadUrl ?: att.url,
+                                            assetId = att.assetId,
+                                        )
+                                    },
+                                ),
+                                onBranch = onBranch?.takeIf { pendingMsg.seq > 0L }?.let { branch -> { branch(pendingMsg.seq, "user-continue") } },
+                                onEditResend = {
+                                    pendingMsg.requestId?.let { onEditAdditional?.invoke(it, pendingMsg.text.editablePrompt()) }
+                                },
+                                onRetry = onRetryPendingTurn,
+                                showMessageActions = showMessageActions && pendingMsg.requestId != null && onEditAdditional != null,
+                                showReadOnlyActions = showReadOnlyActions,
+                                canEditResend = canEditResend && pendingMsg.requestId != null && onEditAdditional != null,
+                                groupPosition = groupPos,
+                            )
+                        }
+                    }
+                }
+            }
             return@Column
         }
 
@@ -413,6 +607,66 @@ private fun String.editablePrompt(): String {
     return reply.trailingText.ifBlank { QuestionReplyEnvelopeCodec.formatEditableComposerText(this) }
 }
 
+enum class BubbleGroupPosition { Single, First, Middle, Last }
+
+@Composable
+private fun TopStatusAnimatedDots(color: Color) {
+    val animate = motionPolicy().preference == MotionPreference.Full
+    val phase = if (animate) {
+        rememberInfiniteTransition(label = "top-status-dots").animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+            label = "dot-phase",
+        ).value
+    } else 1.5f
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier.clearAndSetSemantics {},
+    ) {
+        repeat(3) { index ->
+            val distance = kotlin.math.abs((phase - index).let { d -> if (d > 1.5f) 3f - d else d })
+            val dotAlpha = if (animate) (0.28f + 0.64f * (1f - distance.coerceIn(0f, 1f))) else 0.55f
+            Box(
+                modifier = Modifier
+                    .size(ChatDesignTokens.StatusHeaderDotSize)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopStatusElapsedTimer(
+    elapsedSecondsProvider: () -> Long,
+    color: Color,
+) {
+    val seconds = elapsedSecondsProvider()
+    if (seconds < 0L) return
+    Text(
+        text = formatStatusHeaderClock(seconds),
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        color = color,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics {},
+    )
+}
+
+private fun formatStatusHeaderClock(totalSeconds: Long): String {
+    val secs = totalSeconds.coerceAtLeast(0L)
+    val hours = secs / 3600L
+    val mins = (secs % 3600L) / 60L
+    val rem = secs % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, mins, rem)
+    } else {
+        "%02d:%02d".format(mins, rem)
+    }
+}
+
 /**
  * UserPromptBlock: Right-aligned, capped at 85% of the available width or 520dp.
  * Actions (Copy, Edit, Branch) accessible via long-press menu.
@@ -428,6 +682,7 @@ fun UserPromptBlock(
     showMessageActions: Boolean = true,
     showReadOnlyActions: Boolean = showMessageActions,
     canEditResend: Boolean = true,
+    groupPosition: BubbleGroupPosition = BubbleGroupPosition.Single,
 ) {
     val colors = LocalRagentColors.current
     if (prompt.isReplyReceipt) {
@@ -443,6 +698,20 @@ fun UserPromptBlock(
     } else {
         if (colors.surfaceHigh.alpha >= 0.99f) colors.surfaceHigh else Color(0xFFE9EBF1)
     }
+    val outerCorner = ChatDesignTokens.UserBubbleOuterCorner
+    val innerCorner = ChatDesignTokens.UserBubbleInnerCorner
+    val bubbleShape = when (groupPosition) {
+        BubbleGroupPosition.Single -> RoundedCornerShape(outerCorner)
+        BubbleGroupPosition.First -> RoundedCornerShape(
+            topStart = outerCorner, topEnd = outerCorner, bottomStart = outerCorner, bottomEnd = innerCorner,
+        )
+        BubbleGroupPosition.Middle -> RoundedCornerShape(
+            topStart = outerCorner, topEnd = innerCorner, bottomStart = outerCorner, bottomEnd = innerCorner,
+        )
+        BubbleGroupPosition.Last -> RoundedCornerShape(
+            topStart = outerCorner, topEnd = innerCorner, bottomStart = outerCorner, bottomEnd = outerCorner,
+        )
+    }
     val clipboardManager = LocalClipboardManager.current
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -453,7 +722,7 @@ fun UserPromptBlock(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        val maxBubbleWidth = (maxWidth * 0.85f).coerceAtMost(520.dp)
+        val maxBubbleWidth = (maxWidth * ChatDesignTokens.UserBubbleMaxWidthFraction).coerceAtMost(ChatDesignTokens.UserBubbleMaxWidth)
         var isClipped by remember(prompt.id, prompt.text, maxBubbleWidth, collapsedHeightPx) { mutableStateOf(false) }
 
         Column(
@@ -490,20 +759,28 @@ fun UserPromptBlock(
                 Surface(
                     modifier = Modifier
                         .widthIn(min = 48.dp, max = maxBubbleWidth)
+                        .defaultMinSize(minHeight = ChatDesignTokens.UserBubbleMinHeight)
                         .testTag("user-message-bubble-${prompt.id}")
-                        .clip(AgentoShapes.UserBubble)
+                        .clip(bubbleShape)
                         .agentoPressScale(pressedScale = 0.985f, onClick = {},
                             onLongClick = if (showMessageActions || showReadOnlyActions) ({ menuExpanded = true }) else null),
-                    shape = AgentoShapes.UserBubble,
+                    shape = bubbleShape,
                     color = bubbleColor,
                     contentColor = colors.primaryContent,
                     shadowElevation = 0.dp,
                 ) {
                     val parsedEnvelope = remember(prompt.text) { prompt.text.questionReplyPrefix() }
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Box(
+                        modifier = Modifier.defaultMinSize(minHeight = ChatDesignTokens.UserBubbleMinHeight),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = ChatDesignTokens.UserBubbleHorizontalPadding,
+                                vertical = ChatDesignTokens.UserBubbleVerticalPadding,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                         if (parsedEnvelope != null) {
                             ReplyEnvelopeChips(
                                 replies = parsedEnvelope.replies,
@@ -566,6 +843,7 @@ fun UserPromptBlock(
                         }
                     }
                 }
+            }
 
                 // Long-press context dropdown
                 AgentoDropdownMenu(

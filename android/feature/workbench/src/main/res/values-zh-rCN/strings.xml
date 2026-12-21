@@ -220,6 +220,14 @@
     <string name="timeline_process">处理过程</string>
     <string name="timeline_delivery_pending_acceptance">待接纳</string>
     <string name="timeline_delivery_failed">未送达</string>
+    <string name="timeline_status_working">执行中</string>
+    <string name="timeline_status_waiting_confirm">等待确认</string>
+    <string name="timeline_status_retrying">正在重试</string>
+    <string name="timeline_status_concurrent">%1$s 等 %2$d 项</string>
+    <string name="timeline_status_completed">已完成</string>
+    <string name="timeline_status_failed">失败</string>
+    <string name="timeline_status_stopped">已停止</string>
+    <string name="timeline_status_with_duration">%1$s · 用时 %2$s</string>
     <string name="workbench_status_awaiting_approval">等待审批</string>
     <string name="workbench_status_sending">正在发送…</string>
     <string name="workbench_upload_preparing">正在准备附件…</string>

@@ -19,6 +19,7 @@ data class RunActionUiState(
     /** Set only for deterministic templates; provider prose stays untouched. */
     val presentationVerb: String? = null,
     val presentationSubject: String = "",
+    val activeOperationCount: Int = 1,
 )
 
 object RunActionFormatter {
@@ -108,7 +109,21 @@ object RunActionFormatter {
             active?.activityDescription.isNullOrBlank() &&
             active?.operationProgress.isNullOrBlank() &&
             active?.webAction.isNullOrBlank()
-        return if ((thinkingProgressEligible || lowConfidenceToolEligible) &&
+        val localActiveNonReasoningCount = activeOperations.count { !it.isReasoning }
+        val serverActiveCount = (activity?.get("activeOperationCount") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val concurrentCount = maxOf(
+            localActiveNonReasoningCount,
+            if (!ended && snapshot != null) serverActiveCount else 1,
+        ).coerceAtLeast(1)
+        fun withConcurrentCount(state: RunActionUiState?): RunActionUiState? {
+            if (state == null) return null
+            return if (state.kind in setOf("approval", "question", "provider_retry", "queued") || concurrentCount <= 1) {
+                state
+            } else {
+                state.copy(activeOperationCount = concurrentCount)
+            }
+        }
+        return withConcurrentCount(if ((thinkingProgressEligible || lowConfidenceToolEligible) &&
             activityState in setOf("running", "working", "started", "in_progress") && !actionRequired &&
             !ended &&
             currentRun != null && progressValue("runId") == currentRun &&
@@ -116,7 +131,7 @@ object RunActionFormatter {
             progressValue("turnId") == activityValue("providerTurnId") &&
             progressValue("itemId").isNotBlank() && (progressValue("sourceSeq").toLongOrNull() ?: 0L) > 0L && title.isNotBlank()) {
             selected.copy(sentence = title.safeDisplay(), presentationVerb = null, presentationSubject = "")
-        } else selected
+        } else selected)
     }
 
     /** Same canonical activity and subject/lifecycle rules as Web run-activity. */
@@ -130,11 +145,17 @@ object RunActionFormatter {
             if (value("state") != "working") return null
             val retry = activity["providerRetry"] as? JsonObject ?: return null
             val attempt = (retry["attempt"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+            val maxAttempts = (retry["maxAttempts"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it > 0 }
+            val retryAfterSec = (retry["retryAfterMs"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                ?.takeIf { it > 0L }?.let { ((it + 999L) / 1000L).coerceAtLeast(1L) }
             val network = (retry["reason"] as? JsonPrimitive)?.contentOrNull == "network"
+            val attemptText = if (maxAttempts != null) "$attempt/$maxAttempts" else attempt.toString()
+            val detailSuffix = if (retryAfterSec != null) " (${retryAfterSec}s)" else ""
             return RunActionUiState(
-                kind, if (network) "Reconnecting to model service · $attempt" else "Retrying model request · $attempt",
+                kind,
+                (if (network) "Reconnecting to model service · $attemptText" else "Retrying model request · $attemptText") + detailSuffix,
                 presentationVerb = if (network) "provider_network_retry" else "provider_retry",
-                presentationSubject = attempt.toString(),
+                presentationSubject = attemptText + detailSuffix,
             )
         }
         val detail = value("detail")
@@ -222,8 +243,10 @@ object RunActionFormatter {
             kind in setOf("read", "list", "inspect", "search", "delete") -> kind
             else -> null
         }
+        val activeCount = value("activeOperationCount").toIntOrNull()?.coerceAtLeast(1) ?: 1
         return RunActionUiState(kind, sentence.safeDisplay(), detail.safeDisplay(), value("operationId").takeIf { it.isNotBlank() }, count,
-            value("since").toLongOrNull()?.takeIf { it > 0 }, presentationVerb, subject.safeDisplay())
+            value("since").toLongOrNull()?.takeIf { it > 0 }, presentationVerb, subject.safeDisplay(),
+            activeOperationCount = if (kind in setOf("approval", "question", "provider_retry", "queued")) 1 else activeCount)
     }
 
     fun fromProgressPlan(items: List<TimelineItem>, runId: String?): RunActionUiState? {

@@ -1251,6 +1251,10 @@ export function createNativeChatController({
     stepTraces: [],
     currentAction: '',
     revealedAction: '',
+    activeRunActivity: null,
+    activeOperationCount: 0,
+    activeActionDescription: '',
+    derivedActiveCount: 0,
     changedFiles: [],
     liveProgressText: '',
     optimisticTurns: [],
@@ -3201,11 +3205,49 @@ export function createNativeChatController({
     if (['runtime', 'inference', 'providers', 'models', 'tools', 'risk', 'effort'].includes(ctx.popoverMode)) renderPopover();
   }
 
+  function formatDurationClock(totalSeconds) {
+    const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const hours = Math.floor(secs / 3600);
+    const mins = Math.floor((secs % 3600) / 60);
+    const rem = secs % 60;
+    const mm = String(mins).padStart(2, '0');
+    const ss = String(rem).padStart(2, '0');
+    return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
   function retryDescription(activity) {
     const retry = activity?.providerRetry;
     if (activity?.kind !== 'provider_retry' || !retry || activity.state !== 'working') return '';
-    return t(retry.reason === 'network' ? 'chat.retry_network' : 'chat.retry_provider',
-      { n: Math.max(1, Number(retry.attempt) || 1) });
+    const attempt = Number(retry.attempt);
+    const base = Number.isSafeInteger(attempt) && attempt > 0
+      ? t(retry.reason === 'network' ? 'chat.retry_network' : 'chat.retry_provider', { n: attempt })
+      : t('chat.status_retrying');
+    const maxAttempts = Number(retry.maxAttempts);
+    const retryAfterMs = Number(retry.retryAfterMs);
+    const parts = [base];
+    if (Number.isSafeInteger(maxAttempts) && maxAttempts > 0 && Number.isSafeInteger(attempt) && attempt > 0) {
+      parts[0] = `${base}/${maxAttempts}`;
+    }
+    if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+      parts.push(`${Math.max(1, Math.ceil(retryAfterMs / 1000))}s`);
+    }
+    return parts.join(' · ');
+  }
+
+  function syncRunActivityFromServer(runActivity) {
+    ctx.activeRunActivity = runActivity || null;
+    ctx.activeOperationCount = Math.max(0, Number(runActivity?.activeOperationCount) || 0);
+    ctx.activeActionDescription = String(
+      runActivity?.presentation?.activityDescription
+      || runActivity?.activityDescription
+      || '',
+    ).trim();
+    ctx.retryText = retryDescription(runActivity);
+    const progress = String(runActivity?.turnProgress?.text || runActivity?.progress?.text || '').trim();
+    if (progress) ctx.liveProgressText = progress;
+    else if (!runActivity || ['idle', 'completed', 'failed', 'cancelled'].includes(String(runActivity.state || '').toLowerCase())) {
+      ctx.liveProgressText = '';
+    }
   }
 
   function awaitingReply() {
@@ -3217,11 +3259,14 @@ export function createNativeChatController({
   }
 
   function progressLabel() {
-    if (awaitingReply()) return t('chat.question.pending');
-    const label = ctx.retryText || ctx.currentAction || ctx.liveProgressText;
-    if (label || ctx.streamingText || !ctx.runStartedAt) return label;
-    const seconds = Math.floor((Date.now() - ctx.runStartedAt) / 1000);
-    return seconds >= 15 ? t('chat.await_progress', { n: seconds }) : '';
+    if (awaitingReply() || ctx.runStatus === 'waiting') return t('chat.status_waiting_confirm');
+    if (ctx.retryText) return ctx.retryText;
+    const baseAction = ctx.activeActionDescription || ctx.currentAction || ctx.liveProgressText;
+    if (!baseAction) return '';
+    const count = Math.max(ctx.activeOperationCount || 0, ctx.derivedActiveCount || 0);
+    return count > 1
+      ? t('chat.status_concurrent_suffix', { action: baseAction, n: count })
+      : baseAction;
   }
 
   function applySnapshot(data, revision) {
@@ -3239,8 +3284,7 @@ export function createNativeChatController({
     ctx.hasOlder = Boolean(data?.hasOlder || data?.hasMoreBefore || data?.pagination?.hasOlder || data?.pagination?.hasMoreBefore);
 
     const runActivity = data?.runActivity || data?.session?.activity || null;
-    ctx.retryText = retryDescription(runActivity);
-    ctx.liveProgressText = String(runActivity?.turnProgress?.text || runActivity?.progress?.text || '').trim();
+    syncRunActivityFromServer(runActivity);
     const activeRun = data?.session?.activity?.run || data?.activeRun || data?.run || null;
     ctx.activeRunId = String(activeRun?.id || activeRun?.runId || runActivity?.runId || '').trim();
     const rawStarted = activeRun?.startedAt || activeRun?.createdAt || runActivity?.since || 0;
@@ -3280,10 +3324,16 @@ export function createNativeChatController({
     } else if (hasFailed) {
       ctx.runStatus = 'failed';
       ctx.liveProgressText = '';
+      ctx.activeRunActivity = null;
+      ctx.activeOperationCount = 0;
+      ctx.activeActionDescription = '';
     } else {
       ctx.runStatus = 'idle';
       ctx.streamingText = '';
       ctx.liveProgressText = '';
+      ctx.activeRunActivity = null;
+      ctx.activeOperationCount = 0;
+      ctx.activeActionDescription = '';
     }
 
     deriveRunArtifactsFromEvents();
@@ -3332,7 +3382,8 @@ export function createNativeChatController({
         const key = ev.operationId || ev.providerToolUseId || ev.providerItemId || ev.toolUseId || 'current';
         const phase = String(ev.operationLifecycle || ev.state || ev.status || '').toLowerCase();
         active.delete(key);
-        if (type !== 'tool_result' && ['started', 'running', 'in_progress', 'inprogress', 'pending'].includes(phase)) {
+        const isReasoningOp = Boolean(ev.isReasoning) || String(ev.kind || '').toLowerCase() === 'think';
+        if (type !== 'tool_result' && !isReasoningOp && ['started', 'running', 'in_progress', 'inprogress', 'pending', 'waiting_approval'].includes(phase)) {
           active.set(key, traces.at(-1)?.title || '');
         }
       }
@@ -3350,6 +3401,7 @@ export function createNativeChatController({
     if (tokenSum > ctx.totalTokens) ctx.totalTokens = tokenSum;
     ctx.stepTraces = traces.slice(-30);
     ctx.currentAction = Array.from(active.values()).at(-1) || '';
+    ctx.derivedActiveCount = active.size;
     ctx.changedFiles = [...files].slice(-40);
   }
 
@@ -3400,6 +3452,10 @@ export function createNativeChatController({
     ctx.selectedProvider = ctx.setupSelection?.providerProfile || '';
     ctx.queueBusy.clear();
     ctx.activeRunId = ctx.currentAction = ctx.liveProgressText = ctx.retryText = '';
+    ctx.activeRunActivity = null;
+    ctx.activeOperationCount = 0;
+    ctx.activeActionDescription = '';
+    ctx.derivedActiveCount = 0;
     ctx.stepTraces = [];
     ctx.changedFiles = [];
     ctx.team = [];
@@ -3586,6 +3642,9 @@ export function createNativeChatController({
       ctx.runStatus,
       ctx.activeRunId,
       ctx.currentAction,
+      ctx.activeActionDescription,
+      ctx.activeOperationCount,
+      ctx.derivedActiveCount,
       ctx.retryText,
       ctx.liveProgressText,
       queuedMessages().map((q) => q.requestId).join(','),
@@ -3725,7 +3784,7 @@ export function createNativeChatController({
       if (incoming.length) {
         ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
       }
-      if (Object.hasOwn(data, 'runActivity')) ctx.retryText = retryDescription(deltaRunActivity);
+      if (Object.hasOwn(data, 'runActivity')) syncRunActivityFromServer(deltaRunActivity);
       const statusRaw = String(activeRun?.status || deltaRunState || data?.status || data?.session?.status || '').toLowerCase();
       if (ctx.pendingApprovals.some(isBlockingApproval) || deltaActionRequired || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
         ctx.runStatus = 'waiting';
@@ -3736,10 +3795,18 @@ export function createNativeChatController({
         ctx.streamingText = '';
         ctx.retryText = '';
         ctx.liveProgressText = '';
+        ctx.activeRunActivity = null;
+        ctx.activeOperationCount = 0;
+        ctx.activeActionDescription = '';
+        ctx.derivedActiveCount = 0;
       } else if (statusRaw === 'completed' || statusRaw === 'idle' || statusRaw === 'cancelled' || (activeRun === null && !deltaRunState)) {
         ctx.runStatus = 'idle';
         ctx.streamingText = '';
         ctx.retryText = '';
+        ctx.activeRunActivity = null;
+        ctx.activeOperationCount = 0;
+        ctx.activeActionDescription = '';
+        ctx.derivedActiveCount = 0;
       }
       if (incoming.length) {
         deriveRunArtifactsFromEvents();
@@ -5358,14 +5425,180 @@ export function createNativeChatController({
     return ids.size === 1 ? related[0].runId : '';
   }
 
+  let statusTimerInterval = null;
+
+  function stopStatusTimers() {
+    if (statusTimerInterval) {
+      clearInterval(statusTimerInterval);
+      statusTimerInterval = null;
+    }
+  }
+
+  function syncStatusTimers() {
+    stopStatusTimers();
+    if (!ctx.paneVisible || !['running', 'waiting'].includes(ctx.runStatus) || !(ctx.runStartedAt > 0)) return;
+    const findTimers = () => Array.from(timelineInner.querySelectorAll('.turn-status-timer[data-live="1"]'));
+    const updateAll = () => {
+      const timers = findTimers();
+      if (!timers.length) {
+        stopStatusTimers();
+        return;
+      }
+      const now = Date.now();
+      for (const timerEl of timers) {
+        const startedAt = Number(timerEl.dataset.startedAt) || 0;
+        if (startedAt > 0 && now >= startedAt) {
+          timerEl.textContent = formatDurationClock(Math.floor((now - startedAt) / 1000));
+          timerEl.hidden = false;
+        } else {
+          timerEl.hidden = true;
+        }
+      }
+    };
+    updateAll();
+    if (findTimers().length) {
+      statusTimerInterval = setInterval(updateAll, 1000);
+    }
+  }
+
+  function settledStatusFromTurn(turn, runId) {
+    const infoStatus = String(runInfo.get(runId)?.status || '').toLowerCase();
+    if (/^(failed|error)$/i.test(infoStatus)) return 'failed';
+    if (/^(interrupted|cancelled|canceled|stopped)$/i.test(infoStatus)) return 'stopped';
+    if (/^(completed|finished|succeeded|success)$/i.test(infoStatus)) return 'completed';
+    const allEntries = Array.isArray(turn?.entries) ? turn.entries : [];
+    for (let i = allEntries.length - 1; i >= 0; i -= 1) {
+      const ev = allEntries[i];
+      const text = extractEventText(ev);
+      const notice = terminalNotice(ev, text);
+      if (notice?.status === 'failed' || ev?.type === 'error' || String(ev?.status || '').toLowerCase() === 'failed') return 'failed';
+      if (notice?.status === 'cancelled') return 'stopped';
+    }
+    if (runId && runId === latestTurnRun && ctx.terminalNotice === 'failed') return 'failed';
+    if (runId && runId === latestTurnRun && ctx.terminalNotice === 'cancelled') return 'stopped';
+    return 'completed';
+  }
+
+  function focusPendingConfirmationTarget() {
+    const approvalBtn = inbox.querySelector('[data-inbox="approval"]');
+    if (approvalBtn && !inbox.hidden) {
+      approvalBtn.click();
+      return;
+    }
+    const questionCard = timelineInner.querySelector('.async-question-card');
+    if (questionCard && typeof questionCard.scrollIntoView === 'function') {
+      questionCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    onOpenRunDetails?.();
+  }
+
+  function buildTurnStatusHeader({
+    active = false,
+    waiting = false,
+    settledStatus = 'completed',
+    elapsedMs = null,
+    startedAt = 0,
+    runId = '',
+  }) {
+    const header = document.createElement('button');
+    header.type = 'button';
+    header.className = `turn-status-header${active ? ' is-active' : ' is-settled'}${waiting ? ' is-waiting' : ''}${!active && settledStatus === 'failed' ? ' is-failed' : ''}`;
+    if (runId) header.dataset.runId = runId;
+
+    const main = document.createElement('span');
+    main.className = 'turn-status-main';
+    const textEl = document.createElement('span');
+    textEl.className = 'turn-status-text';
+
+    const timerEl = document.createElement('span');
+    timerEl.className = 'turn-status-timer';
+    timerEl.setAttribute('aria-hidden', 'true');
+    timerEl.hidden = true;
+
+    const updateSettledText = (status, durationMs) => {
+      const normalized = status === 'failed' ? 'failed' : (status === 'stopped' ? 'stopped' : 'completed');
+      header.classList.toggle('is-failed', normalized === 'failed');
+      const statusWord = t(
+        normalized === 'failed'
+          ? 'chat.status_failed'
+          : (normalized === 'stopped' ? 'chat.status_stopped' : 'chat.status_completed'),
+      );
+      if (Number.isFinite(durationMs) && durationMs >= 0) {
+        textEl.textContent = t('chat.status_duration_pair', {
+          status: statusWord,
+          duration: formatDurationClock(Math.floor(durationMs / 1000)),
+        });
+      } else {
+        textEl.textContent = statusWord;
+      }
+    };
+
+    if (active) {
+      const label = progressLabel();
+      const displayLabel = label || t('chat.status_working');
+      textEl.textContent = displayLabel;
+      const actionKey = [ctx.sessionId, ctx.activeRunId, displayLabel].join('|');
+      if (ctx.revealedAction !== actionKey) {
+        textEl.classList.add('is-updating');
+      }
+      ctx.revealedAction = actionKey;
+      main.appendChild(textEl);
+      if (!label && !waiting) {
+        const dots = document.createElement('span');
+        dots.className = 'turn-status-dots';
+        dots.setAttribute('aria-hidden', 'true');
+        dots.append(document.createElement('span'), document.createElement('span'), document.createElement('span'));
+        main.appendChild(dots);
+      }
+      if (startedAt > 0) {
+        timerEl.dataset.live = '1';
+        timerEl.dataset.startedAt = String(startedAt);
+        const now = Date.now();
+        if (now >= startedAt) {
+          timerEl.textContent = formatDurationClock(Math.floor((now - startedAt) / 1000));
+          timerEl.hidden = false;
+        }
+      }
+      header.addEventListener('click', () => {
+        if (waiting) focusPendingConfirmationTarget();
+        else onOpenRunDetails?.();
+      });
+    } else {
+      updateSettledText(settledStatus, elapsedMs);
+      main.appendChild(textEl);
+      header.addEventListener('click', () => onOpenRunDetails?.());
+    }
+
+    const chevron = document.createElement('span');
+    chevron.className = 'turn-status-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    chevron.appendChild(createIconSvg('chevron-right', 14));
+
+    header.append(main, timerEl, chevron);
+    header._updateSettledStatus = updateSettledText;
+    return header;
+  }
+
   function showRunDuration(id) {
-    const row = runRows.get(id);
-    const elapsed = runInfo.get(id)?.duration;
-    if (!row || elapsed == null) return;
-    const seconds = Math.floor(elapsed / 1000);
-    row.textContent = t(seconds < 60 ? 'chat.took_seconds' : 'chat.took_minutes',
+    const target = runRows.get(id);
+    const info = runInfo.get(id);
+    if (!target || !info) return;
+    if (typeof target._updateSettledStatus === 'function') {
+      const normalized = /^(failed|error)$/i.test(info.status || '')
+        ? 'failed'
+        : (/^(interrupted|cancelled|canceled|stopped)$/i.test(info.status || '') ? 'stopped' : 'completed');
+      if (info.duration != null || info.status) {
+        target._updateSettledStatus(normalized, info.duration);
+        target.hidden = false;
+      }
+      return;
+    }
+    if (info.duration == null) return;
+    const seconds = Math.floor(info.duration / 1000);
+    target.textContent = t(seconds < 60 ? 'chat.took_seconds' : 'chat.took_minutes',
       { m: Math.floor(seconds / 60), s: seconds % 60 });
-    row.hidden = false;
+    target.hidden = false;
   }
 
   async function requestRunDetails(id) {
@@ -5393,13 +5626,16 @@ export function createNativeChatController({
               || (run.id && run.id !== runId)) continue;
           if (['agent', 'plan'].includes(run.interactionMode)) info.mode = run.interactionMode;
           if (runId === latestTurnRun) syncInteractionMode();
-          if (!/^(completed|finished|succeeded|success|failed|error|interrupted|cancelled|canceled)$/i.test(run.state || run.status)) continue;
+          const runStateStr = String(run.state || run.status || '').trim();
+          if (runStateStr) info.status = runStateStr;
+          if (!/^(completed|finished|succeeded|success|failed|error|interrupted|cancelled|canceled)$/i.test(runStateStr)) continue;
           const time = value => typeof value === 'number' ? value : Date.parse(value);
           const start = time(run.startedAt || run.createdAt);
           const end = time(run.finishedAt || run.completedAt || run.finalizedAt);
           const elapsed = run.durationMs ?? (end - start);
-          if (!Number.isFinite(elapsed) || elapsed < 0) continue;
-          info.duration = elapsed;
+          if (Number.isFinite(elapsed) && elapsed >= 0) {
+            info.duration = elapsed;
+          }
           showRunDuration(runId);
           if (ctx.followTail) scrollToBottom(false);
         } catch {
@@ -5413,6 +5649,7 @@ export function createNativeChatController({
 
   function renderTimeline() {
     reviewReply = null;
+    stopStatusTimers();
     runObserver.disconnect();
     runRows.clear();
     pendingRuns.clear();
@@ -5479,39 +5716,61 @@ export function createNativeChatController({
       timelineInner.appendChild(olderBtn);
     }
 
+    let activeTurnRenderedStream = false;
+    const bubbleSequence = [];
+    const appendTurnChild = (groupEl, node, meta = { isBreaker: true }) => {
+      groupEl.appendChild(node);
+      if (meta.isUserBubble) {
+        bubbleSequence.push({ row: node, groupEl, runId: meta.runId || '', sender: meta.sender || 'user' });
+      } else {
+        bubbleSequence.push({ isBreaker: true, groupEl });
+      }
+    };
     const isWorking = ctx.runStatus === 'running' || ctx.runStatus === 'waiting';
+    const isWaitingConfirm = ctx.runStatus === 'waiting' || awaitingReply();
     const turns = projectTurnGroups(ctx.events, isWorking, ctx.asyncQuestionGroups);
     const questionsByEvent = new Map(ctx.asyncQuestionGroups.map((group) => [group.event, group]));
 
-    let activeTurnRenderedStream = false;
     for (const turn of turns) {
       const groupEl = document.createElement('div');
       groupEl.className = 'turn-group';
 
+      const runId = turnRunId(turn);
       if (turn.userEvent) {
-        groupEl.appendChild(buildUserBubble({
+        const sender = String(turn.userEvent.senderId || turn.userEvent.authorId || turn.userEvent.role || 'user');
+        appendTurnChild(groupEl, buildUserBubble({
           id: turn.key,
           requestId: turn.userRequestId,
           text: turn.userText,
           attachments: turn.userAttachments,
           event: turn.userEvent,
           deliveryState: normalizeDeliveryState(turn.userEvent.deliveryState),
-        }));
+        }), { isUserBubble: true, runId: turn.userEvent.runId || runId, sender });
       }
 
-      const runId = turnRunId(turn);
       if (turn.isLastTurn) {
         latestTurnRun = runId || '';
         latestUserSeq = turn.userEvent ? eventSeq(turn.userEvent) : 0;
         const mode = turn.userEvent?.interactionMode;
         if (mode === 'agent' || mode === 'plan') latestEventMode = mode;
       }
-      if (runId && !turn.isTurnActive) {
-        const label = document.createElement('div');
-        label.className = 'turn-duration';
-        label.hidden = true;
-        groupEl.appendChild(label);
-        runRows.set(runId, label);
+      if (turn.isTurnActive && isWorking) {
+        const activeHeader = buildTurnStatusHeader({
+          active: true,
+          waiting: isWaitingConfirm,
+          startedAt: ctx.runStartedAt,
+          runId: ctx.activeRunId || runId,
+        });
+        appendTurnChild(groupEl, activeHeader, { isBreaker: true });
+      } else if (runId && !turn.isTurnActive) {
+        const settledHeader = buildTurnStatusHeader({
+          active: false,
+          settledStatus: settledStatusFromTurn(turn, runId),
+          elapsedMs: runInfo.get(runId)?.duration ?? null,
+          runId,
+        });
+        appendTurnChild(groupEl, settledHeader, { isBreaker: true });
+        runRows.set(runId, settledHeader);
         groupEl.dataset.runId = runId;
         showRunDuration(runId);
         runObserver.observe(groupEl);
@@ -5522,7 +5781,8 @@ export function createNativeChatController({
         : [{ index: 0, userEvent: null, outsideEntries: turn.outsideEntries, userText: turn.userText, userRequestId: turn.userRequestId }];
       segments.forEach((seg, segIdx) => {
         if (segIdx > 0 && seg.userEvent) {
-          groupEl.appendChild(buildUserBubble({
+          const sender = String(seg.userEvent.senderId || seg.userEvent.authorId || seg.userEvent.role || 'user');
+          appendTurnChild(groupEl, buildUserBubble({
             id: seg.key,
             requestId: seg.userRequestId,
             text: seg.userText,
@@ -5530,7 +5790,7 @@ export function createNativeChatController({
             event: seg.userEvent,
             deliveryState: normalizeDeliveryState(seg.deliveryState),
             isSteerSegment: true,
-          }));
+          }), { isUserBubble: true, runId: seg.userEvent.runId || runId, sender });
         }
         const isLastSegmentInTurn = segIdx === segments.length - 1;
         const segOutside = Array.isArray(seg.outsideEntries) ? seg.outsideEntries : [];
@@ -5539,11 +5799,11 @@ export function createNativeChatController({
           if (isAsyncMessageEvent(ev)) {
             // Started/completed events share a message id. Only render the latest card.
             const group = questionsByEvent.get(ev);
-            if (group) groupEl.appendChild(buildAsyncQuestionsCard(group));
+            if (group) appendTurnChild(groupEl, buildAsyncQuestionsCard(group), { isBreaker: true });
             return;
           }
           if (isPlanEvent(ev)) {
-            groupEl.appendChild(buildPlanCard(ev));
+            appendTurnChild(groupEl, buildPlanCard(ev), { isBreaker: true });
             return;
           }
           const text = extractEventText(ev);
@@ -5575,7 +5835,7 @@ export function createNativeChatController({
               });
               notice.append(' ', change);
             }
-            groupEl.appendChild(notice);
+            appendTurnChild(groupEl, notice, { isBreaker: true });
             return;
           }
           if (!text.trim() && !attachments.length) return;
@@ -5594,7 +5854,7 @@ export function createNativeChatController({
             showBranch: showCopyBar && turn.isLastTurn && Boolean(ctx.sessionId),
             lastUserTurn: showRegenerate ? { text: segUserText, requestId: segUserRequestId } : null,
           });
-          groupEl.appendChild(block);
+          appendTurnChild(groupEl, block, { isBreaker: true });
           if (turn.isLastTurn && settled) {
             if (isCompletedAssistantMessage(ev) && isIndependentReply(ev)) rememberRuntime(turn);
             const node = block.querySelector('.turn-assistant-prose, .msg-attachments-strip');
@@ -5604,12 +5864,13 @@ export function createNativeChatController({
       });
 
       if (turn.isTurnActive && ctx.streamingText) {
-        groupEl.appendChild(buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }));
+        appendTurnChild(groupEl, buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }), { isBreaker: true });
         activeTurnRenderedStream = true;
       }
 
       for (const pendingInput of Array.isArray(turn.pendingInputs) ? turn.pendingInputs : []) {
-        groupEl.appendChild(buildUserBubble({
+        const sender = String(pendingInput.event?.senderId || pendingInput.event?.authorId || pendingInput.event?.role || 'user');
+        appendTurnChild(groupEl, buildUserBubble({
           id: pendingInput.key,
           requestId: pendingInput.requestId,
           text: pendingInput.text,
@@ -5618,7 +5879,7 @@ export function createNativeChatController({
           event: pendingInput.event,
           deliveryState: pendingInput.deliveryState || 'pending_acceptance',
           isSteerSegment: true,
-        }));
+        }), { isUserBubble: true, runId: runId || pendingInput.event?.runId || '', sender });
       }
 
       timelineInner.appendChild(groupEl);
@@ -5626,44 +5887,66 @@ export function createNativeChatController({
 
     syncInteractionMode();
     if (ctx.paneVisible) void requestRunDetails(latestTurnRun);
+    if (!turns.length && isWorking) {
+      const header = buildTurnStatusHeader({
+        active: true,
+        waiting: isWaitingConfirm,
+        startedAt: ctx.runStartedAt,
+        runId: ctx.activeRunId,
+      });
+      timelineInner.appendChild(header);
+      bubbleSequence.push({ isBreaker: true, groupEl: header });
+    }
     for (const opt of ctx.optimisticTurns) {
       const groupEl = document.createElement('div');
       groupEl.className = 'turn-group';
-      groupEl.appendChild(buildUserBubble({
+      appendTurnChild(groupEl, buildUserBubble({
         id: opt.requestId,
         requestId: opt.requestId,
         text: opt.text,
         attachments: opt.attachments,
         pending: true,
         deliveryState: opt.deliveryState || '',
-      }));
+      }), { isUserBubble: true, runId: '', sender: 'user' });
       timelineInner.appendChild(groupEl);
     }
 
     if (ctx.streamingText && !activeTurnRenderedStream) {
-      timelineInner.appendChild(buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false }));
+      const block = buildAssistantBlock({ text: ctx.streamingText, isStreaming: true, showActionBar: false });
+      timelineInner.appendChild(block);
+      bubbleSequence.push({ isBreaker: true, groupEl: block });
     }
-    if (ctx.runStatus === 'running') {
-      const live = document.createElement('div');
-      live.className = 'live-thinking-row';
-      const dot = document.createElement('span');
-      dot.className = 'status-dot running';
-      const txt = document.createElement('span');
-      txt.textContent = progressLabel() || t('chat.processing');
-      const actionKey = [ctx.sessionId, ctx.activeRunId, txt.textContent].join('|');
-      if (ctx.revealedAction !== actionKey) txt.className = 'live-action-wipe';
-      ctx.revealedAction = actionKey;
-      live.append(dot, txt);
-      if (onOpenRunDetails) {
-        live.setAttribute('role', 'button');
-        live.tabIndex = 0;
-        live.addEventListener('click', () => onOpenRunDetails());
-        live.addEventListener('keydown', (event) => {
-          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpenRunDetails(); }
-        });
+
+    // Group consecutive same-user bubbles without intervening replies, cards, or new runs.
+    let runStartIdx = 0;
+    const finalizeRunGroup = (start, end) => {
+      const len = end - start;
+      if (len < 2) return;
+      for (let i = start; i < end; i += 1) {
+        const item = bubbleSequence[i];
+        const cls = i === start ? 'is-group-first' : (i === end - 1 ? 'is-group-last' : 'is-group-middle');
+        item.row.classList.add(cls);
+        if (i > start && item.groupEl && bubbleSequence[i - 1].groupEl !== item.groupEl) {
+          item.groupEl.classList.add('is-continued-user-group');
+        }
       }
-      timelineInner.appendChild(live);
+    };
+    for (let i = 0; i <= bubbleSequence.length; i += 1) {
+      const item = bubbleSequence[i];
+      const prev = i > runStartIdx ? bubbleSequence[i - 1] : null;
+      const canJoin = Boolean(
+        item && !item.isBreaker && item.row
+        && (!prev || (!prev.isBreaker
+          && prev.sender === item.sender
+          && (prev.runId === item.runId || (!prev.runId && !item.runId))
+          && !(item.groupEl !== prev.groupEl && (prev.runId || item.runId)))),
+      );
+      if (!canJoin) {
+        finalizeRunGroup(runStartIdx, i);
+        runStartIdx = item && !item.isBreaker ? i : i + 1;
+      }
     }
+    syncStatusTimers();
 
     checkVisibleReply();
     if (activeDraftFocus) {
@@ -6774,6 +7057,7 @@ export function createNativeChatController({
 
   function stopPolling() {
     stopIdleWait();
+    stopStatusTimers();
     if (ctx.pollTimer) {
       clearInterval(ctx.pollTimer);
       ctx.pollTimer = null;

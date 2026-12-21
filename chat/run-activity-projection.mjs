@@ -86,10 +86,21 @@ function withPresentation(activity, events, sourceEvent = null) {
         : trimString(activity?.detail),
     ),
     ...(formatted ? { presentation: formatted } : {}),
-    ...(formatted?.activityDescription ? { activityDescription: formatted.activityDescription } : {}),
-    ...(formatted?.activityDescriptionSource ? { activityDescriptionSource: formatted.activityDescriptionSource } : {}),
-    ...(Number.isInteger(formatted?.activityDescriptionSeq) && formatted.activityDescriptionSeq > 0
-      ? { activityDescriptionSeq: formatted.activityDescriptionSeq } : {}),
+    ...(() => {
+      const desc = trimString(formatted?.activityDescription || activity?.activityDescription);
+      if (!desc) return {};
+      const src = trimString(formatted?.activityDescriptionSource || activity?.activityDescriptionSource);
+      const seq = Number.isInteger(formatted?.activityDescriptionSeq) && formatted.activityDescriptionSeq > 0
+        ? formatted.activityDescriptionSeq
+        : (Number.isInteger(activity?.activityDescriptionSeq) && activity.activityDescriptionSeq > 0
+          ? activity.activityDescriptionSeq
+          : 0);
+      return {
+        activityDescription: desc,
+        ...(src ? { activityDescriptionSource: src } : {}),
+        ...(seq > 0 ? { activityDescriptionSeq: seq } : {}),
+      };
+    })(),
     ...(formatted?.actionSummary
       ? { actionSummary: formatted.actionSummary }
       : (activity?.actionSummary ? { actionSummary: activity.actionSummary } : {})),
@@ -375,10 +386,17 @@ export function buildRunActivityProjection(displayEvents = [], options = {}) {
   if (!run.cancelRequested && ['network', 'upstream'].includes(retry?.reason)
       && Number.isSafeInteger(retry.attempt) && retry.attempt > 0) {
     const since = parseTimestamp(retry.since);
+    const maxAttempts = Number.isSafeInteger(retry.maxAttempts) && retry.maxAttempts > 0 ? retry.maxAttempts : null;
+    const retryAfterMs = Number.isFinite(retry.retryAfterMs) && retry.retryAfterMs > 0 ? retry.retryAfterMs : null;
     return present({
       state: 'working', kind: 'provider_retry',
       label: retry.reason === 'network' ? 'Reconnecting to the model provider' : 'Retrying model request',
-      providerRetry: { reason: retry.reason, attempt: retry.attempt },
+      providerRetry: {
+        reason: retry.reason,
+        attempt: retry.attempt,
+        ...(maxAttempts != null ? { maxAttempts } : {}),
+        ...(retryAfterMs != null ? { retryAfterMs } : {}),
+      },
       detail: '', operationId: null, actionRequired: false, since,
       elapsedMs: since ? Math.max(0, observedAt - since) : 0,
       ...activityCapabilities(run),
@@ -399,6 +417,15 @@ export function buildRunActivityProjection(displayEvents = [], options = {}) {
     const since = parseTimestamp(operation.startedAt || operation.timestamp);
     const updatedAt = parseTimestamp(operation.updatedAt) || since;
     const toolCall = operation.toolCall || buildCanonicalToolCall(operation);
+    const desc = trimString(operation.presentation?.activityDescription || operation.activityDescription);
+    const descSource = desc ? trimString(operation.presentation?.activityDescriptionSource || operation.activityDescriptionSource) : '';
+    const descSeq = desc
+      ? (Number.isInteger(operation.presentation?.activityDescriptionSeq) && operation.presentation.activityDescriptionSeq > 0
+        ? operation.presentation.activityDescriptionSeq
+        : (Number.isInteger(operation.activityDescriptionSeq) && operation.activityDescriptionSeq > 0
+          ? operation.activityDescriptionSeq
+          : 0))
+      : 0;
     return present({
       state: operation.state === 'waiting_approval' ? 'waiting_user' : 'working',
       kind: operation.state === 'waiting_approval' ? 'approval' : toolCall.kind,
@@ -406,9 +433,13 @@ export function buildRunActivityProjection(displayEvents = [], options = {}) {
       detail: trimString(operation.detail || operation.command),
       toolCall,
       ...(operation.presentation ? { presentation: operation.presentation } : {}),
+      ...(desc ? { activityDescription: desc } : {}),
+      ...(descSource ? { activityDescriptionSource: descSource } : {}),
+      ...(descSeq > 0 ? { activityDescriptionSeq: descSeq } : {}),
       ...(operation.state === 'waiting_approval' ? { labelKind: 'approval' } : {}),
       operationId: operation.operationId,
       operationState: operation.state,
+      activeOperationCount: activeOperations.length,
       ...(operation.webAction ? { webAction: operation.webAction } : {}),
       ...(operation.operationProgress ? { operationProgress: operation.operationProgress } : {}),
       ...(operation.actionSummary ? { actionSummary: operation.actionSummary } : {}),

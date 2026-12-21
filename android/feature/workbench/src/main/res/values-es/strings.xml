@@ -418,4 +418,12 @@
     <string name="settings_policy_current_session_locked">Bloqueado en modo estricto por la política del host</string>
     <string name="timeline_delivery_pending_acceptance">Pendiente</string>
     <string name="timeline_delivery_failed">No enviado</string>
+    <string name="timeline_status_working">En ejecución</string>
+    <string name="timeline_status_waiting_confirm">Esperando confirmación</string>
+    <string name="timeline_status_retrying">Reintentando</string>
+    <string name="timeline_status_concurrent">%1$s y %2$d más</string>
+    <string name="timeline_status_completed">Completado</string>
+    <string name="timeline_status_failed">Error</string>
+    <string name="timeline_status_stopped">Detenido</string>
+    <string name="timeline_status_with_duration">%1$s · %2$s</string>
 </resources>

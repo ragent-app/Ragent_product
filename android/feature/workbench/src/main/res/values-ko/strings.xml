@@ -404,6 +404,14 @@
     <string name="timeline_process">활동</string>
     <string name="timeline_delivery_pending_acceptance">수락 대기</string>
     <string name="timeline_delivery_failed">전달되지 않음</string>
+    <string name="timeline_status_working">실행 중</string>
+    <string name="timeline_status_waiting_confirm">확인 대기 중</string>
+    <string name="timeline_status_retrying">다시 시도 중</string>
+    <string name="timeline_status_concurrent">%1$s 외 %2$d개</string>
+    <string name="timeline_status_completed">완료됨</string>
+    <string name="timeline_status_failed">실패</string>
+    <string name="timeline_status_stopped">중단됨</string>
+    <string name="timeline_status_with_duration">%1$s · %2$s</string>
     <string name="runtime_retry_load_error">모델 불러오기 실패 · 재시도</string>
     <string name="runtime_retry_missing_model">로드된 모델 없음 · 재시도</string>
     <string name="run_web_search">웹 검색 중</string>

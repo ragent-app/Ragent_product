@@ -4096,36 +4096,54 @@ private fun ChatSurface(
                             showReadOnlyActions = !isLastTurn && !historyTransitioning && !organizationCollapsed,
                             canEditResend = (!state.isLoading || state.runStatus == AgentRunStatus.Working || state.runStatus == AgentRunStatus.WaitingApproval) &&
                                 !state.historyLoading && !state.submittingDerivedTurn,
-                            runDuration = if (terminalLabel != null || turn.runId?.let(state.runDurations::containsKey) == true || (isRunTurn && (showActiveRunAction || runElapsedSeconds >= 0L || serverElapsed != null ||
-                                (currentRunId != null && currentRunId == state.runMetrics.runId && state.runMetrics.durationFormatted != "N/A")))) {{
-                                val activeFallbackSeconds = runElapsedSeconds.takeIf { it >= 0L } ?: (serverElapsed?.div(1_000L) ?: -1L)
-                                val seconds = if (isRunTurn && showActiveRunAction) activeFallbackSeconds else
-                                    turn.runId?.let(state.runDurations::get)?.div(1_000) ?: if (isRunTurn) activeFallbackSeconds else -1L
-                                val duration = if (seconds >= 0) {
-                                    if (seconds < 60) stringResource(R.string.workbench_duration_seconds, seconds)
-                                    else stringResource(R.string.workbench_duration_minutes_seconds, seconds / 60, seconds % 60)
-                                } else if (isRunTurn && !state.submittingDerivedTurn && currentRunId == state.runMetrics.runId && state.runMetrics.durationFormatted != "N/A") state.runMetrics.durationFormatted else ""
-                                val hasTerminalDuration = turn.runId?.let(state.runDurations::containsKey) == true ||
-                                    (isRunTurn && confirmedTerminal)
-                                val label = when {
-                                    terminalLabel != null && duration.isEmpty() -> stringResource(terminalLabel)
-                                    terminalLabel != null -> stringResource(terminalLabel) + " · " +
-                                        stringResource(R.string.workbench_run_finished, duration)
-                                    duration.isEmpty() -> stringResource(R.string.workbench_status_processing)
-                                    else -> stringResource(if (!(isRunTurn && showActiveRunAction) && hasTerminalDuration)
-                                        R.string.workbench_run_finished else R.string.workbench_run_elapsed, duration)
-                                }
-                                Text(label,
-                                    style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent,
-                                    modifier = Modifier.testTag("run-elapsed"))
-                            }} else null,
                             runActive = isRunTurn && showActiveRunAction,
                             runWaitingApproval = isRunTurn && state.runStatus == AgentRunStatus.WaitingApproval,
-                            activeAction = if (isRunTurn && showLiveAction && !organizationCollapsed) {{
-                                ActiveRunActionBar(status = state.runStatus,
-                                    sending = state.pendingTurn?.state == PendingTurnState.Sending,
-                                    actionState = state.currentAction)
-                            }} else null,
+                            activeAction = null,
+                            activeActionState = if (isRunTurn && showLiveAction && !organizationCollapsed) state.currentAction else null,
+                            runSending = isRunTurn && state.pendingTurn?.state == PendingTurnState.Sending,
+                            settledTerminalStatus = when {
+                                isRunTurn && !showActiveRunAction && (state.runStatus == AgentRunStatus.Failed ||
+                                    (turn.runId != null && state.runMetrics.runId == turn.runId &&
+                                        state.runMetrics.status == AgentRunStatus.Failed)) -> AgentRunStatus.Failed
+                                isRunTurn && !showActiveRunAction && (state.runStatus == AgentRunStatus.Cancelled ||
+                                    (turn.runId != null && state.runMetrics.runId == turn.runId &&
+                                        state.runMetrics.status == AgentRunStatus.Cancelled)) -> AgentRunStatus.Cancelled
+                                turn.notices.any { it.text.isBrokerFailure() } -> AgentRunStatus.Failed
+                                turn.notices.any { it.text.isRunCancellation() } -> AgentRunStatus.Cancelled
+                                turn.runId != null && (turn.runId in state.runDurations || !isRunTurn || confirmedTerminal) -> AgentRunStatus.Completed
+                                else -> null
+                            },
+                            elapsedSecondsProvider = if (isRunTurn && showActiveRunAction) {
+                                { runElapsedSeconds.takeIf { it >= 0L } ?: (serverElapsed?.div(1_000L) ?: -1L) }
+                            } else null,
+                            settledDurationMillis = turn.runId?.let(state.runDurations::get),
+                            settledDurationFormatted = if (
+                                isRunTurn && !state.submittingDerivedTurn &&
+                                currentRunId != null && currentRunId == state.runMetrics.runId &&
+                                state.runMetrics.durationFormatted != "N/A"
+                            ) state.runMetrics.durationFormatted else null,
+                            hasSettledDurationHeader = (!isRunTurn || !showActiveRunAction) && (
+                                terminalLabel != null ||
+                                turn.runId?.let(state.runDurations::containsKey) == true ||
+                                (isRunTurn && (confirmedTerminal || terminalStatus)) ||
+                                (currentRunId != null && currentRunId == state.runMetrics.runId &&
+                                    state.runMetrics.durationFormatted != "N/A")
+                            ),
+                            onFocusPendingRequest = {
+                                when {
+                                    state.approval != null -> {
+                                        queueDockExpanded = false
+                                        approvalDockExpanded = true
+                                    }
+                                    activeDecision?.takeUnless { it.isSubmitted } != null -> {
+                                        scope.launch { listState.scrollToItem(turnGroups.size) }
+                                    }
+                                    else -> {
+                                        scope.launch { listState.scrollToItem(index) }
+                                    }
+                                }
+                            },
+                            onOpenRunDetails = { openRunIsland() },
                             submittingAsyncQuestionIds = state.submittingAsyncQuestionIds,
                             pendingAnswers = chatEdits.answers,
                             onSubmitAsyncQuestionReplies = { replies, note ->

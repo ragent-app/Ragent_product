@@ -1,0 +1,18 @@
+/* AUTO-GENERATED FROM shared/chat-tokens.json — DO NOT EDIT MANUALLY. */
+:root {
+  --ragent-bubble-outer-corner: 14px;
+  --ragent-bubble-inner-corner: 4px;
+  --ragent-bubble-pad-x: 12px;
+  --ragent-bubble-pad-y: 8px;
+  --ragent-bubble-min-height: 34px;
+  --ragent-bubble-group-gap: 2px;
+  --ragent-bubble-max-width-pct: 85%;
+  --ragent-bubble-max-width-px: 520px;
+  --ragent-status-header-min-height: 32px;
+  --ragent-status-header-gap: 6px;
+  --ragent-status-chevron-size: 14px;
+  --ragent-status-dot-size: 4px;
+  --ragent-status-fade-ms: 220ms;
+  --ragent-edge-fade-top: 64px;
+  --ragent-edge-fade-bottom-min: 94px;
+}

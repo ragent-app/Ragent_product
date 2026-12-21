@@ -224,6 +224,14 @@
     <string name="timeline_process">Activity</string>
     <string name="timeline_delivery_pending_acceptance">Pending</string>
     <string name="timeline_delivery_failed">Not delivered</string>
+    <string name="timeline_status_working">Working</string>
+    <string name="timeline_status_waiting_confirm">Waiting for confirmation</string>
+    <string name="timeline_status_retrying">Retrying</string>
+    <string name="timeline_status_concurrent">%1$s +%2$d more</string>
+    <string name="timeline_status_completed">Completed</string>
+    <string name="timeline_status_failed">Failed</string>
+    <string name="timeline_status_stopped">Stopped</string>
+    <string name="timeline_status_with_duration">%1$s · %2$s</string>
     <string name="workbench_status_awaiting_approval">Waiting for approval</string>
     <string name="workbench_status_sending">Sending…</string>
     <string name="workbench_upload_preparing">Preparing attachment…</string>

@@ -416,4 +416,12 @@
     <string name="settings_policy_current_session_locked">ホストポリシーにより厳格モードに固定されています</string>
     <string name="timeline_delivery_pending_acceptance">受付待ち</string>
     <string name="timeline_delivery_failed">未送信</string>
+    <string name="timeline_status_working">実行中</string>
+    <string name="timeline_status_waiting_confirm">確認待ち</string>
+    <string name="timeline_status_retrying">再試行中</string>
+    <string name="timeline_status_concurrent">%1$s 他 %2$d 件</string>
+    <string name="timeline_status_completed">完了</string>
+    <string name="timeline_status_failed">失敗</string>
+    <string name="timeline_status_stopped">停止</string>
+    <string name="timeline_status_with_duration">%1$s · %2$s</string>
 </resources>
