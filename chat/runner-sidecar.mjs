@@ -2263,6 +2263,7 @@ export function writeCodexAppServerThreadStart(proc, state) {
     threadMcpConfig: state.threadMcpConfig,
     providerReadOnly: state.providerReadOnly === true,
     factorySingleAgent: state.factorySingleAgent === true,
+    interactiveUserInput: state.headlessUnattended === false,
     threadShellEnvironment: state.threadShellEnvironment,
     executionEnvironment: state.executionEnvironment,
   }));

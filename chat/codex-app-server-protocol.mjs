@@ -125,6 +125,7 @@ export function buildCodexAppServerThreadOptions({
   threadShellEnvironment,
   providerReadOnly = false,
   factorySingleAgent = false,
+  interactiveUserInput = false,
   namedPermissionProfile,
   namedPermissionConfig,
 } = {}) {
@@ -139,15 +140,27 @@ export function buildCodexAppServerThreadOptions({
     && (isAbsolute(projectRoot) || win32.isAbsolute(projectRoot))
     ? { projects: { [projectRoot]: { trust_level: 'untrusted' } } }
     : {};
+  const config = buildCodexAppServerConfig(interactionMode);
+  const features = {
+    ...(providerReadOnly ? { apps: false } : {}),
+    ...(factorySingleAgent ? { multi_agent: false, multi_agent_v2: false } : {}),
+    // Some providers omit request_user_input_async from their model catalog.
+    // Let interactive default turns use Codex's native non-blocking question.
+    ...(interactiveUserInput && config.mode === 'default' && !factorySingleAgent
+      ? { default_mode_request_user_input: true } : {}),
+  };
   return {
     ...(typeof model === 'string' && model.trim() ? { model: model.trim() } : {}),
     ...(typeof cwd === 'string' && cwd.trim() ? { cwd: cwd.trim() } : {}),
     ...buildCodexAppServerApprovalPolicyParams(permissionPolicy, ragentApprovalGate),
     ...(ragentApprovalGate === true || providerReadOnly ? { approvalsReviewer: 'user' } : {}),
     ...(namedProfile ? { permissions: namedProfile } : { sandbox: permissionPolicy.sandbox || 'danger-full-access' }),
-    config: { ...buildCodexAppServerConfig(interactionMode), ...(providerReadOnly || factorySingleAgent ? { features: {
-      ...(providerReadOnly ? { apps: false } : {}), ...(factorySingleAgent ? { multi_agent: false, multi_agent_v2: false } : {}),
-    } } : {}), ...(factorySingleAgent ? { agents: { enabled: false } } : {}), ...(ragentApprovalGate === true ? { allow_login_shell: false } : {}), ...scopedProjectTrust,
+    config: {
+      ...config,
+      ...(Object.keys(features).length ? { features } : {}),
+      ...(factorySingleAgent ? { agents: { enabled: false } } : {}),
+      ...(ragentApprovalGate === true ? { allow_login_shell: false } : {}),
+      ...scopedProjectTrust,
       ...(namedPermissionConfig ? { [`permissions.${namedProfile}`]: namedPermissionConfig } : {}),
       ...(threadMcpConfig?.mcp_servers && Object.keys(threadMcpConfig.mcp_servers).length
         ? { mcp_servers: threadMcpConfig.mcp_servers } : {}),
