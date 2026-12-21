@@ -64,5 +64,5 @@
     <string name="browser_sign_in_start_over">Start over</string>
     <string name="pairing_qr_camera_permission_required">Camera permission is required to scan the pairing QR code.</string>
     <string name="pairing_qr_decode_failed">Could not read QR code. Adjust distance and angle.</string>
-    <string name="pairing_qr_camera_start_failed">Could not start camera: %1$s</string>
+    <string name="pairing_qr_camera_start_failed">Camera unavailable. Check camera access or use another device.</string>
 </resources>

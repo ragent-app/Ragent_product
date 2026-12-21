@@ -58,8 +58,13 @@
     <string name="ml_assistant_builtin">Built-in</string>
     <string name="ml_assistant_model">Model</string>
     <string name="ml_assistant_effort">Reasoning effort</string>
-    <string name="ml_assistant_note">The built-in assistant doesn’t use an external model.</string>
+    <string name="ml_assistant_note">To choose a model or reasoning level, first select a provider for Codex or Claude Code.</string>
     <string name="ml_assistant_voice">Voice settings</string>
     <string name="ml_assistant_runtime_note">Starting with your next question, this computer sends requests to the selected provider. A new provider will not receive your earlier messages.</string>
     <string name="ml_assistant_fixed_effort">This model has no adjustable reasoning effort.</string>
+    <string name="ml_assistant_update">Update Ragent on the connected computer to select a model.</string>
+    <string name="ml_assistant_save_failed">Could not save these settings to the computer.</string>
+    <string name="ml_tablet_empty_title">Select a project or session</string>
+    <string name="ml_tablet_empty_detail">Open Chats on the left to get started.</string>
+    <string name="ml_assistant_lookup_failed">Couldn’t load assistant settings. Check the connection and try again.</string>
 </resources>

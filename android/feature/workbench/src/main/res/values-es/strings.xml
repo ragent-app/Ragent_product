@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="sign_in_agreement_title">Acuerdo de privacidad y voz</string>
-    <string name="sign_in_agreement_summary">Al seleccionar «Permitir y continuar», aceptas el aviso de privacidad y el tratamiento de voz en la nube descrito a continuación. Puedes retirar el consentimiento de voz en ajustes.</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">Al continuar, aceptas el aviso de privacidad.</string>
 
     <string name="settings_voice">Reconocimiento de voz</string>
     <string name="settings_voice_summary">Reconocimiento de voz en la nube y uso</string>
@@ -9,6 +9,7 @@
     <string name="voice_route_cloud">Reconocimiento en la nube</string>
     <string name="voice_cloud_ready">Disponible · quedan %1$d min este mes</string>
     <string name="voice_cloud_unavailable">El reconocimiento en la nube no está disponible</string>
+    <string name="voice_cloud_unlimited">Disponible · Sin límite de tiempo mensual</string>
     <string name="voice_cloud_quota_exceeded">Se alcanzó el límite mensual de reconocimiento en la nube</string>
     <string name="voice_cloud_recording_too_long">Mantén las grabaciones por debajo de 20 segundos</string>
     <string name="voice_cloud_recording_invalid">No se pudo procesar la grabación. Inténtalo de nuevo.</string>

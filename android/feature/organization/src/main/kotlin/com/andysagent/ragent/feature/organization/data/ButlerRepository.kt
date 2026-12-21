@@ -4,6 +4,7 @@ import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.network.ApiRequest
 import com.andysagent.ragent.core.network.RagentTransport
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -19,6 +20,9 @@ data class AssistantConnection(
     val needsProvider: Boolean,
     val sessionId: String?,
     val supportsRuntime: Boolean = false,
+    val savesRuntime: Boolean = false,
+    val session: VoiceSessionDto? = null,
+    val legacyHost: Boolean = false,
 )
 
 interface ButlerRepository {
@@ -80,15 +84,28 @@ class RealButlerRepository(
     override suspend fun assistantConnection(): Result<AssistantConnection> = runCatching {
         val capabilities = executeGet("/api/capabilities", JsonObject.serializer())
         val available = capabilities["assistantHome"]?.jsonPrimitive?.contentOrNull == "true"
-        val providers = transport.execute(ApiRequest(method = "GET", path = "/api/native-providers"))
-        val needsProvider = providers.isSuccessful &&
-            (json.parseToJsonElement(providers.body).jsonObject["providers"] as? kotlinx.serialization.json.JsonArray)?.isEmpty() == true
-        val existing = if (available) {
+        // The catalog and history are optional here. A failed lookup must not
+        // revoke the host's independently advertised runtime picker.
+        val needsProvider = optionalLookup {
+            val providers = executeGet("/api/native-providers", JsonObject.serializer())
+            (providers["providers"] as? kotlinx.serialization.json.JsonArray)?.isEmpty() == true
+        } == true
+        val existing = if (available) optionalLookup {
             executeGet("/api/responsibilities/voice/sessions?assistantHome=1", VoiceSessionListResponseDto.serializer())
                 .sessions.firstOrNull { it.contextSummary?.get("assistantHome")?.jsonPrimitive?.contentOrNull == "true" }
         } else null
         AssistantConnection(available, needsProvider, existing?.id,
-            supportsRuntime = available && capabilities["assistantRuntime"] == JsonPrimitive(true))
+            supportsRuntime = available && capabilities["assistantRuntime"] == JsonPrimitive(true),
+            savesRuntime = available && capabilities["assistantRuntimeSettings"] == JsonPrimitive(true),
+            session = existing, legacyHost = "assistantHome" !in capabilities)
+    }
+
+    private suspend fun <T> optionalLookup(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     override suspend fun getButlerOverview(

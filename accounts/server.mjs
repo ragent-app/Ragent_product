@@ -31,6 +31,7 @@ import { handleTemporaryControlRoutes } from './temporary-control-routes.mjs';
 import { createAccountPairingBroker } from './account-pairing-broker.mjs';
 import { handleAccountPairingRoutes } from './account-pairing-routes.mjs';
 import { createPostgresStoreFromUrl } from './store/postgres.mjs';
+import { factorKeyProvider } from './login-factors.mjs';
 import { createAccountsEmailSender } from './email-sender.mjs';
 import {
   createPostgresRagentPasswordStore,
@@ -315,6 +316,8 @@ export async function createAccountsServer({
   const broker = createOwnerAuthBroker({
     demoAccountAuth,
     ragentPasswordStore,
+    factorKey: factorKeyProvider(signingKeyFile + '.mfa'),
+    allowedWebOrigins,
     emailSender,
     registrationEnabled,
     ragentPasswordLoginEnabled,

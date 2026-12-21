@@ -1035,6 +1035,8 @@ export function classifyHarnessFailure(error) {
   if (error && typeof error === 'object' && typeof error.code === 'string') {
     const code = error.code.trim();
     if (code === 'RUNNER_TERMINATED_BY_SIGNAL') return 'RUNNER_TERMINATED_BY_SIGNAL';
+    if (['CODEX_BROKER_STATE_UNCERTAIN', 'CODEX_BROKER_BINDING_MISMATCH',
+      'CODEX_APP_SERVER_BROKER_UNAVAILABLE', 'CODEX_APP_SERVER_BROKER_ACCESS_DENIED'].includes(code)) return code;
   }
   const message = normalizeErrorMessage(error, '').toLowerCase();
   if (!message) return '';
@@ -5724,6 +5726,7 @@ async function main() {
     // current provider turn. A new generation must establish its own binding.
     codexTurnIdentity: null,
     appServerTurnId: null,
+    providerRetry: null,
     runnerUnitName: current?.runnerUnitName || process.env.RAGENT_RUNNER_UNIT_NAME || null,
     runnerUnitScope: current?.runnerUnitScope || process.env.RAGENT_RUNNER_UNIT_SCOPE || null,
     runnerLaunchMode: current?.runnerLaunchMode || process.env.RAGENT_RUNNER_LAUNCH_MODE || null,
@@ -7762,6 +7765,19 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
     return providerRunSnapshot;
   };
 
+  // Retry notifications are live state. Keep provider diagnostics (which
+  // can include URLs or local paths) in the spool, never in the live label.
+  let currentRetry = null;
+  const setProviderRetry = async (reason, attempt) => {
+    if (!reason && !currentRetry) return;
+    currentRetry = reason ? { reason, attempt, since: nowIso() } : null;
+    await updateRun(runId, current => {
+      if (current?.runnerProcessId !== process.pid || current.cancelRequested
+          || ['completed', 'failed', 'cancelled'].includes(current.state)) return current;
+      return { ...current, providerRetry: currentRetry };
+    });
+  };
+
   const recordStdoutLine = async (line) => {
     lastOutputAt = Date.now();
     let parsed = null;
@@ -8371,6 +8387,17 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
     if (appServerState && parsed && activeAppServerEvent) {
       observeCodexAppServerItem(appServerState, parsed);
       if (currentCodexTerminalFrame) appServerState.activeItems.clear();
+      if (!appServerState.terminalSeen && isCodexAppServerCurrentTurnEvent(appServerState, parsed)) {
+        if (parsed.method === 'error' && parsed.params?.willRetry === true) {
+          const details = readStructuredProviderFailureReason(parsed);
+          const network = /waiting for network|error sending request|network (?:error|unavailable)|connection (?:refused|reset)|timed? out|dns error/i.test(details);
+          const reported = Number(/(?:reconnecting|retrying)\D{0,10}(\d{1,5})\s*\/\s*\d+/i.exec(details)?.[1]);
+          await setProviderRetry(network ? 'network' : 'upstream', reported || (currentRetry?.attempt || 0) + 1);
+        } else if (currentRetry && (currentCodexTerminalFrame || parsed.method === 'turn/started'
+            || (typeof parsed.method === 'string' && parsed.method.startsWith('item/')) || parsed.method === 'turn/plan/updated')) {
+          await setProviderRetry(null);
+        }
+      }
     }
     if (codexTerminalFrame && !currentCodexTerminalFrame) {
       // Keep stale/malformed provider frames in the raw spool for diagnostics,
@@ -8620,6 +8647,7 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
             providerTerminalSeen = false;
             appServerState.startedTurn = false;
             appServerState.providerStage = 'retry_wait';
+            await setProviderRetry('upstream', retryCount + 1);
             if (appServerState.turnRetryTimer) clearTimeout(appServerState.turnRetryTimer);
             appServerState.turnRetryTimer = setTimeout(() => {
               appServerState.turnRetryTimer = null;

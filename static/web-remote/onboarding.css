@@ -54,7 +54,6 @@ dialog.ob-host::backdrop {background:#10141d50}
   border-radius:99px;padding:10px 18px;background:#345fcf;color:#fff;font-size:17px;font-weight:600;
   letter-spacing:-.4px;box-shadow:0 5px 14px #2544ac1f,inset 0 1px 0 #ffffff24
 }
-#loginView.ob-host .login-form #passwordLoginBtn {width:fit-content;max-width:min(100%,var(--rg-primary-width));padding-inline:min(12%,var(--rg-button-pad))}
 .ob-host .ob-dock > .ob-link {align-self:center;max-width:100%;min-height:48px;padding-inline:12px}
 .ob-host .ob-link,.ob-host .ob-privacy,.ob-host .code-send-btn {font-size:15px;color:var(--rg-accent);font-weight:500}
 .ob-host .ob-example {min-height:48px;gap:3px;padding-inline:12px}
@@ -69,9 +68,11 @@ dialog.ob-host::backdrop {background:#10141d50}
   margin:2px 16px 0;font-size:17px;font-weight:600;letter-spacing:-.38px
 }
 .ob-host .ob-nav strong {font-weight:600;padding:0 66px}
-.ob-host .ob-nav button:first-child {position:absolute;left:0}
-.ob-host .ob-nav button:last-child:not(:first-child) {position:absolute;right:0}
-.ob-host .ob-nav .ob-link {font-size:14px;color:var(--rg-muted);max-width:28%}
+.ob-host .ob-nav:not(:has(.ob-link)) button:first-child {position:absolute;left:0}
+.ob-host .ob-nav:not(:has(.ob-link)) button:last-child:not(:first-child) {position:absolute;right:0}
+.ob-host .ob-nav .ob-link {font-size:14px;color:var(--rg-muted);justify-self:end;max-width:100%;text-align:end;text-wrap:balance}
+.ob-host .ob-nav:has(.ob-link) {display:grid;grid-template-columns:1fr minmax(0,48%) 1fr}
+.ob-host .ob-nav:has(.ob-link) strong {padding:0 4px;font-size:inherit;line-height:1.3;text-wrap:balance}
 .ob-host[data-page=install] .ob-nav .ob-link {color:var(--rg-accent);text-wrap:balance}
 .ob-sample {margin:auto;display:grid;gap:24px;padding:32px 22px;justify-items:center;width:100%}
 .ob-sample>.ob-ring {width:66px;height:66px}
@@ -93,32 +94,79 @@ dialog.ob-host::backdrop {background:#10141d50}
 .ob-brand svg {width:100%;height:100%}
 .ob-auth-choices,.ob-forms {display:flex;flex-direction:column;margin:clamp(30px,7.8dvh,65px) var(--ob-side) 0;gap:12px}
 .ob-auth-choices {width:var(--rg-primary-width);max-width:calc(100% - 2 * var(--ob-side));margin:clamp(20px,8dvh,78px) auto 0}
+.ob-login-methods {display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:1fr;gap:inherit}
+.ob-login-methods:not(:has(button:not([hidden]))) {display:none}
+.ob-host .ob-login-methods .ob-main {width:100%;align-self:stretch;min-width:0}
 .ob-auth-choices .ob-main {font-size:16px;padding-inline:16px;background:var(--rg-ink);color:var(--rg-paper)}
 .ob-auth-choices .ob-main svg {width:24px;height:24px}
 @media(max-width:359px) {
   .ob-auth-choices .ob-main {font-size:15px;gap:6px;padding-inline:10px}
 }
 .ob-register,.ob-wait,.ob-privacy,.ob-form-links {font-size:14px;color:var(--rg-muted)}
-.ob-register {margin-top:22px}
+.ob-register {margin-top:22px;display:flex;align-items:center;justify-content:center;gap:0 5px;flex-wrap:wrap}
 .ob-privacy {align-self:center;margin:auto 0 16px;padding:20px 8px;text-decoration:none}
-.ob-auth #loginError {margin:16px 22px;overflow-wrap:anywhere;text-align:center;line-height:1.5}
-.ob-auth .google-btn-slot {max-width:100%;min-height:var(--rg-button-height)}
-.ob-auth .google-btn-slot > div {zoom:var(--google-login-scale,1)}
+.ob-feedback {flex:none;text-align:center;scroll-margin-block:12px;padding:12px 20px}
+.ob-feedback:has(#loginError:empty) {display:none}
+.ob-feedback #loginError {margin:0;overflow-wrap:anywhere;line-height:1.45;font-size:14px}
+.ob-feedback #loginError[data-success] {color:var(--rg-muted)}
+.ob-feedback .ob-link {min-width:72px;margin-top:3px}
+.ob-auth-choices .ob-feedback {padding:2px 0}
+.login-form .ob-feedback {background:var(--rg-fill);padding:0 16px 10px;text-align:start}
+.login-form .ob-feedback #loginError {text-align:start}
+.login-form .ob-feedback + .code-input-row {border-top:.65px solid var(--rg-hair)}
+.ob-auth .google-btn-slot {
+  max-width:100%;flex:none;height:var(--rg-button-height);border-radius:99px;
+}
+/* Preserve the provider's 40px internal layout. Fractional layout zoom
+   rounds the iframe height down and clips the light outline at the bottom. */
+:root[data-resolved-scheme=dark] .ob-auth .google-btn-slot {overflow:hidden}
+.ob-auth .google-btn-slot iframe {color-scheme:only light}
+.ob-auth .google-btn-slot:focus-within {outline:2px solid var(--rg-accent);outline-offset:2px}
+.ob-auth .google-btn-slot > div {flex:none;transform:scale(var(--google-login-scale,1));transform-origin:center}
 .ob-host:not([data-page=account]) .ob-brand {box-shadow:none;background:none;margin:28px auto 12px;padding:0;width:54px;height:54px}
-.ob-forms {margin:34px 20px 0}
-.ob-forms .login-form {gap:0;display:flex;flex-direction:column;border-radius:21px;overflow:hidden}
-.ob-forms .field-group {display:flex;flex-direction:row;align-items:center;gap:12px;min-height:58px;flex:1;min-width:0;padding:0 16px;background:var(--rg-fill)}
-.ob-forms .field-group>span {font-size:15px;color:var(--rg-ink);font-weight:480;letter-spacing:-.24px;max-width:42%;padding-block:12px}
-#loginView .ob-forms .login-form input {flex:1;width:0;min-width:0;font-size:16px;text-align:end;color:var(--rg-ink);padding:0;border:0;background:none;box-shadow:none}
-.ob-forms .login-form .field-group:focus-within>span {color:var(--rg-accent)}
-.ob-forms .code-input-row {display:flex;align-items:center;gap:4px;background:var(--rg-fill);padding-right:12px}
-.ob-forms .code-input-row .field-group {padding-right:0}
-.ob-forms .code-send-btn {padding:0 4px;max-width:40%;font-size:14px;background:none;border:0;box-shadow:none}
+.ob-forms {margin:34px 20px 0;gap:8px}
+.ob-forms .login-form {gap:0;display:flex;flex-direction:column}
+.ob-forms .login-form>.field-group:first-child {border-radius:21px 21px 0 0}
+.ob-auth-heading h1:focus {outline:none}
+.ob-forms .field-group {
+  --field-inset:16px;display:grid;grid-template-columns:minmax(0,1fr);gap:0;align-items:center;min-height:58px;
+  flex:1;min-width:0;padding:0 var(--field-inset);background:var(--rg-fill);cursor:text
+}
+.ob-forms .field-group>span {
+  grid-area:1/1;padding-block:4px;overflow-wrap:anywhere;text-align:start;pointer-events:none;
+  font-size:16px;line-height:1.25;color:var(--rg-muted);font-weight:400;letter-spacing:-.24px
+}
+#loginView .ob-forms .login-form input {
+  grid-area:1/1;width:100%;min-width:0;min-height:58px;box-sizing:border-box;
+  font-size:16px;line-height:1.3;text-align:start;color:var(--rg-ink);
+  padding:19px 0 0;border:0;background:none;box-shadow:none
+}
+/* The label shares the empty field, then gets its own row so large text
+   and a multi-line translation cannot overlap typed or autofilled values. */
+.ob-forms .field-group:has(input:is(:focus,:not(:placeholder-shown),:autofill))>span {
+  align-self:end;padding-block:7px 0;font-size:12.5px
+}
+#loginView .ob-forms .login-form input:is(:focus,:not(:placeholder-shown),:autofill) {
+  grid-row:2;min-height:32px;padding:0 0 4px
+}
+.ob-forms .field-group:focus-within>span {color:var(--rg-accent)}
+@media(prefers-reduced-motion:no-preference) {
+  .ob-forms .field-group>span {transition:color .16s ease}
+}
+.ob-forms .code-input-row {display:flex;align-items:center;flex-wrap:wrap;gap:0 4px;background:var(--rg-fill);padding-inline-end:12px}
+.ob-forms .code-input-row .field-group {flex:1 1 9em;padding-inline-end:0;font-size:16px}
+.ob-forms .code-send-btn {
+  flex:0 1 auto;min-width:0;max-width:100%;padding:5px 4px;margin-inline-start:auto;
+  white-space:normal;overflow-wrap:anywhere;line-height:1.3;font-size:14px;background:none;border:0;box-shadow:none
+}
 .ob-forms .login-form>:is(.code-input-row,.field-group)+:is(.code-input-row,.field-group) {border-top:.65px solid var(--rg-hair)}
 .ob-forms .login-form .field-group:has(+button[type=submit]) {border-radius:0 0 21px 21px}
 .ob-forms .login-form .pill-btn-primary {margin-top:24px}
-.ob-form-links {display:flex;gap:16px;justify-content:space-between}
-.ob-form-links button:only-child {margin:auto}
+.ob-form-links {position:relative;display:grid;align-self:center;grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,var(--rg-primary-width))}
+.ob-form-links .ob-link {min-width:0;min-height:48px;padding:5px 7px;line-height:1.35;text-align:center;text-wrap:balance;overflow-wrap:anywhere}
+.ob-form-links button:only-child {grid-column:1/-1;justify-self:center}
+.ob-form-links:not(:lang(zh)) .ob-link:not(:only-child) {font-size:14px;padding-inline:3px}
+.ob-form-links:has(button + button)::after {content:"";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);height:14px;width:1px;background:var(--rg-hair);pointer-events:none}
 .ob-host:is([data-page=pair],[data-page=install],[data-page=temporary]) .ob-content {
   background:linear-gradient(170deg,color-mix(in srgb,var(--rg-bg) 52%,#879fe914),var(--rg-paper) 48%,var(--rg-bg));
   padding-top:calc(9px + env(safe-area-inset-top))
@@ -149,6 +197,10 @@ dialog.ob-host::backdrop {background:#10141d50}
 .ob-preview::after {left:5%;top:53%;transform:rotate(-24deg);background:#5959d165}
 .ob-window {position:relative;font-size:14px;padding:14px 18px 22px;border-radius:19px;background:color-mix(in srgb,var(--rg-card) 92%,transparent);box-shadow:0 12px 24px #19286e38}
 .ob-window>i {position:absolute;left:13px;top:15px;background:#f07970;width:7px;height:7px;border-radius:50%;box-shadow:11px 0 #f1bf51,22px 0 #57c47e}
+.ob-window>b {display:block;padding-inline:30px;overflow-wrap:anywhere;text-wrap:balance}
+.ob-host:lang(ko) {word-break:keep-all}
+.ob-host :is(.ob-auth-choices,.ob-forms):lang(ja) {--rg-primary-width:min(82vw,280px)}
+.ob-auth-choices:lang(ja) .ob-main {font-size:15px;padding-inline:10px;gap:5px}
 .ob-window>div {display:flex;background:var(--rg-fill);padding:3px;border-radius:10px;font-size:13px;margin:19px 0}
 .ob-window span {width:50%;padding:7px 2px;color:var(--rg-muted)}
 .ob-window span:first-child {color:var(--rg-ink);background:var(--rg-card);border-radius:8px;font-weight:600}
@@ -172,9 +224,148 @@ dialog.ob-host::backdrop {background:#10141d50}
   .ob-host:not([data-page=account]) .ob-brand {width:48px;height:48px;padding:6px;margin:12px auto}
   .ob-host .ob-forms {margin-top:20px}
   .ob-auth-choices {margin-top:23px;gap:8px}
-  .ob-preview {margin-top:20px;padding-block:20px}
+  .ob-preview {margin-top:14px;padding-block:14px}
+  .ob-window {padding-block:12px}
+  .ob-window>div {margin-block:11px}
+  .ob-host[data-page=pair] .ob-content>p {margin-top:10px;font-size:14px}
+  .ob-host[data-page=accountStep] .ob-hero {gap:14px;padding-block:12px}
+  .ob-host[data-page=accountStep] .ob-art {width:min(66%,29dvh)}
+  .ob-host:is([data-page=install],[data-page=accountStep],[data-page=pair]) .ob-dock {padding-top:10px;margin-bottom:8px;gap:4px}
+  .ob-host .ob-privacy {display:flex;align-items:center;min-height:44px;padding-block:8px;margin-bottom:6px}
+  .ob-register {margin-top:8px}
+}
+@media (max-width:390px) {
+  .ob-host :is(.ob-auth-choices,.ob-dock,.ob-forms) {--rg-primary-width:min(76vw,244px)}
+  .ob-host .ob-dock .ob-main {font-size:16px;padding-inline:12px}
+  .ob-host .ob-auth-choices .ob-main {padding-inline:10px;line-height:1.3}
+  .ob-host .ob-nav {font-size:16px}
+  .ob-host .ob-nav .ob-link {font-size:13px}
+  .ob-host .ob-url .ob-link {gap:5px;font-size:14px}
+  .ob-forms .field-group {--field-inset:14px}
+  #loginView .ob-forms .login-form input {text-overflow:ellipsis}
+  .ob-window>b {font-size:13px}
+}
+@media (max-height:610px) and (max-width:539px) {
+  .ob-host[data-page=register] .ob-brand {
+    position:absolute;top:calc(8px + env(safe-area-inset-top,0px));left:50%;
+    transform:translateX(-50%);margin:0;pointer-events:none
+  }
+  .ob-host[data-page=register] .ob-auth-heading {margin-top:9px}
+  .ob-host[data-page=register]:lang(ja) .ob-auth-heading h1 {font-size:clamp(21px,6.8vw,26px)}
+  .ob-host[data-page=register] .ob-forms {margin-top:16px;gap:4px}
+  .ob-host[data-page=register] .pill-btn-primary {margin-top:18px}
+  .ob-host:not(:lang(zh))[data-page=welcome] .ob-art {width:32dvh}
+  .ob-host:not(:lang(zh))[data-page=welcome] .ob-hero {gap:10px;padding-block:8px 4px}
+  .ob-host:not(:lang(zh))[data-page=welcome] .ob-copy h2 {font-size:24px}
+  .ob-host:not(:lang(zh))[data-page=welcome] .ob-dock {margin-bottom:8px;gap:4px}
+  .ob-host[data-page=pair] .ob-copy h2 {font-size:21px}
+  .ob-host[data-page=install] .ob-copy h2 {font-size:21px}
+  .ob-host[data-page=install] .ob-copy p {margin-top:8px;white-space:normal;line-height:1.45}
+  .ob-host[data-page=install] .ob-url {padding-top:13px;margin-top:12px}
+  .ob-host[data-page=install] .ob-url>div {margin-top:9px}
+  .ob-preview {margin-top:10px;padding-block:11px}
+  .ob-window>div {margin-block:8px}
+}
+@media (min-width:540px) and (max-height:480px) {
+  .ob-host:is([data-page=welcome],[data-page=install],[data-page=accountStep],[data-page=pair]) .ob-content {
+    width:min(100%,760px);
+  }
+  .ob-host[data-page=welcome] .ob-hero,.ob-host[data-page=accountStep] .ob-hero {
+    flex-direction:row;align-items:center;gap:8px;padding:8px 18px;
+  }
+  .ob-host .ob-hero .ob-art {flex:none;width:min(34%,53dvh);margin:0}
+  .ob-host[data-page] .ob-copy h2 {font-size:22px;line-height:1.25}
+  .ob-host[data-page] .ob-copy p {font-size:14px;line-height:1.45;margin-top:7px;white-space:normal}
+  .ob-host .ob-wordmark {margin-top:4px;font-size:18px}
+  .ob-host .ob-wordmark svg {width:20px}
+  .ob-host .ob-dock {margin-bottom:8px;gap:4px}
+  .ob-host:is([data-page=install],[data-page=pair]) .ob-content {
+    display:grid;grid-template-columns:42% 58%;grid-template-rows:auto auto 1fr auto auto;
+    align-items:center;padding-inline:max(14px,env(safe-area-inset-left)) max(14px,env(safe-area-inset-right));
+  }
+  .ob-host:is([data-page=install],[data-page=pair]) .ob-nav {grid-column:1/-1;min-height:48px;margin:0}
+  .ob-host .ob-steps {grid-column:1/-1;margin:2px auto}
+  .ob-host[data-page=install] .ob-box {grid-row:3/5;width:min(92%,48dvh);margin:auto}
+  .ob-host[data-page=install] .ob-url {margin:6px 8px 0;padding:8px 6px 0;border-radius:16px;font-size:14px}
+  .ob-url>div {margin-top:4px;padding-top:0}
+  .ob-host[data-page=pair] .ob-preview {grid-row:3/5;margin:0;padding:8px;border-radius:20px}
+  .ob-preview .ob-window {padding:9px 6px}
+  .ob-preview .ob-window>div {margin-block:6px}
+  .ob-host[data-page=pair] .ob-copy {margin-top:0}
+  .ob-host[data-page=pair] .ob-content>p {align-self:start;margin-top:4px}
+  .ob-host:is([data-page=install],[data-page=pair],[data-page=accountStep],[data-page=welcome]) .ob-dock {
+    grid-column:1/-1;flex-direction:row;align-items:center;justify-content:center;margin-inline:0;gap:8px;
+  }
+  .ob-host .ob-dock .ob-main {width:min(44vw,245px);padding-inline:10px;font-size:16px}
+  .ob-host .ob-dock .ob-shortcuts {width:min(45vw,260px)}
+  .ob-preview .ob-window>b {padding-inline:36px;font-size:12px}
+  .ob-host[data-page=pair] .ob-content>p {font-size:13px;line-height:1.35}
+  .ob-host[data-page=install] .ob-copy h2 {font-size:20px}
 }
 @media(prefers-reduced-motion:no-preference) {
   .ob-examples details[open] p {animation:obFade .22s ease}
 }
 @keyframes obFade {from{opacity:0}to{opacity:1}}
+
+/* Account security uses the same compact actions and grouped rows as Settings. */
+#passkeyLoginBtn:not([hidden]) + .ob-main {
+  color:var(--rg-ink);background:transparent;box-shadow:inset 0 0 0 1px var(--rg-hair)
+}
+dialog.rg-factor-dialog {
+  width:min(100%,442px);max-width:100%;max-height:calc(100dvh - 34px);margin:auto;
+  padding:22px 20px calc(22px + env(safe-area-inset-bottom,0px));border:0;border-radius:30px;
+  box-shadow:0 14px 55px #0e16321c;background:var(--rg-bg);color:var(--rg-ink);
+  overflow:auto;overscroll-behavior:contain;font:inherit;letter-spacing:-.02em
+}
+.rg-factor-dialog::backdrop {background:#13182355;backdrop-filter:none}
+.rg-factor-dialog header {display:flex;gap:12px;align-items:center;justify-content:space-between}
+.rg-factor-dialog h2 {margin:0;font-size:22px;line-height:1.3;letter-spacing:-.6px;font-weight:660}
+.rg-factor-dialog button,.rg-factor-link {cursor:pointer;touch-action:manipulation}
+.rg-factor-dialog .rg-factor-close {
+  display:grid;place-items:center;flex:none;width:38px;height:38px;border-radius:50%;
+  background:color-mix(in srgb,var(--rg-ink) 6%,transparent);color:var(--rg-ink)
+}
+.rg-factor-body {display:flex;flex-direction:column;gap:16px;padding-top:10px}
+.rg-factor-body[aria-busy=true] {opacity:.65;pointer-events:none}
+.rg-factor-body>p,.rg-factor-status {margin:0;font-size:15px;line-height:1.5;color:var(--rg-muted);overflow-wrap:anywhere}
+.rg-factor-body .rg-row {min-height:72px}
+.rg-factor-body .rg-value {color:var(--rg-accent);font-size:13px;font-weight:520;max-width:34%}
+@media(max-width:390px) {
+  :is(.rg-factor-body,.settings-detail-inner[data-page=account-security]) .rg-row:has(.rg-value) {display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:10px;row-gap:4px}
+  :is(.rg-factor-body,.settings-detail-inner[data-page=account-security]) .rg-row:has(.rg-value) .rg-row-icon {grid-row:1/3}
+  :is(.rg-factor-body,.settings-detail-inner[data-page=account-security]) .rg-value {grid-column:2;max-width:100%;text-align:start}
+  :is(.rg-factor-body,.settings-detail-inner[data-page=account-security]) .rg-row:has(.rg-value) .rg-caret {grid-column:3;grid-row:1/3}
+  .settings-detail-pane:has([data-page=account-security]) .drill-title-wrap {max-width:100%}
+  .settings-detail-pane:has([data-page=account-security]) .drill-title {font-size:16px;white-space:normal;text-wrap:balance}
+}
+.rg-factor-dialog .rg-factor-status {margin:13px 5px 0;text-align:center;font-size:14px}
+.rg-factor-status:empty {display:none}
+.rg-factor-form {display:flex;flex-direction:column;gap:18px}
+.rg-factor-entry {display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;border-radius:18px;background:var(--rg-card);padding-inline:16px}
+.rg-factor-entry:focus-within {outline:2px solid var(--rg-accent);outline-offset:1px}
+.rg-factor-entry input.rg-factor-field {
+  height:54px;flex:1;width:0;min-width:0;font:inherit;font-size:16px;border:0;
+  color:var(--rg-ink);box-shadow:none;padding:0;background:none;outline:0
+}
+.rg-factor-entry input[type=text]:not(:placeholder-shown) {letter-spacing:.24em;font-variant-numeric:tabular-nums;font-size:20px}
+.rg-factor-dialog .rg-factor-main {
+  align-self:center;max-width:100%;min-height:var(--rg-button-height);padding:10px var(--rg-button-pad);
+  border-radius:99px;font:inherit;font-size:16px;font-weight:560;color:var(--rg-paper);background:var(--rg-ink)
+}
+.rg-factor-dialog .rg-factor-main.danger {background:#bf3237;color:white}
+.rg-factor-link {align-self:center;min-height:44px;color:var(--rg-accent);font-size:15px;background:none}
+.rg-factor-entry:has(.rg-factor-link) input.rg-factor-field {flex-basis:128px}
+.rg-factor-entry .rg-factor-link {max-width:100%;margin-inline-start:auto;text-wrap:balance;overflow-wrap:anywhere}
+.rg-factor-link:disabled {color:var(--rg-muted);cursor:default}
+.rg-factor-qr {width:min(100%,210px);height:auto;align-self:center;background:#fff;padding:10px;border-radius:15px}
+.rg-factor-manual {text-align:center;font-size:15px;color:var(--rg-accent)}
+.rg-factor-manual summary {cursor:pointer}
+.rg-factor-manual code {display:block;color:var(--rg-ink);user-select:all;overflow-wrap:anywhere;margin:10px 0}
+@media (max-width:520px) {
+  dialog.rg-factor-dialog {margin:auto auto 0;border-radius:30px 30px 0 0}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .rg-factor-dialog[open] {animation:factorIn .27s cubic-bezier(.2,.76,.2,1)}
+  .rg-factor-dialog[open]::backdrop {animation:obFade .22s ease}
+}
+@keyframes factorIn {from{transform:translateY(30px);opacity:0}}

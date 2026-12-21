@@ -80,6 +80,7 @@
     <string name="sp_edit_scheduled">予定されたタスクを編集</string>
     <string name="sp_schedule">予定</string>
     <string name="sp_message">メッセージ</string>
+    <string name="sp_keep_schedule">分数を空欄にすると %1$s のままになります。</string>
     <string name="sp_minutes">何分後</string>
     <string name="sp_usage_unavailable">使用量を利用できません</string>
     <string name="sp_usage_unavailable_detail">使用量データがありません。</string>
@@ -139,4 +140,19 @@
     <string name="sp_claude_console_hint">ブラウザで Claude Console にログインして API キーを作成し、ここに貼り付けてください。</string>
     <string name="sp_claude_console_open">Claude Console を開く</string>
     <string name="sp_claude_console_open_failed">ブラウザを開けませんでした。もう一度お試しください。</string>
+    <string name="sp_agent_new">エージェントを作成</string>
+    <string name="sp_agent_edit">エージェントを編集</string>
+    <string name="sp_agent_empty">エージェントなし</string>
+    <string name="sp_agent_hint">ワークフローを作成するか、内蔵チャットを使います。</string>
+    <string name="sp_agent_start">セッションを開く</string>
+    <string name="sp_agent_chat">チャット</string>
+    <string name="sp_agent_email">メール</string>
+    <string name="sp_agent_prompt">システムプロンプト</string>
+    <string name="sp_agent_greeting">歓迎メッセージ</string>
+    <string name="sp_agent_advanced">詳細設定</string>
+    <string name="sp_agent_less">詳細設定を隠す</string>
+    <string name="sp_agent_skills">スキル（カンマ区切り）</string>
+    <string name="sp_agent_message_json">メッセージ別プロンプト JSON</string>
+    <string name="sp_agent_context_json">テンプレートのコンテキスト JSON</string>
+    <string name="sp_agent_policy_json">共同作業ポリシー JSON</string>
 </resources>

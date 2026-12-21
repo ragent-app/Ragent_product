@@ -1,0 +1,23 @@
+<resources>
+    <string name="mfa_login">パスキーでログイン</string>
+    <string name="mfa_title">2 段階認証</string>
+    <string name="mfa_passkey">パスキー</string>
+    <string name="mfa_email">メールの確認コード</string>
+    <string name="mfa_totp">認証アプリ</string>
+    <string name="mfa_system_prompt">端末の案内に従ってください。</string>
+    <string name="mfa_explain">パスワード入力後、有効な方法のいずれかで認証します。パスキーなら直接ログインもできます。</string>
+    <string name="mfa_choose">本人確認の方法を選んでください。</string>
+    <string name="mfa_totp_setup">認証アプリで QR コードを読み取るかキーを入力し、表示された 6 桁のコードを入力してください。</string>
+    <string name="mfa_create">パスキーを作成</string>
+    <string name="mfa_use">パスキーを使用</string>
+    <string name="mfa_verify">確認</string>
+    <string name="mfa_active">オン</string>
+    <string name="mfa_inactive">オフ</string>
+    <string name="mfa_disable">オフにする</string>
+    <string name="mfa_enable">設定する</string>
+    <string name="mfa_enable_password">この方法を設定するには Ragent のパスワードを入力してください。</string>
+    <string name="mfa_disable_password">この方法をオフにするには Ragent のパスワードを入力してください。これが唯一の方法の場合は、2 段階認証もオフになります。</string>
+    <string name="mfa_expired">認証の有効期限が切れました。もう一度お試しください。</string>
+    <string name="mfa_failed">認証できませんでした。もう一度お試しください。</string>
+    <string name="mfa_passkey_unavailable">使用できるパスキーがありません。別の方法をお試しください。</string>
+</resources>

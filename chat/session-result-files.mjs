@@ -282,11 +282,15 @@ function dedupeResultFileTextReferences(references = []) {
 }
 
 function resolveAssistantResultFileDisplayName(candidate, preferredName = '') {
-  const sanitizedPreferred = sanitizeOriginalAttachmentName(preferredName || '');
-  if (sanitizedPreferred && extname(sanitizedPreferred)) {
-    return sanitizedPreferred;
-  }
-  return sanitizeOriginalAttachmentName(candidate) || basename(candidate);
+  const fileName = sanitizeOriginalAttachmentName(candidate) || basename(candidate);
+  if (!preferredName || preferredName === candidate) return fileName;
+  // Unwrap the entire Markdown label first. Taking its basename first drops
+  // the opening code delimiter on absolute paths but leaves the closing one.
+  const label = trimString(preferredName).replace(/^(`{1,3}|\*{1,3}|_{1,3}|~~)(.+)\1$/, '$2');
+  const alias = sanitizeOriginalAttachmentName(label);
+  // A caption must not change the file type used by downloads and previews.
+  const extension = extname(fileName);
+  return extension && extname(alias).toLowerCase() === extension.toLowerCase() ? alias : fileName;
 }
 
 export function extractAssistantResultFileReferences(text = '', options = {}) {

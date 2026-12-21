@@ -24,6 +24,7 @@
         android:theme="@style/Theme.Ragent">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.Ragent.Splash"

@@ -10,6 +10,7 @@ import com.andysagent.ragent.feature.organization.data.CreateVoiceSessionRequest
 import com.andysagent.ragent.feature.organization.data.ResponsibilitySnapshotDto
 import com.andysagent.ragent.feature.organization.data.VoiceAdaptersResponseDto
 import com.andysagent.ragent.feature.organization.data.AssistantRuntime
+import com.andysagent.ragent.feature.organization.data.assistantRuntime
 import com.andysagent.ragent.feature.organization.data.VoiceApprovalCardDto
 import com.andysagent.ragent.feature.organization.data.VoiceAsrInputDto
 import com.andysagent.ragent.feature.organization.data.VoiceHandoffDto
@@ -56,7 +57,12 @@ enum class ButlerVoicePhase {
 
 data class ButlerUiState(
     val assistantAvailable: Boolean? = null,
+    val assistantLegacyHost: Boolean = false,
+    val assistantLookupFailed: Boolean = false,
     val assistantRuntimeSupported: Boolean = false,
+    val assistantRuntimeWritable: Boolean = false,
+    val assistantRuntimeSaving: Boolean = false,
+    val assistantRuntimeFailure: AssistantRuntime? = null,
     val pendingAssistantRuntime: AssistantRuntime? = null,
     val needsProvider: Boolean = false,
     val organizationId: String = "",
@@ -123,26 +129,54 @@ class ButlerViewModel(
     private var loadingHome: Job? = null
 
     fun refreshHome() {
-        if (!assistantHome || loadingHome?.isActive == true) return
+        if (!assistantHome || loadingHome?.isActive == true || _uiState.value.assistantRuntimeSaving) return
         loadingHome = viewModelScope.launch {
             repository.assistantConnection().onSuccess { connection ->
                 val idle = _uiState.value.voicePhase == ButlerVoicePhase.IDLE
-                if (connection.sessionId != null && idle) resumeVoiceSessionInternal(connection.sessionId)
                 _uiState.update {
                     it.copy(assistantAvailable = connection.available, needsProvider = connection.needsProvider,
+                        assistantLegacyHost = connection.legacyHost, assistantLookupFailed = false,
                         assistantRuntimeSupported = connection.supportsRuntime,
+                        assistantRuntimeWritable = connection.savesRuntime,
+                        voiceSession = if (idle) connection.session ?: it.voiceSession else it.voiceSession,
                         pendingAssistantRuntime = it.pendingAssistantRuntime.takeIf { connection.supportsRuntime })
                 }
+                if (connection.sessionId != null && idle) resumeVoiceSessionInternal(connection.sessionId)
             }.onFailure { error ->
                 if (error is CancellationException) throw error
-                _uiState.update { it.copy(voiceError = error.message, assistantAvailable = false, assistantRuntimeSupported = false) }
+                _uiState.update { it.copy(voiceError = error.message, assistantAvailable = false,
+                    assistantLookupFailed = true, assistantLegacyHost = false,
+                    assistantRuntimeSupported = false, assistantRuntimeWritable = false) }
             }
         }
     }
 
     fun selectAssistantRuntime(runtime: AssistantRuntime) {
-        if (!assistantHome || !_uiState.value.assistantRuntimeSupported) return
-        _uiState.update { it.copy(pendingAssistantRuntime = runtime) }
+        val state = _uiState.value
+        if (!assistantHome || !state.assistantRuntimeSupported || state.assistantRuntimeSaving) return
+        if (!state.assistantRuntimeWritable) {
+            _uiState.update { it.copy(pendingAssistantRuntime = runtime, assistantRuntimeFailure = null) }
+            return
+        }
+        _uiState.update { it.copy(assistantRuntimeSaving = true, assistantRuntimeFailure = null) }
+        viewModelScope.launch {
+            loadingHome?.join()
+            voiceMutex.withLock {
+                val result = repository.createVoiceSession(CreateVoiceSessionRequestDto(
+                    assistantHome = true, language = java.util.Locale.getDefault().toLanguageTag(),
+                    deviceId = deviceIdentity.deviceId, deviceType = deviceIdentity.deviceType,
+                    deviceLabel = deviceIdentity.deviceLabel, runtime = runtime.payload(),
+                ))
+                val session = result.getOrElse { if (it is CancellationException) throw it else null }?.session
+                val saved = session != null && session.id.isNotBlank() &&
+                    session.assistantRuntime() == runtime.takeUnless { it.tool == "builtin" }
+                _uiState.update { current ->
+                    if (saved) current.copy(voiceSession = session, assistantRuntimeSaving = false,
+                        pendingAssistantRuntime = null, assistantRuntimeFailure = null)
+                    else current.copy(assistantRuntimeSaving = false, assistantRuntimeFailure = runtime)
+                }
+            }
+        }
     }
 
     fun pauseHomeVoice() {
@@ -810,7 +844,10 @@ class ButlerViewModel(
 
             current.copy(
                 voiceSession = response.session,
-                pendingAssistantRuntime = current.pendingAssistantRuntime.takeUnless { it == selection && !isAsrRejected },
+                pendingAssistantRuntime = current.pendingAssistantRuntime.takeUnless {
+                    it == selection && !isAsrRejected &&
+                        response.session.assistantRuntime() == selection?.takeUnless { choice -> choice.tool == "builtin" }
+                },
                 turns = nextTurns,
                 responsibilitySnapshot = response.responsibilitySnapshot ?: current.responsibilitySnapshot,
                 boundResponsibilityId = response.session.responsibilityId ?: current.boundResponsibilityId,

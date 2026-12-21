@@ -17,6 +17,7 @@ import {
   createInstancePublicKeyFingerprint,
 } from '../lib/instance-proof-protocol.mjs';
 import { verifyAccountAssertion } from '../lib/owner-account-auth.mjs';
+import { exerciseLoginFactors } from './ragent-login-factors.integration.mjs';
 
 const TEMP_ROOT = resolve('G:/AgentoC/_task-temp', `ragent-reg-test-${process.pid}-${Date.now()}`);
 const PUBLIC_BASE = 'https://app.agentoncloud.com/accounts';
@@ -361,6 +362,13 @@ try {
     });
     assert.equal(loginRes.statusCode, 200);
     assert.equal(loginRes.json().account.accountId, regBody.account.accountId);
+    mergeCookies(jar, loginRes.headers['set-cookie']);
+    await exerciseLoginFactors({
+      invoke: options => invokeHandler(app.handler, options), jar, cookieHeader, mergeCookies, makeEcDevice, makeEdInstance,
+      origin: WEB_ORIGIN, account: loginRes.json(), password: 'NewStrongPassword456!',
+      lastEmail: () => sentEmails.at(-1), clock: () => now, advance: ms => { now += ms; },
+      withPasskey: process.argv.includes('--with-passkey'),
+    });
   }
 
   // 3. Native (Android) registration & login + demo namespace isolation

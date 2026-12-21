@@ -59,5 +59,5 @@
     <string name="browser_sign_in_start_over">最初からやり直す</string>
     <string name="pairing_qr_camera_permission_required">ペアリング用 QR コードのスキャンにはカメラ権限が必要です。</string>
     <string name="pairing_qr_decode_failed">QR コードを読み取れません。距離や角度を調整してください。</string>
-    <string name="pairing_qr_camera_start_failed">カメラを起動できませんでした：%1$s</string>
+    <string name="pairing_qr_camera_start_failed">カメラを利用できません。カメラの権限を確認するか、別の端末を使用してください。</string>
 </resources>

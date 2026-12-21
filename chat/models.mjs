@@ -302,7 +302,9 @@ export function parseModelCapabilities(entry, { source = 'upstream' } = {}) {
 
 function reasoningFromCapabilities(capabilities) {
   const effort = capabilities?.effort;
-  if (effort?.supported === true && Array.isArray(effort.levels) && effort.levels.length > 0) {
+  // Built-in choices can be offered even when a gateway did not declare support.
+  const selectable = effort?.supported === true || (effort?.source === 'builtin' && effort.supported !== false);
+  if (selectable && Array.isArray(effort.levels) && effort.levels.length > 0) {
     const defaultEffort = effort.levels.includes(effort.default)
       ? effort.default
       : (effort.levels.includes('medium') ? 'medium' : effort.levels[0]);
@@ -1339,7 +1341,8 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
           const known = OFFICIAL_CODEX_MODEL_CATALOG.find((model) => model.id === entry.id);
           const levels = known?.effortLevels || CODEX_DEFAULT_EFFORT_LEVELS;
           capabilities = { ...capabilities, effort: {
-            supported: true, levels: [...levels], default: 'medium', source: 'builtin',
+            supported: known ? true : capabilities.effort.supported,
+            levels: [...levels], default: 'medium', source: 'builtin',
           } };
         }
         return buildCodexModelRecord({

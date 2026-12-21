@@ -58,8 +58,13 @@
     <string name="ml_assistant_builtin">내장</string>
     <string name="ml_assistant_model">모델</string>
     <string name="ml_assistant_effort">추론 수준</string>
-    <string name="ml_assistant_note">내장 도우미는 외부 모델을 사용하지 않습니다.</string>
+    <string name="ml_assistant_note">모델과 추론 강도를 설정하려면 먼저 Codex 또는 Claude Code의 제공업체를 선택하세요.</string>
     <string name="ml_assistant_voice">음성 설정</string>
     <string name="ml_assistant_runtime_note">다음 질문부터 선택한 제공업체로 요청을 보냅니다. 제공업체를 바꿔도 이전 대화는 새 제공업체에 전달되지 않습니다.</string>
     <string name="ml_assistant_fixed_effort">이 모델은 추론 강도를 조절할 수 없습니다.</string>
+    <string name="ml_assistant_update">모델을 선택하려면 연결된 컴퓨터의 Ragent를 업데이트하세요.</string>
+    <string name="ml_assistant_save_failed">어시스턴트 설정을 컴퓨터에 저장할 수 없습니다.</string>
+    <string name="ml_tablet_empty_title">프로젝트 또는 대화 선택</string>
+    <string name="ml_tablet_empty_detail">왼쪽에서 대화 탭을 열어 시작하세요.</string>
+    <string name="ml_assistant_lookup_failed">어시스턴트 설정을 불러올 수 없습니다. 연결을 확인하고 다시 시도하세요.</string>
 </resources>

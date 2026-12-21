@@ -62,15 +62,22 @@ internal fun ConnectionSheet(
     val colors = LocalRagentColors.current
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    // Floating dialog windows may report zero navigation insets. Capture the
+    // activity's insets before changing windows and consume them only once.
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     Dialog(onDismissRequest = onClose, properties = DialogProperties(
         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
         CompositionLocalProvider(LocalContext provides context, LocalConfiguration provides configuration) {
-            AgentoSystemSafeArea {
+            AgentoEdgeToEdgeDialogWindow()
+            Box(Modifier.fillMaxSize()) {
                 AgentoModalBackgroundDim(0f)
-                AgentoFrostedModalBottomSheet(onDismissRequest = onClose, backdropLayer = null) {
+                AgentoFrostedModalBottomSheet(onDismissRequest = onClose, backdropLayer = null,
+                    edgeToEdgeBottom = true,
+                    modifier = Modifier.windowInsetsPadding(bars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
                     val close = LocalModalBottomSheetDismiss.current ?: onClose
                     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().align(Alignment.CenterHorizontally)
+                        .windowInsetsPadding(bars.only(WindowInsetsSides.Bottom))
                         .verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp,
                             bottom = if (welcome) 32.dp else 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -213,7 +220,7 @@ private fun FirstHeading(title: String) {
 @Composable
 internal fun FirstConnectionIntro(
     state: WebParityUiState?, label: String?, targetId: String?, isActive: Boolean,
-    onEvent: (WebParityEvent) -> Unit, onOpenSettings: () -> Unit,
+    onEvent: (WebParityEvent) -> Unit, onOpenSettings: () -> Unit, onChooseComputer: () -> Unit,
 ) {
     val colors = LocalRagentColors.current
     val choices = remember(state?.harnesses) {
@@ -231,7 +238,7 @@ internal fun FirstConnectionIntro(
             style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 26.sp))
         Spacer(Modifier.height(if (LocalConfiguration.current.screenHeightDp < 640) 20.dp else 44.dp))
         when {
-            state == null -> AgentoTextAction(stringResource(R.string.settings_choose_computer), onOpenSettings)
+            state == null -> AgentoTextAction(stringResource(R.string.settings_choose_computer), onChooseComputer)
             !state.providerHarnessesLoaded && busy -> AgentoProgress(modifier = Modifier.size(24.dp))
             choices.isEmpty() -> {
                 Text(stringResource(R.string.sp_provider_harness_status_unavailable), textAlign = TextAlign.Center,

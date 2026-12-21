@@ -80,6 +80,7 @@
     <string name="sp_edit_scheduled">編輯排程任務</string>
     <string name="sp_schedule">安排</string>
     <string name="sp_message">訊息</string>
+    <string name="sp_keep_schedule">分鐘數留空即可保留原時間 %1$s。</string>
     <string name="sp_minutes">多少分鐘後</string>
     <string name="sp_usage_unavailable">用量無法使用</string>
     <string name="sp_usage_unavailable_detail">尚無用量資料。</string>
@@ -139,4 +140,19 @@
     <string name="sp_claude_console_hint">在瀏覽器中登入 Claude Console，建立 API 金鑰，然後貼到這裡。</string>
     <string name="sp_claude_console_open">開啟 Claude Console</string>
     <string name="sp_claude_console_open_failed">無法開啟瀏覽器，請重試。</string>
+    <string name="sp_agent_new">建立智慧體</string>
+    <string name="sp_agent_edit">編輯智慧體</string>
+    <string name="sp_agent_empty">尚無智慧體</string>
+    <string name="sp_agent_hint">建立可重複使用的工作流程，或使用內建對話智慧體。</string>
+    <string name="sp_agent_start">開啟對話</string>
+    <string name="sp_agent_chat">對話</string>
+    <string name="sp_agent_email">郵件</string>
+    <string name="sp_agent_prompt">系統提示詞</string>
+    <string name="sp_agent_greeting">歡迎語</string>
+    <string name="sp_agent_advanced">進階設定</string>
+    <string name="sp_agent_less">收起進階設定</string>
+    <string name="sp_agent_skills">技能（用英文逗號分隔）</string>
+    <string name="sp_agent_message_json">單則訊息提示詞 JSON</string>
+    <string name="sp_agent_context_json">範本上下文 JSON</string>
+    <string name="sp_agent_policy_json">協作策略 JSON</string>
 </resources>

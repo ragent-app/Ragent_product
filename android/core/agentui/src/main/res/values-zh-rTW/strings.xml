@@ -106,6 +106,7 @@
     <string name="agentui_approval_mode">核准模式</string>
     <string name="agentui_approval_mode_next_message_hint">下一則生效</string>
     <string name="agentui_approval_mode_locked_hint">策略鎖定</string>
+    <string name="agentui_risk_mode_default">跟隨電腦</string>
     <string name="agentui_risk_mode_recommended">高危核准</string>
     <string name="agentui_risk_mode_safe">嚴格核准</string>
     <string name="agentui_risk_mode_conservative_auto">沙盒自動</string>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="sign_in_agreement_title">Accord de confidentialité et vocal</string>
-    <string name="sign_in_agreement_summary">En sélectionnant « Autoriser et continuer », vous acceptez la notice de confidentialité et le traitement vocal dans le cloud décrit ci-dessous. Vous pouvez retirer ce consentement dans les paramètres.</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">En continuant, vous acceptez la politique de confidentialité.</string>
 
     <string name="settings_voice">Reconnaissance vocale</string>
     <string name="settings_voice_summary">Reconnaissance vocale cloud et utilisation</string>
@@ -9,6 +9,7 @@
     <string name="voice_route_cloud">Reconnaissance dans le cloud</string>
     <string name="voice_cloud_ready">Disponible · %1$d min restantes ce mois-ci</string>
     <string name="voice_cloud_unavailable">La reconnaissance dans le cloud est indisponible</string>
+    <string name="voice_cloud_unlimited">Disponible · Durée mensuelle illimitée</string>
     <string name="voice_cloud_quota_exceeded">La limite mensuelle de reconnaissance dans le cloud est atteinte</string>
     <string name="voice_cloud_recording_too_long">Limitez les enregistrements à 20 secondes</string>
     <string name="voice_cloud_recording_invalid">L’enregistrement n’a pas pu être traité. Réessayez.</string>

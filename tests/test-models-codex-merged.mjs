@@ -114,18 +114,18 @@ const upstreamModels = {
   },
   'http://127.0.0.1:9/v1/models': {
     data: [
-      { id: 'gpt-5.6-sol', display_name: 'gpt-5.6-sol' },
-      { id: 'gpt-5.6-luna', display_name: 'gpt-5.6-luna' },
-      { id: 'gpt-5.4', display_name: 'gpt-5.4' },
-      { id: 'gpt-5.5', display_name: 'gpt-5.5' },
-      { id: 'gpt-5.4-mini', display_name: 'gpt-5.4-mini' },
       {
-        id: 'gpt-image-2',
-        display_name: 'gpt-image-2',
+        id: 'gpt-5.6-sol',
+        display_name: 'gpt-5.6-sol',
         supported_reasoning_levels: ['low', 'medium'],
         default_effort: 'low',
         supports_fast: true,
       },
+      { id: 'gpt-5.6-luna', display_name: 'gpt-5.6-luna' },
+      { id: 'gpt-5.4', display_name: 'gpt-5.4' },
+      { id: 'gpt-5.5', display_name: 'gpt-5.5' },
+      { id: 'gpt-5.4-mini', display_name: 'gpt-5.4-mini' },
+      { id: 'gpt-image-2', display_name: 'gpt-image-2' },
     ],
   },
   'https://opencode.ai/zen/v1/models': {
@@ -182,6 +182,10 @@ process.env.HOME = tempHome;
 process.env.RAGENT_INSTANCE_ROOT = tempHome;
 process.env.RAGENT_CONFIG_DIR = configDir;
 process.env.RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES = '1';
+// Keep the Linux broker socket below the Unix pathname limit and never
+// inherit a real provider home from a service running this suite.
+const originalProviderHomesDir = process.env.RAGENT_PROVIDER_HOMES_DIR;
+process.env.RAGENT_PROVIDER_HOMES_DIR = join(tempHome, 'p');
 process.env.RAGENT_HARNESS_ROOT = join(tempHome, 'harnesses');
 const originalPackagedHarnessRoot = process.env.RAGENT_PACKAGED_HARNESS_ROOT;
 process.env.RAGENT_PACKAGED_HARNESS_ROOT = binDir;
@@ -236,20 +240,20 @@ try {
   assert.equal(deepseekModel.capabilities.effort.source, 'builtin');
   assert.deepEqual(result.models.find((m) => m.id === 'gpt-5.6-luna@custom-gpt-5.6-luna').effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
   assert.equal(deepseekModel.capabilities.serviceTier.supportsFast, null, 'missing upstream fast metadata must stay unknown');
-  assert.equal(result.models.find((m) => m.id === 'gpt-5.6-sol@custom-gpt-5.6-luna').label, 'gpt-5.6-sol · Custom');
+  const customSol = result.models.find((m) => m.id === 'gpt-5.6-sol@custom-gpt-5.6-luna');
+  assert.equal(customSol.label, 'gpt-5.6-sol · Custom');
   assert.equal(result.models.find((m) => m.id === 'deepseek-v4-flash-free@opencode-go-chat-deepseek-v4-flash-free').label, 'deepseek-v4-flash-free · Zen Free');
   assert.equal(result.models.some((m) => m.id === 'gpt-5.4@custom-gpt-5.6-luna'), true, 'custom keeps gpt-5.4');
   assert.equal(result.models.some((m) => m.id === 'gpt-5.4@codex-official'), true, 'official discovery retains advertised models');
   assert.equal(result.models.some((m) => m.id === 'gpt-5.4@opencode-go-chat-deepseek-v4-flash-free'), false, 'zen filters gpt-5.4');
   assert.equal(result.models.some((m) => m.id === 'gpt-5.5@opencode-go-chat-deepseek-v4-flash-free'), false, 'zen filters gpt-5.5');
   assert.equal(result.models.some((m) => m.id === 'fallback-only@broken-upstream'), true, 'failed upstream falls back to configured model');
-  assert.equal(result.models.some((m) => m.id === 'gpt-image-2@codex-official-2'), false, 'API-key catalogs must not bleed into official rows');
-  assert.equal(result.models.some((m) => m.id === 'gpt-image-2@custom-gpt-5.6-luna'), true, 'API-key catalog stays scoped to its Native provider');
-  const customImage = result.models.find((m) => m.id === 'gpt-image-2@custom-gpt-5.6-luna');
-  assert.deepEqual(customImage.effortLevels, ['low', 'medium']);
-  assert.equal(customImage.capabilities.effort.source, 'upstream');
-  assert.equal(customImage.capabilities.serviceTier.supportsFast, true);
-  assert.deepEqual(customImage.serviceTiers, ['standard', 'fast']);
+  assert.equal(result.models.some((m) => m.id === 'gpt-5.6-sol@codex-official-2'), false, 'API-key catalogs must not bleed into official rows');
+  assert.equal(result.models.some((m) => m.id.startsWith('gpt-image-2@')), false, 'image-only models must not appear as Codex chat options');
+  assert.deepEqual(customSol.effortLevels, ['low', 'medium']);
+  assert.equal(customSol.capabilities.effort.source, 'upstream');
+  assert.equal(customSol.capabilities.serviceTier.supportsFast, true);
+  assert.deepEqual(customSol.serviceTiers, ['standard', 'fast']);
   assert.equal(fetchCalls.filter((url) => url.includes('/models')).length, 4, 'each API-key row probes its own endpoint');
 
   // Retry a previously failed official account after its failure cooldown,
@@ -299,6 +303,8 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
   Date.now = originalNow;
+  if (originalProviderHomesDir === undefined) delete process.env.RAGENT_PROVIDER_HOMES_DIR;
+  else process.env.RAGENT_PROVIDER_HOMES_DIR = originalProviderHomesDir;
   if (originalRecoveryFile === undefined) delete process.env.FIXTURE_MODEL_RECOVERY_FILE;
   else process.env.FIXTURE_MODEL_RECOVERY_FILE = originalRecoveryFile;
   process.env.PATH = originalPath;

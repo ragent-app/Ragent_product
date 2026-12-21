@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.andysagent.ragent.core.designsystem.AgentoSetupAction
 import com.andysagent.ragent.core.designsystem.AgentoAccountMark
+import com.andysagent.ragent.core.designsystem.AgentoWebGlyph
+import com.andysagent.ragent.core.designsystem.AgentoWebIcon
 import com.andysagent.ragent.core.designsystem.AgentoGuideHeader
 import com.andysagent.ragent.core.designsystem.AgentoShapes
 import com.andysagent.ragent.core.designsystem.RagentTheme
@@ -62,6 +64,7 @@ fun GoogleSignInGuideScreen(
     onLocalRuntime: () -> Unit = {},
     showLocalRuntime: Boolean = false,
     onRegisterRagent: (() -> Unit)? = null,
+    onContinueWithPasskey: (() -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
     val uriHandler = LocalUriHandler.current
@@ -76,7 +79,8 @@ fun GoogleSignInGuideScreen(
             val tileSize = if (tight) 68.dp else if (compact) 76.dp else 86.dp
             val actionGap = if (tight) 8.dp else if (compact) 10.dp else 12.dp
             // The 72 dp toolbar already includes 4 dp of the space above the tile.
-            val spacing = if (compact) maxHeight * .05f else (maxHeight * .08f).coerceAtMost(78.dp)
+            val spacing = if (onContinueWithPasskey != null) (maxHeight * .04f).coerceAtMost(40.dp)
+                else if (compact) maxHeight * .05f else (maxHeight * .08f).coerceAtMost(78.dp)
             Column(Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 AgentoGuideHeader(stringResource(R.string.welcome_back_to_connection), onBack)
@@ -103,10 +107,18 @@ fun GoogleSignInGuideScreen(
                         fontSize = 15.sp, lineHeight = 24.sp, letterSpacing = (-.3).sp),
                         color = colors.secondaryContent, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(if (tight) 23.dp else spacing - 2.dp))
+                    onContinueWithPasskey?.let { passkey ->
+                        AgentoSetupAction(stringResource(R.string.mfa_login), passkey, monochrome = true,
+                            modifier = Modifier.testTag("account-sign-in-passkey"),
+                            icon = { AgentoWebIcon(AgentoWebGlyph.Fingerprint, null, Modifier.size(24.dp), tint = colors.paper) })
+                        Spacer(Modifier.height(actionGap))
+                    }
                     onContinueWithDemo?.let { login ->
                         AgentoSetupAction(stringResource(R.string.first_login_ragent), login, monochrome = true,
+                            secondary = onContinueWithPasskey != null,
                             modifier = Modifier.testTag("account-sign-in-ragent"),
-                            icon = { AgentoAccountMark(24.dp, darkBackground = colors.primaryContent.red < .5f) })
+                            icon = { AgentoAccountMark(24.dp, darkBackground = if (onContinueWithPasskey == null)
+                                colors.primaryContent.red < .5f else colors.paper.red < .5f) })
                         Spacer(Modifier.height(actionGap))
                     }
                     AgentoSetupAction(stringResource(R.string.first_login_google), onContinue,

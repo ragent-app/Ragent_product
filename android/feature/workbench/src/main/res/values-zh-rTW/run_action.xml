@@ -1,4 +1,7 @@
 <resources>
+    <string name="run_action_provider_network_retry">正在重新連線至模型服務 · 第 %1$s 次</string>
+    <string name="run_action_provider_retry">正在重試模型請求 · 第 %1$s 次</string>
+    <string name="run_broker_unavailable">無法連線至 Codex。請重試，或點選加號，在執行設定中切換模型供應商。</string>
     <string name="run_action_delete">正在刪除 %1$s</string>
     <string name="run_action_done_delete">刪除了 %1$s</string>
     <string name="run_action_failed_delete">未能刪除 %1$s</string>

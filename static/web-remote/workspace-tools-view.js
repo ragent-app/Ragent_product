@@ -487,8 +487,12 @@ export function renderWorkspaceFilesPage(options) {
   const locations = new Map([['~', t('ws.files.home_dir')], ...projects.map(p => [p.folder, p.name || p.folder])]);
   let root = ui.initialWorkspace || projects[0]?.folder || '~';
   if (!locations.has(root)) locations.set(root, root);
-  let directory = '';
-  const enter = path => { directory = path; void ui.refresh(); };
+  let directory = options.initialDirectory || '';
+  const enter = path => {
+    directory = path;
+    options.onNavigate?.(root, path);
+    void ui.refresh();
+  };
 
   function preview(entry) {
     const url = '/api/workspace-files/content?workspace=' + encode(root) + '&path=' + encode(entry.path);

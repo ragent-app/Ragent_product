@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="sign_in_agreement_title">개인정보 및 음성 이용 동의</string>
-    <string name="sign_in_agreement_summary">“허용하고 계속”을 선택하면 개인정보 처리방침과 아래 설명된 클라우드 음성 처리에 동의합니다. 설정에서 음성 동의를 철회할 수 있습니다.</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">계속하면 개인정보 처리방침에 동의하게 됩니다.</string>
 
     <string name="settings_voice">음성 인식</string>
     <string name="settings_voice_summary">클라우드 음성 인식 및 사용량</string>
@@ -9,6 +9,7 @@
     <string name="voice_route_cloud">클라우드 음성 인식</string>
     <string name="voice_cloud_ready">사용 가능 · 이번 달 %1$d분 남음</string>
     <string name="voice_cloud_unavailable">클라우드 음성 인식을 사용할 수 없습니다</string>
+    <string name="voice_cloud_unlimited">사용 가능 · 월간 시간 제한 없음</string>
     <string name="voice_cloud_quota_exceeded">이번 달 클라우드 음성 인식 한도를 모두 사용했습니다</string>
     <string name="voice_cloud_recording_too_long">녹음은 20초 이내로 해 주세요</string>
     <string name="voice_cloud_recording_invalid">녹음을 처리할 수 없습니다. 다시 시도해 주세요.</string>

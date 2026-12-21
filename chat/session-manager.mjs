@@ -3358,12 +3358,13 @@ function scheduleObservedRunSync(runId, delayMs = 40) {
           && run.updatedAt !== current.lastRunUpdatedAt,
         );
         current.lastRunUpdatedAt = run?.updatedAt || current.lastRunUpdatedAt || null;
+        const retryChanged = (current.lastRetryAt || null) !== (run?.providerRetry?.since || null);
+        current.lastRetryAt = run?.providerRetry?.since || null;
         if (!run || isTerminalRunState(run.state)) {
           stopObservedRun(runId);
-        } else if (runUpdated && run.providerLiveness?.heartbeatAt) {
-          // Provider heartbeats intentionally do not create history events.
-          // Still invalidate the session so clients can distinguish a live
-          // process waiting on AgY output from a genuinely stale run.
+        } else if (retryChanged || (runUpdated && run.providerLiveness?.heartbeatAt)) {
+          // Heartbeats and retry transitions update live state without
+          // leaving stale diagnostic messages in the chat history.
           broadcastSessionInvalidation(current.sessionId);
         }
       } catch (error) {

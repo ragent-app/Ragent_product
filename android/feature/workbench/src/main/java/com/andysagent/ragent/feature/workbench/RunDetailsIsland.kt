@@ -374,7 +374,7 @@ private fun RunIslandCardContent(
     val summary = pendingRequest?.summary?.takeIf { it.isNotBlank() } ?: when (runMetrics.status) {
         AgentRunStatus.Working -> activitySummary?.takeIf { it.isNotBlank() }
             ?: stepTraces.lastOrNull { it.status == "running" }?.title
-        AgentRunStatus.Failed -> runMetrics.failureReason?.takeIf { it.isNotBlank() }
+        AgentRunStatus.Failed -> runMetrics.failureReason?.takeIf { it.isNotBlank() }?.let { presentRunNotice(it) }
         else -> null
     } ?: fallback
     Column(

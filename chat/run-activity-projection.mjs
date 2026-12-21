@@ -371,6 +371,20 @@ export function buildRunActivityProjection(displayEvents = [], options = {}) {
     }, pendingPrivilegedApproval.event);
   }
 
+  const retry = run.providerRetry;
+  if (!run.cancelRequested && ['network', 'upstream'].includes(retry?.reason)
+      && Number.isSafeInteger(retry.attempt) && retry.attempt > 0) {
+    const since = parseTimestamp(retry.since);
+    return present({
+      state: 'working', kind: 'provider_retry',
+      label: retry.reason === 'network' ? 'Reconnecting to the model provider' : 'Retrying model request',
+      providerRetry: { reason: retry.reason, attempt: retry.attempt },
+      detail: '', operationId: null, actionRequired: false, since,
+      elapsedMs: since ? Math.max(0, observedAt - since) : 0,
+      ...activityCapabilities(run),
+    }, null);
+  }
+
   const activeOperations = events
     .filter((event) => event?.type === 'operation'
       && ['running', 'waiting_approval'].includes(event.state)

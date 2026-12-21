@@ -58,8 +58,13 @@
     <string name="ml_assistant_builtin">内蔵</string>
     <string name="ml_assistant_model">モデル</string>
     <string name="ml_assistant_effort">推論の強度</string>
-    <string name="ml_assistant_note">内蔵アシスタントは外部モデルを使用しません。</string>
+    <string name="ml_assistant_note">モデルや推論の強度を設定するには、先に Codex または Claude Code のプロバイダーを選択してください。</string>
     <string name="ml_assistant_voice">音声設定</string>
     <string name="ml_assistant_runtime_note">次の質問から、選んだプロバイダに質問を送信します。切り替え前の会話は新しいプロバイダに送信されません。</string>
     <string name="ml_assistant_fixed_effort">このモデルでは推論の強度を調整できません。</string>
+    <string name="ml_assistant_update">モデルを選択するには、接続先の Ragent を更新してください。</string>
+    <string name="ml_assistant_save_failed">アシスタントの設定をパソコンに保存できませんでした。</string>
+    <string name="ml_tablet_empty_title">プロジェクトまたはチャットを選択</string>
+    <string name="ml_tablet_empty_detail">左側のチャットを開いて始めましょう。</string>
+    <string name="ml_assistant_lookup_failed">アシスタントの設定を読み込めません。接続を確認して再度お試しください。</string>
 </resources>

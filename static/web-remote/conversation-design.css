@@ -145,11 +145,12 @@
   display: flex;
   justify-content: center;
   width: min(100%,600px);
-  pointer-events: auto;
+  pointer-events: none;
   color: var(--rg-muted);
   font-size: 14px;
   margin-bottom: 4px;
 }
+.ctContext > button { pointer-events: auto; }
 .ctTarget { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; max-width: 100%; padding: 0 10px; gap: 6px; font-weight: 400; letter-spacing: -.28px; }
 .ctTarget svg { flex-shrink: 0; }
 .ctCompact { display: none; align-items: center; height: 44px; min-width: 0; max-width: 55%; color: var(--rg-muted); font-size: 14px; font-weight: 470; }
@@ -158,6 +159,15 @@
 .app-shell[data-keyboard-open=true] .ctContext { justify-content: space-between; gap: 8px; }
 .app-shell[data-keyboard-open=true] .ctTarget { max-width: 50%; padding: 0; }
 .app-shell[data-keyboard-open=true] .ctFirst { padding-block: 0; }
+/* On short screens, keep runtime and target controls together, outside the
+   scrolling examples. Only the visible buttons should intercept taps. */
+@media (max-height: 430px) {
+  .ctFirst .ctSetup { display: none; }
+  .ctCompact { display: inline-flex; }
+  .ctContext { justify-content: space-between; gap: 8px; }
+  .ctTarget { max-width: 50%; padding: 0; }
+  .ctFirst { padding-block: 0; }
+}
 
 /* Grow first along the line, then up. Measurement is independent of the animation. */
 .native-chat-root .agent-composer-host {
@@ -254,7 +264,11 @@
   padding: 0;
   z-index: 3;
 }
-.native-chat-root .agent-composer-shell[data-tall=true] .composer-body { min-height: 64px; }
+.native-chat-root .agent-composer-shell[data-tall=true]:not([data-fullscreen=true]) .composer-body {
+  /* Keep the top-right editor toggle clear of the 44px send hit area. */
+  min-height: 94px;
+}
+.native-chat-root .agent-composer-shell[data-tall=true]:not([data-fullscreen=true]) .composer-editor-wrap { align-self: center; }
 .native-chat-root .agent-composer-shell[data-tall=true] .composer-body .composer-editor-wrap { padding-bottom: 10px; }
 .native-chat-root .composer-attach-strip { padding-inline-end: 50px; }
 /* Keep the badge next to +, even when the editor moves above the rail. */
@@ -308,6 +322,16 @@
   padding-inline-start: 16px;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .native-chat-root .agent-composer-shell[data-plan-mode=false][data-fullscreen=false] .composer-body {
+    transition: min-height 195ms var(--chat-curve);
+  }
+  .native-chat-root .agent-composer-shell[data-plan-mode=false][data-fullscreen=false][data-tall=true] .composer-body {
+    transition-delay: 150ms;
+  }
+  .native-chat-root .agent-composer-shell[data-plan-mode=false][data-fullscreen=false][data-tall=true] .composer-inline-header,
+  .assistant-form.multi:not(.full) .assistant-expand {
+    animation: ctPlanExpand 100ms var(--rg-spring) 310ms backwards;
+  }
   .native-chat-root .agent-composer-shell[data-plan-mode=true]:not([data-fullscreen=true]) .composer-editor-wrap {
     transition: padding-block 175ms var(--chat-curve) 80ms, padding-inline-start 120ms var(--chat-curve);
   }
@@ -489,7 +513,7 @@
 .chat-picker-row > svg:first-child + span:not(.chat-row-value) { margin-inline-end: auto; }
 /* Give the model name the remaining space before wrapping a short label. */
 :is(.chat-picker-row, .composer-action-row) > span:has(+ .chat-row-value) {
-  flex-shrink: 0;
+  flex: none;
   max-inline-size: 55%;
   overflow-wrap: anywhere;
 }

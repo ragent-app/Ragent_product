@@ -9,6 +9,8 @@ import com.andysagent.ragent.core.network.ApiRequest
 import com.andysagent.ragent.core.network.ApiResponse
 import com.andysagent.ragent.core.network.ApiException
 import com.andysagent.ragent.core.domain.AccountDirectoryDevice
+import com.andysagent.ragent.core.domain.parseRuntimeModels
+import com.andysagent.ragent.core.model.RuntimeModelOption
 import com.andysagent.ragent.core.protocol.RagentProtocol
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -249,6 +251,7 @@ data class WebParityUiState(
     val fileContent: String? = null,
     val selectedFile: String? = null,
     val fileDirectory: String = "",
+    val filesProjectId: String? = null,
     val filePayload: WebFilePayload? = null,
     val triggers: List<WebTrigger> = emptyList(),
     val usageSummary: String? = null,
@@ -274,7 +277,7 @@ data class WebParityUiState(
 sealed interface WebParityEvent {
     data class SelectProviderInstance(val id: String?) : WebParityEvent
     data class RetryProviderInstance(val id: String) : WebParityEvent
-    data class OpenPage(val page: WebParityPage) : WebParityEvent
+    data class OpenPage(val page: WebParityPage, val filesProjectId: String? = null) : WebParityEvent
     data object Refresh : WebParityEvent
     data class SelectUsageDays(val days: Int) : WebParityEvent
     data class SelectUsageDate(val date: String) : WebParityEvent
@@ -337,12 +340,7 @@ sealed interface WebParityEvent {
         val id: String,
         val title: String,
         val text: String,
-        val delayMinutes: String,
-        val sessionId: String?,
-        val tool: String,
-        val model: String?,
-        val effort: String?,
-        val thinking: Boolean,
+        val delayMinutes: Long?,
     ) : WebParityEvent
     data class RetryTrigger(val id: String) : WebParityEvent
     data class DeleteTrigger(val id: String) : WebParityEvent
@@ -618,8 +616,11 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         request("POST", route)
     }
 
-    suspend fun loadFile(path: String, sessionId: String? = null): WebFilePayload {
-        val scope = sessionId?.takeIf(String::isNotBlank)?.let { "sessionId=${path(it)}" } ?: "workspace=~"
+    private fun filesScope(projectId: String?) =
+        projectId?.takeIf(String::isNotBlank)?.let { "projectId=${path(it)}" } ?: "workspace=~"
+
+    suspend fun loadFile(path: String, sessionId: String? = null, projectId: String? = null): WebFilePayload {
+        val scope = sessionId?.takeIf(String::isNotBlank)?.let { "sessionId=${path(it)}" } ?: filesScope(projectId)
         val response = execute(ApiRequest("GET", "/api/workspace-files/content?$scope&path=${path(path)}"))
         if (!response.isSuccessful) error("File could not be opened")
         val bytes = response.bodyBytes ?: response.body.toByteArray(Charsets.UTF_8)
@@ -671,7 +672,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
     ) {
         val validSessionId = sessionId?.trim().orEmpty()
         require(validSessionId.isNotBlank()) { "Open a session before scheduling follow-up work" }
-        val minutes = delayMinutes.toLongOrNull()?.coerceAtLeast(1) ?: 30L
+        val minutes = delayMinutes.trim().toLong().also { require(it > 0L) }
         request("POST", "/api/triggers", jsonObject {
             put("title", title.trim())
             put("text", text.trim())
@@ -877,9 +878,17 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         }
     }
 
-    internal suspend fun assistantProviders(): List<WebProvider> {
-        val installed = loadHarnesses().filter { it.installed && it.id in setOf("codex", "claude") }.map { it.id }
-        return loadProviders(includeQuota = false).filter { it.ready && it.enabled && it.agentType in installed }
+    internal suspend fun assistantProviders(): List<WebProvider> =
+        loadProviders(includeQuota = false).filter { it.ready && it.enabled && it.agentType in setOf("codex", "claude") }
+
+    internal suspend fun assistantModels(provider: WebProvider): List<RuntimeModelOption> {
+        val result = request("GET", "/api/models?tool=${path(provider.agentType)}&provider=${path(provider.id)}")
+        val models = parseRuntimeModels(provider.agentType, result, modelLevelsOnly = true)
+            .filter { it.provider == provider.id }
+        if (models.isEmpty() && (result["catalog"] as? JsonObject)?.string("status") == "unavailable") {
+            error("Model catalog unavailable")
+        }
+        return models
     }
 
     private suspend fun loadProviders(includeQuota: Boolean = true): List<WebProvider> = request("GET", "/api/native-providers")["providers"]?.jsonArray.orEmpty().mapNotNull { value ->
@@ -918,11 +927,11 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         )
     }
 
-    suspend fun loadWorkspaceFiles(directory: String = ""): List<WebFile> = loadFiles(directory)
+    suspend fun loadWorkspaceFiles(directory: String = "", projectId: String? = null): List<WebFile> = loadFiles(directory, projectId)
 
-    private suspend fun loadFiles(directory: String = ""): List<WebFile> {
+    private suspend fun loadFiles(directory: String = "", projectId: String? = null): List<WebFile> {
         val query = if (directory.isBlank()) "" else "&path=${path(directory)}"
-        val root = request("GET", "/api/workspace-files?workspace=~$query")
+        val root = request("GET", "/api/workspace-files?${filesScope(projectId)}$query")
         return buildList {
             root["directories"]?.jsonArray.orEmpty().forEach { value ->
                 val item = value.jsonObject
@@ -1111,7 +1120,12 @@ class WebParityViewModel(
                 refresh(WebParityPage.ModelProviders)
             }
             is WebParityEvent.OpenPage -> {
-                if (mutableState.value.page != event.page) invalidateFileReads()
+                if (mutableState.value.page != event.page || mutableState.value.filesProjectId != event.filesProjectId) {
+                    invalidateFileReads()
+                    hasLoadedPage = false
+                    mutableState.update { it.copy(filesProjectId = event.filesProjectId, fileDirectory = "",
+                        files = emptyList(), selectedFile = null, fileContent = null, filePayload = null) }
+                }
                 refresh(event.page)
             }
             WebParityEvent.Refresh -> mutableState.value.page?.let { refresh(it, preserveTargetId = loadedPageTargetId) }
@@ -1297,7 +1311,7 @@ class WebParityViewModel(
                 fileReadJob = viewModelScope.launch {
                     mutableState.update { it.copy(fileReadInProgress = true, selectedFile = event.path, filePayload = null, fileContent = null, error = null) }
                     try {
-                        val payload = repository.loadFile(event.path, event.sessionId)
+                        val payload = repository.loadFile(event.path, event.sessionId, mutableState.value.filesProjectId)
                         currentCoroutineContext().ensureActive()
                         if (generation == fileReadGeneration) mutableState.update {
                             it.copy(fileReadInProgress = false, filePayload = payload,
@@ -1334,17 +1348,13 @@ class WebParityViewModel(
             }
             is WebParityEvent.ToggleTrigger -> mutate { repository.updateTrigger(event.id, enabled = event.enabled) }
             is WebParityEvent.UpdateTrigger -> mutate {
-                val minutes = event.delayMinutes.toLongOrNull()?.coerceAtLeast(1) ?: 30L
+                // PATCH only the fields the editor controls. An unchanged delay
+                // preserves the exact original schedule and the source session.
                 repository.updateTrigger(
                     id = event.id,
                     title = event.title,
                     text = event.text,
-                    scheduledAt = Instant.now().plus(minutes, ChronoUnit.MINUTES).toString(),
-                    sessionId = event.sessionId,
-                    tool = event.tool,
-                    model = event.model,
-                    effort = event.effort,
-                    thinking = event.thinking,
+                    scheduledAt = event.delayMinutes?.let { Instant.now().plus(it, ChronoUnit.MINUTES).toString() },
                 )
             }
             is WebParityEvent.RetryTrigger -> mutate { repository.updateTrigger(event.id, enabled = true) }
@@ -1435,7 +1445,7 @@ class WebParityViewModel(
         folderReadJob = viewModelScope.launch {
             mutableState.update { it.copy(folderReadInProgress = true, error = null) }
             try {
-                val files = repository.loadWorkspaceFiles(path)
+                val files = repository.loadWorkspaceFiles(path, mutableState.value.filesProjectId)
                 currentCoroutineContext().ensureActive()
                 if (generation == folderReadGeneration) mutableState.update {
                     it.copy(folderReadInProgress = false, files = files, fileDirectory = path.trim('/'), statusMessage = "Folder loaded")
@@ -1592,6 +1602,7 @@ class WebParityViewModel(
                     harnessTargets = emptyList(),
                     devices = emptyList(),
                     files = emptyList(),
+                    fileDirectory = "",
                     fileContent = null,
                     filePayload = null,
                     selectedFile = null,
@@ -1617,8 +1628,8 @@ class WebParityViewModel(
                         harnesses = active?.harnesses.orEmpty(),
                         harnessTargets = targets.map { it.target },
                     )
-                } else if (page == WebParityPage.Files && directory.isNotBlank()) {
-                    WebParitySnapshot(files = repository.loadWorkspaceFiles(directory))
+                } else if (page == WebParityPage.Files) {
+                    WebParitySnapshot(files = repository.loadWorkspaceFiles(directory, mutableState.value.filesProjectId))
                 } else {
                     repository.load(
                         page = page,

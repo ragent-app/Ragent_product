@@ -371,11 +371,16 @@ export async function ensureAssistantCodexBroker({
   if (!isControlPlaneWindowsServiceMode()) {
     const socketPath = codexAppServerBrokerSocketPath(home);
     const separateRunner = process.platform === 'linux' && String(process.env.RAGENT_RUNNER_SAME_USER).trim() === '0';
-    if (await isCodexAppServerBrokerReady(socketPath, Math.min(1500, timeoutMs), {
-      expectedAccountDigest, expectedPolicyDigest: codexBrokerPolicyBindingDigest(),
-      expectedUid: process.platform === 'linux' && !separateRunner ? process.getuid?.() ?? null : null,
-      failOnAccessDenied: true, requireConclusive: true,
-    })) return socketPath;
+    try {
+      if (await isCodexAppServerBrokerReady(socketPath, Math.min(1500, timeoutMs), {
+        expectedAccountDigest, expectedPolicyDigest: codexBrokerPolicyBindingDigest(),
+        expectedUid: process.platform === 'linux' && !separateRunner ? process.getuid?.() ?? null : null,
+        failOnAccessDenied: true, requireConclusive: true, pendingMayWait: !separateRunner,
+      })) return socketPath;
+    } catch (error) {
+      // Only the locked single-owner startup below can verify a stale socket.
+      if (separateRunner || process.platform !== 'linux' || error?.cause?.code !== 'ECONNREFUSED') throw error;
+    }
     if (separateRunner) throw new Error('The separate runner must own the Codex broker');
   }
 

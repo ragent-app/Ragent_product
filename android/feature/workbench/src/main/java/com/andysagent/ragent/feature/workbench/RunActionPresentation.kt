@@ -10,6 +10,8 @@ import com.andysagent.ragent.core.timeline.RunActionUiState
 internal fun presentRunAction(action: RunActionUiState): String {
     val subject = presentActionSubject(action.presentationSubject.ifBlank { if (action.presentationVerb == "execute") "command" else "" })
     val text = when (action.presentationVerb) {
+        "provider_network_retry" -> stringResource(R.string.run_action_provider_network_retry, subject)
+        "provider_retry" -> stringResource(R.string.run_action_provider_retry, subject)
         "read" -> stringResource(R.string.run_action_read, subject)
         "list" -> stringResource(R.string.run_action_list, subject)
         "search" -> stringResource(R.string.run_action_search, subject)
@@ -35,6 +37,23 @@ internal fun presentRunAction(action: RunActionUiState): String {
         else -> action.sentence
     }
     return text
+}
+
+internal fun String.isBrokerFailure(): Boolean = contains("CODEX_BROKER_") || contains("CODEX_APP_SERVER_BROKER_") ||
+    contains("Cannot establish whether the existing Codex broker", ignoreCase = true)
+
+internal fun String.isRunCancellation(): Boolean = trim().lowercase().removePrefix("error:")
+    .trim().trimEnd('.', '!') in setOf("cancelled", "canceled")
+
+/** Limit translation to system messages, including older runs saved with a local socket path. */
+@Composable
+internal fun presentRunNotice(raw: String): String {
+    val text = raw.trim()
+    return when {
+        text.isRunCancellation() -> stringResource(R.string.ct_plan_cancelled)
+        text.isBrokerFailure() -> stringResource(R.string.run_broker_unavailable)
+        else -> raw
+    }
 }
 
 @Composable

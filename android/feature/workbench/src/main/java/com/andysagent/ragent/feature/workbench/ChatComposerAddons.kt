@@ -322,14 +322,17 @@ fun ComposerActionSheet(
                         subtitle = goalText.trim().takeIf { it.isNotEmpty() },
                         glyph = AgentoWebGlyph.TargetArrow,
                         checked = goalMode,
-                        onCheckedChange = onToggleGoalMode,
-                        onClick = {
-                            if (goalMode) {
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
                                 dismissSheet()
                                 onOpenGoalPanel()
                             } else {
-                                onToggleGoalMode(true)
+                                onToggleGoalMode(false)
                             }
+                        },
+                        onClick = {
+                            dismissSheet()
+                            onOpenGoalPanel()
                         },
                     )
                 }
@@ -1965,7 +1968,7 @@ fun AgentPanelModalBottomSheet(
                         )
                     }
                     Text(
-                        text = "Agents & apps",
+                        text = stringResource(R.string.settings_agents_title),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 17.sp,

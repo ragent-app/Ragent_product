@@ -164,6 +164,8 @@ fun TurnTimelineView(
     onQuickReplyAsyncFollowup: ((String, String) -> Unit)? = null,
     onRevisePlan: ((TimelineItem.Plan) -> Unit)? = null,
     actionablePlanId: String? = null,
+    onOpenRunSettings: (() -> Unit)? = null,
+    pendingAnswers: PendingAnswers = remember { PendingAnswers() },
 ) {
     val timelineUriHandler = LocalTimelineUriHandler.current ?: LocalUriHandler.current
     CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) {
@@ -234,6 +236,7 @@ fun TurnTimelineView(
                         } else if (item.asyncQuestions.isNotEmpty()) {
                             AsyncQuestionsCardContent(
                                 questions = item.asyncQuestions,
+                                answers = pendingAnswers,
                                 submittingIds = submittingAsyncQuestionIds,
                                 onSubmitReplies = { replies, note ->
                                     onSubmitAsyncQuestionReplies?.invoke(replies, note)
@@ -287,11 +290,19 @@ fun TurnTimelineView(
                     is TimelineItem.Notice -> {
                         val action = collaborationActions[item.id]
                         if (action != null) CollaborationActionRow(item.text, action, onOpenCollaborator)
-                        else if (item.text.isNotBlank()) Text(item.text)
+                        else if (item.text.isNotBlank()) {
+                            Text(presentRunNotice(item.text))
+                            if (isLastTurn && !runActive && item.text.isBrokerFailure() && onOpenRunSettings != null) {
+                                androidx.compose.material3.TextButton(onClick = onOpenRunSettings) {
+                                    Text(stringResource(R.string.chat_runtime_options))
+                                }
+                            }
+                        }
                     }
                 }
             } }
-            fun TimelineItem.alwaysVisible() = this is TimelineItem.Notice && id.startsWith("collaboration:")
+            fun TimelineItem.alwaysVisible() = this is TimelineItem.Notice &&
+                (id.startsWith("collaboration:") || text.isBrokerFailure() || text.isRunCancellation())
             if (processEntries.any { !it.alwaysVisible() }) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 36.dp)
                     .clickable { expanded = !expanded; userToggled = true }
@@ -1214,6 +1225,12 @@ fun TimelineArtifactBlock(
     }
 }
 
+// Legacy deliveries sometimes included a trailing Markdown delimiter.
+private val legacyFileDelivery = Regex("""^[^`]+\.[a-zA-Z0-9]{1,12}`$""")
+
+internal fun agentDeliveryDisplayName(name: String): String =
+    if (legacyFileDelivery.matches(name)) name.dropLast(1) else name
+
 /**
  * ResultBlock: Direct on content canvas, headings, paragraphs, code blocks.
  * NOT wrapped in thick cards or bubbles.
@@ -1232,7 +1249,8 @@ fun ResultBlock(
     pauseStreaming: Boolean = false,
     allowStreaming: Boolean = true,
 ) {
-    val displayText = displayAgentMessageText(message.text)
+    val displayText = if (message.role == TimelineRole.System) presentRunNotice(displayAgentMessageText(message.text))
+        else displayAgentMessageText(message.text)
     if (displayText.isBlank() && message.attachments.isEmpty()) return
     val baseLinkMetadata = remember(message.linkMetadata) { message.linkMetadata.toWebLinkMetaMap() }
     val resolvedLinkMetadata = rememberResolvedMessageLinkMetadata(
@@ -1283,7 +1301,12 @@ fun ResultBlock(
                         sizeBytes = att.sizeBytes ?: 0L,
                         previewUrl = att.downloadUrl ?: att.url,
                     )
-                    AttachmentThumbnailCard(attachment, onRemove = null,
+                    // The open/download callback must still receive the original attachment.
+                    val displayName = if (message.role == TimelineRole.Agent) {
+                        agentDeliveryDisplayName(attachment.name)
+                    } else attachment.name
+                    val thumbnail = if (displayName == attachment.name) attachment else attachment.copy(name = displayName)
+                    AttachmentThumbnailCard(thumbnail, onRemove = null,
                         maxWidth = 340.dp,
                         modifier = Modifier.clickable { openAttachment(attachment) })
                 }

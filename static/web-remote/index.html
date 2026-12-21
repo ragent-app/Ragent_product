@@ -53,11 +53,14 @@
       <header class="ob-nav"></header>
       <div class="ob-auth-heading">
         <div class="ob-brand"></div>
-        <h1 id="welcomeTitle">Ragent</h1>
+        <h1 id="welcomeTitle" tabindex="-1">Ragent</h1>
         <p class="ob-auth-copy"></p>
       </div>
       <div class="ob-auth-choices">
-        <button type="button" class="ob-main" data-ob="login" hidden></button>
+        <div class="ob-login-methods">
+          <button type="button" id="passkeyLoginBtn" class="ob-main" hidden></button>
+          <button type="button" class="ob-main" data-ob="login" hidden></button>
+        </div>
         <div id="googleButtonWrap" class="google-btn-slot"></div>
         <div class="ob-register"></div>
         <span class="ob-wait" role="status"></span>
@@ -74,12 +77,12 @@
 
           <form id="passwordLoginForm" class="login-form" hidden>
             <label class="field-group">
-              <span data-i18n="login.username">邮箱或账号</span>
-              <input id="loginUsername" name="username" autocomplete="username" data-i18n-placeholder="login.username_placeholder" placeholder="邮箱或账号" required maxlength="254">
+              <span data-i18n="login.username_placeholder">邮箱或账号</span>
+              <input id="loginUsername" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder=" " required maxlength="254">
             </label>
             <label class="field-group">
               <span data-i18n="login.password">密码</span>
-              <input id="loginPassword" name="password" type="password" autocomplete="current-password" data-i18n-placeholder="login.password" placeholder="密码" required maxlength="256">
+              <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder=" " required maxlength="256">
             </label>
             <button type="submit" id="passwordLoginBtn" class="pill-btn pill-btn-primary" data-i18n="login.submit">登录</button>
           </form>
@@ -87,22 +90,22 @@
           <form id="registerForm" class="login-form" hidden>
             <label class="field-group">
               <span data-i18n="login.email">邮箱</span>
-              <input id="registerEmail" name="email" type="email" autocomplete="email" placeholder="name@example.com" required maxlength="254">
+              <input id="registerEmail" name="email" type="email" autocomplete="email" placeholder=" " required maxlength="254">
             </label>
             <div class="code-input-row">
               <label class="field-group">
-                <span data-i18n="login.code">邮箱验证码</span>
-                <input id="registerCode" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" data-i18n-placeholder="login.code_placeholder" placeholder="6位验证码" required maxlength="6">
+                <span data-i18n="login.code_placeholder">6 位验证码</span>
+                <input id="registerCode" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" placeholder=" " required maxlength="6">
               </label>
               <button type="button" id="sendRegisterCodeBtn" class="pill-btn pill-btn-secondary code-send-btn" data-i18n="login.send_code">发送验证码</button>
             </div>
             <label class="field-group">
               <span data-i18n="login.new_password">设置密码（至少 10 位）</span>
-              <input id="registerPassword" name="password" type="password" autocomplete="new-password" data-i18n-placeholder="login.password" placeholder="密码" required minlength="10" maxlength="256">
+              <input id="registerPassword" name="password" type="password" autocomplete="new-password" placeholder=" " required minlength="10" maxlength="256">
             </label>
             <label class="field-group">
               <span data-i18n="login.display_name">昵称（可选）</span>
-              <input id="registerDisplayName" name="displayName" data-i18n-placeholder="login.display_name_placeholder" placeholder="如何称呼你" maxlength="80">
+              <input id="registerDisplayName" name="displayName" autocomplete="nickname" placeholder=" " maxlength="80">
             </label>
             <button type="submit" id="registerSubmitBtn" class="pill-btn pill-btn-primary" data-i18n="login.register_submit">注册并登录</button>
           </form>
@@ -110,18 +113,18 @@
           <form id="resetPasswordForm" class="login-form" hidden>
             <label class="field-group">
               <span data-i18n="login.email">邮箱</span>
-              <input id="resetEmail" name="email" type="email" autocomplete="email" placeholder="name@example.com" required maxlength="254">
+              <input id="resetEmail" name="email" type="email" autocomplete="email" placeholder=" " required maxlength="254">
             </label>
             <div class="code-input-row">
               <label class="field-group">
-                <span data-i18n="login.code">邮箱验证码</span>
-                <input id="resetCode" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" data-i18n-placeholder="login.code_placeholder" placeholder="6位验证码" required maxlength="6">
+                <span data-i18n="login.code_placeholder">6 位验证码</span>
+                <input id="resetCode" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" placeholder=" " required maxlength="6">
               </label>
               <button type="button" id="sendResetCodeBtn" class="pill-btn pill-btn-secondary code-send-btn" data-i18n="login.send_code">发送验证码</button>
             </div>
             <label class="field-group">
               <span data-i18n="login.new_password">新密码（至少 10 位）</span>
-              <input id="resetNewPassword" name="newPassword" type="password" autocomplete="new-password" data-i18n-placeholder="login.password" placeholder="新密码" required minlength="10" maxlength="256">
+              <input id="resetNewPassword" name="newPassword" type="password" autocomplete="new-password" placeholder=" " required minlength="10" maxlength="256">
             </label>
             <button type="submit" id="resetPasswordSubmitBtn" class="pill-btn pill-btn-primary" data-i18n="login.reset_submit">确认重置密码</button>
           </form>
@@ -129,8 +132,10 @@
 
         <div class="ob-form-links"></div>
       </div>
-      <p id="loginError" class="status-banner" role="status" aria-live="polite"></p>
-      <button type="button" class="ob-link" data-ob="retry" data-i18n="chat.retry_load" hidden></button>
+      <div class="ob-feedback">
+        <p id="loginError" class="status-banner" role="status" aria-live="polite" aria-atomic="true"></p>
+        <button type="button" class="ob-link" data-ob="retry" data-i18n="chat.retry_load" hidden></button>
+      </div>
       <a href="https://support.agentoncloud.com/privacy/" target="_blank" rel="noopener noreferrer" class="ob-privacy"></a>
     </section>
   </main>
@@ -200,8 +205,8 @@
                   <h2 id="projectDrillTitle" class="drill-title"></h2>
                   <p id="projectDrillSubtitle" class="drill-subtitle"></p>
                 </div>
-                <button type="button" id="projectSettingsBtn" class="icon-circle-btn" data-i18n-title="nav.new_chat" data-i18n-aria="nav.new_chat">
-                  <span data-icon="new-chat"></span>
+                <button type="button" id="projectSettingsBtn" class="icon-circle-btn" data-i18n-title="quick.more_actions" data-i18n-aria="quick.more_actions" aria-haspopup="dialog">
+                  <span data-icon="more"></span>
                 </button>
               </div>
 
@@ -386,8 +391,8 @@
       <div class="sheet-body">
         <ul id="connectSteps" class="progress-steps">
           <li data-stage="creating_rendezvous"><span class="step-dot"></span><span data-i18n="connect.stage.rendezvous">通过云端账号安全授权</span></li>
-          <li data-stage="authorizing_join"><span class="step-dot"></span><span data-i18n="connect.stage.handshake">验证电脑身份与端到端会话密钥</span></li>
-          <li data-stage="waiting_computer"><span class="step-dot"></span><span data-i18n="connect.stage.ice">建立加密 P2P / TURN 通道</span></li>
+          <li data-stage="authorizing_join"><span class="step-dot"></span><span data-i18n="connect.stage.authorize">确认设备连接权限</span></li>
+          <li data-stage="waiting_computer"><span class="step-dot"></span><span data-i18n="connect.stage.wait">等待电脑响应</span></li>
           <li data-stage="connecting_webrtc"><span class="step-dot"></span><span data-i18n="connect.stage.handshake">验证电脑身份与端到端会话密钥</span></li>
           <li data-stage="negotiating_capabilities"><span class="step-dot"></span><span data-i18n="connect.stage.ready">同步远程工作区</span></li>
         </ul>

@@ -45,6 +45,7 @@ import com.andysagent.ragent.core.agentui.AgentConnectionStatus
 import com.andysagent.ragent.core.designsystem.*
 import com.andysagent.ragent.core.model.OtherDeviceProject
 import com.andysagent.ragent.core.model.Project
+import com.andysagent.ragent.core.model.RemoteTarget
 import com.andysagent.ragent.core.model.Session
 import com.andysagent.ragent.core.model.SessionStatus
 import com.andysagent.ragent.core.navigation.AgentoWindowSizeClass
@@ -128,27 +129,7 @@ internal fun AssistantSettingsRows(state: WorkbenchUiState, onEvent: (WorkbenchE
         value = current?.label ?: stringResource(R.string.settings_provider_choose),
         onClick = { if (targets.isEmpty()) onEvent(WorkbenchEvent.OpenComputerSetup) else choosing = true })
     if (choosing) {
-        var select by remember { mutableStateOf<(() -> Unit)?>(null) }
-        ConnectionSheet(stringResource(R.string.ml_assistant_device),
-            onClose = { choosing = false; select?.invoke() }) {
-            val dismiss = LocalModalBottomSheetDismiss.current ?: { choosing = false }
-            Column(Modifier.fillMaxWidth()) {
-                targets.forEachIndexed { index, target ->
-                    val active = target == current && connected
-                    MobileList.Item(AgentoWebGlyph.Monitor, target.label.ifBlank { target.instanceId },
-                        index = index, count = targets.size + 1, selected = active, chevron = false,
-                        onClick = {
-                            if (!active) select = { onEvent(WorkbenchEvent.ConnectRemoteTarget(target.instanceId)) }
-                            dismiss()
-                        })
-                }
-                MobileList.Item(AgentoWebGlyph.MonitorPlus, stringResource(R.string.ragent_home_connect),
-                    index = targets.size, count = targets.size + 1,
-                    onClick = { select = { onEvent(WorkbenchEvent.OpenComputerSetup) }; dismiss() })
-            }
-            Text(stringResource(R.string.ragent_home_host_note), color = LocalRagentColors.current.secondaryContent,
-                style = MaterialTheme.typography.bodySmall)
-        }
+        AssistantComputerPicker(targets, current.takeIf { connected }, onEvent, onClose = { choosing = false })
     }
 }
 
@@ -243,6 +224,9 @@ fun HomeSurface(
     DisposableEffect(lifecycle, model, isActivePage) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) model?.closeVoiceButler()
+            if (event == Lifecycle.Event.ON_RESUME && denied &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            ) denied = false
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -288,22 +272,22 @@ fun HomeSurface(
     Column(
         Modifier.fillMaxSize().background(colors.paper).statusBarsPadding().imePadding()
             .windowInsetsPadding(remainingAppSystemBars().only(WindowInsetsSides.Bottom))
-            .padding(bottom = if (ime || editing || windowSizeClass != AgentoWindowSizeClass.Compact)
+            .padding(bottom = if (ime || editing)
                 RagentSpacing.Micro else RagentSizes.BottomNavigationClearance),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (!editing) {
             Row(Modifier.fillMaxWidth().heightIn(min = RagentSizes.CompactTopBar)
-                .padding(horizontal = RagentSpacing.Compact), verticalAlignment = Alignment.CenterVertically) {
+                .padding(horizontal = RagentSpacing.Compact),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f, fill = false).heightIn(min = RagentSpacing.TouchTarget)
                     .clickable(onClick = ::choose).padding(horizontal = RagentSpacing.Element),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(device?.label ?: stringResource(R.string.settings_choose_computer),
+                    MobileList.DeviceName(device?.label ?: stringResource(R.string.settings_choose_computer),
                         Modifier.weight(1f, fill = false), color = colors.primaryContent,
-                        style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = MaterialTheme.typography.titleSmall)
                     AgentoWebIcon(AgentoWebGlyph.ChevronDown, null, Modifier.size(RagentSizes.IconSmall), colors.secondaryContent)
                 }
-                Spacer(Modifier.weight(1f))
                 AgentoToolbarIconButton(onClick = onSettings,
                     contentDescription = stringResource(R.string.setup_assistant_settings)) {
                     AgentoWebIcon(AgentoWebGlyph.More, null, Modifier.size(RagentSizes.Icon), colors.primaryContent)
@@ -316,7 +300,8 @@ fun HomeSurface(
                         state = catalog, label = device?.label, targetId = state.activeRemoteTargetId,
                         isActive = isActivePage,
                         onEvent = { providerModel?.onEvent(it) },
-                        onOpenSettings = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ModelProviders, true)) },
+                        onOpenSettings = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Harnesses, true)) },
+                        onChooseComputer = ::choose,
                     )
                 } else if (firstReady && ready != null) {
                     FirstConnectionReady(ready, focused || ime || ui.draftText.isNotBlank(),
@@ -339,7 +324,7 @@ fun HomeSurface(
                         Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
                             color = colors.primaryContent, textAlign = TextAlign.Center)
                         if (!voice && prompt != null) {
-                            if (connected) Text(stringResource(R.string.ragent_home_unavailable),
+                            if (connected) Text(stringResource(ui.assistantUnavailableText()),
                                 color = colors.secondaryContent, textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.bodyMedium)
                             AgentoButton(text = stringResource(prompt), onClick = {
@@ -373,6 +358,10 @@ fun HomeSurface(
         if (error != null) {
             Text(error, Modifier.padding(RagentSpacing.Compact), color = colors.error,
                 textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, maxLines = 3)
+            if (denied) AgentoTextAction(stringResource(R.string.settings_title), {
+                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", context.packageName, null)))
+            })
             if (ui.assistantAvailable == false) AgentoTextAction(stringResource(R.string.ragent_home_retry), { model?.refreshHome() })
         }
         if (!showSetup && model != null && ui.assistantAvailable == true) {
@@ -407,29 +396,63 @@ fun HomeSurface(
         }
     }
     if (picking && isActivePage) {
-        AgentoFrostedModalBottomSheet(onDismissRequest = { picking = false }, backdropLayer = null) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(RagentSpacing.Gutter)) {
-                SettingsGroup(title = stringResource(R.string.settings_choose_computer)) {
-                    targets.forEach { target ->
-                        AgentoSettingRow(icon = AgentoWebGlyph.Monitor, title = target.label,
-                            trailing = { if (target == device && connected) AgentoWebIcon(
-                                AgentoWebGlyph.Check, null, Modifier.size(RagentSizes.Icon), colors.actionPrimary) },
-                            onClick = {
-                                picking = false
-                                if (target != device || !connected) onEvent(WorkbenchEvent.ConnectRemoteTarget(target.instanceId))
-                            })
-                    }
-                    AgentoSettingRow(icon = AgentoWebGlyph.MonitorPlus, title = stringResource(R.string.ragent_home_connect),
-                        showDivider = false, onClick = { picking = false; onEvent(WorkbenchEvent.OpenComputerSetup) })
-                }
-            }
-        }
+        AssistantComputerPicker(targets, device.takeIf { connected }, onEvent, onClose = { picking = false })
     }
     if (isActivePage && model != null) ui.pendingApprovalCard?.let { card ->
         ButlerVisualApprovalDialog(card, ui.approvalConfirmBusy, ui.approvalConfirmError,
             onConfirm = model::confirmPendingApproval, onDismiss = model::dismissVisualApprovalCard)
     }
     }
+}
+
+@Composable
+private fun AssistantComputerPicker(
+    targets: List<RemoteTarget>,
+    current: RemoteTarget?,
+    onEvent: (WorkbenchEvent) -> Unit,
+    onClose: () -> Unit,
+) {
+    var pending by remember { mutableStateOf<WorkbenchEvent?>(null) }
+    fun close() {
+        onClose()
+        pending?.let(onEvent)
+    }
+    ConnectionSheet(stringResource(R.string.ml_assistant_device), onClose = ::close) {
+        val dismiss = LocalModalBottomSheetDismiss.current ?: ::close
+        Column(Modifier.fillMaxWidth()) {
+            targets.forEachIndexed { index, target ->
+                val active = target.instanceId == current?.instanceId
+                MobileList.Item(AgentoWebGlyph.Monitor, target.label.ifBlank { target.instanceId },
+                    index = index, count = targets.size + 1, selected = active, chevron = false,
+                    onClick = {
+                        // A background connection leaves the previous computer's
+                        // assistant and provider catalog active. Switch the target.
+                        pending = if (active) null else WorkbenchEvent.SelectRemoteTarget(target.instanceId)
+                        dismiss()
+                    })
+            }
+            MobileList.Item(AgentoWebGlyph.MonitorPlus, stringResource(R.string.ragent_home_connect),
+                index = targets.size, count = targets.size + 1,
+                onClick = { pending = WorkbenchEvent.OpenComputerSetup; dismiss() })
+        }
+        Text(stringResource(R.string.ragent_home_host_note), color = LocalRagentColors.current.secondaryContent,
+            style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+// Older desktop versions included an unmatched Markdown delimiter in
+// the generated list of file deliveries. Keep ordinary replies and user text intact.
+private val fileDeliveryHeaders = setOf(
+    "Recent file deliveries", "最近交付的文件", "最近交付的檔案", "最近の納品ファイル",
+    "최근 전달된 파일", "Fichiers récemment livrés", "Archivos entregados recientemente",
+)
+
+private fun fileDeliveryDisplayText(response: String): String {
+    if ('`' !in response || response.substringBefore('\n').trim() !in fileDeliveryHeaders) return response
+    val lines = response.lines()
+    return lines.mapIndexed { index, line ->
+        if (index in 1 until lines.lastIndex) agentDeliveryDisplayName(line) else line
+    }.joinToString("\n")
 }
 
 @Composable
@@ -451,8 +474,9 @@ private fun AssistantTranscript(ui: ButlerUiState, busy: Boolean) {
                         SelectionContainer { Text(it, color = colors.primaryContent) }
                     }
                 }
-                turn.responseText?.takeIf(String::isNotBlank)?.let {
-                    SelectionContainer { Text(it, color = colors.primaryContent) }
+                turn.responseText?.takeIf(String::isNotBlank)?.let { response ->
+                    val display = remember(response) { fileDeliveryDisplayText(response) }
+                    SelectionContainer { Text(display, color = colors.primaryContent) }
                 }
             }
         }

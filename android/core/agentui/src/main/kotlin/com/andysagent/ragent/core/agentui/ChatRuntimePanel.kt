@@ -155,7 +155,7 @@ internal fun ChatRuntimePanel(
         "conservative-auto" to stringResource(R.string.agentui_risk_mode_conservative_auto),
         "full-auto" to stringResource(R.string.agentui_risk_mode_full_auto),
     )
-    val selectedMode = riskMode ?: "recommended"
+    val selectedMode = riskMode
     val stop = (effort.coerceIn(0f,1f) * levels.lastIndex.coerceAtLeast(0)).roundToInt()
     val motion = policy.preference == MotionPreference.Full
     val effortTitle = stringResource(R.string.agentui_thinking_effort)
@@ -229,7 +229,7 @@ internal fun ChatRuntimePanel(
                                         ConversationSheetAction(spec.inference, AgentoWebGlyph.SitePackage, identity.compactModelLabel,
                                             compact = anchored) { route = RunPage.Inference }
                                         ConversationSheetAction(spec.permission, AgentoWebGlyph.Shield,
-                                            modes.firstOrNull { it.first == selectedMode }?.second,
+                                            modes.firstOrNull { it.first == selectedMode }?.second ?: stringResource(R.string.agentui_risk_mode_default),
                                             compact = anchored) { route = RunPage.Permission }
                                     }
                                     RunPage.Inference -> {

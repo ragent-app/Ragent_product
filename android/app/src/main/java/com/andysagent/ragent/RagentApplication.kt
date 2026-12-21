@@ -15,6 +15,10 @@ import com.andysagent.ragent.core.auth.AndroidTemporaryAttachmentByteStore
 import com.andysagent.ragent.core.auth.AccountSessionChallenge
 import com.andysagent.ragent.core.auth.AccountSessionException
 import com.andysagent.ragent.core.auth.AccountSessionManager
+import com.andysagent.ragent.core.auth.AccountSessionEstablishment
+import com.andysagent.ragent.core.auth.RagentMfaProof
+import com.andysagent.ragent.core.auth.RagentMfaRequired
+import com.andysagent.ragent.core.auth.RagentPasskeyLogin
 import com.andysagent.ragent.core.auth.ClientConfigAccountSessionStore
 import com.andysagent.ragent.core.auth.PairingAuthenticator
 import com.andysagent.ragent.core.auth.PairingResult
@@ -848,8 +852,6 @@ class AndroidRuntimeGraph internal constructor(
     // Return only the target-owned transport, never the mutable foreground facade.
     internal fun existingTargetTransport(instanceId: String): com.andysagent.ragent.core.network.RagentTransport? =
         targetRuntimes[instanceId]?.takeIf { it.instanceId == instanceId }?.transport
-    internal fun existingTargetSessions(instanceId: String, transport: com.andysagent.ragent.core.network.RagentTransport?) =
-        targetRuntimes[instanceId]?.takeIf { it.instanceId == instanceId && it.transport === transport }?.sessions
     internal fun existingTargetEndpoint(instanceId: String): String? = targetRuntimes[instanceId]?.baseEndpoint
     @Volatile private var tabletChatTargetId: String? = null
     private val connectionUses = TargetConnectionLeases<TargetRuntime> { instanceId ->
@@ -1486,9 +1488,19 @@ class AndroidRuntimeGraph internal constructor(
             password = password,
             alias = accountDeviceAlias,
         )
-        val resolvedEmail = establishment.email ?: trimmed.lowercase()
+        return saveRagentProfile(establishment, trimmed)
+    }
+
+    suspend fun finishRagentVerification(pending: RagentMfaRequired, proof: RagentMfaProof) =
+        saveRagentProfile(accountSessions.finishRagentVerification(pending, proof))
+
+    suspend fun finishPasskeyLogin(login: RagentPasskeyLogin, credential: kotlinx.serialization.json.JsonObject) =
+        saveRagentProfile(accountSessions.finishRagentPasskeyLogin(login, credential))
+
+    private suspend fun saveRagentProfile(establishment: AccountSessionEstablishment, email: String? = null): GoogleAccountProfile {
+        val resolvedEmail = establishment.email ?: email?.lowercase()
         return GoogleAccountProfile(
-            displayName = resolvedEmail.substringBefore('@'),
+            displayName = resolvedEmail?.substringBefore('@'),
             email = resolvedEmail,
             photoUrl = null,
         ).also {

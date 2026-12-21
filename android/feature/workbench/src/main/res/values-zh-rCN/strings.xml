@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="local_runtime_entry">使用本机运行环境</string>
-    <string name="sign_in_agreement_title">隐私与语音使用协议</string>
-    <string name="sign_in_agreement_summary">点击“允许并继续”，即表示你同意隐私声明，并同意按以下说明进行云端语音处理。你可以在设置中撤回语音同意。</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">继续即表示你同意隐私说明。</string>
 
     <string name="settings_voice">语音识别</string>
     <string name="settings_voice_summary">云端语音识别和用量</string>
@@ -10,6 +10,7 @@
     <string name="voice_route_cloud">云端识别</string>
     <string name="voice_cloud_ready">可用 · 本月剩余 %1$d 分钟</string>
     <string name="voice_cloud_unavailable">云端识别暂不可用</string>
+    <string name="voice_cloud_unlimited">可用 · 每月时长不限</string>
     <string name="voice_cloud_quota_exceeded">本月云端语音识别额度已用完</string>
     <string name="voice_cloud_recording_too_long">录音请控制在 20 秒以内</string>
     <string name="voice_cloud_recording_invalid">录音无法处理，请重试。</string>

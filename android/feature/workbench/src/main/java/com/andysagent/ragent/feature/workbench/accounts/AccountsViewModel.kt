@@ -3,6 +3,7 @@ package com.andysagent.ragent.feature.workbench.accounts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.andysagent.ragent.core.auth.RagentMfaClient
 import com.andysagent.ragent.core.domain.AccountsRepository
 import com.andysagent.ragent.core.domain.AccountsRepositoryException
 import com.andysagent.ragent.core.domain.AccountPermissionPolicy
@@ -114,6 +115,7 @@ class AccountsViewModel(
     private val joinWithAccountComputer: (suspend (targetInstanceId: String) -> Unit)? = null,
     private val revokeAccountDevice: (suspend (deviceId: String) -> Unit)? = null,
     private val logoutAccountSession: (suspend () -> Unit)? = null,
+    internal val mfa: RagentMfaClient? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(
         GoogleAccountUiState(
@@ -691,8 +693,9 @@ class AccountsViewModelFactory(
     private val joinWithAccountComputer: (suspend (targetInstanceId: String) -> Unit)? = null,
     private val revokeAccountDevice: (suspend (deviceId: String) -> Unit)? = null,
     private val logoutAccountSession: (suspend () -> Unit)? = null,
+    private val mfa: RagentMfaClient? = null,
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T =
-        AccountsViewModel(repository, identityStore, accountSessionStateSource, joinWithAccountComputer, revokeAccountDevice, logoutAccountSession) as T
+        AccountsViewModel(repository, identityStore, accountSessionStateSource, joinWithAccountComputer, revokeAccountDevice, logoutAccountSession, mfa) as T
 }

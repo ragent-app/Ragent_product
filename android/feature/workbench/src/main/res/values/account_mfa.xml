@@ -1,0 +1,23 @@
+<resources>
+    <string name="mfa_login">Sign in with a passkey</string>
+    <string name="mfa_title">Two-step verification</string>
+    <string name="mfa_passkey">Passkey</string>
+    <string name="mfa_email">Email code</string>
+    <string name="mfa_totp">Authenticator app</string>
+    <string name="mfa_system_prompt">Follow the prompts on your device.</string>
+    <string name="mfa_explain">After entering your password, verify with any enabled method. A passkey also lets you sign in directly.</string>
+    <string name="mfa_choose">Choose one method to verify your identity.</string>
+    <string name="mfa_totp_setup">Scan this QR code or enter the key in your authenticator app. Then enter its six-digit code.</string>
+    <string name="mfa_create">Create a passkey</string>
+    <string name="mfa_use">Use passkey</string>
+    <string name="mfa_verify">Verify</string>
+    <string name="mfa_active">On</string>
+    <string name="mfa_inactive">Off</string>
+    <string name="mfa_disable">Turn off</string>
+    <string name="mfa_enable">Set up</string>
+    <string name="mfa_enable_password">Enter your Ragent password to set up this method.</string>
+    <string name="mfa_disable_password">Enter your Ragent password to turn off this method. If it is your only method, two-step verification will be turned off.</string>
+    <string name="mfa_expired">Verification expired. Start again.</string>
+    <string name="mfa_failed">Could not verify. Try again.</string>
+    <string name="mfa_passkey_unavailable">No matching passkey is available. Try another method.</string>
+</resources>

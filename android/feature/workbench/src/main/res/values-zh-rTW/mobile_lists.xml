@@ -58,8 +58,13 @@
     <string name="ml_assistant_builtin">內建</string>
     <string name="ml_assistant_model">模型</string>
     <string name="ml_assistant_effort">思考強度</string>
-    <string name="ml_assistant_note">內建助手不會呼叫外部模型。</string>
+    <string name="ml_assistant_note">內建助手不使用外部模型。若要設定模型與思考強度，請先選擇 Codex 或 Claude Code 的模型供應商。</string>
     <string name="ml_assistant_voice">語音設定</string>
     <string name="ml_assistant_runtime_note">從下一則起，助手會將你的問題傳給所選供應商。切換供應商時，不會轉傳先前的對話。</string>
     <string name="ml_assistant_fixed_effort">此模型不支援調整思考強度。</string>
+    <string name="ml_assistant_update">請更新電腦版 Ragent 後再選擇模型。</string>
+    <string name="ml_assistant_save_failed">無法將助理設定儲存到電腦。</string>
+    <string name="ml_tablet_empty_title">選擇專案或對話</string>
+    <string name="ml_tablet_empty_detail">從左側的「對話」開始。</string>
+    <string name="ml_assistant_lookup_failed">無法讀取助理設定，請檢查連線後再試。</string>
 </resources>

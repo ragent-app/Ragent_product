@@ -443,6 +443,9 @@ fun AgentoModalBackgroundDim(
     }
 }
 
+// In-window sheets may live in just one tablet pane. Include nested sheets and dismissal.
+val LocalModalSheetCount = compositionLocalOf<androidx.compose.runtime.MutableIntState?> { null }
+
 val LocalModalBottomSheetDismiss = compositionLocalOf<(() -> Unit)?> { null }
 
 /** Keep the page sharp beneath a dim scrim. The sheet owns its surface and
@@ -464,6 +467,11 @@ fun AgentoFrostedModalBottomSheet(
     val motion = LocalMotionPolicy.current.preference
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     val defaultSlidePx = with(density) { 720.dp.toPx() }
+    val sheetCount = LocalModalSheetCount.current
+    androidx.compose.runtime.DisposableEffect(sheetCount) {
+        if (sheetCount != null) sheetCount.intValue++
+        onDispose { if (sheetCount != null) sheetCount.intValue-- }
+    }
 
     val animProgress = remember { Animatable(if (motion == MotionPreference.None) 1f else 0f) }
     var isDismissing by remember { mutableStateOf(false) }

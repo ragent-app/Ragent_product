@@ -352,9 +352,10 @@ class PairingOnboardingViewModel(
             return
         }
         val invitation = runCatching { parsePairingUri(uri) }.getOrNull()
-        if (!accountSessionReady && invitation?.version != 4) {
+        if (!accountSessionReady && invitation != null && invitation.version != 4) {
             pendingPairingUri = uri
             mutableState.value = mutableState.value.copy(
+                mode = PairingOnboardingMode.ConnectComputer,
                 open = true,
                 step = PairingOnboardingStep.GoogleRequired,
                 errorMessage = null,

@@ -108,7 +108,7 @@ fun DemoEnvironmentSurface(
             Box(Modifier.weight(1f)) {
                 // During account discovery the full-screen lookup already owns the progress UI.
                 // A slow or failed connection can still surface its recovery actions.
-                val connecting = testAccount && connection != null && !connection.ready && !connectionDismissed
+                val connecting = testAccount && connection?.active == true && !connection.ready && !connectionDismissed
                 val showConnection = connecting && (!lookupInProgress || connection?.takingLonger == true ||
                     connection?.phase == DemoConnectionPhase.Unavailable)
                 val showComputerRecovery = !connecting && computerRecovery != null && !computerRecoveryDismissed &&

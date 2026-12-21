@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="local_runtime_entry">Use a runtime on this device</string>
-    <string name="sign_in_agreement_title">Privacy and voice agreement</string>
-    <string name="sign_in_agreement_summary">By selecting “Allow and continue”, you agree to the Privacy Notice and consent to cloud voice processing as described below. You can revoke voice consent in settings.</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">Continue to agree to the Privacy Notice.</string>
 
     <string name="settings_voice">Voice recognition</string>
     <string name="settings_voice_summary">Cloud speech recognition and usage</string>
@@ -10,6 +10,7 @@
     <string name="voice_route_cloud">Cloud recognition</string>
     <string name="voice_cloud_ready">Available · %1$d min left this month</string>
     <string name="voice_cloud_unavailable">Cloud recognition is unavailable</string>
+    <string name="voice_cloud_unlimited">Available · No monthly time limit</string>
     <string name="voice_cloud_quota_exceeded">Monthly cloud recognition limit reached</string>
     <string name="voice_cloud_recording_too_long">Keep recordings under 20 seconds</string>
     <string name="voice_cloud_recording_invalid">The recording could not be processed. Please try again.</string>

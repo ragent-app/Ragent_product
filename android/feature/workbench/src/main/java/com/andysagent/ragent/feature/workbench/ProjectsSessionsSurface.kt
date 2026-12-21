@@ -255,7 +255,7 @@ internal fun SessionsSurface(
                     CatalogAction(AgentoWebGlyph.Edit, R.string.project_list_rename, "project-list-rename",
                         enabled = !projectActionPending) { menuProject = project; dialogMode = "project-rename" },
                     CatalogAction(AgentoWebGlyph.File, R.string.settings_workspace_files, "project-list-files") {
-                        onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files, returnToOrigin = true))
+                        onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files, returnToOrigin = true, projectId = project.id))
                     },
                     CatalogAction(AgentoWebGlyph.Monitor, R.string.settings_workspace_tools, "project-list-computer") {
                         onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.ComputerConfiguration, returnToOrigin = true))
@@ -391,8 +391,8 @@ private fun CompactProjectsSurface(
                             if (connected) stateDescription = status
                         },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(computer, Modifier.weight(1f, fill = false), color = colors.secondaryContent, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(
+                        MobileList.DeviceName(computer, Modifier.weight(1f, fill = false), color = colors.secondaryContent,
+                            style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = (-.35).sp))
                         AgentoWebIcon(AgentoWebGlyph.ChevronDown, null, Modifier.size(13.dp), colors.secondaryContent)
                     }
@@ -599,7 +599,7 @@ private fun CompactProjectSessionsSurface(
     val computer = activeComputerDisplayName(state.activeRemoteTargetId, state.remoteTargets, state.computers,
         stringResource(R.string.projects_this_device))
     val newSession = { onEvent(WorkbenchEvent.OpenNewSession(project.id)) }
-    val fileBrowser = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files, returnToOrigin = true)) }
+    val fileBrowser = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Files, returnToOrigin = true, projectId = project.id)) }
     val compact by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
     Box(modifier.fillMaxSize().background(colors.canvas).pullRefresh(refresh)) {
         Column(Modifier.fillMaxSize().imePadding()) {

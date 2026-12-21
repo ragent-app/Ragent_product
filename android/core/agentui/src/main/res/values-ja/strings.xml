@@ -106,6 +106,7 @@
     <string name="agentui_approval_mode">承認モード</string>
     <string name="agentui_approval_mode_next_message_hint">次のメッセージから</string>
     <string name="agentui_approval_mode_locked_hint">ポリシー固定</string>
+    <string name="agentui_risk_mode_default">パソコンの既定値</string>
     <string name="agentui_risk_mode_recommended">要承認</string>
     <string name="agentui_risk_mode_safe">厳格承認</string>
     <string name="agentui_risk_mode_conservative_auto">保護実行</string>

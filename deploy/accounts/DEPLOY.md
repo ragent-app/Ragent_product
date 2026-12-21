@@ -18,6 +18,39 @@ cd /opt/ragent-accounts/current/app
 
 The migration runner uses `RAGENT_ACCOUNTS_DATABASE_URL`; keep that value in the protected environment file and never print it in command output or logs. After switching the release, verify `/healthz`, `/readyz`, and the account routes through the configured HTTPS base URL.
 
+## Ragent account sign-in
+
+Apply migration `052_ragent_account_mfa` before enabling the new Accounts
+service. It adds the account's verification settings and a unique index on
+the discoverable passkey ID. Account deletion removes those settings with the
+password credential. Once users have enabled a factor, keep a factor-aware
+version of Accounts running. Rolling back to a password-only service would
+skip the second step. The down migration refuses to drop active factors.
+
+The service encrypts authenticator seeds with a separate 32-byte key.
+On a single host, the default key is stored beside the signing key with the
+additional suffix `.mfa` and created on first authenticator enrollment.
+Retain that file across releases and signing-key rotations. Back it up
+separately from the database. Alternatively, provision a stable base64-encoded
+32-byte key through `RAGENT_ACCOUNTS_MFA_ENCRYPTION_KEY` before enrollment.
+Use the same key on each replica. Route each login and setup flow to the same
+process because pending challenges expire in memory. Email enrollment and
+sign-in use the existing transactional mail sender.
+
+Publish the matching Web Remote bundle at `https://app.agentoncloud.com`,
+including the hidden directory `.well-known`. Serve both `assetlinks.json`
+and `webauthn` there as `application/json` without redirects or a fallback
+HTML document. The production relying party is `app.agentoncloud.com`.
+The phone sign-in page at `https://ragent.agentoncloud.com` uses WebAuthn
+Related Origin Requests. Android accepts the Play App Signing certificate and
+the GitHub APK certificate listed in Digital Asset Links. Keep the server
+origin allowlist synchronized with those certificates.
+
+Before enabling sign-in, run `node tests/test-ragent-account-registration.mjs
+--with-passkey` from a development checkout with Chromium installed. The
+optional `CHROME_PATH` selects a local Chrome installation. Also verify each
+signed Android distribution against its published domain association.
+
 ## Android cloud notifications
 
 Migration `049_account_push` adds the cloud notification tables, including

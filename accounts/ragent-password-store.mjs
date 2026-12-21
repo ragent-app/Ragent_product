@@ -26,6 +26,23 @@ function createError(code, message, statusCode = 400) {
   return Object.assign(new Error(message), { code, statusCode });
 }
 
+// Both stores return newest first. Use the same time window for enforcing
+// the limit and telling a second browser when it can request another code.
+function enforceEmailCooldown(recent, nowMs) {
+  if (!recent.length) return;
+  const created = entry => new Date(entry.created_at ?? entry.createdAt).getTime();
+  const latest = recent[0];
+  const nextSend = (latest.consumed_at ?? latest.consumedAt) ? 0 : created(latest) + EMAIL_CODE_COOLDOWN_MS;
+  const hourly = recent.length >= EMAIL_CODE_MAX_PER_HOUR;
+  if (!hourly && !(nextSend > nowMs)) return;
+  const error = hourly
+    ? createError('ragent_auth_code_rate_limited', 'Too many verification emails requested. Try again later.', 429)
+    : createError('ragent_auth_code_cooldown', 'Please wait before requesting another verification code.', 429);
+  const allowedAt = hourly ? Math.max(nextSend, created(recent[EMAIL_CODE_MAX_PER_HOUR - 1]) + 3600000) : nextSend;
+  error.retryAfterSeconds = Math.max(1, Math.ceil((allowedAt - nowMs) / 1000));
+  throw error;
+}
+
 function sha256(value) {
   return createHash('sha256').update(String(value || '')).digest('hex');
 }
@@ -152,9 +169,36 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
   return Object.freeze({
     async checkReady() {
       return transaction(async (client) => {
-        await client.query('select account_id from ragent_password_credentials limit 0');
+        await client.query('select account_id, mfa_state from ragent_password_credentials limit 0');
         await client.query('select verification_id from account_email_verifications limit 0');
         return true;
+      });
+    },
+
+    // Serialize changes, OTP consumption and WebAuthn signature counters per account.
+    async withLoginFactors({ accountId, passkeyId }, operation) {
+      return transaction(async (client) => {
+        const result = await client.query(
+          `select c.account_id, c.password_updated_at, c.email_normalized, c.mfa_state, a.name, a.provider_subject
+           from ragent_password_credentials c join accounts a on a.account_id = c.account_id
+           where a.provider = 'ragent' and a.deletion_requested_at is null and ${passkeyId
+             ? "c.mfa_state ? 'passkey' and c.mfa_state #>> '{passkey,id}' = $1"
+             : 'c.account_id = $1'}
+           for update of c`, [passkeyId || accountId],
+        );
+        const row = result.rows[0];
+        if (!row) return null;
+        const state = row.mfa_state;
+        const before = JSON.stringify(state);
+        const value = await operation({
+          accountId: row.account_id, provider: 'ragent', providerSubject: row.provider_subject,
+          email: row.email_normalized, name: row.name,
+        }, state, new Date(row.password_updated_at).toISOString());
+        if (JSON.stringify(state) !== before) {
+          await client.query('update ragent_password_credentials set mfa_state = $1 where account_id = $2',
+            [JSON.stringify(state), row.account_id]);
+        }
+        return value;
       });
     },
 
@@ -166,7 +210,6 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
       const nowMs = clock();
       const nowIso = new Date(nowMs).toISOString();
       const hourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
-      const cooldownAfterIso = new Date(nowMs - EMAIL_CODE_COOLDOWN_MS).toISOString();
       const expiresAtIso = new Date(nowMs + EMAIL_CODE_TTL_MS).toISOString();
       const codeHash = hashEmailVerificationCode({ email: normalizedEmail, purpose, code });
 
@@ -200,13 +243,7 @@ export function createPostgresRagentPasswordStore({ pool, schema = 'public', clo
           [normalizedEmail, purpose, hourAgoIso],
         )).rows;
 
-        if (recent.length >= EMAIL_CODE_MAX_PER_HOUR) {
-          throw createError('ragent_auth_code_rate_limited', 'Too many verification emails requested. Try again later.', 429);
-        }
-        const latest = recent[0];
-        if (latest && !latest.consumed_at && new Date(latest.created_at).toISOString() > cooldownAfterIso) {
-          throw createError('ragent_auth_code_cooldown', 'Please wait before requesting another verification code.', 429);
-        }
+        enforceEmailCooldown(recent, nowMs);
 
         await client.query(
           `insert into account_email_verifications
@@ -471,6 +508,26 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
       return true;
     },
 
+    async withLoginFactors({ accountId, passkeyId }, operation) {
+      return store.mutate(async (draft) => {
+        const credentials = getCreds(draft);
+        const row = credentials.find(item => passkeyId
+          ? item.mfaState?.passkey?.id === passkeyId : item.accountId === accountId);
+        const account = row && draft.accounts?.find(item => item.accountId === row.accountId
+          && item.provider === 'ragent' && !item.deletionRequestedAt);
+        if (!account) return null;
+        const state = row.mfaState ??= {};
+        const value = await operation({
+          accountId: account.accountId, provider: 'ragent', providerSubject: account.providerSubject,
+          email: row.emailNormalized, name: account.name,
+        }, state, row.passwordUpdatedAt);
+        if (state.passkey && credentials.some(item => item !== row && item.mfaState?.passkey?.id === state.passkey.id)) {
+          throw createError('ragent_mfa_invalid', 'This passkey is already registered.', 409);
+        }
+        return value;
+      });
+    },
+
     async issueEmailCode({ email, purpose, code, requestIpHash = '' }) {
       const normalizedEmail = normalizeRagentEmail(email);
       if (!['register', 'reset_password'].includes(purpose)) {
@@ -499,13 +556,7 @@ export function createStoreBackedRagentPasswordStore({ store, clock = Date.now }
             && Date.parse(item.createdAt || '') >= nowMs - 60 * 60 * 1000)
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-        if (recent.length >= EMAIL_CODE_MAX_PER_HOUR) {
-          throw createError('ragent_auth_code_rate_limited', 'Too many verification emails requested. Try again later.', 429);
-        }
-        const latest = recent[0];
-        if (latest && !latest.consumedAt && Date.parse(latest.createdAt) > nowMs - EMAIL_CODE_COOLDOWN_MS) {
-          throw createError('ragent_auth_code_cooldown', 'Please wait before requesting another verification code.', 429);
-        }
+        enforceEmailCooldown(recent, nowMs);
 
         draft.accountEmailVerifications.push({
           verificationId: randomUUID(),

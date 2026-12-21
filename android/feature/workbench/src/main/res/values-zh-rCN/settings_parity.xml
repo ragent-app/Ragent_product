@@ -115,6 +115,7 @@
     <string name="sp_edit_scheduled">编辑计划任务</string>
     <string name="sp_schedule">安排</string>
     <string name="sp_message">消息</string>
+    <string name="sp_keep_schedule">分钟数留空即可保留原时间 %1$s。</string>
     <string name="sp_minutes">多少分钟后</string>
     <string name="sp_usage_unavailable">用量不可用</string>
     <string name="sp_usage_unavailable_detail">暂无用量数据。</string>
@@ -224,4 +225,19 @@
     <string name="usage_by_tool">按工具分布</string>
     <string name="usage_by_model">按模型分布</string>
     <string name="usage_cache_badge">缓存 %1$s</string>
+    <string name="sp_agent_new">创建智能体</string>
+    <string name="sp_agent_edit">编辑智能体</string>
+    <string name="sp_agent_empty">暂无智能体</string>
+    <string name="sp_agent_hint">创建可重复使用的工作流，或使用内置对话智能体。</string>
+    <string name="sp_agent_start">打开会话</string>
+    <string name="sp_agent_chat">对话</string>
+    <string name="sp_agent_email">邮件</string>
+    <string name="sp_agent_prompt">系统提示词</string>
+    <string name="sp_agent_greeting">欢迎语</string>
+    <string name="sp_agent_advanced">高级配置</string>
+    <string name="sp_agent_less">收起高级配置</string>
+    <string name="sp_agent_skills">技能（用英文逗号分隔）</string>
+    <string name="sp_agent_message_json">单条消息提示词 JSON</string>
+    <string name="sp_agent_context_json">模板上下文 JSON</string>
+    <string name="sp_agent_policy_json">协作策略 JSON</string>
 </resources>

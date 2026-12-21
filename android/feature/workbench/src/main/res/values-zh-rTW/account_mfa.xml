@@ -1,0 +1,23 @@
+<resources>
+    <string name="mfa_login">使用通行密鑰登入</string>
+    <string name="mfa_title">兩步驟驗證</string>
+    <string name="mfa_passkey">通行密鑰</string>
+    <string name="mfa_email">電子郵件驗證碼</string>
+    <string name="mfa_totp">驗證器應用程式</string>
+    <string name="mfa_system_prompt">請依照系統提示操作。</string>
+    <string name="mfa_explain">輸入密碼後，任選一種已啟用的方式驗證。也可直接使用通行密鑰登入。</string>
+    <string name="mfa_choose">請選擇一種方式確認身分。</string>
+    <string name="mfa_totp_setup">使用驗證器掃描 QR 碼或輸入密鑰，再填入產生的六位數驗證碼。</string>
+    <string name="mfa_create">建立通行密鑰</string>
+    <string name="mfa_use">使用通行密鑰</string>
+    <string name="mfa_verify">驗證</string>
+    <string name="mfa_active">已啟用</string>
+    <string name="mfa_inactive">未啟用</string>
+    <string name="mfa_disable">停用</string>
+    <string name="mfa_enable">設定</string>
+    <string name="mfa_enable_password">輸入 Ragent 帳號密碼，設定此驗證方式。</string>
+    <string name="mfa_disable_password">輸入 Ragent 帳號密碼以停用此方式。如果這是唯一的驗證方式，兩步驟驗證也會停用。</string>
+    <string name="mfa_expired">驗證已過期，請重新開始。</string>
+    <string name="mfa_failed">驗證未通過，請再試一次。</string>
+    <string name="mfa_passkey_unavailable">沒有可用的通行密鑰，請嘗試其他方式。</string>
+</resources>

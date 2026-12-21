@@ -48,6 +48,7 @@ fun AgentoCredentialForm(
     backLabel: String = closeLabel,
     footer: @Composable ColumnScope.() -> Unit = {},
     afterSubmit: @Composable ColumnScope.() -> Unit = {},
+    compactAccountHeader: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalRagentColors.current
@@ -67,6 +68,7 @@ fun AgentoCredentialForm(
             AgentoSystemSafeArea {
                 val account = icon == AgentoWebGlyph.RagentBrand
                 val short = configuration.screenHeightDp < 760
+                val compact = account && compactAccountHeader
                 val keyboard = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
                 val codex = icon == AgentoWebGlyph.MarkCodex
                 val glyph = if (codex) { if (short) 56.dp else 66.dp } else if (short) 44.dp else 52.dp
@@ -85,29 +87,29 @@ fun AgentoCredentialForm(
                             if (!account) AgentoSetupClose(closeLabel, onClose, enabled = !busy)
                         }
                         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                            .padding(horizontal = 20.dp).padding(bottom = if (compact) 10.dp else 24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             if (!account || !keyboard) {
-                                Spacer(Modifier.height(if (account) 28.dp else if (short || keyboard) 16.dp else 44.dp))
-                                if (account) Box(Modifier.size(50.dp, 54.dp), contentAlignment = Alignment.Center) {
-                                    AgentoAccountMark(50.dp)
+                                Spacer(Modifier.height(if (compact) 4.dp else if (account) 28.dp else if (short || keyboard) 16.dp else 44.dp))
+                                if (account) Box(Modifier.size(50.dp, if (compact) 36.dp else 54.dp), contentAlignment = Alignment.Center) {
+                                    AgentoAccountMark(if (compact) 34.dp else 50.dp)
                                 } else AgentoWebIcon(icon, null, Modifier.size(glyph), tint = colors.primaryContent)
-                                Spacer(Modifier.height(if (account) 19.dp else if (codex) 12.dp else 16.dp))
+                                Spacer(Modifier.height(if (compact) 8.dp else if (account) 19.dp else if (codex) 12.dp else 16.dp))
                             }
                             Text(title, modifier = Modifier.semantics { heading() }, textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = if (account) 30.sp else 26.sp,
                                     lineHeight = if (account) 36.sp else MaterialTheme.typography.headlineSmall.lineHeight,
                                     fontWeight = FontWeight.SemiBold, letterSpacing = (-.85).sp),
                                 color = colors.primaryContent)
-                            if (subtitle.isNotBlank()) Text(subtitle, Modifier.padding(top = if (account) 10.dp else 8.dp),
+                            if (subtitle.isNotBlank()) Text(subtitle, Modifier.padding(top = if (compact) 4.dp else if (account) 10.dp else 8.dp),
                                 color = colors.secondaryContent, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp,
                                     lineHeight = if (account) 24.sp else MaterialTheme.typography.bodyMedium.lineHeight),
                                 textAlign = TextAlign.Center)
-                            Spacer(Modifier.height(if (account) { if (keyboard) 16.dp else 28.dp } else if (short || keyboard) 24.dp else 48.dp))
+                            Spacer(Modifier.height(if (compact) 10.dp else if (account) { if (keyboard) 16.dp else 28.dp } else if (short || keyboard) 24.dp else 48.dp))
                             content()
-                            if (account) Column(Modifier.fillMaxWidth().padding(top = 20.dp),
+                            if (account) Column(Modifier.fillMaxWidth().padding(top = if (compact) 10.dp else 20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp), content = actions)
+                                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp), content = actions)
                         }
                         if (!account) Column(Modifier.fillMaxWidth().heightIn(max = 196.dp).verticalScroll(rememberScrollState())
                             .padding(horizontal = 20.dp).padding(top = 8.dp, bottom = when {

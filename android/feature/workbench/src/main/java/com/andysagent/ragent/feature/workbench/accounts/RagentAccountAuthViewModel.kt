@@ -3,6 +3,9 @@ package com.andysagent.ragent.feature.workbench.accounts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.andysagent.ragent.core.auth.AccountSessionException
+import com.andysagent.ragent.core.auth.RagentMfaProof
+import com.andysagent.ragent.core.auth.RagentMfaRequired
+import com.andysagent.ragent.core.auth.RagentPasskeyLogin
 import com.andysagent.ragent.core.domain.GoogleAccountProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -10,8 +13,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
-enum class RagentAuthMode { SignIn, Register, ResetPassword }
+enum class RagentAuthMode { SignIn, Register, ResetPassword, Passkey }
 
 enum class RagentAuthError {
     Credentials,
@@ -28,6 +32,9 @@ enum class RagentAuthError {
     Network,
     HostNotFound,
     ExistingConnections,
+    VerificationExpired,
+    VerificationFailed,
+    PasskeyUnavailable,
     Failed,
 }
 
@@ -45,6 +52,7 @@ data class RagentAccountAuthUiState(
     val infoCodeSent: Boolean = false,
     val infoPasswordReset: Boolean = false,
     val error: RagentAuthError? = null,
+    val verification: RagentMfaRequired? = null,
     val signedInProfile: GoogleAccountProfile? = null,
 ) {
     val canSendCode: Boolean
@@ -52,8 +60,9 @@ data class RagentAccountAuthUiState(
 
     val canSubmit: Boolean
         get() {
-            if (busy || sendingCode) return false
+            if (busy || sendingCode || verification != null) return false
             return when (mode) {
+                RagentAuthMode.Passkey -> false
                 RagentAuthMode.SignIn -> {
                     val id = identifier.trim()
                     if (id.contains("@")) {
@@ -88,22 +97,34 @@ class RagentAccountAuthViewModel(
     private val sendCode: suspend (email: String, purpose: String) -> Int,
     private val register: suspend (email: String, code: String, password: String, displayName: String) -> GoogleAccountProfile,
     private val resetPassword: suspend (email: String, code: String, newPassword: String) -> Unit,
+    private val verifyLogin: (suspend (RagentMfaRequired, RagentMfaProof) -> GoogleAccountProfile)? = null,
+    private val finishPasskey: (suspend (RagentPasskeyLogin, JsonObject) -> GoogleAccountProfile)? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(RagentAccountAuthUiState())
     val state = mutableState.asStateFlow()
     private var submitJob: Job? = null
     private var codeJob: Job? = null
     private var cooldownJob: Job? = null
+    private var passwordToOffer: String? = null
+    private var expiryJob: Job? = null
+
+    private fun clearPending() {
+        passwordToOffer = null
+        expiryJob?.cancel()
+        cooldownJob?.cancel()
+        codeJob?.cancel()
+    }
 
     fun open(initialMode: RagentAuthMode = RagentAuthMode.SignIn) {
         if (!mutableState.value.busy) {
+            clearPending()
             mutableState.value = RagentAccountAuthUiState(open = true, mode = initialMode)
         }
     }
 
     fun selectMode(mode: RagentAuthMode) {
         val current = mutableState.value
-        if (current.busy || current.sendingCode || current.mode == mode) return
+        if (current.busy || current.sendingCode || current.mode == mode || current.verification != null) return
         mutableState.value = current.copy(
             mode = mode,
             password = "",
@@ -164,15 +185,13 @@ class RagentAccountAuthViewModel(
 
     fun dismiss() {
         if (!mutableState.value.busy) {
-            codeJob?.cancel()
-            cooldownJob?.cancel()
+            clearPending()
             mutableState.value = RagentAccountAuthUiState()
         }
     }
 
     fun consumeSuccess() {
-        codeJob?.cancel()
-        cooldownJob?.cancel()
+        clearPending()
         mutableState.value = RagentAccountAuthUiState()
     }
 
@@ -195,7 +214,7 @@ class RagentAccountAuthViewModel(
             } catch (error: Exception) {
                 mutableState.value = mutableState.value.copy(
                     sendingCode = false,
-                    error = mapError(error),
+                    error = accountAuthError(error),
                 )
             }
         }
@@ -203,7 +222,7 @@ class RagentAccountAuthViewModel(
 
     fun signInWithSavedPassword(identifier: String, password: String) {
         val current = mutableState.value
-        if (!current.open || current.mode != RagentAuthMode.SignIn || current.busy) return
+        if (!current.open || current.mode != RagentAuthMode.SignIn || current.busy || current.verification != null) return
         val input = current.copy(identifier = identifier, password = password, error = null)
         if (!input.canSubmit) {
             mutableState.value = current.copy(password = "", error = RagentAuthError.Credentials)
@@ -220,6 +239,7 @@ class RagentAccountAuthViewModel(
         submitJob = viewModelScope.launch {
             try {
                 when (input.mode) {
+                    RagentAuthMode.Passkey -> return@launch
                     RagentAuthMode.SignIn -> {
                         val profile = signIn(input.identifier.trim(), input.password)
                         cooldownJob?.cancel()
@@ -249,6 +269,22 @@ class RagentAccountAuthViewModel(
                 }
                 val identifier = if (input.mode == RagentAuthMode.SignIn) input.identifier else input.email
                 onPasswordAccepted?.invoke(identifier.trim(), input.password)
+            } catch (pending: RagentMfaRequired) {
+                clearPending()
+                // Manual passwords are offered to the system only after the second
+                // factor succeeds. Do not retain an Activity or a saved password.
+                passwordToOffer = input.password.takeIf { onPasswordAccepted != null }
+                val identifier = input.identifier
+                mutableState.value = RagentAccountAuthUiState(open = true, identifier = identifier, verification = pending)
+                expiryJob = viewModelScope.launch {
+                    val expiresAt = java.time.Instant.parse(pending.verification.expiresAt)
+                    delay((expiresAt.toEpochMilli() - System.currentTimeMillis()).coerceIn(0L, 600_000L))
+                    passwordToOffer = null
+                    if (!mutableState.value.busy && mutableState.value.verification === pending) {
+                        mutableState.value = RagentAccountAuthUiState(open = true, identifier = identifier,
+                            error = RagentAuthError.VerificationExpired)
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 mutableState.value = RagentAccountAuthUiState()
                 throw cancelled
@@ -256,8 +292,54 @@ class RagentAccountAuthViewModel(
                 mutableState.value = mutableState.value.copy(
                     busy = false,
                     password = "",
-                    error = mapError(error),
+                    error = accountAuthError(error),
                 )
+            }
+        }
+    }
+
+    fun returnToPassword() {
+        val current = mutableState.value
+        if (current.busy) return
+        clearPending()
+        mutableState.value = RagentAccountAuthUiState(open = true, identifier = current.identifier)
+    }
+
+    fun verify(proof: RagentMfaProof, offerSave: (String, String) -> Unit) {
+        val input = mutableState.value
+        val pending = input.verification ?: return
+        if (proof.id != pending.verification.id) return
+        completeLogin {
+            val profile = requireNotNull(verifyLogin)(pending, proof)
+            passwordToOffer?.let { offerSave(input.identifier.trim(), it) }
+            profile
+        }
+    }
+
+    fun finishPasskeyLogin(login: RagentPasskeyLogin, credential: JsonObject) {
+        if (mutableState.value.mode != RagentAuthMode.Passkey) return
+        completeLogin { requireNotNull(finishPasskey)(login, credential) }
+    }
+
+    private fun completeLogin(operation: suspend () -> GoogleAccountProfile) {
+        val input = mutableState.value
+        if (!input.open || input.busy || submitJob?.isActive == true) return
+        mutableState.value = input.copy(busy = true, error = null)
+        submitJob = viewModelScope.launch {
+            try {
+                val profile = operation()
+                clearPending()
+                mutableState.value = RagentAccountAuthUiState(signedInProfile = profile)
+            } catch (cancelled: CancellationException) {
+                clearPending()
+                mutableState.value = RagentAccountAuthUiState()
+                throw cancelled
+            } catch (error: Exception) {
+                val reason = accountAuthError(error)
+                if (reason == RagentAuthError.VerificationExpired && input.verification != null) {
+                    clearPending()
+                    mutableState.value = RagentAccountAuthUiState(open = true, identifier = input.identifier, error = reason)
+                } else mutableState.value = input.copy(error = reason)
             }
         }
     }
@@ -273,33 +355,39 @@ class RagentAccountAuthViewModel(
             }
         }
     }
+}
 
-    private fun mapError(error: Exception): RagentAuthError {
-        val sessionError = error as? AccountSessionException
-        // OkHttpRagentTransport deliberately strips request URLs and exception
-        // messages. Match only its fixed diagnostic for a failed host lookup.
-        if (sessionError?.statusCode == 0 && sessionError.code == "NETWORK_ERROR" &&
-            sessionError.message == "Network request failed (UnknownHostException)") return RagentAuthError.HostNotFound
-        return when (sessionError?.code) {
-            "account_session_response_invalid" -> RagentAuthError.Failed
-            "demo_existing_connections" -> RagentAuthError.ExistingConnections
-            "ragent_auth_email_taken" -> RagentAuthError.EmailTaken
-            "ragent_auth_email_invalid" -> RagentAuthError.InvalidEmail
-            "ragent_auth_password_invalid" -> RagentAuthError.InvalidPassword
-            "ragent_auth_code_invalid" -> RagentAuthError.InvalidCode
-            "ragent_auth_code_expired" -> RagentAuthError.ExpiredCode
-            "ragent_auth_code_cooldown" -> RagentAuthError.CodeCooldown
-            "ragent_auth_code_locked", "ragent_auth_account_locked" -> RagentAuthError.AccountLocked
-            "ragent_auth_email_unavailable", "ragent_auth_email_delivery_failed" -> RagentAuthError.EmailUnavailable
-            "ragent_auth_registration_unavailable", "ragent_auth_unavailable" -> RagentAuthError.Unavailable
-            else -> when (sessionError?.statusCode) {
-                400, 401 -> RagentAuthError.Credentials
-                403, 404, 501 -> RagentAuthError.Unavailable
-                409 -> RagentAuthError.EmailTaken
-                429 -> RagentAuthError.RateLimited
-                0, 408, 502, 503, 504 -> RagentAuthError.Network
-                else -> RagentAuthError.Failed
-            }
+internal fun accountAuthError(error: Exception): RagentAuthError {
+    val sessionError = error as? AccountSessionException
+    // OkHttpRagentTransport deliberately strips request URLs and exception
+    // messages. Match only its fixed diagnostic for a failed host lookup.
+    if (sessionError?.statusCode == 0 && sessionError.code == "NETWORK_ERROR" &&
+        sessionError.message == "Network request failed (UnknownHostException)") return RagentAuthError.HostNotFound
+    return when (sessionError?.code) {
+        "ragent_mfa_invalid" -> RagentAuthError.VerificationFailed
+        "account_session_already_signed_in", "account_session_superseded",
+        "ragent_mfa_expired", "account_session_expired", "owner_auth_transaction_expired",
+        "owner_auth_account_session_expired", "owner_auth_account_session_consumed" -> RagentAuthError.VerificationExpired
+        "ragent_mfa_rate_limited" -> RagentAuthError.RateLimited
+        "ragent_mfa_unavailable" -> RagentAuthError.Unavailable
+        "ragent_passkey_invalid", "ragent_passkey_unavailable" -> RagentAuthError.PasskeyUnavailable
+        "account_session_response_invalid" -> RagentAuthError.Failed
+        "demo_existing_connections" -> RagentAuthError.ExistingConnections
+        "ragent_auth_email_taken" -> RagentAuthError.EmailTaken
+        "ragent_auth_email_invalid" -> RagentAuthError.InvalidEmail
+        "ragent_auth_password_invalid" -> RagentAuthError.InvalidPassword
+        "ragent_auth_code_invalid" -> RagentAuthError.InvalidCode
+        "ragent_auth_code_expired" -> RagentAuthError.ExpiredCode
+        "ragent_auth_code_cooldown" -> RagentAuthError.CodeCooldown
+        "ragent_auth_code_locked", "ragent_auth_account_locked" -> RagentAuthError.AccountLocked
+        "ragent_auth_email_unavailable", "ragent_auth_email_delivery_failed" -> RagentAuthError.EmailUnavailable
+        "ragent_auth_registration_unavailable", "ragent_auth_unavailable" -> RagentAuthError.Unavailable
+        else -> when (sessionError?.statusCode) {
+            400, 401 -> RagentAuthError.Credentials
+            403, 404, 501 -> RagentAuthError.Unavailable
+            429 -> RagentAuthError.RateLimited
+            0, 408, 502, 503, 504 -> RagentAuthError.Network
+            else -> RagentAuthError.Failed
         }
     }
 }

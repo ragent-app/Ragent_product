@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="sign_in_agreement_title">プライバシーと音声利用への同意</string>
-    <string name="sign_in_agreement_summary">「許可して続行」を選択すると、プライバシー通知と以下のクラウド音声処理に同意します。音声への同意は設定で取り消せます。</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">続行するとプライバシーに関するお知らせに同意したことになります。</string>
 
     <string name="settings_voice">音声認識</string>
     <string name="settings_voice_summary">クラウド音声認識と使用量</string>
@@ -9,6 +9,7 @@
     <string name="voice_route_cloud">クラウド音声認識</string>
     <string name="voice_cloud_ready">利用可能 · 今月あと %1$d 分</string>
     <string name="voice_cloud_unavailable">クラウド音声認識は利用できません</string>
+    <string name="voice_cloud_unlimited">利用可能 · 月間の時間制限なし</string>
     <string name="voice_cloud_quota_exceeded">今月のクラウド音声認識上限に達しました</string>
     <string name="voice_cloud_recording_too_long">録音は 20 秒以内にしてください</string>
     <string name="voice_cloud_recording_invalid">録音を処理できませんでした。もう一度お試しください。</string>

@@ -7,6 +7,10 @@ import { pearl, startMeter, stopMeter } from './assistant-art.js';
 
 const VOICE = '/api/responsibilities/voice/sessions';
 const READ_KEY = 'ragent.assistant.readVoice';
+export function assistantUnavailableKey(capabilities) {
+  if (!capabilities || !Object.keys(capabilities).length) return 'assistant.lookup_failed';
+  return capabilities.assistantHome === false ? 'assistant.offline' : 'assistant.runtime_update';
+}
 export function speechEnabled() { return localStorage.getItem(READ_KEY) !== 'off'; }
 export function toggleSpeech() { localStorage.setItem(READ_KEY, speechEnabled() ? 'off' : 'on'); }
 
@@ -34,7 +38,7 @@ function confirmationFor(card) {
   return { path: endpoint.path, payload };
 }
 
-export function createAssistant({ mount, state, connect, configure, openTools, newProject, startChat, openSheet, closeSheet, showToast, pushHistoryLayer }) {
+export function createAssistant({ mount, state, connect, configure, verifyOwner, openTools, newProject, startChat, openSheet, closeSheet, showToast, pushHistoryLayer }) {
   const el = (tag, cls, content = '') => {
     const node = document.createElement(tag);
     node.className = cls;
@@ -63,7 +67,8 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
   const heading = el('h1', '');
   const hints = el('div', 'assistant-hints');
   const guide = el('p', 'assistant-guide');
-  const next = action('assistant-setup', () => !ready() ? connect() : startChat(chosen));
+  const needsOwner = () => verifyOwner && ready() && state.capabilities.assistantHome === false;
+  const next = action('assistant-setup', () => !ready() ? connect() : needsOwner() ? verifyOwner() : startChat(chosen));
   const choices = el('section', 'assistant-tools');
   const firstModel = action('assistant-first-model', configure);
   const firstActions = el('div', 'assistant-first-actions');
@@ -73,7 +78,7 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
   function askOrStart(text) {
     completed.add(host);
     if (available()) void send(text, false);
-    else showToast(t('assistant.offline'));
+    else showToast(t(assistantUnavailableKey(state.capabilities)));
   }
   const runtime = createAssistantRuntime({ state, request, openSheet, closeSheet, showToast,
     changed(identity, hasChoice) {
@@ -174,9 +179,9 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
     }
     next.hidden = connecting || voice || choosing || prepared || available();
     next.classList.toggle('new-chat', ready() && !available());
-    next.textContent = t(ready() ? 'nav.new_chat' : 'assistant.connect');
+    next.textContent = t(needsOwner() ? 'assistant.verify_owner' : ready() ? 'nav.new_chat' : 'assistant.connect');
     guide.hidden = !choosing && next.hidden;
-    guide.textContent = t(choosing ? 'assistant.setup' : ready() ? 'assistant.offline'
+    guide.textContent = t(choosing ? 'assistant.setup' : ready() ? assistantUnavailableKey(state.capabilities)
       : state.computers.length ? 'sessions.connect_prompt' : 'assistant.next');
     composer.hidden = choosing || !available();
     primary.disabled = pending;
@@ -285,7 +290,17 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
 
   function appendTurn(turn) {
     if (turn.transcript) history.append(el('p', 'assistant-question', turn.transcript));
-    if (turn.responseText) history.append(el('p', 'assistant-answer', turn.responseText));
+    if (turn.responseText) {
+      // Historic built-in delivery summaries can include a closing Markdown
+      // delimiter. Never rewrite arbitrary model prose or user turns.
+      const lines = turn.responseText.split('\n');
+      if (lines.length >= 3 && /^(Recent file deliveries|最近交付的文件|最近交付的檔案|最近の納品ファイル|최근 전달된 파일|Fichiers récemment livrés|Archivos entregados recientemente)$/.test(lines[0])) {
+        for (let i = 1; i < lines.length - 1; i++) {
+          lines[i] = lines[i].replace(/(\.[a-z0-9]{1,12})`{1,3}$/i, '$1');
+        }
+      }
+      history.append(el('p', 'assistant-answer', lines.join('\n')));
+    }
     if (turn.approvalCard) {
       const button = action('assistant-review', () => review(turn.approvalCard, button));
       button.disabled = confirmed.has(turn.approvalCard.approvalId);
@@ -295,15 +310,18 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
   }
   async function load(id) {
     try {
-      const result = await request(VOICE + '?assistantHome=1');
+      // The singleton summary contains the runtime. Loading conversation history
+      // must not block the settings or discard a saved choice on a history error.
+      const home = request(VOICE + '?assistantHome=1').then(result =>
+        result.sessions?.find(s => s.contextSummary?.assistantHome === true) || null);
+      if (supportsRuntime()) void runtime.refresh(null, home);
+      const saved = await home;
       if (!current(id)) return;
-      const saved = result.sessions?.find(s => s.contextSummary?.assistantHome === true);
       const follow = !session || body.scrollHeight - body.clientHeight - body.scrollTop < 64;
       const previousTop = body.scrollTop;
       if (saved) {
         const detail = await request(VOICE + '/' + encodeURIComponent(saved.id) + '?turnLimit=100');
         if (!current(id)) return;
-        if (supportsRuntime()) runtime.restore(detail.session?.contextSummary?.runtime ?? saved.contextSummary.runtime);
         session = saved.id;
         history.replaceChildren();
         detail.turns?.forEach(appendTurn);
@@ -317,10 +335,7 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
     } catch (error) {
       if (current(id)) showToast(error.message);
     } finally {
-      if (id === epoch) {
-        loading = null;
-        if (current(id) && supportsRuntime()) void runtime.refresh();
-      }
+      if (id === epoch) loading = null;
     }
   }
   function update() {
@@ -513,7 +528,14 @@ export function createAssistant({ mount, state, connect, configure, openTools, n
     update();
     // Providers and installed tools may have changed on another settings page.
     if (initialized && !loading && !pending && supportsRuntime()) void runtime.refresh();
-    runtime.settings(target, { ...options, connect, openTools, first: !session && !completed.has(host) });
+    runtime.settings(target, { ...options, connect, openTools, first: !session && !completed.has(host),
+      home() {
+        // An explicit start with the built-in assistant needs no AI provider.
+        completed.add(host);
+        options.home();
+      },
+    });
   }
-  return { update, resume, leave, dismiss, reset, settings, needsSetup: () => providers === false };
+  return { update, resume, leave, dismiss, reset, settings,
+    needsSetup: () => providers === false && !completed.has(host) && !history.childElementCount };
 }

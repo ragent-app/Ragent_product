@@ -1,0 +1,5 @@
+<resources>
+    <string name="run_action_provider_network_retry">モデルサービスに再接続中 · %1$s 回目</string>
+    <string name="run_action_provider_retry">モデルに再リクエスト中 · %1$s 回目</string>
+    <string name="run_broker_unavailable">Codex に接続できません。再試行するか、＋メニューの実行設定からプロバイダーを変更してください。</string>
+</resources>

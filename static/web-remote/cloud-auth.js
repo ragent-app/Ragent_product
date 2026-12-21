@@ -57,13 +57,19 @@ export class RagentCloudAuthClient {
       ...(signal ? { signal } : {}),
     });
     const data = await res.json().catch(() => ({}));
-    if (typeof data?.csrfToken === 'string' && data.csrfToken) {
+    // Login challenges are scoped to a single proof. A late challenge must
+    // never overwrite the signed-in session's token.
+    if (res.ok && subPath !== '/v1/owner-auth/web/session/challenge' && typeof data?.csrfToken === 'string' && data.csrfToken) {
       this.csrfToken = data.csrfToken;
     }
     if (!res.ok) {
       const err = new Error(data?.error || `Accounts request failed (${res.status})`);
       err.status = res.status;
       err.code = data?.code || '';
+      if (res.status === 429) {
+        const wait = Number(res.headers?.get?.('Retry-After'));
+        if (Number.isSafeInteger(wait) && wait > 0) err.retryAfterSeconds = wait;
+      }
       throw err;
     }
     return data;
@@ -85,6 +91,13 @@ export class RagentCloudAuthClient {
 
   async beginLoginChallenge() {
     return this._json('/v1/owner-auth/web/session/challenge', { method: 'POST', body: {} });
+  }
+
+  isCurrentLoginChallenge(challenge) {
+    // The browser shares this cookie across tabs, but each page holds its own
+    // challenge. Never pair a proof with a different tab's CSRF token.
+    return Boolean(challenge?.csrfToken && challenge.csrfToken === readCookie('ragent_web_login_csrf')
+      && Date.parse(challenge.expiresAt) > Date.now() + 15000);
   }
 
   async loginWithGoogle({ challengeId, nonce, csrfToken, idToken, deviceIdentity }) {
@@ -114,7 +127,7 @@ export class RagentCloudAuthClient {
     return data;
   }
 
-  async loginWithPassword({ challengeId, nonce, csrfToken, username, email, password, deviceIdentity }) {
+  async loginWithPassword({ challengeId, nonce, csrfToken, expiresAt, username, email, password, passkey, deviceIdentity, signal }) {
     const message = buildWebSessionBindMessage({
       challengeId,
       deviceId: deviceIdentity.deviceId,
@@ -122,25 +135,53 @@ export class RagentCloudAuthClient {
       nonce,
     });
     const signature = await deviceIdentity.signDerBase64(message);
-    const data = await this._json('/v1/owner-auth/web/session/password', {
-      method: 'POST',
-      csrf: csrfToken,
-      body: {
-        challengeId,
-        ...(email ? { email } : {}),
-        ...(username ? { username } : {}),
-        password,
-        signature,
-        device: {
-          deviceId: deviceIdentity.deviceId,
-          publicKey: deviceIdentity.publicKeyPem,
-          alias: deviceIdentity.alias,
-          platform: 'web',
-        },
+    // Keep only the original signed binding for step two. The password and
+    // assertion never become part of the pending challenge or session.
+    const binding = {
+      challengeId,
+      ...(email ? { email } : {}),
+      ...(username ? { username } : {}),
+      signature,
+      device: {
+        deviceId: deviceIdentity.deviceId,
+        publicKey: deviceIdentity.publicKeyPem,
+        alias: deviceIdentity.alias,
+        platform: 'web',
       },
+    };
+    return this._submitWebLogin({ csrfToken, expiresAt, binding }, passkey ? { passkey } : { password }, signal);
+  }
+
+  async _submitWebLogin(pending, proof, signal) {
+    const data = await this._json('/v1/owner-auth/web/session/password', {
+      method: 'POST', csrf: pending.csrfToken, signal, body: { ...pending.binding, ...proof },
     });
+    if (data.status === 'verification_required' && !proof.secondFactor) return { ...data, pending };
+    if (!data.authenticated) throw new Error('Account verification incomplete');
     this.session = data;
     return data;
+  }
+
+  verifyWebLogin(pending, secondFactor, signal) {
+    return this._submitWebLogin(pending, { secondFactor }, signal);
+  }
+
+  passkeyLoginOptions(challengeId, csrf, signal) {
+    return this._json('/v1/owner-auth/ragent/passkey/options', {
+      method: 'POST', csrf, signal, body: { channel: 'web', transactionId: challengeId },
+    });
+  }
+
+  sendVerificationCode(id, locale, signal) {
+    return this._json('/v1/owner-auth/ragent/mfa/email', {
+      method: 'POST', body: { id, locale }, signal,
+    });
+  }
+
+  accountSecurity(body, signal) {
+    return this._json('/v1/owner-auth/account/mfa', {
+      method: body ? 'POST' : 'GET', body, signal,
+    });
   }
 
   async sendRegisterCode({ challengeId, csrfToken, email, locale = '' }) {

@@ -197,6 +197,7 @@ fun AgentoAdaptiveScaffold(
     // transient overlays during route transitions.
     val navigationBackdrop = rememberGraphicsLayer()
     val dockGeometry = remember { PrimaryDockGeometry() }
+    val sheetCount = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val peerClockStore = remember { NavigationPeerClockStore() }
     val peerDirection = remember { PrimaryPeerDirection() }
     var acknowledgedSelection by remember { mutableStateOf(selected) }
@@ -246,7 +247,11 @@ fun AgentoAdaptiveScaffold(
     // is not immediately pushed forward again by stale selected state.
     LaunchedEffect(selected) {
         if (currentRoute != null && currentRoute != selected.route) {
-            syncNavController(selected)
+            // A programmatic return from a detail page should consume the Settings
+            // visit. Explicit dock taps have already navigated in navigateTo().
+            if (currentRoute == AgentoDestination.Settings.route && navController.previousBackStackEntry?.destination?.route == selected.route) {
+                navController.popBackStack()
+            } else syncNavController(selected)
         }
     }
 
@@ -276,6 +281,7 @@ fun AgentoAdaptiveScaffold(
                 .testTag("primary-reading-plane")
                 .primaryReadingPlane(navigationBackdrop, dockGeometry),
         ) {
+            CompositionLocalProvider(com.andysagent.ragent.core.designsystem.LocalModalSheetCount provides sheetCount) {
             NavHost(
                 navController = navController,
                 startDestination = initialRoute,
@@ -418,11 +424,12 @@ fun AgentoAdaptiveScaffold(
             }
         }
 
+        }
         // Navigation is a single floating control layer. Creation belongs to
         // its relevant page, so the dock never competes with an empty state
         // or appears as an unexplained fourth primary action.
         AnimatedVisibility(
-            visible = dockVisible && !keyboardVisible,
+            visible = dockVisible && !keyboardVisible && sheetCount.intValue == 0,
             enter = when (motionPolicy.preference) {
                 MotionPreference.None -> EnterTransition.None
                 MotionPreference.Reduced -> fadeIn(tween(100))
@@ -432,7 +439,7 @@ fun AgentoAdaptiveScaffold(
                 )
             },
             exit = when {
-                keyboardVisible || motionPolicy.preference == MotionPreference.None -> ExitTransition.None
+                sheetCount.intValue > 0 || keyboardVisible || motionPolicy.preference == MotionPreference.None -> ExitTransition.None
                 motionPolicy.preference == MotionPreference.Reduced -> fadeOut(tween(100))
                 else -> fadeOut(RagentMotion.Spatial) + slideOutVertically(
                     targetOffsetY = { it / 3 },

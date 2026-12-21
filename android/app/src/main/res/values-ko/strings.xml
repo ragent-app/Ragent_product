@@ -59,5 +59,5 @@
     <string name="browser_sign_in_start_over">처음부터 다시 시작</string>
     <string name="pairing_qr_camera_permission_required">페어링 QR 코드를 스캔하려면 카메라 권한이 필요합니다.</string>
     <string name="pairing_qr_decode_failed">QR 코드를 인식할 수 없습니다. 거리와 각도를 조절해 주세요.</string>
-    <string name="pairing_qr_camera_start_failed">카메라를 시작할 수 없습니다: %1$s</string>
+    <string name="pairing_qr_camera_start_failed">카메라를 사용할 수 없습니다. 카메라 권한을 확인하거나 다른 기기를 사용하세요.</string>
 </resources>

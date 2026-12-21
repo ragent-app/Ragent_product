@@ -100,7 +100,7 @@ fun AgentoGuideBackground(content: @Composable BoxScope.() -> Unit) {
 
 @Composable
 fun AgentoDesktopPairingPreview(description: String, title: String, regular: String, temporary: String,
-    create: String) {
+    create: String, compact: Boolean = false) {
     val colors = LocalRagentColors.current
     val dark = colors.paper.red < .5f
     Box(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = description }
@@ -118,13 +118,13 @@ fun AgentoDesktopPairingPreview(description: String, title: String, regular: Str
             crest(-.14f, .40f, -15f, Color(0x66478AFE))
             crest(.05f, .53f, -24f, Color(0x655959D1))
         }
-        .padding(horizontal = 24.dp, vertical = 23.dp)) {
+        .padding(horizontal = 24.dp, vertical = if (compact) 10.dp else 23.dp)) {
         Column(Modifier.fillMaxWidth().shadow(14.dp, AgentoShapes.SurfaceMedium,
             ambientColor = Color(0x5519286E), spotColor = Color(0x7819286E))
             .background(colors.quietSurface.copy(alpha = .92f), AgentoShapes.SurfaceMedium)
-            .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 22.dp),
+            .padding(start = 18.dp, end = 18.dp, top = if (compact) 6.dp else 14.dp, bottom = if (compact) 12.dp else 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(19.dp)) {
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 19.dp)) {
             Box(Modifier.fillMaxWidth()) {
                 Row(Modifier.offset(x = (-5).dp, y = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(0xFFF07970, 0xFFF1BF51, 0xFF57C47E).forEach {

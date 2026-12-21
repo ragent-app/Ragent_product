@@ -299,6 +299,9 @@ data class CreateVoiceSessionRequestDto(
     val reasonerEngineId: String? = null,
     val ttsEngineId: String? = null,
     val idempotencyKey: String? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val runtime: JsonElement? = null,
 )
 
 @Serializable

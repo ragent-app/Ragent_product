@@ -59,5 +59,5 @@
     <string name="browser_sign_in_start_over">Volver a empezar</string>
     <string name="pairing_qr_camera_permission_required">Se necesita permiso de cámara para escanear el código QR de emparejamiento.</string>
     <string name="pairing_qr_decode_failed">No se pudo leer el código QR. Ajusta la distancia y el ángulo.</string>
-    <string name="pairing_qr_camera_start_failed">No se pudo iniciar la cámara: %1$s</string>
+    <string name="pairing_qr_camera_start_failed">Cámara no disponible. Comprueba los permisos o usa otro dispositivo.</string>
 </resources>

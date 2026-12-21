@@ -114,6 +114,7 @@ data class RagentAuthCapabilities(
     val registrationEnabled: Boolean = false,
     val demoEnabled: Boolean = false,
     val googleEnabled: Boolean = true,
+    val passkeyEnabled: Boolean = false,
 )
 
 data class AccountJoinAuthorizationProof(
@@ -187,6 +188,11 @@ class AccountSessionException(
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
 
+private fun AccountSessionException.rejectsAccountCredential(): Boolean =
+    statusCode == 401 || (statusCode == 403 && code !in setOf(
+        "owner_auth_binding_mismatch", "owner_auth_binding_revoked",
+    ))
+
 private fun isRendezvousRateLimit(error: AccountSessionException): Boolean =
     error.statusCode == 429 && error.code !in setOf("turn_connection_quota_exceeded", "turn_quota_exceeded")
 
@@ -216,7 +222,7 @@ class AccountSessionManager(
     private val changeAccountDirectory: suspend (AccountDirectoryChange, suspend () -> Unit) -> Unit = { _, update -> update() },
     private val dispatchSessionInvalidation: ((suspend () -> Unit) -> Unit)? = null,
     private val rendezvousTrace: (String, String) -> Unit = { _, _ -> },
-) : AccountJoinGrantAuthorizer, AccountRendezvousAuthorizer, AccountTurnLeaseClient {
+) : AccountJoinGrantAuthorizer, AccountRendezvousAuthorizer, AccountTurnLeaseClient, RagentMfaClient {
     private val json = Json { ignoreUnknownKeys = true }
     private val refreshMutex = Mutex()
     private val accountDirectoryMutex = Mutex()
@@ -493,10 +499,86 @@ class AccountSessionManager(
         )
     }
 
+    override suspend fun accountMfa(accountId: String, change: RagentMfaChange?, locale: String): RagentMfaResponse {
+        val credential = ensureActiveCredential()
+        if (credential.accountId != accountId || !accountId.startsWith("acct_ragent_")) {
+            throw AccountSessionException(403, "ragent_mfa_unavailable", "Account is no longer active.")
+        }
+        // A bad step-up proof can return 401 without revoking the device credential.
+        val path = "/v1/owner-auth/account/mfa"
+        val request = if (change == null) ApiRequest(method = "GET", path = path)
+            else ApiRequest(method = "POST", path = path, isolateCredentialFailure = true, body = buildJsonObject {
+                for ((k, v) in json.encodeToJsonElement(RagentMfaChange.serializer(), change).jsonObject) put(k, v)
+                put("locale", locale)
+            }.toString())
+        return decode(executeAuthenticated(request))
+    }
+
+    override suspend fun sendMfaCode(id: String, locale: String): Int {
+        validateCanonicalField("verification id", id)
+        val payload = buildJsonObject {
+            put("id", id)
+            put("locale", locale)
+        }
+        val body = executeAnonymous(ApiRequest(method = "POST", path = "/v1/owner-auth/ragent/mfa/email",
+            body = payload.toString()))
+        return decode<RagentEmailCodeResult>(body).cooldownSeconds
+    }
+
+    private suspend fun requireSignedOutDevice(deviceId: String) {
+        if (metadataStore.accountSession.first() != null || deviceId != metadataStore.getOrCreateAccountDeviceId()) {
+            throw AccountSessionException(409, "account_session_already_signed_in", "Account or device has changed.")
+        }
+    }
+
+    suspend fun beginRagentPasskeyLogin(alias: String): RagentPasskeyLogin {
+        val deviceId = metadataStore.getOrCreateAccountDeviceId()
+        requireSignedOutDevice(deviceId)
+        val challenge = createSessionChallenge(alias, "android", deviceId)
+        val payload = buildJsonObject {
+            put("channel", "native")
+            put("transactionId", challenge.transactionId)
+        }
+        val body = executeAnonymous(ApiRequest(method = "POST", path = "/v1/owner-auth/ragent/passkey/options",
+            body = payload.toString()))
+        val options = decode<RagentPasskeyOptions>(body)
+        validateCanonicalField("passkey id", options.id)
+        validateFutureExpiry(options.expiresAt, "Passkey challenge")
+        return RagentPasskeyLogin(options, challenge)
+    }
+
+    suspend fun finishRagentPasskeyLogin(
+        login: RagentPasskeyLogin,
+        credential: JsonObject,
+    ): AccountSessionEstablishment = pairingMutex.withLock {
+        requireSignedOutDevice(login.challenge.deviceId)
+        validateFutureExpiry(login.options.expiresAt, "Passkey challenge")
+        completeRagentPasswordSession(login.challenge, "/v1/owner-auth/native/session/password", buildJsonObject {
+            put("passkey", buildJsonObject {
+                put("id", login.options.id)
+                put("credential", credential)
+            })
+        })
+    }
+
+    suspend fun finishRagentVerification(
+        pending: RagentMfaRequired,
+        proof: RagentMfaProof,
+    ): AccountSessionEstablishment = pairingMutex.withLock {
+        requireSignedOutDevice(pending.challenge.deviceId)
+        validateFutureExpiry(pending.verification.expiresAt, "Account verification")
+        require(proof.id == pending.verification.id && proof.method in pending.verification.methods)
+        completeRagentPasswordSession(pending.challenge, "/v1/owner-auth/native/session/password", buildJsonObject {
+            put("email", pending.email)
+            put("secondFactor", json.encodeToJsonElement(RagentMfaProof.serializer(), proof))
+        }, originalSignature = pending.signature)
+    }
+
     private suspend fun completeRagentPasswordSession(
         challenge: AccountSessionChallenge,
         path: String,
         extraFields: kotlinx.serialization.json.JsonObject,
+        originalSignature: String? = null,
     ): AccountSessionEstablishment {
         validateCanonicalField("transactionId", challenge.transactionId)
         validateCanonicalField("requestId", challenge.requestId)
@@ -504,7 +586,7 @@ class AccountSessionManager(
         validateCanonicalField("publicKeyFingerprint", challenge.publicKeyFingerprint)
         validateCanonicalField("nonce", challenge.nonce)
         validateFutureExpiry(challenge.expiresAt, "Account session challenge")
-        val signature = identity.sign(
+        val signature = originalSignature ?: identity.sign(
             buildAccountSessionCompleteMessage(
                 transactionId = challenge.transactionId,
                 requestId = challenge.requestId,
@@ -528,7 +610,19 @@ class AccountSessionManager(
                 idempotencyKey = challenge.requestId,
             ),
             challenge,
-        ).let { body -> decode<CompleteAccountSessionResponse>(body) }
+        ).let { body ->
+            val result = decode<JsonObject>(body)
+            if (result["status"]?.jsonPrimitive?.contentOrNull == "verification_required") {
+                val verification = decode<RagentMfaResponse>(body).verification
+                    ?: throw invalid("Missing second factor challenge.")
+                val email = extraFields["email"]?.jsonPrimitive?.contentOrNull
+                    ?: throw invalid("Unexpected second factor challenge.")
+                validateCanonicalField("verification id", verification.id)
+                validateFutureExpiry(verification.expiresAt, "Account verification")
+                throw RagentMfaRequired(verification, challenge, signature, email)
+            }
+            decode<CompleteAccountSessionResponse>(body)
+        }
         requireV2(response.contractVersion)
         if (response.deviceId != challenge.deviceId) {
             throw AccountSessionException(401, "account_session_device_mismatch", "Accounts returned a different phone device id.")
@@ -737,10 +831,7 @@ class AccountSessionManager(
         } catch (error: AccountSessionException) {
             // Refusal of this computer is independent from the phone's account
             // credential. Keep that credential for another target or a fresh QR.
-            val targetDenied = error.statusCode == 403 && error.code in setOf(
-                "owner_auth_binding_mismatch", "owner_auth_binding_revoked",
-            )
-            if ((error.statusCode == 401 || error.statusCode == 403) && !targetDenied) invalidateLocalSession(accountSession)
+            if (error.rejectsAccountCredential()) invalidateLocalSession(accountSession)
             throw error
         }
         if (response.accountJoinGrant.isBlank() || response.intentId != intent.intentId
@@ -769,9 +860,25 @@ class AccountSessionManager(
         accountClaimToken: String?,
         targetInstance: AccountRendezvousTargetInstanceDto?,
         computerAlias: String,
-    ): AccountRendezvousHandoff = coroutineScope {
+    ): AccountRendezvousHandoff {
         traceRendezvous(targetInstanceId, "account-check-start")
-        val accountCredential = ensureActiveCredential()
+        // The create and result endpoints can reject a revoked phone before
+        // grant authorization runs. Invalidate only the rejected generation.
+        return withActiveAuthority(rejectionStatus = { error ->
+            (error as? AccountSessionException)?.takeIf { it.rejectsAccountCredential() }?.statusCode
+        }) { credential ->
+            rendezvousWithCredential(targetInstanceId, deviceName, accountClaimToken, targetInstance, computerAlias, credential)
+        }
+    }
+
+    private suspend fun rendezvousWithCredential(
+        targetInstanceId: String,
+        deviceName: String,
+        accountClaimToken: String?,
+        targetInstance: AccountRendezvousTargetInstanceDto?,
+        computerAlias: String,
+        accountCredential: AccountSessionCredential,
+    ): AccountRendezvousHandoff = coroutineScope {
         traceRendezvous(targetInstanceId, "account-check-ready")
         validateCanonicalField("targetInstanceId", targetInstanceId)
         if (targetInstance != null && (targetInstance.instanceId != targetInstanceId

@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
@@ -43,16 +44,22 @@ internal fun ComposerMorphLayout(
         val width = constraints.maxWidth
         val loose = Constraints(maxWidth = width, maxHeight = constraints.maxHeight)
         val headerPlaceable = children[0].measure(loose)
-        val railPlaceable = children[2].measure(loose)
+        // On short landscape keyboards the full-screen rail only contains Send.
+        // Put it beside the editor to reserve at least one readable line.
+        val besideEditor = fullscreen && constraints.maxHeight < 160.dp.roundToPx() && width >= 240.dp.roundToPx()
+        val railPlaceable = children[2].measure(if (besideEditor) loose.copy(maxWidth = 68.dp.roundToPx()) else loose)
         // Only the fullscreen toolbar consumes a line of its own. The inline
         // expand affordance lives in the editor's reserved trailing inset.
         val headerHeight = if (fullscreen) headerPlaceable.height else 0
-        val available = (constraints.maxHeight - headerHeight - railPlaceable.height).coerceAtLeast(0)
-        val editorPlaceable = children[1].measure(if (fullscreen) loose.copy(minHeight = available, maxHeight = available) else loose)
+        val railHeight = if (besideEditor) 0 else railPlaceable.height
+        val available = (constraints.maxHeight - headerHeight - railHeight).coerceAtLeast(0)
+        val editorWidth = if (besideEditor) width - railPlaceable.width else width
+        val editorPlaceable = children[1].measure(if (fullscreen)
+            loose.copy(maxWidth = editorWidth, minHeight = available, maxHeight = available) else loose)
         val p = progress.coerceIn(0f, 1f)
         val fullEditorHeight = if (fullscreen) available else inlineEditorHeight.roundToPx()
         val editorSpace = (fullEditorHeight * p).roundToInt()
-        val height = constraints.constrainHeight(headerHeight + editorSpace + railPlaceable.height)
+        val height = constraints.constrainHeight(headerHeight + editorSpace + railHeight)
         // At the first opening frame progress is still zero, but the editor
         // already allows wrapping. Its whole measured height is no longer a
         // single line: using it here briefly exposes line two in the capsule.
@@ -67,7 +74,7 @@ internal fun ComposerMorphLayout(
                 clip = true
                 shape = EditorViewportShape(visibleHeight)
             }
-            railPlaceable.placeRelative(0, height - railPlaceable.height)
+            railPlaceable.placeRelative(width - railPlaceable.width, height - railPlaceable.height)
             headerPlaceable.placeRelative(0, 0)
         }
     }

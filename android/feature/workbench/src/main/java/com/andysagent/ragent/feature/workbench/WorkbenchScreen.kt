@@ -81,6 +81,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.toIntSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.geometry.Rect
@@ -174,7 +175,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import com.andysagent.ragent.core.agentui.AgentConnectionStatus
-import com.andysagent.ragent.core.domain.SessionRepository
 import com.andysagent.ragent.feature.organization.presentation.ButlerViewModel
 import com.andysagent.ragent.core.auth.BrokerEnrollmentMaterial
 import com.andysagent.ragent.core.auth.BrokerPendingEnrollment
@@ -363,7 +363,6 @@ fun WorkbenchScreen(
     state: WorkbenchUiState,
     organizationTransport: com.andysagent.ragent.core.network.RagentTransport? = null,
     assistantTransport: com.andysagent.ragent.core.network.RagentTransport? = organizationTransport,
-    assistantSessions: SessionRepository? = null,
     verifiedOrganizationTargetId: String? = null,
     verifiedOrganizationAccountId: String? = null,
     pendingResponsibilityNavigation: ResponsibilityNavigationRequest? = null,
@@ -384,6 +383,7 @@ fun WorkbenchScreen(
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit = {},
     onRequestBrowserSignIn: (GoogleSignInRequest) -> Unit = {},
     onRequestDemoSignIn: () -> Unit = {},
+    onRequestPasskeySignIn: (() -> Unit)? = null,
     onRequestRagentRegistration: (() -> Unit)? = null,
     onRequestComputerDiscovery: () -> Unit = {},
     googleSignInSuccess: GoogleSignInRequest? = null,
@@ -501,6 +501,7 @@ fun WorkbenchScreen(
                 onLocalRuntime = onLocalRuntime,
                 showLocalRuntime = showLocalRuntime,
                 onContinueWithDemo = onRequestDemoSignIn,
+                onContinueWithPasskey = onRequestPasskeySignIn,
                 onRegisterRagent = onRequestRagentRegistration,
                 onContinue = {
                     val request = when (fullScreenOnboarding!!.mode) {
@@ -679,6 +680,14 @@ fun WorkbenchScreen(
     // layer equal while tokens arrive so L1/L2 and settings can be skipped.
     val navigationState by rememberUpdatedState(state.navigationProjection())
 
+    // Keep the computer's assistant and unsent settings across pane changes.
+    // Only ownership or the primary connection should replace this model.
+    val assistantAccount = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
+    val homeModel = androidx.compose.runtime.key(assistantAccount?.accountId, assistantAccount?.credentialId, assistantAccount?.deviceId) {
+        rememberHomeModel(assistantTransport.takeIf { state.connection == AgentConnectionStatus.Connected },
+            state.activeRemoteTargetId)
+    }
+
     LaunchedEffect(parityState.pendingOpenSessionId) {
         parityState.pendingOpenSessionId?.let { sessionId ->
             onEvent(WorkbenchEvent.SelectSession(sessionId))
@@ -699,6 +708,8 @@ fun WorkbenchScreen(
     }
 
     val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    // Keep in-progress edits alive when the layout crosses the dual-pane threshold.
+    val chatEdits = remember(state.chatOpen, state.chatTargetId, state.sessionId) { ChatEdits() }
     val minDetailWidth = 320.dp
     val isDualPane = windowSizeClass == AgentoWindowSizeClass.Expanded && (screenWidthDp - RagentSizes.PhoneShell >= minDetailWidth)
 
@@ -712,12 +723,12 @@ fun WorkbenchScreen(
         composerActionSheetOpen -> WorkbenchBackLayer.ComposerActionSheet
         isDualPane && parityState.selectedFile != null -> WorkbenchBackLayer.File
         isDualPane && state.agentOpen -> WorkbenchBackLayer.Agent
-        isDualPane && state.projectSessionsOpen -> WorkbenchBackLayer.ProjectSessions
+        isDualPane && state.destination == AgentoDestination.Sessions && state.projectSessionsOpen -> WorkbenchBackLayer.ProjectSessions
         isDualPane && state.destination == AgentoDestination.Settings && state.settingsPage != SettingsPage.Overview -> WorkbenchBackLayer.SettingsPage
         state.chatOpen -> WorkbenchBackLayer.Chat
         parityState.selectedFile != null -> WorkbenchBackLayer.File
         state.agentOpen -> WorkbenchBackLayer.Agent
-        state.projectSessionsOpen -> WorkbenchBackLayer.ProjectSessions
+        state.destination == AgentoDestination.Sessions && state.projectSessionsOpen -> WorkbenchBackLayer.ProjectSessions
         state.destination == AgentoDestination.Settings && state.settingsPage != SettingsPage.Overview -> WorkbenchBackLayer.SettingsPage
         else -> null
     }
@@ -757,6 +768,7 @@ fun WorkbenchScreen(
             val phoneState = if (!navigationState.chatOpen) {
                 navigationState.copy(
                     agentOpen = false,
+                    sessionSearchQuery = if (navigationState.projectSessionsOpen) navigationState.projectParentQuery else navigationState.sessionSearchQuery,
                     projectSessionsOpen = false,
                     browsingProjectId = null,
                 )
@@ -774,7 +786,7 @@ fun WorkbenchScreen(
                 PrimaryNavigationSurface(
                     state = phoneState,
                     assistantTransport = assistantTransport,
-                    assistantSessions = assistantSessions,
+                    homeModel = homeModel,
                     assistantSettingsSource = webParityViewModel,
                     accountsViewModel = accountsViewModel,
                     brokerEnrollmentController = brokerEnrollmentController,
@@ -783,7 +795,10 @@ fun WorkbenchScreen(
                     connectingTargetId = connectingTargetId,
                     parityState = parityState,
                     onParityEvent = parityEvent,
-                    onEvent = stableOnEvent,
+                    onEvent = { event ->
+                        stableOnEvent(if (!navigationState.chatOpen && event is WorkbenchEvent.SessionSearchChanged)
+                            event.copy(catalog = true) else event)
+                    },
                     folderBrowser = projectFolderBrowser,
                     windowSizeClass = AgentoWindowSizeClass.Compact,
                     backProgress = 0f,
@@ -791,9 +806,11 @@ fun WorkbenchScreen(
                 )
                 AgentoVerticalDivider(Modifier.padding(vertical = RagentSpacing.Gutter))
                 TabletDetailSurface(
+                    chatEdits = chatEdits,
                     navigationState = navigationState,
                     chatState = state.copy(
                         connection = state.chatConnection ?: state.connection,
+                        draftTargetMatches = state.chatTargetId == null || state.chatTargetId == state.activeRemoteTargetId,
                         activeRemoteTargetId = state.chatTargetId ?: state.activeRemoteTargetId,
                         activeCarrier = state.activeCarrier.takeIf {
                             state.chatTargetId == null || state.chatTargetId == state.activeRemoteTargetId
@@ -851,7 +868,7 @@ fun WorkbenchScreen(
                 parentContent = {
                     PrimaryNavigationSurface(
                         assistantTransport = assistantTransport,
-                        assistantSessions = assistantSessions,
+                        homeModel = homeModel,
                         assistantSettingsSource = webParityViewModel,
                         state = navigationState.copy(chatOpen = false, projectDialogOpen = !state.chatOpen && state.projectDialogOpen),
                         accountsViewModel = accountsViewModel,
@@ -871,6 +888,7 @@ fun WorkbenchScreen(
                 childContent = {
                     organizationStateHolder.SaveableStateProvider(organizationStateKey) {
                     ChatSurface(
+                        chatEdits = chatEdits,
                         state = state,
                         parityState = detailParityState,
                         onParityEvent = detailParityEvent,
@@ -1054,7 +1072,9 @@ fun WorkbenchScreen(
                 WorkbenchBackLayer.Agent -> onEvent(WorkbenchEvent.CloseAgents)
                 WorkbenchBackLayer.ProjectSessions -> onEvent(WorkbenchEvent.CloseProjectSessions)
                 WorkbenchBackLayer.File -> parityEvent(WebParityEvent.CloseFile)
-                WorkbenchBackLayer.SettingsPage -> onEvent(WorkbenchEvent.CloseSettingsPage)
+                WorkbenchBackLayer.SettingsPage -> if (state.settingsPage == SettingsPage.Files && parityState.fileDirectory.isNotBlank()) {
+                    parityEvent(WebParityEvent.ParentDirectory)
+                } else onEvent(WorkbenchEvent.CloseSettingsPage)
                 null -> Unit
             }
         } finally {
@@ -1064,6 +1084,13 @@ fun WorkbenchScreen(
                 predictiveBackProgress.snapTo(0f)
             }
         }
+    }
+
+    // A goal editor opened from an attention notification must consume Back
+    // before the previously active tab receives a navigation event.
+    BackHandler(enabled = state.chatOpen && backLayer == WorkbenchBackLayer.GoalDialog &&
+        showAttention == null && !organizationOpen && !composerActionSheetOpen) {
+        stableOnEvent(WorkbenchEvent.CloseGoalDialog)
     }
 
     // The native choice window does not own Back until it is attached and
@@ -1210,11 +1237,17 @@ private fun retryPresentation(error: String, isTransportFailure: Boolean): Retry
             detail = stringResource(R.string.workbench_connection_unavailable_detail),
             retryLabel = stringResource(R.string.workbench_reconnect),
         )
-        else -> RetryUiState("Action needs attention", error)
+        error.startsWith("Session could not be refreshed") -> RetryUiState(
+            title = stringResource(R.string.chat_history_unavailable),
+            detail = stringResource(R.string.onboarding_generic_error_hint),
+            retryLabel = stringResource(R.string.project_retry),
+        )
+        else -> RetryUiState(stringResource(R.string.home_needs_attention), error, stringResource(R.string.project_retry))
     }
 
 @Composable
 private fun TabletDetailSurface(
+    chatEdits: ChatEdits,
     navigationState: WorkbenchUiState,
     chatState: WorkbenchUiState,
     parityState: WebParityUiState,
@@ -1253,7 +1286,7 @@ private fun TabletDetailSurface(
     onSetPlanMode: (Boolean) -> Unit,
 ) {
     WorkbenchBackStackTransition(
-        isOpen = navigationState.chatOpen,
+        isOpen = navigationState.chatOpen && !navigationState.agentOpen,
         backProgress = backProgress,
         modifier = modifier,
         parentContent = {
@@ -1283,6 +1316,7 @@ private fun TabletDetailSurface(
         childContent = {
             organizationStateHolder.SaveableStateProvider(organizationStateKey) {
             ChatSurface(
+                chatEdits = chatEdits,
                 state = chatState,
                 parityState = chatParityState,
                 onParityEvent = onChatParityEvent,
@@ -1324,8 +1358,8 @@ private fun TabletEmptyDetail(modifier: Modifier) {
     AgentoSurface(modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.Center) {
             AgentoEmptyState(
-                title = "Select a project or session",
-                body = "Choose from the list on the left to start.",
+                title = stringResource(R.string.ml_tablet_empty_title),
+                body = stringResource(R.string.ml_tablet_empty_detail),
                 modifier = Modifier.padding(16.dp),
             )
         }
@@ -1336,7 +1370,7 @@ private fun TabletEmptyDetail(modifier: Modifier) {
 private fun PrimaryNavigationSurface(
     state: WorkbenchUiState,
     assistantTransport: com.andysagent.ragent.core.network.RagentTransport?,
-    assistantSessions: SessionRepository?,
+    homeModel: ButlerViewModel?,
     assistantSettingsSource: WebParityViewModel?,
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
@@ -1361,11 +1395,7 @@ private fun PrimaryNavigationSurface(
     var assistantEditing by remember { mutableStateOf(false) }
     var sessionsDetail by remember { mutableStateOf(false) }
     var assistantSettings by rememberSaveable { mutableStateOf(false) }
-    val account = accountsViewModel?.state?.collectAsStateWithLifecycle()?.value
-    val homeModel = androidx.compose.runtime.key(account?.accountId, account?.credentialId, account?.deviceId) {
-        rememberHomeModel(assistantTransport.takeIf { state.connection == AgentConnectionStatus.Connected },
-            state.activeRemoteTargetId)
-    }
+    var returnToAssistant by rememberSaveable { mutableStateOf(false) }
 
     WorkbenchBackStackTransition(
         isOpen = state.agentOpen,
@@ -1409,22 +1439,28 @@ private fun PrimaryNavigationSurface(
                             onEditing = { assistantEditing = it },
                             onSettings = {
                                 assistantSettings = true
+                                returnToAssistant = true
                                 onEvent(WorkbenchEvent.SelectDestination(AgentoDestination.Settings))
                             },
                             onEvent = onEvent,
                             windowSizeClass = windowSizeClass,
                             modifier = contentModifier,
-                            isActivePage = active && !state.chatOpen && !state.agentOpen && state.settingsPage == SettingsPage.Overview,
+                            // A tablet's right-hand chat leaves the assistant visible and interactive.
+                            isActivePage = active && !behindConversation && !state.agentOpen &&
+                                state.settingsPage == SettingsPage.Overview,
                         )
                     }
                     AgentoDestination.Settings -> SettingsSurface(
                         assistantSettings = assistantSettings,
                         assistantModel = homeModel,
                         assistantTransport = assistantTransport,
-                        assistantSessions = assistantSessions?.takeIf {
-                            it.runtimeTargetId != null && it.runtimeTargetId == state.activeRemoteTargetId
+                        onAssistantSettings = { open ->
+                            assistantSettings = open
+                            if (!open && returnToAssistant) {
+                                returnToAssistant = false
+                                onEvent(WorkbenchEvent.SelectDestination(AgentoDestination.Home))
+                            }
                         },
-                        onAssistantSettings = { assistantSettings = it },
                         accountsViewModel = accountsViewModel,
                         brokerEnrollmentController = brokerEnrollmentController,
                         onRequestGoogleSignIn = onRequestGoogleSignIn,
@@ -1854,8 +1890,18 @@ private suspend fun copyClipboardImage(
     )
 }
 
+private class ChatEdits {
+    val renameOpen = mutableStateOf(false)
+    val renameText = mutableStateOf("")
+    val expanded = mutableStateOf(false)
+    val fullscreen = mutableStateOf(false)
+    val answers = PendingAnswers()
+    val goalDraft = mutableStateOf<String?>(null)
+}
+
 @Composable
 private fun ChatSurface(
+    chatEdits: ChatEdits,
     state: WorkbenchUiState,
     onEvent: (WorkbenchEvent) -> Unit,
     onOpenOrganization: (() -> Unit)? = null,
@@ -2070,10 +2116,12 @@ private fun ChatSurface(
     val scope = rememberCoroutineScope()
     var initiallyPositionedSessionId by remember(state.sessionId) { mutableStateOf<String?>(null) }
     var sessionEntryBottomPinActive by remember { mutableStateOf(false) }
-    var renameDialogOpen by remember { mutableStateOf(false) }
-    var deleteDialogOpen by remember { mutableStateOf(false) }
+    var renameDialogOpen by chatEdits.renameOpen
+    var deleteDialogOpen by remember(state.sessionId, state.chatTargetId ?: state.activeRemoteTargetId) {
+        mutableStateOf(false)
+    }
     var approvalCollapsed by rememberSaveable(state.sessionId) { mutableStateOf(false) }
-    var renameText by remember(state.sessionId, state.sessionTitle) { mutableStateOf(state.sessionTitle) }
+    var renameText by chatEdits.renameText
     var scrollMode by remember(listState) { mutableStateOf(ChatScrollMode.Following) }
     var olderTimelineAnchor by remember(state.sessionId) { mutableStateOf<OlderTimelineAnchor?>(null) }
     var requestedHistoryHead by remember(listState) { mutableStateOf<String?>(null) }
@@ -2557,13 +2605,13 @@ private fun ChatSurface(
     // hit region must end at the placed dock, even during a capsule resize.
     var dockTopInRoot by remember { mutableFloatStateOf(0f) }
     val topControlGeometry = remember(state.sessionId) { ChatTopControlGeometry() }
-    var composerExpanded by rememberSaveable { mutableStateOf(false) }
+    var composerExpanded by chatEdits.expanded
     // Queue rows are server-owned. Keep only the edit intent locally so the
     // original row remains durable until the user explicitly sends its edit.
     var editingQueuedMessageId by remember(state.sessionId) { mutableStateOf<String?>(null) }
     var editingQueuedOriginalText by remember(state.sessionId) { mutableStateOf<String?>(null) }
     var editingQueuedAttachmentCount by remember(state.sessionId) { mutableIntStateOf(0) }
-    var composerFullscreen by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    var composerFullscreen by chatEdits.fullscreen
     val composerFullscreenProgress by animateFloatAsState(
         targetValue = if (composerFullscreen) 1f else 0f,
         animationSpec = tween(motionPolicy().duration(300), easing = FastOutSlowInEasing),
@@ -2584,14 +2632,13 @@ private fun ChatSurface(
     val dockQueuedMessages = remember(queuedMessages, editingQueuedMessageId) {
         queuedMessages.filterNot { it.id == editingQueuedMessageId }
     }
-    // RunDock prioritizes approvals and pending questions/queue entries over
-    // the goal editor. A hidden editor must not install a dismissal barrier.
-    val goalCardExpanded = state.goalMode && state.goalDialogOpen && state.approval == null &&
-        pendingAsyncQuestions.isEmpty() && dockQueuedMessages.isEmpty()
+    // An explicitly opened editor owns the dock until closed. Pending actions
+    // stay in the model and return unchanged, including unsent question replies.
+    val goalCardExpanded = state.goalDialogOpen
     val dismissDockCard: (() -> Unit)? = when {
         composerFullscreenActive -> null
-        state.approval != null && approvalDockExpanded -> ({ approvalDockExpanded = false })
         goalCardExpanded -> ({ onEvent(WorkbenchEvent.CloseGoalDialog) })
+        state.approval != null && approvalDockExpanded -> ({ approvalDockExpanded = false })
         else -> null
     }
     // Existing queue entries load quietly. Only a newly accepted message in
@@ -2675,7 +2722,8 @@ private fun ChatSurface(
     LaunchedEffect(hasDraftContent, draftPreparing) {
         if (hasDraftContent && draftPreparing) draftWaited = true
     }
-    val canChooseProject = unsubmittedDraft && conversationTargetId == state.activeRemoteTargetId
+    val canChooseProject = unsubmittedDraft && state.draftTargetMatches && conversationTargetId == state.activeRemoteTargetId
+    LaunchedEffect(canChooseProject) { if (!canChooseProject) targetOpen = false }
     val currentProjectName = remember(state.projects, state.sessions, state.sessionId, state.chatTargetId,
         state.activeRemoteTargetId, state.draftProjectId) {
         if (state.sessionId != null) {
@@ -3304,6 +3352,7 @@ private fun ChatSurface(
                     onEvent(WorkbenchEvent.SubmitElicitation(approvalId, action, contentJson))
                 },
                 pendingAsyncQuestions = pendingAsyncQuestions,
+                pendingAnswers = chatEdits.answers,
                 submittingAsyncQuestionIds = state.submittingAsyncQuestionIds,
                 asyncQuestionExpanded = asyncQuestionDockExpanded,
                 onExpandAsyncQuestions = {
@@ -3329,14 +3378,25 @@ private fun ChatSurface(
                 approvalExpanded = approvalDockExpanded,
                 onExpandApproval = { queueDockExpanded = false; approvalDockExpanded = true },
                 onCollapseApproval = { approvalDockExpanded = false },
-                goalMode = state.goalMode,
+                goalMode = state.goalMode || goalCardExpanded,
+                goalDraft = chatEdits.goalDraft,
                 goalText = state.goalText,
                 autoContinue = state.autoContinue,
                 goalExpanded = goalCardExpanded,
                 onExpandGoal = { onEvent(WorkbenchEvent.OpenGoalDialog) },
                 onCollapseGoal = { onEvent(WorkbenchEvent.CloseGoalDialog) },
-                onSaveGoal = { onEvent(WorkbenchEvent.SaveGoal(it)) },
-                onClearGoal = { onEvent(WorkbenchEvent.ClearGoal) },
+                onSaveGoal = {
+                    chatEdits.goalDraft.value = null
+                    onEvent(WorkbenchEvent.SaveGoal(it))
+                },
+                onClearGoal = {
+                    chatEdits.goalDraft.value = null
+                    onEvent(if (state.goalText.isBlank() && !state.goalMode) {
+                        WorkbenchEvent.CloseGoalDialog
+                    } else {
+                        WorkbenchEvent.ClearGoal
+                    })
+                },
                 onToggleAutoContinue = {
                     if (state.autoContinue) {
                         onEvent(WorkbenchEvent.PauseAutoContinue)
@@ -3937,6 +3997,21 @@ private fun ChatSurface(
                 ) { index, turn ->
                     val isLastTurn = index == turnGroups.lastIndex
                     val isRunTurn = index == activeTurnIndex
+                    // Some historical turns only retained the terminal run projection.
+                    // A duration by itself must not imply the run returned an answer.
+                    val terminalLabel = if (isRunTurn && !showActiveRunAction) {
+                        val result = state.runMetrics.status.takeIf {
+                            turn.runId != null && state.runMetrics.runId == turn.runId &&
+                                (it == AgentRunStatus.Cancelled || it == AgentRunStatus.Failed)
+                        } ?: state.runStatus
+                        when {
+                            result == AgentRunStatus.Cancelled && turn.notices.none { it.text.isRunCancellation() } ->
+                                AgentUiR.string.agentui_status_cancelled
+                            result == AgentRunStatus.Failed && turn.notices.none { it.text.isBrokerFailure() } ->
+                                AgentUiR.string.agentui_status_failed
+                            else -> null
+                        }
+                    } else null
                     val canMessageAction = canShowMessageActions(state.runStatus, historyTransitioning, state.pendingTurn, state.acceptedTurns.isNotEmpty())
                     val rowMotion = motionPolicy()
 
@@ -3994,6 +4069,9 @@ private fun ChatSurface(
                             onPlanAction = { planId, action -> onEvent(WorkbenchEvent.PlanAction(planId, action)) },
                             onRevisePlan = { revisingPlan = it },
                             actionablePlanId = state.actionablePlanId.takeUnless { organizationCollapsed },
+                            onOpenRunSettings = if (!historyTransitioning && !organizationCollapsed) {
+                                { configureRuntime(fromChip = false) }
+                            } else null,
                             onRetryPendingTurn = { onEvent(WorkbenchEvent.RetryPendingTurn) },
                             onOpenFileDiff = { diff -> onSetSelectedDiffFile(diff) },
                             onReport = { text -> onEvent(WorkbenchEvent.ReportAgentContent(text)) },
@@ -4001,7 +4079,7 @@ private fun ChatSurface(
                             showReadOnlyActions = !isLastTurn && !historyTransitioning && !organizationCollapsed,
                             canEditResend = (!state.isLoading || state.runStatus == AgentRunStatus.Working || state.runStatus == AgentRunStatus.WaitingApproval) &&
                                 !state.historyLoading && !state.submittingDerivedTurn,
-                            runDuration = if (turn.runId?.let(state.runDurations::containsKey) == true || (isRunTurn && (showActiveRunAction || runElapsedSeconds >= 0L || serverElapsed != null ||
+                            runDuration = if (terminalLabel != null || turn.runId?.let(state.runDurations::containsKey) == true || (isRunTurn && (showActiveRunAction || runElapsedSeconds >= 0L || serverElapsed != null ||
                                 (currentRunId != null && currentRunId == state.runMetrics.runId && state.runMetrics.durationFormatted != "N/A")))) {{
                                 val activeFallbackSeconds = runElapsedSeconds.takeIf { it >= 0L } ?: (serverElapsed?.div(1_000L) ?: -1L)
                                 val seconds = if (isRunTurn && showActiveRunAction) activeFallbackSeconds else
@@ -4012,8 +4090,14 @@ private fun ChatSurface(
                                 } else if (isRunTurn && !state.submittingDerivedTurn && currentRunId == state.runMetrics.runId && state.runMetrics.durationFormatted != "N/A") state.runMetrics.durationFormatted else ""
                                 val hasTerminalDuration = turn.runId?.let(state.runDurations::containsKey) == true ||
                                     (isRunTurn && confirmedTerminal)
-                                val label = if (duration.isEmpty()) stringResource(R.string.workbench_status_processing) else
-                                    stringResource(if (!(isRunTurn && showActiveRunAction) && hasTerminalDuration) R.string.workbench_run_finished else R.string.workbench_run_elapsed, duration)
+                                val label = when {
+                                    terminalLabel != null && duration.isEmpty() -> stringResource(terminalLabel)
+                                    terminalLabel != null -> stringResource(terminalLabel) + " · " +
+                                        stringResource(R.string.workbench_run_finished, duration)
+                                    duration.isEmpty() -> stringResource(R.string.workbench_status_processing)
+                                    else -> stringResource(if (!(isRunTurn && showActiveRunAction) && hasTerminalDuration)
+                                        R.string.workbench_run_finished else R.string.workbench_run_elapsed, duration)
+                                }
                                 Text(label,
                                     style = MaterialTheme.typography.labelSmall, color = colors.secondaryContent,
                                     modifier = Modifier.testTag("run-elapsed"))
@@ -4026,6 +4110,7 @@ private fun ChatSurface(
                                     actionState = state.currentAction)
                             }} else null,
                             submittingAsyncQuestionIds = state.submittingAsyncQuestionIds,
+                            pendingAnswers = chatEdits.answers,
                             onSubmitAsyncQuestionReplies = { replies, note ->
                                 onEvent(WorkbenchEvent.SubmitAsyncQuestionReplies(replies, note))
                             },
@@ -4504,7 +4589,8 @@ private fun ChatSurface(
         }
 
         val sessionId = state.sessionId
-        if (state.sessionMenuOpen && sessionId != null) {
+        if (state.sessionMenuOpen && !sessionId.isNullOrBlank()) {
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
             val sameTarget = state.chatTargetId == null || state.chatTargetId == state.activeRemoteTargetId
             ConversationMenu(
                 onDismiss = { onEvent(WorkbenchEvent.CloseSessionMenu) },
@@ -4516,12 +4602,16 @@ private fun ChatSurface(
                     renameDialogOpen = true
                 },
                 onFind = { findOpen = true },
+                onCopyId = if (state.sessionActionInProgress) null else ({
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(sessionId))
+                }),
                 onDetails = ::openRunIsland,
                 onTeam = { collaborationSettingsOpen = true },
                 onArchive = if (state.archive.enabled && sameTarget) ({
                     onEvent(WorkbenchEvent.ArchiveListedSession(state.activeRemoteTargetId, sessionId, true))
                 }) else null,
                 onReport = { onEvent(WorkbenchEvent.ReportAgentContent()) },
+                onDelete = if (state.sessionActionInProgress) null else ({ deleteDialogOpen = true }),
             )
         }
 
@@ -4611,7 +4701,6 @@ private fun ChatSurface(
         }
 
         if (composerActionSheetOpen) {
-            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
             ComposerActionSheet(
                 onDismiss = { onSetComposerActionSheetOpen(false) },
                 onPickImage = onPickPhoto,
@@ -4630,13 +4719,8 @@ private fun ChatSurface(
                                 onOpenOrganization()
                             }
                             com.andysagent.ragent.core.agentui.ConversationSheetAction(
-                                stringResource(R.string.workbench_session_copy_id), AgentoWebGlyph.Copy, first = onOpenOrganization == null,
-                            ) {
-                                dismiss()
-                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(state.sessionId))
-                            }
-                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
                                 stringResource(R.string.workbench_session_compact), AgentoWebGlyph.Refresh,
+                                first = onOpenOrganization == null,
                             ) {
                                 dismiss()
                                 onEvent(WorkbenchEvent.CompactSession)
@@ -4646,12 +4730,6 @@ private fun ChatSurface(
                             ) {
                                 dismiss()
                                 onEvent(WorkbenchEvent.DropTools)
-                            }
-                            com.andysagent.ragent.core.agentui.ConversationSheetAction(
-                                stringResource(R.string.workbench_session_delete), AgentoWebGlyph.Trash,
-                            ) {
-                                dismiss()
-                                deleteDialogOpen = true
                             }
                         }
                     }
@@ -4751,34 +4829,65 @@ private fun ChatSurface(
         )
     }
     if (renameDialogOpen) {
-        AgentoDialog(
-            title = "Rename session",
-            confirmLabel = "Save",
-            onConfirm = {
-                if (renameText.trim().isNotBlank()) {
-                    renameDialogOpen = false
-                    onEvent(WorkbenchEvent.RenameSession(renameText))
+        val canRename = renameText.isNotBlank() && !state.sessionActionInProgress
+        val saveRename = {
+            if (canRename) {
+                renameDialogOpen = false
+                onEvent(WorkbenchEvent.RenameSession(renameText))
+            }
+        }
+        val dismissRename = { renameDialogOpen = false }
+        val renameField: @Composable () -> Unit = {
+            val renameFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+            var renamePlaced by remember { mutableStateOf(false) }
+            LaunchedEffect(renameFocus, renamePlaced) { if (renamePlaced) renameFocus.requestFocus() }
+            AgentoTextField(
+                value = renameText,
+                inputModifier = Modifier.onGloballyPositioned { renamePlaced = it.size.height > 0 }.focusRequester(renameFocus),
+                onValueChange = { renameText = it },
+                label = stringResource(R.string.session_list_name),
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !state.sessionActionInProgress,
+            )
+        }
+        val configuration = LocalConfiguration.current
+        if (configuration.screenHeightDp < 480 && configuration.screenWidthDp >= 480) {
+            // Landscape IMEs can leave less than 100 dp for the whole dialog.
+            // Put the field and both actions on one line inside the resized window.
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = dismissRename,
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Row(Modifier.padding(horizontal = 12.dp).widthIn(max = 580.dp).fillMaxWidth()
+                    .background(colors.canvas, RoundedCornerShape(22.dp)).padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.TextButton(onClick = dismissRename) {
+                        Text(stringResource(R.string.settings_cancel))
+                    }
+                    Box(Modifier.weight(1f)) { renameField() }
+                    androidx.compose.material3.TextButton(onClick = saveRename, enabled = canRename) {
+                        Text(stringResource(R.string.settings_save))
+                    }
                 }
-            },
-            onDismiss = { renameDialogOpen = false },
-            confirmEnabled = renameText.trim().isNotBlank() && !state.sessionActionInProgress,
+            }
+        } else AgentoDialog(
+            title = stringResource(R.string.workbench_session_rename),
+            confirmLabel = stringResource(R.string.settings_save),
+            dismissLabel = stringResource(R.string.settings_cancel),
+            onConfirm = saveRename,
+            onDismiss = dismissRename,
+            confirmEnabled = canRename,
             backdropLayer = chatModalBackdrop,
             icon = { AgentoWebIcon(AgentoWebGlyph.Edit, contentDescription = null) },
-            content = {
-                AgentoTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    label = "Session name",
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !state.sessionActionInProgress,
-                )
-            },
+            content = renameField,
         )
     }
-    if (deleteDialogOpen) {
+    if (deleteDialogOpen && !state.sessionId.isNullOrBlank()) {
         AgentoDialog(
-            title = "Delete session?",
-            confirmLabel = "Delete",
+            title = stringResource(R.string.session_list_delete_title),
+            confirmLabel = stringResource(R.string.session_list_delete_confirm),
+            dismissLabel = stringResource(R.string.settings_cancel),
+            destructive = true,
             onConfirm = {
                 deleteDialogOpen = false
                 onEvent(WorkbenchEvent.DeleteSession)
@@ -4789,7 +4898,7 @@ private fun ChatSurface(
             icon = { AgentoWebIcon(AgentoWebGlyph.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             content = {
                 Text(
-                    text = "This permanently removes the session history from the connected workspace.",
+                    text = stringResource(R.string.session_list_delete_detail),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.secondaryContent,
                 )
@@ -6063,7 +6172,6 @@ private fun SettingsSurface(
     assistantSettings: Boolean,
     assistantModel: ButlerViewModel?,
     assistantTransport: com.andysagent.ragent.core.network.RagentTransport?,
-    assistantSessions: SessionRepository?,
     onAssistantSettings: (Boolean) -> Unit,
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
@@ -6115,7 +6223,7 @@ private fun SettingsSurface(
                 childContent = {
                     Column(Modifier.fillMaxSize().background(LocalRagentColors.current.canvas),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        SettingsWebHeader(onBack = { onAssistantSettings(false) },
+                        SettingsWebHeader(onBack = { onAssistantSettings(false) }, backDescription = stringResource(R.string.ct_back),
                             title = stringResource(R.string.setup_assistant_settings))
                         Column(Modifier.weight(1f).widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()
                             .mobileListEdges().verticalScroll(rememberScrollState())
@@ -6124,8 +6232,8 @@ private fun SettingsSurface(
                                 .asPaddingValues().calculateBottomPadding() + 24.dp),
                             verticalArrangement = Arrangement.spacedBy(22.dp)) {
                             AssistantSettingsRows(state, onEvent)
-                            androidx.compose.runtime.key(assistantModel, assistantTransport, assistantSessions) {
-                                AssistantInferenceSettings(assistantModel, assistantTransport, assistantSessions, onEvent)
+                            androidx.compose.runtime.key(assistantModel, assistantTransport) {
+                                AssistantInferenceSettings(assistantModel, assistantTransport, onEvent)
                             }
                             MobileList.Item(AgentoWebGlyph.AudioLines, stringResource(R.string.ml_assistant_voice), assistant = true,
                                 onClick = { onEvent(WorkbenchEvent.OpenSettingsPage(SettingsPage.Voice)) })
@@ -6182,6 +6290,7 @@ private fun SettingsSurface(
                         null
                     },
                     targetId = state.activeRemoteTargetId,
+                    projectId = state.filesProjectId.takeIf { page == SettingsPage.Files },
                     targetLabel = state.remoteTargets.firstOrNull { it.instanceId == state.activeRemoteTargetId }?.label,
                     backProgress = backProgress,
                     connectionAvailable = page == SettingsPage.ComputerManagement || state.connection == AgentConnectionStatus.Connected,
@@ -6277,9 +6386,29 @@ private fun SettingsOverviewContent(
     )
     val filter = query.trim().takeIf { searching }.orEmpty()
     val labels = sections.map { stringResource(it.first) }
-    val results = sections.mapIndexed { i, (_, rows) ->
-        if (labels[i].contains(filter, ignoreCase = true)) rows
+    val workspaceDetails = if (filter.isBlank()) emptyList() else {
+        fun openDetail(page: SettingsPage) {
+            when {
+                target == null -> open(SettingsPage.ComputerManagement)
+                state.connection != AgentConnectionStatus.Connected -> open(SettingsPage.ComputerConfiguration)
+                else -> open(page)
+            }
+        }
+        listOf(
+            SettingsRowEntry(AgentoWebGlyph.UsageStats, stringResource(R.string.usage_stats_title),
+                "settings-search-usage", target?.label) { openDetail(SettingsPage.Usage) },
+            SettingsRowEntry(AgentoWebGlyph.Folder, stringResource(R.string.settings_workspace_files),
+                "settings-search-files", target?.label) { openDetail(SettingsPage.Files) },
+            SettingsRowEntry(AgentoWebGlyph.Calendar, stringResource(R.string.settings_scheduled_work),
+                "settings-search-schedule", target?.label) { openDetail(SettingsPage.Triggers) },
+            SettingsRowEntry(AgentoWebGlyph.ShareNodes, stringResource(R.string.settings_connectors_mcp),
+                "settings-search-connectors", target?.label) { openDetail(SettingsPage.Connectors) },
+        ).filter { it.title.contains(filter, ignoreCase = true) }
+    }
+    val results = sections.mapIndexed { i, (label, rows) ->
+        val matches = if (labels[i].contains(filter, ignoreCase = true)) rows
         else rows.filter { it.title.contains(filter, ignoreCase = true) || it.value?.contains(filter, ignoreCase = true) == true }
+        if (label == R.string.ml_workspace) matches + workspaceDetails else matches
     }
     val showAccount = filter.isBlank() || stringResource(R.string.ml_profile).contains(filter, ignoreCase = true) ||
         stringResource(R.string.ml_privacy).contains(filter, ignoreCase = true)
@@ -6786,6 +6915,9 @@ private fun SettingsDetailSurface(
                             val cloudStatus = when {
                                 accountState?.hasVerifiedAccountSession != true -> stringResource(R.string.voice_cloud_sign_in_required)
                                 state.voice.cloudLimitMs > 0 && state.voice.cloudRemainingMs <= 0 -> stringResource(R.string.voice_cloud_quota_exceeded)
+                                // The Accounts service reserves Number.MAX_SAFE_INTEGER for unlimited plans.
+                                state.voice.cloudAvailable && state.voice.cloudLimitMs == 9_007_199_254_740_991L ->
+                                    stringResource(R.string.voice_cloud_unlimited)
                                 state.voice.cloudAvailable -> stringResource(R.string.voice_cloud_ready, remainingMinutes)
                                 else -> stringResource(R.string.voice_cloud_unavailable)
                             }
@@ -7305,6 +7437,12 @@ private fun SettingsGoogleAccountManagement(
     }
     SettingsGroup(modifier = Modifier.fillMaxWidth().widthIn(max = RagentSizes.ContentMaxWidth)) {
         if (accountsState.hasVerifiedAccountSession) {
+            val accountId = accountsState.accountId
+            if (accountId != null && accountId.startsWith("acct_ragent_")) {
+                accountsViewModel.mfa?.let { client ->
+                    com.andysagent.ragent.feature.workbench.accounts.MfaSettingsEntry(accountId, client)
+                }
+            }
             Box(Modifier.padding(horizontal = 16.dp)) { AccountDataRequests(showTitle = false) }
             Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                 AgentoButton(

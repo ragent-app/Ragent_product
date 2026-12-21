@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="sign_in_agreement_title">隱私與語音使用協議</string>
-    <string name="sign_in_agreement_summary">點選「允許並繼續」，即表示你同意隱私聲明，並同意依以下說明進行雲端語音處理。你可以在設定中撤回語音同意。</string>
+    <string name="sign_in_agreement_title">@string/first_privacy</string>
+    <string name="sign_in_agreement_summary">繼續即表示你同意隱私說明。</string>
 
     <string name="settings_voice">語音辨識</string>
     <string name="settings_voice_summary">雲端語音辨識與用量</string>
@@ -9,6 +9,7 @@
     <string name="voice_route_cloud">雲端辨識</string>
     <string name="voice_cloud_ready">可用 · 本月剩餘 %1$d 分鐘</string>
     <string name="voice_cloud_unavailable">雲端辨識目前無法使用</string>
+    <string name="voice_cloud_unlimited">可用 · 每月時數不限</string>
     <string name="voice_cloud_quota_exceeded">本月雲端語音辨識額度已用完</string>
     <string name="voice_cloud_recording_too_long">錄音請控制在 20 秒內</string>
     <string name="voice_cloud_recording_invalid">無法處理這段錄音，請再試一次。</string>

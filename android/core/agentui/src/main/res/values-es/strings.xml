@@ -106,6 +106,7 @@
     <string name="agentui_approval_mode">Modo de aprobación</string>
     <string name="agentui_approval_mode_next_message_hint">Siguiente mensaje</string>
     <string name="agentui_approval_mode_locked_hint">Bloqueado</string>
+    <string name="agentui_risk_mode_default">Del ordenador</string>
     <string name="agentui_risk_mode_recommended">Por riesgo</string>
     <string name="agentui_risk_mode_safe">Estricto</string>
     <string name="agentui_risk_mode_conservative_auto">Confinado</string>

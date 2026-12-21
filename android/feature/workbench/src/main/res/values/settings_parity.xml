@@ -115,6 +115,7 @@
     <string name="sp_edit_scheduled">Edit scheduled work</string>
     <string name="sp_schedule">Schedule</string>
     <string name="sp_message">Message</string>
+    <string name="sp_keep_schedule">Leave minutes blank to keep %1$s.</string>
     <string name="sp_minutes">In how many minutes</string>
     <string name="sp_usage_unavailable">Usage unavailable</string>
     <string name="sp_usage_unavailable_detail">No usage data is available.</string>
@@ -224,4 +225,19 @@
     <string name="usage_by_tool">Usage by Tool</string>
     <string name="usage_by_model">Usage by Model</string>
     <string name="usage_cache_badge">Cache %1$s</string>
+    <string name="sp_agent_new">Create agent</string>
+    <string name="sp_agent_edit">Edit agent</string>
+    <string name="sp_agent_empty">No agents</string>
+    <string name="sp_agent_hint">Create a reusable workflow or use the built-in chat agent.</string>
+    <string name="sp_agent_start">Open session</string>
+    <string name="sp_agent_chat">Chat</string>
+    <string name="sp_agent_email">Email</string>
+    <string name="sp_agent_prompt">System prompt</string>
+    <string name="sp_agent_greeting">Welcome message</string>
+    <string name="sp_agent_advanced">Advanced configuration</string>
+    <string name="sp_agent_less">Hide advanced configuration</string>
+    <string name="sp_agent_skills">Skills (comma separated)</string>
+    <string name="sp_agent_message_json">Per-message prompt JSON</string>
+    <string name="sp_agent_context_json">Template context JSON</string>
+    <string name="sp_agent_policy_json">Collaboration policy JSON</string>
 </resources>

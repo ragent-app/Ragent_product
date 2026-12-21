@@ -30,7 +30,7 @@ class GoogleSignInDialogUiTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun agreementDisplaysVoiceDisclosureBeforeConfirmingSignIn() {
+    fun agreementLeavesVoiceConsentToVoiceInput() {
         var accepted = false
         composeRule.setContent {
             RagentTheme {
@@ -41,9 +41,9 @@ class GoogleSignInDialogUiTest {
             }
         }
         composeRule.onNodeWithText(composeRule.activity.getString(WorkbenchR.string.sign_in_agreement_summary)).assertExists()
-        composeRule.onNodeWithText(composeRule.activity.getString(WorkbenchR.string.voice_cloud_upload_disclosure)).assertExists()
+        composeRule.onNodeWithText(composeRule.activity.getString(WorkbenchR.string.voice_cloud_upload_disclosure)).assertDoesNotExist()
         assertFalse(accepted)
-        composeRule.onNodeWithText(composeRule.activity.getString(WorkbenchR.string.voice_cloud_consent_accept)).performClick()
+        composeRule.onNodeWithText(composeRule.activity.getString(WorkbenchR.string.pairing_continue)).performClick()
         assertTrue(accepted)
     }
 

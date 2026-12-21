@@ -1,6 +1,7 @@
 import { createIconSvg } from './icons.js';
-import { t } from './i18n.js';
+import { getLocale, t } from './i18n.js';
 import { guideText as label } from './onboarding-i18n.js';
+import { securityText } from './account-security-text.js';
 import { pearl } from './assistant-art.js';
 
 // The two vector illustrations come from the approved Ragent Mobile artwork.
@@ -134,6 +135,7 @@ function createFlow(host, guide) {
   const auth = host.querySelector('.ob-auth');
   const panel = auth?.querySelector('#ragentAuthPanel');
   const choice = auth?.querySelector('.ob-auth-choices');
+  const feedback = auth?.querySelector('.ob-feedback');
   const stack = [];
   let page = 'welcome';
   let retrying = false;
@@ -149,7 +151,10 @@ function createFlow(host, guide) {
     const password = !get('passwordLoginForm').hidden || !get('togglePasswordLoginBtn').hidden ||
       !get('registerForm').hidden || !get('resetPasswordForm').hidden;
     const google = get('googleButtonWrap').childElementCount > 0;
-    const error = get('loginError').textContent.trim().length > 0;
+    const passkey = get('passkeyLoginBtn');
+    if (passkey && !passkey.hidden) passkey.replaceChildren(createIconSvg('fingerprint', 21), securityText('login'));
+    const notice = get('loginError');
+    const error = notice.textContent.trim().length > 0;
     if (page === 'reset' && !get('passwordLoginForm').hidden && get('resetPasswordForm').hidden) {
       page = 'login';
       host.dataset.page = page;
@@ -167,21 +172,33 @@ function createFlow(host, guide) {
     sign.innerHTML = mark() + label('login_ragent');
     choice.querySelector('.ob-register').innerHTML = canRegister
       ? label('no_account') + button('register', label('register'), 'ob-link') : '';
-    choice.querySelector('.ob-wait').textContent = !error && !password && !google ? t('app.loading') : '';
+    choice.querySelector('.ob-wait').textContent = !error && !password && !google && (!passkey || passkey.hidden) ? t('app.loading') : '';
     auth.querySelector('[data-ob="retry"]').hidden = !error || !chooser;
+    // Keep field feedback with the active control, including when the software
+    // keyboard reduces the viewport to a few rows. Preserve the live region.
+    const field = notice.dataset.source === 'mail' && !chooser && panel.querySelector('form:not([hidden]) > .field-group');
+    const anchor = field || (chooser ? choice.querySelector('.ob-login-methods') : auth.querySelector('.ob-forms'));
+    if (feedback.previousElementSibling !== anchor) anchor.after(feedback);
     auth.querySelector('.ob-form-links').innerHTML = page === 'login'
-      ? (canReset ? button('reset', label('forgot'), 'ob-link') : '') +
+      ? (canReset ? button('reset', getLocale().startsWith('zh') ? label('forgot') : t('login.tab_reset'), 'ob-link') : '') +
         (canRegister ? button('register', t('login.tab_register'), 'ob-link') : '')
       : button('login', label('signTitle'), 'ob-link');
   }
 
   function show(next, push = true) {
+    if (!guide && next !== page) {
+      callbacks.cancelPasskey();
+      if (authPages.includes(page)) callbacks.clearLoginFeedback();
+    }
     if (auth && page !== next && ['login','register','reset'].includes(page)) {
       auth.querySelectorAll('input[type=password], input[autocomplete=one-time-code]').forEach(input => {
         input.value = '';
       });
     }
-    if (push && page !== next) stack.push(page);
+    if (push && page !== next) {
+      stack.push(page);
+      if (!guide) callbacks.pushHistoryLayer('welcome:' + next);
+    }
     page = next;
     host.dataset.page = next;
     const showAuth = authPages.includes(next);
@@ -210,7 +227,7 @@ function createFlow(host, guide) {
     const backBtn = screen?.querySelector('[data-ob="back"]');
     if (backBtn) backBtn.setAttribute('aria-label', t('nav.back'));
     screen?.querySelector('[data-ob="close"]')?.setAttribute('aria-label', t('nav.close'));
-    if (next === 'login') get('loginUsername')?.focus({ preventScroll: true });
+    if (showAuth && auth) get('welcomeTitle')?.focus({ preventScroll: true });
   }
 
   function closeGuide() {
@@ -219,9 +236,15 @@ function createFlow(host, guide) {
     walkthrough = null;
   }
 
-  function goBack() {
-    if (stack.length) show(stack.pop(), false);
-    else if (guide) closeGuide();
+  function goBack(fromHistory = false) {
+    if (stack.length) {
+      if (!guide && !fromHistory && history.state?.ragentLayer === 'welcome:' + page) {
+        history.back();
+      } else show(stack.pop(), false);
+      return true;
+    }
+    if (guide) closeGuide();
+    return guide;
   }
 
   host.addEventListener('click', async event => {
@@ -237,7 +260,11 @@ function createFlow(host, guide) {
     } else if (action === 'retry') {
       if (retrying) return;
       retrying = true;
-      try { await callbacks.retry(); } finally { retrying = false; }
+      try {
+        if (get('loginError').dataset.source === 'passkey' && !get('passkeyLoginBtn').hidden) {
+          get('passkeyLoginBtn').click();
+        } else await callbacks.retry();
+      } finally { retrying = false; }
     } else if (action === 'share' || action === 'copy') {
       const note = flow.querySelector('.ob-url small');
       try {
@@ -261,11 +288,21 @@ function createFlow(host, guide) {
   if (guide) host.addEventListener('cancel', event => { event.preventDefault(); goBack(); });
   else {
     const authObserver = new MutationObserver(syncAuth);
+    new MutationObserver(() => {
+      requestAnimationFrame(() => {
+        if (feedback.getClientRects().length && !host.hidden) {
+          feedback.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+      });
+    }).observe(get('loginError'), { childList:true, characterData:true, subtree:true });
     for (const id of ['googleButtonWrap','loginError']) {
       authObserver.observe(get(id), { childList:true, characterData:true, subtree:true });
     }
-    for (const id of ['togglePasswordLoginBtn','registerModeTab','resetModeTab','passwordLoginForm',
-      'registerForm','resetPasswordForm']) authObserver.observe(get(id), { attributes:true, attributeFilter:['hidden'] });
+    for (const id of ['passkeyLoginBtn','togglePasswordLoginBtn','registerModeTab','resetModeTab','passwordLoginForm',
+      'registerForm','resetPasswordForm']) {
+      const field = get(id);
+      if (field) authObserver.observe(field, { attributes:true, attributeFilter:['hidden'] });
+    }
     new MutationObserver(() => {
       if (retrying && !host.hidden) return;
       stack.length = 0;
@@ -274,8 +311,9 @@ function createFlow(host, guide) {
       } else {
         if (walkthrough && !signedIn()) walkthrough.close();
         const authError = get('loginError').textContent.trim();
-        if (authError) stack.push('welcome');
-        show(authError ? 'account' : 'welcome', false);
+        const enterAccount = authError || callbacks.accountIntent();
+        if (enterAccount) stack.push('welcome');
+        show(enterAccount ? 'account' : 'welcome', false);
       }
     }).observe(host, { attributes:true, attributeFilter:['hidden'] });
   }
@@ -286,7 +324,7 @@ function createFlow(host, guide) {
 export function configureWelcome(handlers) {
   if (callbacks) return;
   callbacks = handlers;
-  createFlow(document.getElementById('loginView'), false);
+  return createFlow(document.getElementById('loginView'), false);
 }
 
 export function openWelcomeGuide() {

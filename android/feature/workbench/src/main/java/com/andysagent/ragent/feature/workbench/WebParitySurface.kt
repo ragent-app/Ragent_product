@@ -148,7 +148,17 @@ fun WebParitySurface(
     onThisPhone: (() -> Unit)? = null,
     onMoreDevices: (() -> Unit)? = null,
 ) {
-    LaunchedEffect(page, targetId) { onEvent(WebParityEvent.OpenPage(page)) }
+    LaunchedEffect(page, targetId, projectId) {
+        onEvent(WebParityEvent.OpenPage(page, projectId.takeIf { page == WebParityPage.Files }))
+    }
+    val navigateBack: () -> Unit = {
+        when {
+            state.selectedFile != null -> onEvent(WebParityEvent.CloseFile)
+            page == WebParityPage.Files && state.fileDirectory.isNotBlank() -> onEvent(WebParityEvent.ParentDirectory)
+            else -> onBack()
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = page == WebParityPage.Files && projectId != null, onBack = navigateBack)
     val title = stringResource(page.titleRes())
     // Harness actions route to explicit computers, independently of the active session.
     val crossProviders = page == WebParityPage.ModelProviders && state.providerCrossInstance
@@ -162,13 +172,17 @@ fun WebParitySurface(
         LocalRagentColors.current.surfaceLow else LocalRagentColors.current.canvas) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (page != WebParityPage.Devices) SettingsWebHeader(
-                onBack = { if (state.selectedFile != null) onEvent(WebParityEvent.CloseFile) else onBack() },
+                onBack = navigateBack,
                 title = title, subtitle = when (page) {
                     WebParityPage.Harnesses -> stringResource(R.string.settings_scope_account_computers)
                     WebParityPage.ModelProviders -> if (crossProviders) null else providerLabel?.let { stringResource(R.string.settings_provider_via, it) }
                     else -> targetLabel
                 },
-                backDescription = if (state.selectedFile != null) stringResource(R.string.settings_back_files) else backContentDescription,
+                backDescription = when {
+                    state.selectedFile != null || page == WebParityPage.Files && state.fileDirectory.isNotBlank() -> stringResource(R.string.settings_back_files)
+                    page == WebParityPage.Files && projectId != null -> stringResource(R.string.projects_back_to_projects)
+                    else -> backContentDescription
+                },
                 backTag = if (state.selectedFile != null) "web-parity-back" else "settings-back",
                 onRefresh = { onEvent(WebParityEvent.Refresh) },
                 refreshDescription = stringResource(R.string.settings_refresh_page, title),
@@ -429,7 +443,7 @@ fun AgentsAppsPage(
     var advancedConfigurationExpanded by remember { mutableStateOf(false) }
     LazyColumn(contentPadding = navigationContentPadding(), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
         item {
-            AgentoButton("Create Agent", {
+            AgentoButton(stringResource(R.string.sp_agent_new), {
                 editingAgent = null
                 name = ""
                 prompt = ""
@@ -443,19 +457,25 @@ fun AgentsAppsPage(
                 dialog = true
             }, leadingIcon = { AgentoWebIcon(AgentoWebGlyph.Plus, null) })
         }
-        if (state.agents.isEmpty()) item { AgentoEmptyState("No agents", "Create a reusable workflow or start with the built-in Chat agent.") }
+        if (state.agents.isEmpty()) item { AgentoEmptyState(stringResource(R.string.sp_agent_empty), stringResource(R.string.sp_agent_hint)) }
         items(state.agents, key = { it.id }) { agent ->
             RagentCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().padding(RagentSpacing.Standard), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
                         AgentoWebIcon(AgentoWebGlyph.Agent, null, Modifier.size(24.dp))
-                        Text(agent.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        AgentoStatus(if (agent.builtin) "Built-in" else agent.tool, if (agent.builtin) AgentoStatusTone.Neutral else AgentoStatusTone.Running)
+                        val displayName = when {
+                            !agent.builtin -> agent.name
+                            agent.name == "Chat" -> stringResource(R.string.sp_agent_chat)
+                            agent.name == "Email" -> stringResource(R.string.sp_agent_email)
+                            else -> agent.name
+                        }
+                        Text(displayName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        AgentoStatus(if (agent.builtin) stringResource(R.string.ml_assistant_builtin) else agent.tool, if (agent.builtin) AgentoStatusTone.Neutral else AgentoStatusTone.Running)
                     }
                     if (agent.description.isNotBlank()) Text(agent.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     Row(horizontalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
                         AgentoButton(
-                            "Open session",
+                            stringResource(R.string.sp_agent_start),
                             { onEvent(WebParityEvent.StartAgent(agent.id, projectId)) },
                             modifier = Modifier.weight(1f),
                             actionWidth = if (agent.builtin) AgentoActionWidth.Primary else null,
@@ -486,8 +506,9 @@ fun AgentsAppsPage(
     }
     if (dialog) {
         AgentoDialog(
-            title = if (editingAgent == null) "Create Agent" else "Edit Agent",
-            confirmLabel = if (editingAgent == null) "Create" else "Save",
+            title = if (editingAgent == null) stringResource(R.string.sp_agent_new) else stringResource(R.string.sp_agent_edit),
+            dismissLabel = stringResource(R.string.settings_cancel),
+            confirmLabel = if (editingAgent == null) stringResource(R.string.project_create) else stringResource(R.string.settings_save),
             onDismiss = {
                 dialog = false
                 editingAgent = null
@@ -510,17 +531,12 @@ fun AgentsAppsPage(
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(RagentSpacing.Standard)) {
-                Text(
-                    "Define the agent's behavior first.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 AgentoTextField(name, { name = it }, stringResource(R.string.sp_name), Modifier.fillMaxWidth())
-                AgentoTextField(prompt, { prompt = it }, "System prompt", Modifier.fillMaxWidth(), singleLine = false)
-                AgentoTextField(welcomeMessage, { welcomeMessage = it }, "Welcome message", Modifier.fillMaxWidth(), singleLine = false)
+                AgentoTextField(prompt, { prompt = it }, stringResource(R.string.sp_agent_prompt), Modifier.fillMaxWidth(), singleLine = false)
+                AgentoTextField(welcomeMessage, { welcomeMessage = it }, stringResource(R.string.sp_agent_greeting), Modifier.fillMaxWidth(), singleLine = false)
                 if (state.availableTools.isNotEmpty()) {
                     Text(
-                        "Runtime",
+                        stringResource(R.string.ct_tool),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -536,7 +552,7 @@ fun AgentsAppsPage(
                     }
                 }
                 AgentoButton(
-                    text = if (advancedConfigurationExpanded) "Hide advanced configuration" else "Advanced configuration",
+                    text = if (advancedConfigurationExpanded) stringResource(R.string.sp_agent_less) else stringResource(R.string.sp_agent_advanced),
                     onClick = { advancedConfigurationExpanded = !advancedConfigurationExpanded },
                     actionWidth = AgentoActionWidth.Primary,
                     secondary = true,
@@ -548,14 +564,14 @@ fun AgentsAppsPage(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
                         Text(
-                            "Advanced configuration",
+                            stringResource(R.string.sp_agent_advanced),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        AgentoTextField(skillsText, { skillsText = it }, "Skills (comma separated)", Modifier.fillMaxWidth())
-                        AgentoTextField(perMessagePromptText, { perMessagePromptText = it }, "Per-message prompt JSON", Modifier.fillMaxWidth(), singleLine = false)
-                        AgentoTextField(templateContextText, { templateContextText = it }, "Template context JSON", Modifier.fillMaxWidth(), singleLine = false)
-                        AgentoTextField(collaborationPolicyText, { collaborationPolicyText = it }, "Collaboration policy JSON", Modifier.fillMaxWidth(), singleLine = false)
+                        AgentoTextField(skillsText, { skillsText = it }, stringResource(R.string.sp_agent_skills), Modifier.fillMaxWidth())
+                        AgentoTextField(perMessagePromptText, { perMessagePromptText = it }, stringResource(R.string.sp_agent_message_json), Modifier.fillMaxWidth(), singleLine = false)
+                        AgentoTextField(templateContextText, { templateContextText = it }, stringResource(R.string.sp_agent_context_json), Modifier.fillMaxWidth(), singleLine = false)
+                        AgentoTextField(collaborationPolicyText, { collaborationPolicyText = it }, stringResource(R.string.sp_agent_policy_json), Modifier.fillMaxWidth(), singleLine = false)
                     }
                 }
             }
@@ -1637,9 +1653,9 @@ private fun TriggersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> U
                         editingTrigger = trigger
                         title = trigger.title
                         text = trigger.text
-                        minutes = "30"
+                        minutes = ""
                         dialog = true
-                    }, secondary = true)
+                    }, enabled = trigger.status != "delivered", secondary = true)
                     if (trigger.status == "failed") {
                         RemoteSettingsAction(stringResource(R.string.sp_retry), { onEvent(WebParityEvent.RetryTrigger(trigger.id)) }, secondary = true)
                     }
@@ -1651,7 +1667,7 @@ private fun TriggersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> U
         }
         RemoteSettingsAction(
             stringResource(R.string.sp_schedule_followup),
-            { dialog = true },
+            { editingTrigger = null; title = ""; text = ""; minutes = "30"; dialog = true },
             enabled = !state.openSessionId.isNullOrBlank(),
             modifier = Modifier.padding(horizontal = RagentSpacing.Gutter).navigationBarsPadding(),
             actionWidth = AgentoActionWidth.Primary,
@@ -1680,16 +1696,21 @@ private fun TriggersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> U
             if (current == null) {
                 onEvent(WebParityEvent.CreateTrigger(title, text, minutes, state.openSessionId, state.triggerTool, state.triggerModel, state.triggerEffort, state.triggerThinking))
             } else {
-                onEvent(WebParityEvent.UpdateTrigger(current.id, title, text, minutes, state.openSessionId ?: current.sessionId, current.tool.ifBlank { state.triggerTool }, current.model.takeIf(String::isNotBlank), current.effort.takeIf(String::isNotBlank), current.thinking))
+                onEvent(WebParityEvent.UpdateTrigger(current.id, title, text, minutes.trim().toLongOrNull()))
             }
             editingTrigger = null
         },
-        confirmEnabled = !state.openSessionId.isNullOrBlank() && title.isNotBlank() && text.isNotBlank(),
+        confirmEnabled = (editingTrigger != null || !state.openSessionId.isNullOrBlank()) &&
+            title.isNotBlank() && text.isNotBlank() &&
+            (editingTrigger != null && minutes.isBlank() || (minutes.trim().toLongOrNull() ?: 0L) in 1L..5256000L),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(RagentSpacing.Compact)) {
             AgentoTextField(title, { title = it }, stringResource(R.string.sp_title), Modifier.fillMaxWidth())
             AgentoTextField(text, { text = it }, stringResource(R.string.sp_message), Modifier.fillMaxWidth())
-            AgentoTextField(minutes, { minutes = it }, stringResource(R.string.sp_minutes), Modifier.fillMaxWidth())
+            editingTrigger?.scheduledAt?.takeIf { it.isNotBlank() }?.let { Text(stringResource(R.string.sp_keep_schedule, it)) }
+            if (editingTrigger?.scheduledAt?.isNotBlank() != false) {
+                AgentoTextField(minutes, { minutes = it }, stringResource(R.string.sp_minutes), Modifier.fillMaxWidth())
+            }
         }
     }
 }

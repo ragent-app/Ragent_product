@@ -2456,6 +2456,7 @@ export async function handleRequest(req, res) {
     writeJsonCached(req, res, {
       assistantHome: Boolean(assistantOwner.actor),
       assistantRuntime: Boolean(assistantOwner.actor),
+      assistantRuntimeSettings: Boolean(assistantOwner.actor),
       protocolVersion: 2,
       buildVersion: pageBuildInfo?.buildVersion || '',
       publicVersion: pageBuildInfo?.version || '',

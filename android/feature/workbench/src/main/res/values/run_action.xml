@@ -1,4 +1,7 @@
 <resources>
+    <string name="run_action_provider_network_retry">Reconnecting to model service · %1$s</string>
+    <string name="run_action_provider_retry">Retrying model request · %1$s</string>
+    <string name="run_broker_unavailable">Could not connect to Codex. Retry or choose a different provider in Run settings under +.</string>
     <string name="run_action_delete">Deleting %1$s</string>
     <string name="run_action_done_delete">Deleted %1$s</string>
     <string name="run_action_failed_delete">Could not delete %1$s</string>

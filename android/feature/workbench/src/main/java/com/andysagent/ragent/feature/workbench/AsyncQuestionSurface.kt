@@ -62,6 +62,19 @@ import com.andysagent.ragent.core.model.AsyncQuestion
 import com.andysagent.ragent.core.model.AsyncQuestionReply
 import com.andysagent.ragent.core.protocol.redactSecretText
 
+// Keep unsent answers in memory only. Secret input must never enter saved state.
+class PendingAnswers internal constructor() {
+    val options = mutableStateMapOf<String, String>()
+    val text = mutableStateMapOf<String, String>()
+    val notes = mutableStateMapOf<Set<String>, String>()
+
+    fun retain(pending: Set<String>) {
+        notes.keys.filterNot { pending.containsAll(it) }.forEach { notes.remove(it) }
+        options.keys.filterNot { it in pending }.forEach { options.remove(it) }
+        text.keys.filterNot { it in pending }.forEach { text.remove(it) }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AsyncQuestionsCardContent(
@@ -70,6 +83,7 @@ internal fun AsyncQuestionsCardContent(
     onSubmitReplies: (List<AsyncQuestionReply>, String) -> Unit,
     modifier: Modifier = Modifier,
     collapsibleWhenAnswered: Boolean = true,
+    answers: PendingAnswers = remember { PendingAnswers() },
 ) {
     val colors = LocalRagentColors.current
     val allAnswered = questions.isNotEmpty() && questions.all { it.isAnswered }
@@ -133,10 +147,11 @@ internal fun AsyncQuestionsCardContent(
     }
 
     val pendingQuestions = questions.filterNot { it.isAnswered }
-    val selectedOptionById = remember(pendingQuestions.map { it.id }) { mutableStateMapOf<String, String>() }
-    val customTextById = remember(pendingQuestions.map { it.id }) { mutableStateMapOf<String, String>() }
+    val selectedOptionById = answers.options
+    val customTextById = answers.text
     val revealedSecrets = remember(pendingQuestions.map { it.id }) { mutableStateMapOf<String, Boolean>() }
-    var trailingNote by remember(pendingQuestions.map { it.id }) { mutableStateOf("") }
+    val groupIds = pendingQuestions.map { it.id }.toSet()
+    val trailingNote = if (pendingQuestions.size > 1) answers.notes[groupIds].orEmpty() else ""
 
     val isSubmitting = pendingQuestions.any { it.id in submittingIds }
     val readyReplies = pendingQuestions.mapNotNull { q ->
@@ -240,7 +255,7 @@ internal fun AsyncQuestionsCardContent(
             if (pendingQuestions.size > 1) {
                 OutlinedTextField(
                     value = trailingNote,
-                    onValueChange = { trailingNote = it },
+                    onValueChange = { answers.notes[groupIds] = it },
                     enabled = !isSubmitting,
                     maxLines = 3,
                     placeholder = { Text(stringResource(R.string.async_question_note_hint)) },

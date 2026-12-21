@@ -59,5 +59,5 @@
     <string name="browser_sign_in_start_over">重新開始</string>
     <string name="pairing_qr_camera_permission_required">需要相機權限才能掃描配對 QR Code。</string>
     <string name="pairing_qr_decode_failed">無法辨識 QR Code，請調整距離與角度。</string>
-    <string name="pairing_qr_camera_start_failed">無法啟動相機：%1$s</string>
+    <string name="pairing_qr_camera_start_failed">相機無法使用，請檢查相機權限或改用其他裝置。</string>
 </resources>

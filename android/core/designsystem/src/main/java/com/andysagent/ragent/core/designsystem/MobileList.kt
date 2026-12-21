@@ -29,6 +29,19 @@ import androidx.compose.ui.unit.sp
 
 /** Shared account, catalog and device hierarchy from the mobile design. */
 object MobileList {
+    private val deviceSuffix = Regex("[-_ ]?[A-Za-z0-9]{1,6}$")
+
+    /** Keep device identifiers visible when several computers share a prefix. */
+    @Composable
+    fun DeviceName(name: String, modifier: Modifier, color: Color, style: androidx.compose.ui.text.TextStyle) {
+        val suffix = deviceSuffix.find(name)?.value.orEmpty()
+        Row(modifier.semantics(mergeDescendants = true) { contentDescription = name }) {
+            Text(name.removeSuffix(suffix), Modifier.weight(1f, fill = false), color = color, style = style,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (suffix.isNotEmpty()) Text(suffix, color = color, style = style, maxLines = 1)
+        }
+    }
+
     val gutter: Dp @Composable get() =
         (LocalConfiguration.current.screenWidthDp * .051f).dp.coerceIn(16.dp, 24.dp)
     val accentGreen: Color @Composable get() =
@@ -170,6 +183,8 @@ object MobileList {
         trailing: (@Composable () -> Unit)? = null,
     ) {
         val colors = LocalRagentColors.current
+        val stackValue = assistant && !value.isNullOrBlank() && subtitle == null &&
+            (glyph != null || LocalConfiguration.current.screenWidthDp / androidx.compose.ui.platform.LocalDensity.current.fontScale < 330f)
         val radius = if (catalog) 24.dp else 22.dp
         val top = if (index == 0) radius else 0.dp
         val bottom = if (index == count - 1) radius else 0.dp
@@ -217,12 +232,14 @@ object MobileList {
                         style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp,
                             letterSpacing = if (catalog) (-.46).sp else (-.28).sp,
                             fontWeight = if (catalog) FontWeight(580) else FontWeight(450)))
+                    if (stackValue) Text(value.orEmpty(), color = colors.secondaryContent,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp))
                     if (!subtitle.isNullOrBlank()) Text(subtitle, color = colors.secondaryContent,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 19.sp,
                             letterSpacing = (-.28).sp, fontWeight = FontWeight.Normal))
                 }
-                if (!value.isNullOrBlank()) {
+                if (!value.isNullOrBlank() && !stackValue) {
                     Spacer(Modifier.width(10.dp))
                     Text(value, Modifier.widthIn(max = (LocalConfiguration.current.screenWidthDp * .38f).dp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End,

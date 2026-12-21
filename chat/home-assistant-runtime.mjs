@@ -37,7 +37,8 @@ export async function resolveHomeRuntime(selection) {
   const match = requested && entries.find(row => row.id === requested || row.id === requested + suffix);
   const selected = match || (!model && entries[0]);
   if (!selected || !/^[a-z0-9][a-z0-9_.:/+@\[\]-]*$/i.test(selected.id)) throw unavailable();
-  const levels = selected.effortLevels || selected.capabilities?.effort?.levels || [];
+  const levels = selected.effortLevels?.length ? selected.effortLevels :
+    selected.capabilities?.effort?.levels?.length ? selected.capabilities.effort.levels : selected.reasoning?.levels || [];
   if (effort && (!/^[a-z0-9_-]+$/i.test(effort) || !levels.includes(effort))) throw invalid();
   assertWorkbenchExecution({ agentType: tool, providerProfileId: providerProfile, authType: auth.authType, model: selected.id });
   return { tool, providerProfile, model: selected.id, effort };

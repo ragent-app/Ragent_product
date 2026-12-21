@@ -97,10 +97,12 @@ internal fun ConversationMenu(
     onNew: (() -> Unit)?,
     onRename: () -> Unit,
     onFind: () -> Unit,
+    onCopyId: (() -> Unit)?,
     onDetails: () -> Unit,
     onTeam: () -> Unit,
     onArchive: (() -> Unit)?,
     onReport: () -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     var afterDismiss by remember { mutableStateOf<(() -> Unit)?>(null) }
     AgentoFrostedModalBottomSheet(onDismissRequest = {
@@ -123,6 +125,8 @@ internal fun ConversationMenu(
                 if (onNew != null) ConversationSheetAction(stringResource(R.string.ct_new), AgentoWebGlyph.Edit, first = true) { select(onNew) }
                 ConversationSheetAction(stringResource(R.string.ct_rename), AgentoWebGlyph.Edit, first = onNew == null) { select(onRename) }
                 ConversationSheetAction(stringResource(R.string.ct_find), AgentoWebGlyph.Search) { select(onFind) }
+                if (onCopyId != null) ConversationSheetAction(stringResource(R.string.workbench_session_copy_id),
+                    AgentoWebGlyph.Copy, selected = false) { select(onCopyId) }
             }
             ConversationSheetGroup {
                 ConversationSheetAction(stringResource(R.string.ct_details), AgentoWebGlyph.UsageStats, first = true) { select(onDetails) }
@@ -131,6 +135,8 @@ internal fun ConversationMenu(
             ConversationSheetGroup {
                 if (onArchive != null) ConversationSheetAction(stringResource(R.string.archive_chat), AgentoWebGlyph.Archive, first = true) { select(onArchive) }
                 ConversationSheetAction(stringResource(R.string.ct_report), AgentoWebGlyph.Report, first = onArchive == null) { select(onReport) }
+                if (onDelete != null) ConversationSheetAction(stringResource(R.string.workbench_session_delete),
+                    AgentoWebGlyph.Trash, destructive = true) { select(onDelete) }
             }
         }
     }

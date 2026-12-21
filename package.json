@@ -174,7 +174,10 @@
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
     "@playwright/test": "^1.61.0",
+    "@simplewebauthn/server": "14.2.1",
     "@types/node": "^24.0.0",
-    "@zxing/library": "^0.23.0"
+    "@zxing/library": "^0.23.0",
+    "otpauth": "9.6.0",
+    "qrcode": "1.5.4"
   }
 }

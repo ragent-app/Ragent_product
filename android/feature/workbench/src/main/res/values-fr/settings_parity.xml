@@ -80,6 +80,7 @@
     <string name="sp_edit_scheduled">Modifier la tâche planifiée</string>
     <string name="sp_schedule">Planifier</string>
     <string name="sp_message">Message</string>
+    <string name="sp_keep_schedule">Laissez les minutes vides pour conserver %1$s.</string>
     <string name="sp_minutes">Dans combien de minutes</string>
     <string name="sp_usage_unavailable">Utilisation indisponible</string>
     <string name="sp_usage_unavailable_detail">Aucune donnée d’utilisation disponible.</string>
@@ -139,4 +140,19 @@
     <string name="sp_claude_console_hint">Connectez-vous à Claude Console dans votre navigateur, créez une clé API, puis collez-la ici.</string>
     <string name="sp_claude_console_open">Ouvrir Claude Console</string>
     <string name="sp_claude_console_open_failed">Impossible d’ouvrir le navigateur. Réessayez.</string>
+    <string name="sp_agent_new">Créer un agent</string>
+    <string name="sp_agent_edit">Modifier l’agent</string>
+    <string name="sp_agent_empty">Aucun agent</string>
+    <string name="sp_agent_hint">Créez un flux de travail ou utilisez le chat intégré.</string>
+    <string name="sp_agent_start">Ouvrir la session</string>
+    <string name="sp_agent_chat">Chat</string>
+    <string name="sp_agent_email">E-mail</string>
+    <string name="sp_agent_prompt">Instructions système</string>
+    <string name="sp_agent_greeting">Message de bienvenue</string>
+    <string name="sp_agent_advanced">Paramètres avancés</string>
+    <string name="sp_agent_less">Masquer les paramètres avancés</string>
+    <string name="sp_agent_skills">Compétences (séparées par des virgules)</string>
+    <string name="sp_agent_message_json">Instructions par message (JSON)</string>
+    <string name="sp_agent_context_json">Contexte du modèle (JSON)</string>
+    <string name="sp_agent_policy_json">Politique de collaboration (JSON)</string>
 </resources>

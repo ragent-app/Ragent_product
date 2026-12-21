@@ -1,6 +1,7 @@
 package com.andysagent.ragent.core.designsystem
 
 import android.os.Build
+import android.view.WindowManager.LayoutParams
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -64,22 +65,35 @@ val LocalSystemBottomInsetPx = compositionLocalOf { 0f }
 fun remainingAppSystemBars(): WindowInsets =
     if (LocalSystemBarsReserved.current) WindowInsets(0, 0, 0, 0) else WindowInsets.systemBars
 
-/** Only the theme canvas and opted-in horizon aura extend behind system bars; foreground and hit targets stay inside. */
+/** Give Compose the full dialog viewport, including the status and navigation bars. */
 @Composable
-fun AgentoSystemSafeArea(content: @Composable () -> Unit) {
+fun AgentoEdgeToEdgeDialogWindow() {
     // Full-screen Compose dialogs measure to the display even when Android fits
     // their floating window between the bars. Let this layout own both insets.
     val hostView = LocalView.current
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         SideEffect {
             val dialogWindow = (hostView.parent as? DialogWindowProvider)?.window ?: return@SideEffect
             val attributes = dialogWindow.attributes
-            if (attributes.fitInsetsTypes != 0) {
-                attributes.fitInsetsTypes = 0
+            // A floating window can still be shifted down by the camera cutout
+            // after fitInsetsTypes is cleared, clipping its bottom by the same amount.
+            val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            else LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if (attributes.layoutInDisplayCutoutMode != cutoutMode ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && attributes.fitInsetsTypes != 0)) {
+                attributes.layoutInDisplayCutoutMode = cutoutMode
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) attributes.fitInsetsTypes = 0
                 dialogWindow.attributes = attributes
             }
         }
     }
+}
+
+/** Only the theme canvas and opted-in horizon aura extend behind system bars; foreground and hit targets stay inside. */
+@Composable
+fun AgentoSystemSafeArea(content: @Composable () -> Unit) {
+    AgentoEdgeToEdgeDialogWindow()
     var origin by remember { mutableStateOf(IntOffset.Zero) }
     var safeViewportHeightPx by remember { mutableFloatStateOf(0f) }
     val controller = remember { HorizonEdgeAuraController() }

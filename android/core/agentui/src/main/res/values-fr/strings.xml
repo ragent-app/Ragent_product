@@ -106,6 +106,7 @@
     <string name="agentui_approval_mode">Mode d’autorisation</string>
     <string name="agentui_approval_mode_next_message_hint">Prochain message</string>
     <string name="agentui_approval_mode_locked_hint">Verrouillé</string>
+    <string name="agentui_risk_mode_default">Par défaut sur cet ordinateur</string>
     <string name="agentui_risk_mode_recommended">Sur risque</string>
     <string name="agentui_risk_mode_safe">Strict</string>
     <string name="agentui_risk_mode_conservative_auto">Confiné</string>

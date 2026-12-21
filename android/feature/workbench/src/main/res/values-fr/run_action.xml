@@ -1,0 +1,5 @@
+<resources>
+    <string name="run_action_provider_network_retry">Reconnexion au service de modèles · %1$s</string>
+    <string name="run_action_provider_retry">Nouvelle tentative de requête · %1$s</string>
+    <string name="run_broker_unavailable">Connexion à Codex impossible. Réessayez ou changez de fournisseur dans les paramètres d’exécution du menu +.</string>
+</resources>

@@ -262,38 +262,39 @@ try {
       'raw assistant history should preserve rejected artifact candidates for auditability',
     );
 
-    const visibleEventsRes = await waitFor(async () => {
+    // Publication revises the final assistant reply in place, including after replay.
+    const publishedReply = (events) => {
+      const replies = events.filter(event => event.type === 'message' && event.role === 'assistant');
+      if (replies.length !== 1 || events.some(event => event.type === 'attachment_delivery')) return null;
+      const [reply] = replies;
+      return reply.source === 'result_file_assets'
+        && reply.resultRunId === run.id
+        && typeof reply.content === 'string'
+        && reply.content.startsWith('The exports are ready.')
+        && Array.isArray(reply.attachments)
+        && reply.attachments.length === expectedOutputs.length
+        ? reply : null;
+    };
+    const visibleReply = await waitFor(async () => {
       const res = await request(port, 'GET', `/api/sessions/${session.id}/events?filter=visible`);
       if (res.status !== 200) return false;
-      const events = res.json?.events || [];
-      const assistant = events.find((event) => (
-        event.type === 'message'
-        && event.role === 'assistant'
-        && typeof event.content === 'string'
-        && event.content.startsWith('The exports are ready.')
-      ));
-      const delivery = events.find((event) => (
-        event.type === 'attachment_delivery'
-        && Array.isArray(event.attachments)
-        && event.attachments.length === expectedOutputs.length
-      ));
-      return assistant && delivery ? { assistant, delivery } : false;
+      return publishedReply(res.json?.events || []);
     }, 'visible artifacts-block message');
 
     assert.equal(
-      visibleEventsRes.assistant.content,
+      visibleReply.content,
       'The exports are ready.',
       'visible assistant content should strip the artifact block instead of leaking host-local paths',
     );
-    assert.doesNotMatch(visibleEventsRes.assistant.content, new RegExp(outputPaths[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'visible assistant content should not leak the first host-local path');
-    assert.doesNotMatch(visibleEventsRes.assistant.content, new RegExp(outputPaths[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'visible assistant content should not leak the second host-local path');
+    assert.doesNotMatch(visibleReply.content, new RegExp(outputPaths[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'visible assistant content should not leak the first host-local path');
+    assert.doesNotMatch(visibleReply.content, new RegExp(outputPaths[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'visible assistant content should not leak the second host-local path');
     assert.deepEqual(
-      visibleEventsRes.delivery.attachments.map((attachment) => attachment.originalName),
+      visibleReply.attachments.map((attachment) => attachment.originalName),
       expectedOutputs.map((output) => output.name),
       'visible display events should expose the artifact block files as downloadable attachment rows',
     );
     assert.ok(
-      visibleEventsRes.delivery.attachments.every((attachment) => attachment.renderAs === 'file' && !('savedPath' in attachment)),
+      visibleReply.attachments.every((attachment) => attachment.renderAs === 'file' && !('savedPath' in attachment)),
       'visible artifact downloads should render as file cards without leaking host-local saved paths',
     );
 
@@ -338,11 +339,7 @@ try {
 
     const restartedVisibleRes = await request(port, 'GET', `/api/sessions/${session.id}/events?filter=visible`);
     assert.equal(restartedVisibleRes.status, 200, 'visible session events should load after restart');
-    const restartedDelivery = (restartedVisibleRes.json?.events || []).find((event) => (
-      event.type === 'attachment_delivery'
-      && Array.isArray(event.attachments)
-      && event.attachments.length === expectedOutputs.length
-    ));
+    const restartedDelivery = publishedReply(restartedVisibleRes.json?.events || []);
     assert.ok(restartedDelivery, 'artifact download rows should still be visible after restart');
     assert.deepEqual(
       restartedDelivery.attachments.map((attachment) => attachment.originalName),

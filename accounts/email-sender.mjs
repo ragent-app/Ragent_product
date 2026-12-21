@@ -16,6 +16,18 @@ function normalizeBaseUrl(value, fallback = DEFAULT_RESEND_BASE_URL) {
 function resolveCopy({ purpose, code, expiresMinutes, locale }) {
   const isZh = /^zh/i.test(trimString(locale));
   const mins = Math.max(1, Math.floor(Number(expiresMinutes) || 10));
+  if (purpose === 'login_factor' || purpose === 'enroll_factor') {
+    const enrolling = purpose === 'enroll_factor';
+    const title = isZh ? (enrolling ? '启用邮箱二次验证' : '登录验证')
+      : (enrolling ? 'Enable email verification' : 'Sign-in verification');
+    const note = isZh ? `验证码将在 ${mins} 分钟后失效。请勿转发。如果不是你本人操作，请立即检查账号安全。`
+      : `Valid for ${mins} minutes. Never share this code. If this was not you, review your account security now.`;
+    return {
+      subject: `Ragent · ${title}`,
+      text: `Ragent · ${title}\n\n${code}\n\n${note}`,
+      html: `<p>Ragent · ${title}</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${code}</p><p>${note}</p>`,
+    };
+  }
   if (purpose === 'reset_password') {
     if (isZh) {
       return {

@@ -4,6 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createRendezvousInboxWait } from './rendezvous-inbox-wait.mjs';
 import { generateEmailVerificationCode } from './ragent-password-store.mjs';
+import { createLoginFactors } from './login-factors.mjs';
 import {
   buildAccountJoinIntentProofMessage,
   buildInstanceProofMessage,
@@ -982,6 +983,8 @@ export function createOwnerAuthBroker({
   verifyNativeGoogleCredential = verifyGoogleCredential,
   demoAccountAuth = null,
   ragentPasswordStore = null,
+  factorKey,
+  allowedWebOrigins = [],
   emailSender = null,
   registrationEnabled = true,
   ragentPasswordLoginEnabled = true,
@@ -1001,6 +1004,20 @@ export function createOwnerAuthBroker({
   if (typeof verifyNativeGoogleCredential !== 'function') throw new Error('Owner auth broker requires native Google verification');
   if (typeof resolveAccountImpl !== 'function') throw new Error('Owner auth broker requires account resolution');
   if (typeof signAssertion !== 'function') throw new Error('Owner auth broker requires assertion signing');
+  const factors = ragentPasswordStore && ragentPasswordLoginEnabled
+    ? createLoginFactors({ passwordStore: ragentPasswordStore, getKey: factorKey, issuer,
+      allowedOrigins: allowedWebOrigins, emailSender, audit, clock }) : null;
+  function loginFactors() {
+    if (!factors) throw createError('ragent_mfa_unavailable', 'Account verification is not available.', 503);
+    return factors;
+  }
+  async function manageLoginFactors({ credential, input }) {
+    const session = await getWebSessionInfo({ credential });
+    return loginFactors().manage({
+      accountId: session.account.accountId, credentialId: session.credential.credentialId,
+      channel: session.device.platform === 'android' ? 'native' : 'web',
+    }, input);
+  }
   const resolveAccount = async input => {
     const account = await resolveAccountImpl(input);
     assertAccountNotDeleting(input.draft, trimString(account?.accountId || account?.id));
@@ -1362,12 +1379,14 @@ export function createOwnerAuthBroker({
     });
   }
 
-  async function completePhoneRagentCredential({ transactionId, phoneState, email, password }) {
+  async function completePhoneRagentCredential({ transactionId, phoneState, email, password, secondFactor, passkey }) {
     if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
       throw createError('ragent_auth_unavailable', 'Ragent account sign-in is unavailable.', 403);
     }
     await assertPhoneTransactionReady({ transactionId, phoneState });
-    const ragentIdentity = await ragentPasswordStore.verifyPasswordLogin({ email, password });
+    const ragentIdentity = await loginFactors().login({ channel: 'phone', transactionId, proof: hashSecret(phoneState),
+      email, password, secondFactor, passkey });
+    if (ragentIdentity.status === 'verification_required') return ragentIdentity;
     return completePhoneCredential({ transactionId, phoneState }, { ragentIdentity });
   }
 
@@ -1993,11 +2012,14 @@ export function createOwnerAuthBroker({
       throw createError('ragent_auth_unavailable', 'Ragent account sign-in is unavailable.', 403);
     }
     if (input?.idToken || input?.desktopProof) throw createError('owner_auth_account_session_invalid', 'Mixed sign-in methods.', 400);
-    await verifyNativeSessionChallengeInput(input);
-    const ragentIdentity = await ragentPasswordStore.verifyPasswordLogin({
+    const challenge = await verifyNativeSessionChallengeInput(input);
+    const ragentIdentity = await loginFactors().login({
+      channel: 'native', transactionId: challenge.transactionId || input.transactionId,
+      proof: challenge.publicKeyFingerprint, secondFactor: input.secondFactor, passkey: input.passkey,
       email: input?.email,
       password: input?.password,
     });
+    if (ragentIdentity.status === 'verification_required') return ragentIdentity;
     return completeAccountSession({
       transactionId: input?.transactionId,
       requestId: input?.requestId,
@@ -4669,7 +4691,7 @@ export function createOwnerAuthBroker({
   const webLoginChallenges = new Map();
   function sweepWebLoginChallenges(nowMs = clock()) {
     for (const [id, entry] of webLoginChallenges) {
-      if (entry.expiresAtMs <= nowMs || entry.used) webLoginChallenges.delete(id);
+      if (entry.expiresAtMs <= nowMs) webLoginChallenges.delete(id);
     }
     while (webLoginChallenges.size >= 1024) {
       webLoginChallenges.delete(webLoginChallenges.keys().next().value);
@@ -4745,11 +4767,22 @@ export function createOwnerAuthBroker({
     })) {
       throw createError('web_login_device_signature_invalid', 'Browser device proof signature is invalid.', 401);
     }
-    // Consume challenge before external/store verification to prevent replay.
+    // Keep the same signed device proof and CSRF cookie for the second step.
+    // Never allow two verifications to run on the same browser challenge.
     entry.used = true;
-    webLoginChallenges.delete(entry.challengeId);
-
-    const verified = await resolveVerifiedIdentity(entry.nonce);
+    let verified;
+    try {
+      verified = await resolveVerifiedIdentity(entry.nonce, keyFingerprint, deviceId);
+      if (verified.status === 'verification_required') {
+        entry.used = false;
+        return verified;
+      }
+    } catch (error) {
+      if (error.code === 'ragent_mfa_invalid') entry.used = false;
+      throw error;
+    } finally {
+      if (entry.used) webLoginChallenges.delete(entry.challengeId);
+    }
     const result = await store.mutate(async (draft) => {
       pruneAccountSessionRecords(draft, clock());
       let accountId = trimString(verified.accountId);
@@ -4950,10 +4983,10 @@ export function createOwnerAuthBroker({
     });
   }
 
-  async function completeWebPasswordSession({ challengeId, browserState, username, email, password, device, signature }) {
+  async function completeWebPasswordSession({ challengeId, browserState, username, email, password, device, signature, secondFactor, passkey }) {
     const identifier = trimString(email) || trimString(username);
     const looksLikeEmail = identifier.includes('@');
-    if (looksLikeEmail) {
+    if (looksLikeEmail || passkey || secondFactor) {
       if (!ragentPasswordStore || !ragentPasswordLoginEnabled) {
         throw createError('ragent_auth_unavailable', 'Ragent password login is unavailable.', 403);
       }
@@ -4962,7 +4995,10 @@ export function createOwnerAuthBroker({
         browserState,
         device,
         signature,
-        resolveVerifiedIdentity: async () => ragentPasswordStore.verifyPasswordLogin({ email: identifier, password }),
+        resolveVerifiedIdentity: async (_nonce, fingerprint, deviceId) => loginFactors().login({
+          channel: 'web', transactionId: challengeId, proof: [fingerprint, deviceId],
+          email: identifier, password, secondFactor, passkey,
+        }),
       });
     }
     if (!demoAccountAuth || demoAccountAuth.instanceAccess !== 'account') {
@@ -5019,6 +5055,10 @@ export function createOwnerAuthBroker({
   return {
     canSignInDemoInstances: demoAccountAuth?.instanceAccess === 'account',
     canSignInRagentAccounts: Boolean(ragentPasswordStore && ragentPasswordLoginEnabled),
+    canUsePasskey: Boolean(factors),
+    createPasskeyOptions: input => loginFactors().directOptions(input),
+    sendLoginFactorEmail: input => loginFactors().sendEmail(input),
+    manageLoginFactors,
     canRegisterRagentAccounts: Boolean(ragentPasswordStore && registrationEnabled && emailSender?.configured),
     canSignInPasswordAccounts: Boolean((ragentPasswordStore && ragentPasswordLoginEnabled) || demoAccountAuth?.instanceAccess === 'account'),
     // This reports policy availability, not the health of any target instance.

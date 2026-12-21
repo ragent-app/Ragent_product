@@ -88,17 +88,24 @@ fun PairingScanGuideDialog(
                             label = "Pairing guide") { page ->
                             BoxWithConstraints(Modifier.fillMaxSize()) {
                                 val compact = maxHeight < 580.dp
+                                val shortPreview = maxHeight < 485.dp
                                 val narrow = maxHeight < 650.dp
-                                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                                    .heightIn(min = maxHeight).padding(horizontal = 23.dp),
+                                // Keep the primary action reachable while larger text or an
+                                // unusually short window scrolls the instructions separately.
+                                val pinActions = maxHeight >= 280.dp
+                                Column(Modifier.fillMaxWidth().then(if (pinActions) Modifier.fillMaxHeight()
+                                    else Modifier.verticalScroll(rememberScrollState())).padding(horizontal = 23.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally) {
-                                    if (page == 0) InstallOnComputer(compact, narrow) else CreateDesktopCode(narrow)
+                                    Column(Modifier.fillMaxWidth().then(if (pinActions)
+                                        Modifier.weight(1f).verticalScroll(rememberScrollState()) else Modifier),
+                                        horizontalAlignment = Alignment.CenterHorizontally) {
+                                    if (page == 0) InstallOnComputer(compact, narrow) else CreateDesktopCode(narrow, shortPreview)
                                     if (page == 0 && onLocalRuntime != null) OnboardingTextAction(
                                         stringResource(R.string.local_runtime_entry), { open(onLocalRuntime) },
                                         leadingIcon = AgentoWebGlyph.Device,
                                     )
-                                    Spacer(Modifier.height(16.dp))
-                                    Spacer(Modifier.weight(1f))
+                                    Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                                    }
                                     OnboardingActionDock(Modifier.padding(horizontal = 5.dp)) {
                                         AgentoSetupAction(
                                             stringResource(if (page == 0) R.string.first_next else R.string.welcome_scan_pairing_code),
@@ -134,14 +141,16 @@ fun PairingScanGuideDialog(
 @Composable
 private fun PreparationTitle(title: String, detail: String) {
     val colors = LocalRagentColors.current
+    val short = LocalConfiguration.current.screenHeightDp < 620
     Text(title, Modifier.fillMaxWidth().semantics { heading() }, color = colors.primaryContent,
         textAlign = TextAlign.Center, style = MaterialTheme.typography.headlineMedium.copy(
-            fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp))
-    Spacer(Modifier.height(12.dp))
+            fontSize = if (short) 23.sp else 28.sp, lineHeight = if (short) 28.sp else 36.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = (-1).sp))
+    Spacer(Modifier.height(if (short) 6.dp else 12.dp))
     Text(detail, Modifier.fillMaxWidth().testTag("computer-setup-instructions"),
         color = colors.secondaryContent, textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp,
-            lineHeight = 25.sp, letterSpacing = (-.35).sp))
+        style = MaterialTheme.typography.bodyLarge.copy(fontSize = if (short) 14.sp else 15.5.sp,
+            lineHeight = if (short) 20.sp else 25.sp, letterSpacing = (-.35).sp))
 }
 
 @Composable
@@ -150,19 +159,19 @@ private fun InstallOnComputer(compact: Boolean, narrow: Boolean) {
     val context = LocalContext.current
     val colors = LocalRagentColors.current
     var feedback by rememberSaveable { mutableStateOf<Int?>(null) }
-    Spacer(Modifier.height(if (compact) 12.dp else if (narrow) 20.dp else 32.dp))
-    AgentoInstallArtwork(Modifier.widthIn(max = if (compact) 152.dp else if (narrow) 177.dp else 238.dp))
-    Spacer(Modifier.height(if (compact) 12.dp else if (narrow) 19.dp else 24.dp))
+    Spacer(Modifier.height(if (compact) 4.dp else if (narrow) 20.dp else 32.dp))
+    AgentoInstallArtwork(Modifier.widthIn(max = if (compact) 76.dp else if (narrow) 177.dp else 238.dp))
+    Spacer(Modifier.height(if (compact) 4.dp else if (narrow) 19.dp else 24.dp))
     PreparationTitle(stringResource(R.string.first_step1), stringResource(R.string.first_step1_hint))
-    Spacer(Modifier.height(if (narrow) 20.dp else 32.dp))
+    Spacer(Modifier.height(if (compact) 8.dp else if (narrow) 20.dp else 32.dp))
     Column(Modifier.fillMaxWidth().padding(horizontal = 5.dp)
         .background(colors.quietSurface, AgentoShapes.CatalogGroup)
         .border(.7.dp, colors.primaryContent.copy(alpha = .09f), AgentoShapes.CatalogGroup)
-        .padding(horizontal = 10.dp).padding(top = 20.dp, bottom = 6.dp),
+        .padding(horizontal = 10.dp).padding(top = if (compact) 8.dp else 20.dp, bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Text("agentoncloud.com/download.html", color = colors.primaryContent, textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.titleMedium.copy(letterSpacing = (-.45).sp))
-        Spacer(Modifier.height(14.dp))
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = if (compact) 14.sp else 16.sp, letterSpacing = (-.45).sp))
+        Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
         Box(Modifier.fillMaxWidth().height(.7.dp).background(colors.primaryContent.copy(alpha = .09f)))
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -190,16 +199,16 @@ private fun InstallOnComputer(compact: Boolean, narrow: Boolean) {
 }
 
 @Composable
-private fun CreateDesktopCode(compact: Boolean) {
+private fun CreateDesktopCode(compact: Boolean, short: Boolean) {
     val colors = LocalRagentColors.current
-    Spacer(Modifier.height(if (compact) 25.dp else 48.dp))
+    Spacer(Modifier.height(if (short) 8.dp else if (compact) 25.dp else 48.dp))
     PreparationTitle(stringResource(R.string.first_step2), stringResource(R.string.first_step2_hint))
-    Spacer(Modifier.height(if (compact) 21.dp else 32.dp))
+    Spacer(Modifier.height(if (short) 8.dp else if (compact) 21.dp else 32.dp))
     // Illustration only. Never show a fake pairing code or a fake clickable control.
     AgentoDesktopPairingPreview(stringResource(R.string.onboarding_desktop_preview),
         stringResource(R.string.first_pair), stringResource(R.string.first_regular),
-        stringResource(R.string.first_temp), stringResource(R.string.onboarding_create_code))
-    Spacer(Modifier.height(20.dp))
+        stringResource(R.string.first_temp), stringResource(R.string.onboarding_create_code), compact = short)
+    Spacer(Modifier.height(if (short) 8.dp else 20.dp))
     Text(stringResource(R.string.first_step2_note), color = colors.secondaryContent,
         textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
 }

@@ -1,7 +1,7 @@
 import assert from 'assert/strict';
 import { homedir, tmpdir } from 'os';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { join, resolve, sep } from 'path';
 
 import {
   collectGeneratedResultFilesFromRun,
@@ -21,7 +21,7 @@ assert.deepEqual(
     folder: '/workspace/project',
     developerInstructions: 'Use the local render-review workflow under ~/code/render-review.',
   }).slice(-2),
-  [`${homedir()}/code/render-review`, '/workspace/project'],
+  [join(homedir(), 'code', 'render-review'), resolve('/workspace/project')],
   'result-file discovery should consider paths from runtime developer instructions',
 );
 
@@ -136,7 +136,7 @@ function makeWorkspaceFile(work, relativePath, contents = 'fake-bytes') {
       ['launch.log', 'n2_4c_final_report.md', 'n2_4c_reproducibility_report.json'],
       'workspace-relative bullet references should all resolve to published files',
     );
-    assert.ok(files.every((file) => file.localPath.startsWith(`${work}/`)), 'resolved files must live under the run workspace');
+    assert.ok(files.every((file) => file.localPath.startsWith(work + sep)), 'resolved files must live under the run workspace');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

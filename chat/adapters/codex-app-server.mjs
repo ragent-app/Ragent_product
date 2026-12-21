@@ -271,6 +271,9 @@ function parseAppServerMessage(message, state = {}) {
       return message.params?.item ? parseThreadItem(message.params.item, 'completed', message.params, state) : [];
 
     case 'error':
+      // Transport retries update runActivity in the sidecar. An error status
+      // would instead mark operations terminal and be replayed after recovery.
+      if (message.params?.willRetry === true) return [];
       return [statusEvent(
         `error: ${readErrorMessage(message.params?.error || message.params)}`,
         {

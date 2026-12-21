@@ -107,19 +107,21 @@ input,textarea {font-size:16px}
 .section-overline:empty {display:none}
 .settings-container,.pane-content-inner {padding-inline:var(--rg-g);padding-bottom:calc(95px + var(--safe-bottom))}
 .settings-container {padding-top:calc(12px + var(--safe-top))}
-.settings-large-header {display:flex;align-items:center;justify-content:space-between;padding:9px 2px 3px 0;min-height:56px;margin-bottom:12px}
+.settings-large-header {display:flex;align-items:center;justify-content:space-between;padding:9px 0 3px;min-height:56px;margin-bottom:12px}
 #settingsSearch:not([hidden]) {width:100%;background:var(--rg-card);padding:10px 14px;margin-bottom:15px;border-radius:16px}
 .settings-groups-stack {gap:20px}
 .settings-detail-pane:not([hidden]),.settings-detail-inner,.login-form:not([hidden]) {animation:rgPage .32s var(--rg-spring)}
 .pane-title,.large-page-title {font-size:27px;font-weight:620;letter-spacing:-.75px;line-height:1.24}
-.pane-header {padding:calc(21px + var(--safe-top)) calc(2px + var(--rg-g)) 15px var(--rg-g);background:var(--rg-bg)}
+.pane-header {padding:calc(21px + var(--safe-top)) var(--rg-g) 15px;background:var(--rg-bg)}
 #projectsHeaderRow {gap:12px;min-height:44px}
 #projectsHeaderRow .pane-title {flex:none}
-#projectsHeaderRow .header-pill-actions {min-width:0;flex:1;gap:8px}
+#projectsHeaderRow .header-pill-actions {min-width:0;flex:1;gap:4px}
 #sessionsComputerPill {flex-shrink:1;min-width:0;margin-inline-end:auto;padding:0;background:none;border:0;gap:3px;box-shadow:none;color:var(--rg-muted);font-size:15px}
 #sessionsComputerPill .status-dot {display:none}
 #sessionsComputerPill .conn-pill-text {font:inherit;font-weight:500}
-#projectsHeaderRow .icon-circle-btn,.settings-large-header .icon-circle-btn {width:40px;height:40px;flex:none;background:color-mix(in srgb,var(--rg-card) 74%,transparent);box-shadow:none;border:none}
+/* Preserve the distinguishing suffix of long names in the device selector. */
+:is(#sessionsComputerPill,#homeConnPill) .conn-pill-text {direction:rtl;unicode-bidi:isolate}
+#projectsHeaderRow .icon-circle-btn,.settings-large-header .icon-circle-btn {width:44px;height:44px;flex:none;background:var(--rg-card);box-shadow:none;border:none}
 #sessionsContentMount {gap:0;display:flex;flex-direction:column}
 #tabSettings,#sessionsListPane {background:var(--rg-bg)}
 .rg-group,.rg-work,.rg-project,.rg-empty {flex:none;color:var(--rg-ink);min-width:0}
@@ -177,8 +179,23 @@ input,textarea {font-size:16px}
 #sessionsContentMount>.rg-empty {margin:0 auto;padding:47px 20px 52px;width:100%;max-width:360px}
 #sessionsContentMount>.rg-empty>svg {box-sizing:border-box;width:80px;height:80px;padding:20px;border-radius:26px;background:#888fa91a;color:var(--rg-accent)}
 #sessionsContentMount>.rg-empty h2 {margin:20px 0 0;font-size:22px;font-weight:700;line-height:1.32;letter-spacing:-.8px}
-#sessionsContentMount>.rg-empty p {margin:10px 0 0;text-wrap:wrap}
+#sessionsContentMount>.rg-empty p {margin:10px 0 0;text-wrap:balance}
 #sessionsContentMount>.rg-empty .rg-btn:not(.text) {margin-top:26px;line-height:1.45}
+@media(max-height:500px) {
+  #sessionsPaneHeader {padding-block:calc(6px + var(--safe-top)) 4px}
+  #sessionsContentMount>.rg-empty {padding:12px 8px}
+  #sessionsContentMount>.rg-empty>svg {width:46px;height:46px;padding:10px;border-radius:16px}
+  #sessionsContentMount>.rg-empty h2 {margin-top:8px;font-size:19px}
+  #sessionsContentMount>.rg-empty p {margin-top:6px;line-height:1.4;font-size:14px}
+  #sessionsContentMount>.rg-empty .rg-btn:not(.text) {margin-top:14px}
+  .rg-project-title {padding:10px 0 14px}
+  .rg-project-title>svg {width:34px;height:34px}
+  .rg-project-title h1 {font-size:21px;margin-top:2px}
+  .rg-project-title p {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+}
+@media(max-height:350px) {
+  #sessionsContentMount>.rg-empty>svg {display:none}
+}
 /* Standalone actions share one size, independent of the form or sheet they
    appear in. Inline tools, list rows and fields keep their own layout. */
 .rg-action, .rg-btn, .runtime-primary, .runtime-submit-code, .runtime-picker .runtime-more,
@@ -220,7 +237,9 @@ input,textarea {font-size:16px}
 .rg-btn.text {background:none;color:var(--rg-accent);margin-top:4px}
 .sheet-body .rg-empty {margin:24px auto 50px}
 .sheet-body>* {flex-shrink:0}
-.sheet-surface {border-radius:31px 31px 0 0}
+@media(max-width:767.98px) {
+  .sheet-surface {border-radius:31px 31px 0 0}
+}
 .sheet-handle {height:5px;margin:9px auto 0;background:#82889852}
 .sheet-header {padding:10px 19px 13px 23px;gap:16px}
 .sheet-header .icon-circle-btn {width:36px;height:36px;background:var(--rg-fill);box-shadow:none;border:0}
@@ -250,7 +269,8 @@ input,textarea {font-size:16px}
 @media(max-width:1139.98px) {
   .subpage-header,#projectDrillHeaderRow {display:grid;grid-template-columns:minmax(44px,1fr) minmax(0,auto) minmax(44px,1fr);gap:6px}
   .subpage-header .drill-title-wrap,#projectDrillHeaderRow .drill-title-wrap {text-align:center;max-width:52vw}
-  .subpage-header .header-pill-actions,#projectDrillHeaderRow>:last-child {justify-self:end;justify-content:end;gap:4px}
+  .subpage-header .header-pill-actions {justify-self:end;justify-content:end;gap:4px}
+  #projectDrillHeaderRow>:last-child {justify-self:end}
   .subpage-header:has(.pill-btn,.header-pill-actions>:nth-child(2)) {display:flex}
   .subpage-header:has(.pill-btn,.header-pill-actions>:nth-child(2)) .drill-title-wrap {flex:1}
   #settingsOverviewScroll,#sessionsScrollArea {mask-image:linear-gradient(transparent,#000 15px,#000 calc(100% - var(--safe-bottom) - 64px),transparent calc(100% - var(--safe-bottom)))}

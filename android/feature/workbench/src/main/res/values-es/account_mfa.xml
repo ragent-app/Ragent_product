@@ -1,0 +1,23 @@
+<resources>
+    <string name="mfa_login">Acceder con llave de acceso</string>
+    <string name="mfa_title">Verificación en dos pasos</string>
+    <string name="mfa_passkey">Llave de acceso</string>
+    <string name="mfa_email">Código por correo</string>
+    <string name="mfa_totp">Aplicación de autenticación</string>
+    <string name="mfa_system_prompt">Sigue las indicaciones del dispositivo.</string>
+    <string name="mfa_explain">Tras introducir tu contraseña, usa uno de los métodos activos. También puedes entrar directamente con tu llave de acceso.</string>
+    <string name="mfa_choose">Elige un método para verificar tu identidad.</string>
+    <string name="mfa_totp_setup">Escanea el código QR o introduce la clave en la aplicación de autenticación y escribe el código de seis dígitos.</string>
+    <string name="mfa_create">Crear llave de acceso</string>
+    <string name="mfa_use">Usar llave de acceso</string>
+    <string name="mfa_verify">Verificar</string>
+    <string name="mfa_active">Activo</string>
+    <string name="mfa_inactive">Inactivo</string>
+    <string name="mfa_disable">Desactivar</string>
+    <string name="mfa_enable">Configurar</string>
+    <string name="mfa_enable_password">Introduce tu contraseña de Ragent para configurar este método.</string>
+    <string name="mfa_disable_password">Introduce tu contraseña de Ragent. Si es el único método, también se desactivará la verificación en dos pasos.</string>
+    <string name="mfa_expired">La verificación ha caducado. Vuelve a empezar.</string>
+    <string name="mfa_failed">No se ha podido verificar. Inténtalo de nuevo.</string>
+    <string name="mfa_passkey_unavailable">No hay ninguna llave de acceso disponible. Prueba otro método.</string>
+</resources>

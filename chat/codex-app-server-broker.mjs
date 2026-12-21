@@ -10,14 +10,14 @@
 // provider protocol transport is shared. The broker is scoped to one prepared
 // provider home on one machine; it is never part of peer synchronization.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { WORKBENCH_EXECUTION_POLICY, buildWorkbenchCodexEnvironment, constrainCodexBrokerRequest } from '../lib/workbench-execution-policy.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { connect, createServer } from 'node:net';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdir, chmod, readFile } from 'node:fs/promises';
+import { mkdir, chmod, readFile, readdir, lstat, realpath, rename, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import { acquireNativeOAuthLock, nativeOAuthLockPath } from '../lib/provider-runtime/oauth-lock.mjs';
@@ -200,12 +200,12 @@ async function probeBroker(socketPath, timeoutMs = 1_500, { failOnAccessDenied =
       socket.destroy();
       resolve(ready === true);
     };
-    const uncertain = (detail = '') => {
+    const uncertain = (cause = null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       socket.destroy();
-      const error = new Error(`Cannot establish whether the existing Codex broker at ${normalized} is active${detail}; do not remove its socket or restart it until active Runs and the broker process have been verified`);
+      const error = new Error('CODEX_BROKER_STATE_UNCERTAIN: Codex could not confirm the provider connection. Retry or select another provider.', { cause });
       error.code = 'CODEX_BROKER_STATE_UNCERTAIN';
       reject(error);
     };
@@ -223,9 +223,7 @@ async function probeBroker(socketPath, timeoutMs = 1_500, { failOnAccessDenied =
         return;
       }
       if (requireConclusive && error?.code !== 'ENOENT') {
-        return uncertain(error?.code === 'ECONNREFUSED'
-          ? ' (the socket refused a connection; its ownership and the upstream process are unverified)'
-          : '');
+        return uncertain(error);
       }
       finish(false);
     });
@@ -262,6 +260,76 @@ async function probeBroker(socketPath, timeoutMs = 1_500, { failOnAccessDenied =
 
 export async function isCodexAppServerBrokerReady(socketPath, timeoutMs = 1_500, options = {}) {
   return probeBroker(socketPath, timeoutMs, options);
+}
+
+// A killed broker may leave an upstream or a Run proxy alive after losing
+// its PID lock. Check only same-user processes and the exact managed home.
+// Other Ragent instances and standalone Codex sessions can be active too.
+async function hasLinuxBrokerUsers(home, socketPath, uid) {
+  const homeEntry = Buffer.from('CODEX_HOME=' + home + '\0');
+  for (const pid of await readdir('/proc')) {
+    if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue;
+    const dir = '/proc/' + pid;
+    try {
+      if ((await lstat(dir)).uid !== uid) continue;
+      const args = await readFile(join(dir, 'cmdline'));
+      if (args.includes('/codex-app-server-proxy.mjs\0') && args.includes('\0--socket\0' + socketPath + '\0')) return true;
+      if (!args.includes('\0app-server\0--stdio\0') && !args.includes('/codex-app-server-broker.mjs\0--broker\0')) continue;
+      // Compare one NUL-delimited field without decoding or logging process
+      // environment values. An unreadable candidate blocks recovery.
+      const env = await readFile(join(dir, 'environ'));
+      try {
+        const offset = env.indexOf(homeEntry);
+        if (offset === 0 || (offset > 0 && env[offset - 1] === 0)) return true;
+      } finally {
+        env.fill(0);
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') throw error;
+    }
+  }
+  return false;
+}
+
+// A refused connection alone is not evidence of an abandoned socket. Only
+// the creator of the canonical account broker can attempt recovery, while
+// holding both the launch lock and the lifetime OAuth lock. An initializing
+// broker may have bound the endpoint before taking the latter, so verify the
+// kernel socket table as well. Never signal a process or replace a listener.
+async function recoverAbandonedLinuxSocket(socketPath, home, binding, failure) {
+  const uid = process.getuid?.();
+  if (process.env.RAGENT_RUNNER_SAME_USER === '0' || process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '1'
+      || !isAbsolute(home) || !home.includes('/by-provider/') || home.includes('/by-run/')
+      || !binding.expectedAccountDigest || binding.expectedUid !== uid
+      || socketPath !== codexAppServerBrokerSocketPath(home)) throw failure;
+  let owner;
+  try {
+    const before = await lstat(socketPath, { bigint: true });
+    const dir = await lstat(dirname(socketPath));
+    if (!before.isSocket() || before.uid !== BigInt(uid) || before.nlink !== 1n
+        || !dir.isDirectory() || (dir.mode & 0o002) !== 0
+        || await realpath(home) !== home || await realpath(socketPath) !== socketPath) throw failure;
+    owner = await acquireNativeOAuthLock(nativeOAuthLockPath(dirname(home)), { waitMs: 0 });
+    await assertCodexHomeNotFenced(dirname(home));
+    const auth = JSON.parse(await readFile(join(home, 'auth.json'), 'utf8'));
+    if (codexBrokerAccountDigest(codexAuthAccountId(auth?.tokens)) !== binding.expectedAccountDigest) throw failure;
+    if (await hasLinuxBrokerUsers(home, socketPath, uid)) throw failure;
+    const sockets = await readFile('/proc/self/net/unix', 'utf8');
+    if (!sockets.startsWith('Num') || sockets.includes(socketPath)) throw failure;
+    const current = await lstat(socketPath, { bigint: true });
+    if (current.dev !== before.dev || current.ino !== before.ino || current.ctimeNs !== before.ctimeNs) throw failure;
+    // Detach only that inode. Never unlink the public name, even if a new
+    // listener appears while the old inode is being discarded.
+    const stale = socketPath + '.stale-' + randomUUID();
+    await rename(socketPath, stale);
+    const moved = await lstat(stale, { bigint: true });
+    if (moved.dev !== before.dev || moved.ino !== before.ino) throw failure;
+    await unlink(stale);
+  } catch {
+    throw failure;
+  } finally {
+    await owner?.release();
+  }
 }
 
 /**
@@ -330,7 +398,21 @@ export async function ensureCodexAppServerBroker({
     throw error;
   }
   if (trimString(env.CODEX_HOME)) await assertCodexHomeNotFenced(dirname(env.CODEX_HOME));
-  if (await probeBroker(normalizedSocket, 1_500, { failOnAccessDenied: true, requireConclusive: true, pendingMayWait: true, ...binding })) return { ok: true, socketPath: normalizedSocket, reused: true, pid: null };
+  const readyForLaunch = async (locked) => {
+    const probe = () => probeBroker(normalizedSocket, 1_500, {
+      failOnAccessDenied: true, requireConclusive: true, pendingMayWait: !locked, ...binding,
+    });
+    try { return await probe(); } catch (error) {
+      const home = trimString(env.CODEX_HOME);
+      if (process.platform !== 'linux' || error?.cause?.code !== 'ECONNREFUSED' || !home
+          || lockPath !== codexAppServerBrokerLockPath(home)) throw error;
+      if (!locked) return false;
+      if (assertLaunchBoundary) await assertLaunchBoundary();
+      await recoverAbandonedLinuxSocket(normalizedSocket, home, binding, error);
+      return probe();
+    }
+  };
+  if (await readyForLaunch(false)) return { ok: true, socketPath: normalizedSocket, reused: true, pid: null };
 
   if (!isWindowsNamedPipePath(normalizedSocket)) {
     await mkdir(dirname(normalizedSocket), { recursive: true, mode: 0o770 });
@@ -344,11 +426,10 @@ export async function ensureCodexAppServerBroker({
       pollMs: 50,
     });
     if (trimString(env.CODEX_HOME)) await assertCodexHomeNotFenced(dirname(env.CODEX_HOME));
-    if (await probeBroker(normalizedSocket, 1_500, { failOnAccessDenied: true, requireConclusive: true, ...binding })) {
+    if (await readyForLaunch(true)) {
       return { ok: true, socketPath: normalizedSocket, reused: true, pid: null };
     }
-    // Only ENOENT permits a new owner. An existing socket, including a
-    // refused or unresponsive endpoint, requires verified manual handoff.
+    // Only ENOENT under the creation lock permits a new owner.
     const childEnv = {
       ...toSpawnEnvironment(env),
       RAGENT_CODEX_BROKER_SOCKET: normalizedSocket,

@@ -173,8 +173,11 @@ fun DraftConversationContext(
         ) {
             AgentoWebIcon(if (project == null) AgentoWebGlyph.Monitor else AgentoWebGlyph.Folder,
                 targetLabel, Modifier.size(16.dp), colors.secondaryContent)
-            Text(project ?: device, Modifier.weight(1f, fill = false), color = colors.secondaryContent,
-                fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight(470), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val targetStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight(470))
+            if (project == null) com.andysagent.ragent.core.designsystem.MobileList.DeviceName(
+                device, Modifier.weight(1f, fill = false), colors.secondaryContent, targetStyle)
+            else Text(project, Modifier.weight(1f, fill = false), color = colors.secondaryContent, style = targetStyle,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (onTarget != null) AgentoWebIcon(AgentoWebGlyph.ChevronDown, null, Modifier.size(13.dp), colors.secondaryContent)
         }
         if (compactSummary != null) {
@@ -266,9 +269,11 @@ fun ConversationSheetAction(
     first: Boolean = false,
     selected: Boolean? = null,
     compact: Boolean = false,
+    destructive: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = LocalRagentColors.current
+    val tint = if (destructive) colors.stateError else colors.primaryContent
     Box(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 56.dp)
@@ -277,10 +282,17 @@ fun ConversationSheetAction(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (icon != null) AgentoWebIcon(icon, null, Modifier.size(20.dp), colors.primaryContent)
-            Text(label, Modifier.weight(1f), fontWeight = FontWeight(490), color = colors.primaryContent,
-                fontSize = if (compact) 15.sp else 16.sp, lineHeight = 22.sp)
-            if (!detail.isNullOrBlank()) {
+            if (icon != null) AgentoWebIcon(icon, null, Modifier.size(20.dp), tint)
+            val stacked = !detail.isNullOrBlank() &&
+                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp /
+                    androidx.compose.ui.platform.LocalDensity.current.fontScale < 330f
+            Column(Modifier.weight(1f)) {
+                Text(label, fontWeight = FontWeight(490), color = tint,
+                    fontSize = if (compact) 15.sp else 16.sp, lineHeight = 22.sp)
+                if (stacked) Text(detail.orEmpty(), fontSize = 14.sp, lineHeight = 20.sp,
+                    color = colors.secondaryContent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (!detail.isNullOrBlank() && !stacked) {
                 Text(detail, Modifier.widthIn(max = 140.dp), fontSize = 14.sp, lineHeight = 20.sp,
                     color = colors.secondaryContent, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

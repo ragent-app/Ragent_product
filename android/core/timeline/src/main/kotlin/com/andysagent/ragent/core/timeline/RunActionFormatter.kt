@@ -38,6 +38,7 @@ object RunActionFormatter {
         if (current.filterIsInstance<TimelineItem.Message>().any { message ->
                 (runId.isNullOrBlank() || message.runId == runId) && message.asyncQuestions.any { !it.isAnswered }
             }) return RunActionUiState("question", "Waiting for an answer", presentationVerb = "answer")
+        if (snapshot?.kind == "provider_retry") return snapshot
         val operations = current.filterIsInstance<TimelineItem.Operation>().filter { runId.isNullOrBlank() || it.runId == runId }
         fun matchesSnapshot(op: TimelineItem.Operation) = snapshot != null && (
             snapshot.operationId == op.id ||
@@ -125,6 +126,17 @@ object RunActionFormatter {
         if (value("state") in setOf("", "idle")) return null
         if (!expectedRunId.isNullOrBlank() && value("runId").isNotBlank() && value("runId") != expectedRunId) return null
         val kind = value("labelKind").ifBlank { value("kind") }.ifBlank { "working" }
+        if (kind == "provider_retry") {
+            if (value("state") != "working") return null
+            val retry = activity["providerRetry"] as? JsonObject ?: return null
+            val attempt = (retry["attempt"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+            val network = (retry["reason"] as? JsonPrimitive)?.contentOrNull == "network"
+            return RunActionUiState(
+                kind, if (network) "Reconnecting to model service · $attempt" else "Retrying model request · $attempt",
+                presentationVerb = if (network) "provider_network_retry" else "provider_retry",
+                presentationSubject = attempt.toString(),
+            )
+        }
         val detail = value("detail")
         val rawSubject = when {
             value("subject").isNotBlank() -> clipSubject(value("subject"), 48)

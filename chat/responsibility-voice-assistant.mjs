@@ -15,7 +15,12 @@ import {
   listOwnerEpisodicMemory,
   listResponsibilityMemoryConflicts,
 } from './responsibility-memory.mjs';
-import { getSession } from './session-manager.mjs';
+import { getSession, listSessions, loadRecentTurnHistory } from './session-manager.mjs';
+import { buildSessionDisplayEvents } from './session-display-events.mjs';
+import { buildRunActivityProjection } from './run-activity-projection.mjs';
+import { buildHomeProjection } from './home-projection.mjs';
+import { redactSensitiveText } from './tool-call-schema.mjs';
+import { readEventsPage } from './history.mjs';
 import { getRun } from './runs.mjs';
 import { getResultPacket } from './result-packets.mjs';
 import { answerHomeQuestion, resolveHomeRuntime } from './home-assistant-runtime.mjs';
@@ -1497,6 +1502,98 @@ function summarizeSnapshotForSpeech(snapshot, overview, utterance, historyTurns 
   return '我是 Ragent 语音管家。你可以询问任意责任的进度、失败原因、待审批事项或已交付成果。';
 }
 
+// Native and Web show the same three home shortcuts. Match the user's text,
+// never a client-supplied session id or a request for arbitrary file access.
+const HOME_SHORTCUTS = [
+  ['progress', /^(?:(?:现在|目前|当前|目前的|现在的|当前的)?(?:任务|工作)?(?:的)?(?:进度|進度)(?:怎么样|怎麼樣|如何)?|how is work progressing|作業はどこまで進んだ|작업이 얼마나 진행됐나요|où en est le travail|cómo va el trabajo)$/iu],
+  ['decisions', /^(?:哪些事需要我(?:决定|決定)|what needs my attention|私の判断が必要なことは|제가 결정할 일은 무엇인가요|que dois-je décider|qué decisiones tengo pendientes)$/iu],
+  ['files', /^(?:有哪些文件可以查看|哪些檔案可以查看|which files are ready|確認できるファイルは|어떤 파일을 확인할 수 있나요|quels fichiers puis-je consulter|qué archivos puedo revisar)$/iu],
+];
+
+// These labels are persisted in the private, device-bound assistant history.
+// Reporting only summary fields keeps transcript bodies and local paths out
+// of both speech and any later inference prompt.
+const HOME_SUMMARY_LABELS = {
+  en: ['Recent chats on this computer', 'Running', 'Waiting for you', 'Queued messages', 'Recent file deliveries', 'No recent files found', 'Open Chats for details.'],
+  zh: ['这台电脑的最近会话', '执行中', '待你处理', '排队消息', '最近交付的文件', '最近未找到交付的文件', '可在「对话」中查看详情。'],
+  tw: ['這台電腦的近期對話', '執行中', '待你處理', '排隊訊息', '最近交付的檔案', '最近未找到交付的檔案', '可在「對話」中查看詳情。'],
+  ja: ['このパソコンの最近のチャット', '実行中', '対応待ち', '送信待ち', '最近の納品ファイル', '最近の納品ファイルはありません', '詳細はチャットで確認できます。'],
+  ko: ['이 컴퓨터의 최근 대화', '실행 중', '확인 필요', '대기 메시지', '최근 전달된 파일', '최근 전달된 파일이 없습니다', '대화에서 자세히 확인하세요.'],
+  fr: ['Conversations récentes sur cet ordinateur', 'En cours', 'En attente de décision', 'Messages en attente', 'Fichiers récemment livrés', 'Aucun fichier récent trouvé', 'Consultez les conversations pour les détails.'],
+  es: ['Chats recientes en este equipo', 'En curso', 'Pendientes de tu decisión', 'Mensajes en cola', 'Archivos entregados recientemente', 'No se encontraron archivos recientes', 'Abre los chats para ver los detalles.'],
+};
+
+async function summarizeLocalHomeShortcut(transcript, language) {
+  const question = text(transcript, 4000).replace(/^¿|[。.？?]+$/gu, '').trim();
+  const kind = HOME_SHORTCUTS.find(([, pattern]) => pattern.test(question))?.[0];
+  if (!kind) return '';
+  const locale = /^zh[-_](?:tw|hk|hant)/i.test(language) ? 'tw' : text(language, 32).split(/[-_]/)[0].toLowerCase();
+  const [heading, running, waiting, queued, files, noFiles, hint] = HOME_SUMMARY_LABELS[locale] || HOME_SUMMARY_LABELS.en;
+  const sessions = (await listSessions({ archived: false, includeVisitor: false, rootOnly: true, listSummary: true, limit: 50 }))
+    .filter(row => !row.isInternalSession && row.userAddressable !== false);
+  if (kind === 'files') {
+    const delivered = new Set();
+    for (const row of sessions.slice(0, 6)) {
+      const page = await readEventsPage(row.id, { direction: 'latest', limit: 50, maxResponseBytes: 262144 });
+      for (const event of page.events.reverse()) {
+        if (event.type !== 'message' || event.role !== 'assistant' || event.source !== 'result_file_assets') continue;
+        for (const file of Array.isArray(event.attachments) ? event.attachments : []) {
+          // Older deliveries could retain the closing delimiter from a Markdown path label.
+          const name = text(file?.originalName, 256).split(/[\\/]/).at(-1)?.replace(/[\r\n]/g, '')
+            .trim().replace(/(\.[a-z0-9]{1,12})`{1,3}$/i, '$1');
+          if (file?.assetId && name) delivered.add(redactSensitiveText(name));
+          if (delivered.size >= 5) break;
+        }
+        if (delivered.size >= 5) break;
+      }
+      if (delivered.size >= 5) break;
+    }
+    return [delivered.size ? files : noFiles, ...delivered, hint].join('\n');
+  }
+  const decisions = [];
+  for (const row of sessions) {
+    const run = row.activity?.run;
+    if (['waiting_user', 'waiting_approval', 'awaiting_approval'].includes(run?.phase)
+        || (row.workflowState || row.workState?.workflow?.state) === 'waiting_user') {
+      decisions.push(row);
+      continue;
+    }
+    // Codex can continue working while the user answers a group of questions.
+    // Use the timeline's answer projection, including partial replies from other devices.
+    if (run?.state !== 'running') continue;
+    const history = await loadRecentTurnHistory(row.id, { includeBodies: false });
+    const events = buildSessionDisplayEvents(history, { sessionRunning: true, activeRunId: run.runId });
+    const current = run.runId && await getRun(run.runId);
+    const activity = buildRunActivityProjection(events, { sessionRunning: true, run: current || run });
+    if (activity.actionRequired || events.some(event => event.type === 'message' && event.role === 'assistant'
+        && (!run.runId || event.runId === run.runId)
+        && Array.isArray(event.asyncQuestions) && event.asyncQuestions.some(q => q && q.status !== 'answered'))) {
+      decisions.push(row);
+    }
+  }
+  const active = sessions.filter(row => row.activity?.run?.state === 'running' && !decisions.includes(row));
+  const lines = [heading + ' · ' + sessions.length];
+  if (kind === 'progress') lines.push(running + ' · ' + active.length);
+  lines.push(waiting + ' · ' + decisions.length);
+  if (kind === 'progress') lines.push(queued + ' · ' + sessions.reduce((n, row) => n + (row.activity?.queue?.count || 0), 0));
+  const examples = kind === 'decisions' ? decisions : [...decisions, ...active];
+  const recent = { zh: '最近结果', tw: '近期成果', ja: '最近の結果', ko: '최근 결과', fr: 'Résultats récents', es: 'Resultados recientes' }[locale] || 'Recent results';
+  if (kind === 'progress') {
+    const { counts, recentResults } = buildHomeProjection({ sessions });
+    if (counts.recent) lines.push(recent + ' · ' + counts.recent);
+    for (const item of recentResults) {
+      const session = sessions.find(row => row.id === item.sessionId);
+      if (session && !examples.includes(session)) examples.push(session);
+    }
+  }
+  for (const row of examples.slice(0, 3)) {
+    const name = text(redactSensitiveText(row.name || row.title), 100).replace(/[\r\n]/g, ' ');
+    if (!name || /[\\/]/.test(name)) continue;
+    lines.push((decisions.includes(row) ? waiting : active.includes(row) ? running : recent) + ' · ' + name);
+  }
+  return [...lines, hint].join('\n');
+}
+
 /**
  * Built-in grounded deterministic butler reasoner.
  * Uses real persisted responsibility state, episodic diagnostics, and multi-turn history.
@@ -2113,6 +2210,13 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
     if (!assistantHome && (actor.assistantHomeOnly || input.assistantHome === true)) {
       throw error('Home assistant cannot bind a work item', 403, 'RESPONSIBILITY_FORBIDDEN');
     }
+    const configure = Object.hasOwn(input, 'runtime');
+    if (configure && !assistantHome) {
+      throw error('Runtime selection is limited to the home assistant', 403, 'RESPONSIBILITY_FORBIDDEN');
+    }
+    // Resolve public catalog IDs against this host before acquiring the DB write lock.
+    // Omission resumes the existing assistant. Explicit null restores built-in replies.
+    const runtime = configure ? await resolveHomeRuntime(input.runtime) : null;
     const responsibility = await validateSessionBindings({ responsibilityId, rootSessionId }, actor);
 
     const asrEngineId = assistantHome ? 'local' : text(input.asrEngineId, 80) || text(process.env.RAGENT_VOICE_ASR_ENGINE, 80) || 'local';
@@ -2134,7 +2238,16 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       if (assistantHome) {
         // Look up inside the same write transaction, including on concurrent first turns.
         const existing = homeSession(db, principalId);
-        if (existing) return { session: mapSessionRow(existing), replayed: true };
+        if (existing) {
+          if (!configure) return { session: mapSessionRow(existing), replayed: true };
+          const summary = parseJson(existing.context_summary_json, {});
+          if (runtime) summary.runtime = runtime;
+          else delete summary.runtime;
+          db.prepare(`UPDATE responsibility_voice_sessions SET context_summary_json=?,
+            row_version=row_version+1, updated_at=? WHERE id=? AND owner_principal_id=?`)
+            .run(JSON.stringify(summary), now(), existing.id, principalId);
+          return { session: mapSessionRow(homeSession(db, principalId)), replayed: false };
+        }
       }
       if (idempotencyKey) {
         const existingId = db.prepare(`
@@ -2158,6 +2271,7 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
       const ts = now();
       const contextSummary = {
         ...(assistantHome ? { assistantHome: true } : {}),
+        ...(runtime ? { runtime } : {}),
         responsibilityObjective: responsibility?.objective || '',
         responsibilityLifecycle: responsibility?.lifecycle || null,
         lastIntent: '',
@@ -2547,9 +2661,14 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
             reasonerOutput.responseText = answer.text;
             reasonerMeta = { engineId: 'assistant', mode: 'isolated', conversationScope: answer.conversationScope, ...runtime };
           } else if (!butlerOverview) {
-            reasonerOutput.responseText = /^zh/i.test(asrResult.language || currentSession.language)
+            // Only the instance owner verified by inspectAssistantActor can
+            // read the same sessions as the local home page. No Factory access.
+            const local = actor.assistantHomeOnly && authSession?.role === 'owner' && !authSession.workspaceAccess
+              ? await summarizeLocalHomeShortcut(asrResult.transcript, asrResult.language || currentSession.language)
+              : '';
+            reasonerOutput.responseText = local || (/^zh/i.test(asrResult.language || currentSession.language)
               ? '我是 Ragent。你可以在「Ragent 助手设置」中选择 Codex 或 Claude Code 来问我问题。需要让电脑执行任务时，请前往「对话」新建会话。'
-              : 'I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat.';
+              : 'I’m Ragent. Choose Codex or Claude Code in Ragent assistant settings to ask me a question. To run a task on your computer, start a new chat.');
           }
         }
       }
@@ -2636,8 +2755,11 @@ export function createVoiceButlerService({ registry = defaultVoiceAdapterRegistr
         turnCount: nextTurnSeq,
         reasonerMeta,
       };
-      if (runtime) nextSummary.runtime = runtime;
-      else if (runtime === null) delete nextSummary.runtime;
+      // Do not let a slow reply undo a newer selection made on another client.
+      if (isHome && JSON.stringify(prevSummary.runtime) === JSON.stringify(currentSession.contextSummary?.runtime)) {
+        if (runtime) nextSummary.runtime = runtime;
+        else if (runtime === null) delete nextSummary.runtime;
+      }
 
       db.prepare(`
         INSERT INTO responsibility_voice_turns (

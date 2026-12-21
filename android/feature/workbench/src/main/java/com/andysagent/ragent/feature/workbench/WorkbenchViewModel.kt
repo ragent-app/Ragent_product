@@ -133,6 +133,9 @@ data class WorkbenchUiState(
     val destination: AgentoDestination = AgentoDestination.Home,
     val settingsPage: SettingsPage = SettingsPage.Overview,
     val settingsParentPage: SettingsPage = SettingsPage.Overview,
+    val filesProjectId: String? = null,
+    val draftTargetMatches: Boolean = true,
+    val projectParentQuery: String = "",
     val chatOpen: Boolean = false,
     val agentOpen: Boolean = false,
     val sessionSearchQuery: String = "",
@@ -288,7 +291,7 @@ sealed interface WorkbenchEvent {
     data object OpenWelcomeGuide : WorkbenchEvent
     data object OpenSubscriptionInfo : WorkbenchEvent
     data class SelectDestination(val destination: AgentoDestination) : WorkbenchEvent
-    data class OpenSettingsPage(val page: SettingsPage, val returnToOrigin: Boolean = false) : WorkbenchEvent
+    data class OpenSettingsPage(val page: SettingsPage, val returnToOrigin: Boolean = false, val projectId: String? = null) : WorkbenchEvent
     data object CloseSettingsPage : WorkbenchEvent
     data object OpenAppApiSettings : WorkbenchEvent
     data object OpenDraftInbox : WorkbenchEvent
@@ -313,7 +316,7 @@ sealed interface WorkbenchEvent {
     data class OpenNewSession(val projectId: String? = null) : WorkbenchEvent
     data class ChooseDraftProject(val projectId: String?) : WorkbenchEvent
     data object CloseChat : WorkbenchEvent
-    data class SessionSearchChanged(val value: String) : WorkbenchEvent
+    data class SessionSearchChanged(val value: String, val catalog: Boolean = false) : WorkbenchEvent
     data class ComposerChanged(val text: String) : WorkbenchEvent
     data class AddHarnessCapability(val capability: HarnessCapabilityItem) : WorkbenchEvent
     data class RemoveHarnessCapability(val id: String) : WorkbenchEvent
@@ -423,6 +426,8 @@ sealed interface WorkbenchEvent {
 
 @Immutable
 data class AppShellUiState(
+    val catalogQuery: String = "",
+    val filesProjectId: String? = null,
     // The assistant is the default destination after pairing.
     val destination: AgentoDestination = AgentoDestination.Home,
     val settingsPage: SettingsPage = SettingsPage.Overview,
@@ -447,6 +452,7 @@ sealed interface AppShellEvent {
         val page: SettingsPage,
         val keepChat: Boolean = false,
         val returnToOrigin: Boolean = false,
+        val projectId: String? = null,
     ) : AppShellEvent
     data object CloseSettingsPage : AppShellEvent
     data class SelectTheme(val theme: AppTheme) : AppShellEvent
@@ -456,7 +462,7 @@ sealed interface AppShellEvent {
     data object CloseAgents : AppShellEvent
     data object OpenChat : AppShellEvent
     data object CloseChat : AppShellEvent
-    data class SessionSearchChanged(val value: String) : AppShellEvent
+    data class SessionSearchChanged(val value: String, val catalog: Boolean = false) : AppShellEvent
     data class OpenProjectSessions(val projectId: String, val keepChat: Boolean = false) : AppShellEvent
     data object CloseProjectSessions : AppShellEvent
 }
@@ -474,6 +480,7 @@ class AppShellViewModel(
         private const val KEY_CHAT_OPEN = "ragent.shell.chatOpen"
         private const val KEY_AGENT_OPEN = "ragent.shell.agentOpen"
         private const val KEY_PROJECT_SESSIONS_OPEN = "ragent.shell.projectSessionsOpen"
+        private const val KEY_FILES_PROJECT_ID = "ragent.shell.filesProjectId"
         private const val KEY_BROWSING_PROJECT_ID = "ragent.shell.browsingProjectId"
 
         private fun restoreShellState(handle: SavedStateHandle): AppShellUiState {
@@ -490,6 +497,7 @@ class AppShellViewModel(
                 agentOpen = handle.get<Boolean>(KEY_AGENT_OPEN) == true,
                 projectSessionsOpen = handle.get<Boolean>(KEY_PROJECT_SESSIONS_OPEN) == true,
                 browsingProjectId = handle.get<String>(KEY_BROWSING_PROJECT_ID),
+                filesProjectId = handle.get<String>(KEY_FILES_PROJECT_ID),
             )
         }
     }
@@ -523,8 +531,24 @@ class AppShellViewModel(
     fun onEvent(event: AppShellEvent) {
         when (event) {
             is AppShellEvent.SelectDestination -> updateState {
+                // If NavHost consumes system Back before the detail callback, its
+                // route pop still belongs to this project, not to a fresh tab visit.
+                if (event.destination == settingsReturnDestination && projectSessionsOpen &&
+                    settingsPage == SettingsPage.Files && filesProjectId == browsingProjectId) {
+                    return@updateState copy(
+                        destination = event.destination,
+                        settingsPage = SettingsPage.Overview,
+                        settingsBackStack = emptyList(),
+                        settingsReturnDestination = null,
+                        filesProjectId = null,
+                        chatOpen = resumeChatAfterSettings || chatOpen,
+                        resumeChatAfterSettings = false,
+                    )
+                }
                 copy(
                     destination = event.destination,
+                    sessionSearchQuery = if (projectSessionsOpen) catalogQuery else sessionSearchQuery,
+                    catalogQuery = "",
                     settingsPage = SettingsPage.Overview,
                     settingsBackStack = emptyList(),
                     settingsReturnDestination = null,
@@ -546,6 +570,7 @@ class AppShellViewModel(
                 copy(
                     destination = AgentoDestination.Settings,
                     settingsPage = event.page,
+                    filesProjectId = event.projectId.takeIf { event.page == SettingsPage.Files },
                     settingsBackStack = if (event.page == settingsPage) settingsBackStack
                         else if (event.page == SettingsPage.Overview) emptyList()
                         else settingsBackStack + settingsPage,
@@ -553,9 +578,11 @@ class AppShellViewModel(
                     resumeChatAfterSettings = resumeChat,
                     chatOpen = chatOpen && event.keepChat,
                     agentOpen = false,
-                    projectSessionsOpen = resumeChat && projectSessionsOpen,
-                    browsingProjectId = browsingProjectId.takeIf { resumeChat },
-                    projectOrigin = projectOrigin.takeIf { resumeChat },
+                    sessionSearchQuery = if (nextReturnDestination == null && projectSessionsOpen) catalogQuery else sessionSearchQuery,
+                    catalogQuery = if (nextReturnDestination == null) "" else catalogQuery,
+                    projectSessionsOpen = nextReturnDestination != null && projectSessionsOpen,
+                    browsingProjectId = browsingProjectId.takeIf { nextReturnDestination != null },
+                    projectOrigin = projectOrigin.takeIf { nextReturnDestination != null },
                 )
             }
             AppShellEvent.CloseSettingsPage -> updateState {
@@ -588,13 +615,18 @@ class AppShellViewModel(
             AppShellEvent.CloseChat -> updateState { copy(chatOpen = false, resumeChatAfterSettings = false) }
             is AppShellEvent.OpenAgents -> updateState { copy(agentOpen = true, chatOpen = chatOpen && event.keepChat) }
             AppShellEvent.CloseAgents -> updateState { copy(agentOpen = false) }
-            is AppShellEvent.SessionSearchChanged -> updateState { copy(sessionSearchQuery = event.value) }
+            is AppShellEvent.SessionSearchChanged -> updateState {
+                if (event.catalog && projectSessionsOpen) copy(catalogQuery = event.value)
+                else copy(sessionSearchQuery = event.value)
+            }
             is AppShellEvent.OpenProjectSessions -> updateState {
                 copy(
                     destination = AgentoDestination.Sessions,
                     chatOpen = chatOpen && event.keepChat,
                     agentOpen = false,
                     projectSessionsOpen = true,
+                    catalogQuery = if (projectSessionsOpen) catalogQuery else sessionSearchQuery,
+                    sessionSearchQuery = "",
                     browsingProjectId = event.projectId,
                     projectOrigin = projectOrigin ?: destination.takeUnless { it == AgentoDestination.Sessions },
                 )
@@ -602,6 +634,8 @@ class AppShellViewModel(
             AppShellEvent.CloseProjectSessions -> updateState {
                 copy(
                     destination = projectOrigin ?: destination,
+                    sessionSearchQuery = catalogQuery,
+                    catalogQuery = "",
                     projectSessionsOpen = false,
                     browsingProjectId = null,
                     projectOrigin = null,
@@ -616,6 +650,7 @@ class AppShellViewModel(
         savedStateHandle[KEY_DEST] = next.destination.name
         savedStateHandle[KEY_SETTINGS_PAGE] = next.settingsPage.name
         savedStateHandle[KEY_CHAT_OPEN] = next.chatOpen
+        savedStateHandle[KEY_FILES_PROJECT_ID] = next.filesProjectId
         savedStateHandle[KEY_AGENT_OPEN] = next.agentOpen
         savedStateHandle[KEY_PROJECT_SESSIONS_OPEN] = next.projectSessionsOpen
         savedStateHandle[KEY_BROWSING_PROJECT_ID] = next.browsingProjectId
@@ -1245,6 +1280,9 @@ class ChatViewModel(
                             runMetrics = RunMetricsUiState(status = AgentRunStatus.Idle),
                             authoritativeIdleAtSeq = 0L,
                             goalText = "",
+                            goalMode = false,
+                            goalDialogOpen = false,
+                            autoContinue = false,
                             loadingOlder = false,
                             hasOlder = false,
                             runStatus = AgentRunStatus.Idle,
@@ -2269,7 +2307,14 @@ class ChatViewModel(
                         if (selectedRepository === fixed) updateState { this }
                         val initialRiskMode = normalizeSelectableRiskMode(pendingTurn.riskMode)
                         val persistedRiskMode = if (initialRiskMode != null) {
-                            runCatching { fixed.updateSessionRiskMode(it, initialRiskMode) }.getOrNull() ?: initialRiskMode
+                            // A failed permission update must never send the first turn under
+                            // a different server default. This provisional session has no messages.
+                            try {
+                                fixed.updateSessionRiskMode(it, initialRiskMode) ?: initialRiskMode
+                            } catch (error: Exception) {
+                                scheduleProvisionalSessionCleanup(fixed, it)
+                                throw error
+                            }
                         } else {
                             null
                         }
@@ -2879,6 +2924,9 @@ class ChatViewModel(
 
     private fun createSession(projectId: String?) {
         val fixed = activeRepository() ?: return
+        val restoreComputerRuntime = mutableState.value.run {
+            sessionId != null && (runtimeModel != null || runtimeProvider != null || runtimeCatalog.tools.isNotEmpty())
+        }
         saveSelectedDraft()
         selectedSessionJob?.cancel()
         selectedSessionJob = null
@@ -2892,6 +2940,12 @@ class ChatViewModel(
         updateState {
             copy(
                 sessionId = null,
+                sessionRiskMode = null,
+                workbenchExecutionPolicyLocked = false,
+                selectedAgentId = null,
+                goalMode = false,
+                goalDialogOpen = false,
+                autoContinue = false,
                 planMode = false,
                 pendingTurn = null,
                 acceptedTurns = emptyList(),
@@ -2927,6 +2981,23 @@ class ChatViewModel(
                 runMetrics = RunMetricsUiState(),
                 authoritativeIdleAtSeq = 0L,
             )
+        }
+        // A previously opened session can have its own provider and model.
+        // A blank draft belongs to the computer's defaults, never that session.
+        if (restoreComputerRuntime) {
+            runtimeModelLoadJob?.cancel()
+            runtimePickerSnapshot = null
+            val editGeneration = ++runtimeEditGeneration
+            val generation = sessionGeneration
+            updateState { copy(runtimeTool = "", runtimeProvider = null, runtimeModel = null,
+                selectedEffort = null, serviceTier = "standard", runtimeSelectionDisplay = null,
+                runtimePickerOpen = false, runtimeModelsLoading = false, runtimeModelsError = null,
+                runtimeResolving = true) }
+            showCachedRuntime(fixed, null, generation, editGeneration)
+            viewModelScope.launch {
+                if (generation == sessionGeneration && runtimeEditGeneration == editGeneration)
+                    loadAndResolveRuntimeWithRetry(fixed, expectedGeneration = generation, expectedEditGeneration = editGeneration)
+            }
         }
     }
 
@@ -2993,6 +3064,12 @@ class ChatViewModel(
         updateState {
             copy(
                 sessionId = null,
+                sessionRiskMode = null,
+                workbenchExecutionPolicyLocked = false,
+                selectedAgentId = null,
+                goalMode = false,
+                goalDialogOpen = false,
+                autoContinue = false,
                 planMode = false,
                 pendingTurn = null,
                 acceptedTurns = emptyList(),
@@ -3112,6 +3189,9 @@ class ChatViewModel(
                 isLoading = restoredPendingTurn?.state == PendingTurnState.Sending,
                 submittingDerivedTurn = false,
                 goalText = "",
+                goalMode = false,
+                goalDialogOpen = false,
+                autoContinue = false,
                 // Never display another session's messages under the newly selected title.
                 // Show the history loading state until this session's snapshot arrives.
                 timelineItems = emptyList(),
@@ -3850,6 +3930,7 @@ class ChatViewModel(
         var attempt = 0
         while (attempt <= maxRetries) {
             if (activeRepository() !== fixed) return
+            if (expectedGeneration != null && expectedGeneration != sessionGeneration) return
             if (expectedSessionId != null && !isCurrentSession(expectedSessionId, expectedGeneration ?: sessionGeneration)) return
             if (expectedEditGeneration != null && runtimeEditGeneration != expectedEditGeneration) return
             if (mutableState.value.runtimePickerOpen) return
@@ -3870,6 +3951,7 @@ class ChatViewModel(
 
             if (loadedCatalog != null) {
                 if (activeRepository() !== fixed) return
+                if (expectedGeneration != null && expectedGeneration != sessionGeneration) return
                 if (expectedSessionId != null && !isCurrentSession(expectedSessionId, expectedGeneration ?: sessionGeneration)) return
                 if (expectedEditGeneration != null && runtimeEditGeneration != expectedEditGeneration) return
                 val mergedCatalog = mergeRuntimeCatalog(loadedCatalog, mutableState.value.runtimeCatalog)
@@ -5047,6 +5129,9 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
     private var projectsHydrated = false
     private var sessionsHydrated = false
     private var projectFolderRequestId = 0L
+    private var projectNameEdited = false
+    private var projectDialogRepository: SessionRepository? = null
+    private fun projectRepository() = if (repository is SwitchingSessionRepository) repository.delegate.value else repository
     private var refreshError: String? = null
     private val sessionSnapshots = mutableMapOf<String, Session>()
 
@@ -5104,6 +5189,9 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
                 if (delegateChanged) {
                     refreshError = null
                     sessionSnapshots.clear()
+                    if (projectDialogRepository !== fixed && mutableState.value.projectDialogOpen) {
+                        onEvent(ProjectsEvent.DismissProjectDialog)
+                    }
                     pendingDelegateRefresh = repository is SwitchingSessionRepository && fixed != null
                     updateState { copy(error = null) }
                 }
@@ -5120,9 +5208,12 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
         when (event) {
             is ProjectsEvent.SelectProject -> updateState { copy(selectedProjectId = event.projectId) }
             ProjectsEvent.OpenProjectDialog -> {
+                projectDialogRepository = projectRepository()
+                projectNameEdited = false
                 updateState {
                     copy(
                         projectDialogOpen = true,
+                        projectInProgress = false,
                         projectName = "",
                         projectRootPath = "",
                         projectFolderParentPath = null,
@@ -5138,11 +5229,26 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
                 browseProjectFolder("~")
             }
             ProjectsEvent.DismissProjectDialog -> {
+                projectDialogRepository = null
                 projectFolderRequestId += 1
                 updateState { copy(projectDialogOpen = false, projectFoldersLoading = false, projectFolderCreateOpen = false) }
             }
-            is ProjectsEvent.ProjectNameChanged -> updateState { copy(projectName = event.value) }
-            is ProjectsEvent.ProjectRootPathChanged -> updateState { copy(projectRootPath = event.value) }
+            is ProjectsEvent.ProjectNameChanged -> {
+                projectNameEdited = event.value.isNotBlank()
+                updateState { copy(projectName = event.value) }
+            }
+            is ProjectsEvent.ProjectRootPathChanged -> {
+                // A late response for the initial home folder must not replace the user's selection.
+                projectFolderRequestId += 1
+                updateState {
+                    copy(
+                        projectRootPath = event.value,
+                        projectName = if (projectNameEdited) projectName else event.value.folderDisplayName(),
+                        projectFoldersLoading = false,
+                        projectFolderError = null,
+                    )
+                }
+            }
             is ProjectsEvent.BrowseProjectFolder -> browseProjectFolder(event.path)
             ProjectsEvent.BrowseProjectFolderParent -> mutableState.value.projectFolderParentPath?.let(::browseProjectFolder)
             ProjectsEvent.RetryProjectFolderBrowse -> browseProjectFolder(mutableState.value.projectRootPath)
@@ -5164,13 +5270,16 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
     }
 
     fun createProject(onCreated: ((String) -> Unit)? = null) {
+        val fixed = projectDialogRepository?.takeIf { it === projectRepository() } ?: return
         val current = mutableState.value
         val rootPath = current.projectRootPath.trim()
         if (rootPath.isBlank()) { updateState { copy(error = "Enter a project folder before creating it.") }; return }
         updateState { copy(projectInProgress = true, error = null) }
         viewModelScope.launch {
             try {
-                val created = repository.createProject(current.projectName.trim(), rootPath)
+                val created = fixed.createProject(current.projectName.trim(), rootPath)
+                if (fixed !== projectDialogRepository) return@launch
+                projectDialogRepository = null
                 updateState { copy(projectDialogOpen = false, projectName = "", projectRootPath = "", projectInProgress = false) }
                 onCreated?.invoke(created.id)
                 refresh()
@@ -5190,6 +5299,7 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
     }
 
     private fun browseProjectFolder(path: String) {
+        val fixed = projectDialogRepository?.takeIf { it === projectRepository() } ?: return
         val requestedPath = path.trim().ifBlank { "~" }
         val requestId = ++projectFolderRequestId
         updateState {
@@ -5203,7 +5313,7 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
         }
         viewModelScope.launch {
             try {
-                val browser = repository.browseProjectFolders(requestedPath)
+                val browser = fixed.browseProjectFolders(requestedPath)
                 if (requestId != projectFolderRequestId || !mutableState.value.projectDialogOpen) return@launch
                 updateState {
                     copy(
@@ -5212,7 +5322,7 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
                         projectFolderChildren = browser.children,
                         projectFoldersLoading = false,
                         projectFolderError = null,
-                        projectName = projectName.ifBlank { browser.path.folderDisplayName() },
+                        projectName = if (projectNameEdited) projectName else browser.path.folderDisplayName(),
                     )
                 }
             } catch (error: Throwable) {
@@ -5228,6 +5338,7 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
     }
 
     private fun createProjectFolder() {
+        val fixed = projectDialogRepository?.takeIf { it === projectRepository() } ?: return
         val current = mutableState.value
         val name = current.projectFolderName.trim()
         if (name.isBlank() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
@@ -5239,7 +5350,8 @@ class ProjectsViewModel(private val repository: SessionRepository) : ViewModel()
         updateState { copy(projectFolderCreating = true, projectFolderError = null) }
         viewModelScope.launch {
             try {
-                val folder = repository.createProjectFolder(parentPath, name)
+                val folder = fixed.createProjectFolder(parentPath, name)
+                if (fixed !== projectDialogRepository) return@launch
                 updateState { copy(projectFolderCreateOpen = false, projectFolderName = "", projectFolderCreating = false) }
                 browseProjectFolder(folder.path)
             } catch (error: Throwable) {

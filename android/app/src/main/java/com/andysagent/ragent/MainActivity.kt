@@ -240,8 +240,10 @@ internal fun shouldWaitForAccountSessionMetadataBeforePairing(
 ): Boolean = !accountSessionMetadataLoaded && !isValidAccountHandoffPairingUri(pairingUri)
 
 internal fun isAccountReauthorizationFailure(error: Throwable): Boolean = when (error) {
-    is AccountSessionException -> error.statusCode in setOf(401, 403)
-    is AccountsRepositoryException -> error.statusCode in setOf(401, 403)
+    is AccountSessionException -> error.statusCode == 401 ||
+        (error.statusCode == 403 && error.code !in setOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked"))
+    is AccountsRepositoryException -> error.statusCode == 401 ||
+        (error.statusCode == 403 && error.code !in setOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked"))
     else -> false
 }
 
@@ -252,6 +254,9 @@ internal fun connectionErrorMessage(error: Throwable): ConnectionErrorCopy {
         is AccountSessionException -> error.code
         is AccountsRepositoryException -> error.code
         else -> null
+    }
+    if (code in setOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked")) {
+        return ConnectionErrorCopy(R.string.computer_connection_unavailable)
     }
     if (code in setOf("turn_connection_quota_exceeded", "turn_quota_exceeded")) {
         return ConnectionErrorCopy(R.string.computer_connection_quota_reached)
@@ -301,7 +306,7 @@ class MainActivity : ComponentActivity() {
     private var pendingGoogleSignIn by mutableStateOf<GoogleSignInRequest?>(null)
     private var pendingBrowserAgreement by mutableStateOf(false)
     private var pendingRagentAuthMode by mutableStateOf<RagentAuthMode?>(null)
-    private var signInVoiceConsentPending = false
+    private var ragentAuthRequest: GoogleSignInRequest? = null
     private var googleSignInToLaunch by mutableStateOf<GoogleSignInRequest?>(null)
     private var googleSignInSuccess by mutableStateOf<GoogleSignInRequest?>(null)
     // 浏览器登录回退（无 GMS 设备）: 挑战持有后交给浏览器完成 Google 登录。
@@ -327,13 +332,53 @@ class MainActivity : ComponentActivity() {
     private var sessionNavigationError by mutableStateOf<ApiErrorCode?>(null)
     private var navigationIntakeKey: String? = null
 
-    private fun reportComputerConnectionFailure(error: Throwable) {
+    private fun clearPendingComputer() {
+        pendingComputerConnectionId = null
+        pendingComputerConnectionIsPrimary = true
+    }
+
+    private suspend fun resumeComputerAfterSignIn(
+        app: RagentApplication,
+        onboarding: PairingOnboardingViewModel,
+    ) {
+        val target = pendingComputerConnectionId
+        val primary = pendingComputerConnectionIsPrimary
+        try {
+            // Expiring credentials briefly switch the account to SignedOut. An
+            // automatic Welcome from that interval must not cover the result.
+            val entry = onboarding.state.value
+            if (target != null && !showingWelcomeGuide) {
+                welcomeSuppressedBySignIn = true
+                if (entry.open && entry.step == PairingOnboardingStep.Welcome) {
+                    onboarding.onEvent(PairingOnboardingEvent.Dismiss)
+                }
+            }
+            when {
+                target == null -> refreshAccountDirectory(app)
+                primary -> app.runtime.pairFromAccountComputer(target, app.runtime.accountDeviceAlias)
+                else -> {
+                    app.runtime.connectAccountComputerInBackground(target, app.runtime.accountDeviceAlias)
+                    app.runtime.awaitBackgroundComputerConnected(target)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            computerConnectionError = connectionErrorMessage(error)
+        } finally {
+            if (pendingComputerConnectionId == target) clearPendingComputer()
+        }
+    }
+
+    private fun reportComputerConnectionFailure(error: Throwable, target: String? = null) {
         when (val failure = computerConnectionFailureUi(error)) {
             ComputerConnectionFailureUi.ReauthorizeAccount -> {
                 computerConnectionError = null
+                if (target != null) pendingComputerConnectionId = target
                 pendingGoogleSignIn = GoogleSignInRequest.ManageDevices
             }
             is ComputerConnectionFailureUi.ShowConnectionError -> {
+                if (target != null && pendingComputerConnectionId == target) clearPendingComputer()
                 requestError = null
                 computerConnectionError = failure.message
             }
@@ -439,7 +484,6 @@ class MainActivity : ComponentActivity() {
         if (intent?.hasExtra(RagentFirebaseMessagingService.EXTRA_NOTIFICATION_SESSION_ID) == true && pendingNotificationAccountId.isNullOrBlank()) {
             pendingSessionNavigation = null
         }
-        signInVoiceConsentPending = savedInstanceState?.getBoolean("ragent.signin.voiceConsentPending") == true
         restoreBrowserSignInRecovery(savedInstanceState?.getString("ragent.browser.signIn"))?.let { recovered ->
             GoogleSignInRequest.entries.firstOrNull { it.name == recovered.purpose }?.let { purpose ->
                 browserSignInRequest = purpose
@@ -676,13 +720,12 @@ class MainActivity : ComponentActivity() {
                 val nativePasskeyHelper = remember(this@MainActivity) {
                     NativePasskeyHelper(this@MainActivity)
                 }
-                var showNotificationSettings by remember { mutableStateOf(false) }
+                val notificationPrompt = remember { getSharedPreferences("ragent_notifications", MODE_PRIVATE) }
                 var showPushDiagnostics by remember { mutableStateOf(false) }
                 var pushDiagnosticLabels by remember { mutableStateOf<List<String>>(emptyList()) }
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
-                ) { granted -> if (!granted) showNotificationSettings = true }
-                var notificationPermissionRequested by remember { mutableStateOf(false) }
+                ) { /* A denied permission is a choice. Do not follow it with another prompt. */ }
                 val shell: AppShellViewModel = viewModel(factory = AppShellViewModelFactory(app.runtime.sessions))
                 val tabletChatBinding: TabletChatBinding = viewModel()
                 val chat: ChatViewModel = viewModel(
@@ -770,6 +813,7 @@ class MainActivity : ComponentActivity() {
                         revokeAccountDevice = { deviceId -> app.runtime.revokeAccountDevice(deviceId) },
                         identityStore = app.runtime.accountIdentityStore,
                         accountSessionStateSource = app.runtime.accountSessionStateSource,
+                        mfa = app.runtime.accountSessions,
                     ),
                 )
                 val contentReports: com.andysagent.ragent.feature.workbench.ContentReportViewModel = viewModel(
@@ -785,6 +829,8 @@ class MainActivity : ComponentActivity() {
                                 sendCode = { email, purpose -> app.runtime.sendRagentEmailCode(email, purpose).cooldownSeconds },
                                 register = app.runtime::registerRagentAccount,
                                 resetPassword = app.runtime::resetRagentPassword,
+                                verifyLogin = app.runtime::finishRagentVerification,
+                                finishPasskey = app.runtime::finishPasskeyLogin,
                             )
                         }
                     },
@@ -944,17 +990,6 @@ class MainActivity : ComponentActivity() {
                     )
                     when (result) {
                         is GoogleAccountChallengeResult.Success -> {
-                            if (signInVoiceConsentPending) {
-                                try {
-                                    app.runtime.accountSessions.setAccountAsrConsent(accepted = true)
-                                    signInVoiceConsentPending = false
-                                    voiceController.refreshCloudUsage()
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (error: Exception) {
-                                    signInVoiceConsentPending = false
-                                    requestError = localizedContext.getString(WorkbenchR.string.voice_cloud_unavailable)
-                                }
-                            }
                             when (request) {
                             GoogleSignInRequest.Account -> {
                                 accounts.onEvent(AccountsEvent.AccountSessionEstablished(result.profile))
@@ -969,30 +1004,12 @@ class MainActivity : ComponentActivity() {
                                 googleSignInSuccess = request
                             }
                             GoogleSignInRequest.ManageDevices -> {
-                                try {
-                                    val targetId = pendingComputerConnectionId
-                                    if (targetId == null) {
-                                        refreshAccountDirectory(app)
-                                    } else if (pendingComputerConnectionIsPrimary) {
-                                        app.runtime.pairFromAccountComputer(targetId, app.runtime.accountDeviceAlias)
-                                    } else {
-                                        app.runtime.connectAccountComputerInBackground(targetId, app.runtime.accountDeviceAlias)
-                                    }
-                                    accounts.onEvent(AccountsEvent.AccountSessionEstablished(result.profile))
-                                    pendingComputerConnectionId = null
-                                    pendingComputerConnectionIsPrimary = true
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    pendingComputerConnectionId = null
-                                    pendingComputerConnectionIsPrimary = true
-                                    requestError = error.message ?: "Could not manage computers."
-                                }
+                                accounts.onEvent(AccountsEvent.AccountSessionEstablished(result.profile))
+                                resumeComputerAfterSignIn(app, pairingOnboarding)
                             }
                             }
                         }
                         GoogleAccountChallengeResult.Cancelled -> {
-                            signInVoiceConsentPending = false
                             when (request) {
                             GoogleSignInRequest.Account -> accounts.onEvent(AccountsEvent.SignInCancelled)
                             GoogleSignInRequest.PairComputer,
@@ -1006,7 +1023,6 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         is GoogleAccountChallengeResult.Failed -> {
-                            signInVoiceConsentPending = false
                             if (request == GoogleSignInRequest.ManageDevices) {
                                 pendingComputerConnectionId = null
                                 pendingComputerConnectionIsPrimary = true
@@ -1063,20 +1079,8 @@ class MainActivity : ComponentActivity() {
                         try {
                             val profile = app.runtime.completeBrowserAccountSession(challenge)
                             browserSessionEstablished = true
-                            if (signInVoiceConsentPending) {
-                                try {
-                                    app.runtime.accountSessions.setAccountAsrConsent(accepted = true)
-                                    signInVoiceConsentPending = false
-                                    voiceController.refreshCloudUsage()
-                                } catch (cancelled: CancellationException) { throw cancelled }
-                                catch (error: Exception) {
-                                    signInVoiceConsentPending = false
-                                    requestError = localizedContext.getString(WorkbenchR.string.voice_cloud_unavailable)
-                                }
-                            }
                             challenge = null
                             browserSignInChallenge = null
-                            googleSignInSuccess = request
                             browserSignInError = null
                             when (request) {
                                 GoogleSignInRequest.Account -> {
@@ -1094,31 +1098,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 GoogleSignInRequest.ManageDevices -> {
                                     accounts.onEvent(AccountsEvent.AccountSessionEstablished(profile))
-                                    runCatching {
-                                        val targetId = pendingComputerConnectionId
-                                        if (targetId == null) {
-                                            refreshAccountDirectory(app)
-                                        } else {
-                                            if (pendingComputerConnectionIsPrimary) {
-                                                app.runtime.pairFromAccountComputer(
-                                                    targetId,
-                                                    app.runtime.accountDeviceAlias,
-                                                )
-                                            } else {
-                                                app.runtime.connectAccountComputerInBackground(
-                                                    targetId,
-                                                    app.runtime.accountDeviceAlias,
-                                                )
-                                            }
-                                        }
-                                    }.onSuccess {
-                                        pendingComputerConnectionId = null
-                                        pendingComputerConnectionIsPrimary = true
-                                    }.onFailure { error ->
-                                        pendingComputerConnectionId = null
-                                        pendingComputerConnectionIsPrimary = true
-                                        requestError = error.message ?: "Could not manage computers."
-                                    }
+                                    resumeComputerAfterSignIn(app, pairingOnboarding)
                                 }
                             }
                             break
@@ -1179,6 +1159,16 @@ class MainActivity : ComponentActivity() {
                 val projectState by projects.state.collectAsStateWithLifecycle()
                 val computerState by computers.state.collectAsStateWithLifecycle()
                 val pairingOnboardingState by pairingOnboarding.state.collectAsStateWithLifecycle()
+                val loginVisible = (pairingOnboardingState.open && pairingOnboardingState.step == PairingOnboardingStep.GoogleRequired)
+                    || pendingGoogleSignIn != null
+                var passkeyEnabled by remember { mutableStateOf(false) }
+                LaunchedEffect(loginVisible) {
+                    if (loginVisible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        passkeyEnabled = try { app.runtime.accountSessions.fetchRagentAuthCapabilities().passkeyEnabled }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { false }
+                    } else passkeyEnabled = false
+                }
                 var loginFromSetup by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(pairingOnboardingState.open) {
                     if (!pairingOnboardingState.open) showingWelcomeGuide = false
@@ -1208,6 +1198,19 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var voicePermissionPending by remember { mutableStateOf(false) }
+                var showMicrophoneSettings by remember { mutableStateOf(false) }
+                if (showMicrophoneSettings) AlertDialog(
+                    onDismissRequest = { showMicrophoneSettings = false },
+                    text = { Text(localizedContext.getString(WorkbenchR.string.voice_error_microphone_permission)) },
+                    confirmButton = { TextButton(onClick = {
+                        showMicrophoneSettings = false
+                        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null)))
+                    }) { Text(localizedContext.getString(R.string.push_open_settings)) } },
+                    dismissButton = { TextButton(onClick = { showMicrophoneSettings = false }) {
+                        Text(localizedContext.getString(R.string.push_not_now))
+                    } },
+                )
                 val voicePermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
                 ) { granted ->
@@ -1215,27 +1218,32 @@ class MainActivity : ComponentActivity() {
                     if (granted) {
                         startVoiceCapture()
                     } else {
-                        voiceController.setMessage(localizedContext.getString(WorkbenchR.string.voice_error_microphone_permission))
+                        if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                            voiceController.setMessage(localizedContext.getString(WorkbenchR.string.voice_error_microphone_permission))
+                        } else showMicrophoneSettings = true
                     }
                 }
                 LaunchedEffect(chatState.sessionId) { voiceController.loadSession(chatState.sessionId) }
+                val pairingLoginRequest = when (pairingOnboardingState.mode) {
+                    PairingOnboardingMode.ConnectComputer -> GoogleSignInRequest.PairComputer
+                    PairingOnboardingMode.ConnectComputerFromWelcome -> GoogleSignInRequest.PairComputerFromWelcome
+                    else -> GoogleSignInRequest.Account
+                }
                 LaunchedEffect(demoSignInState.signedInProfile) {
                     val profile = demoSignInState.signedInProfile ?: return@LaunchedEffect
-                    if (signInVoiceConsentPending) {
-                        try {
-                            app.runtime.accountSessions.setAccountAsrConsent(accepted = true)
-                            signInVoiceConsentPending = false
-                            voiceController.refreshCloudUsage()
-                        } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (error: Exception) {
-                            signInVoiceConsentPending = false
-                            requestError = getString(WorkbenchR.string.voice_cloud_unavailable)
+                    accounts.onEvent(AccountsEvent.AccountSessionEstablished(profile))
+                    val request = ragentAuthRequest
+                    ragentAuthRequest = null
+                    when (request) {
+                        GoogleSignInRequest.ManageDevices -> resumeComputerAfterSignIn(app, pairingOnboarding)
+                        GoogleSignInRequest.PairComputer -> pairingOnboarding.onEvent(PairingOnboardingEvent.AccountSessionReady)
+                        GoogleSignInRequest.PairComputerFromWelcome -> googleSignInSuccess = request
+                        else -> {
+                            welcomeSuppressedBySignIn = true
+                            pairingOnboarding.onEvent(PairingOnboardingEvent.Dismiss)
+                            shell.onEvent(AppShellEvent.SelectDestination(AgentoDestination.Home))
                         }
                     }
-                    accounts.onEvent(AccountsEvent.AccountSessionEstablished(profile))
-                    welcomeSuppressedBySignIn = true
-                    pairingOnboarding.onEvent(PairingOnboardingEvent.Dismiss)
-                    shell.onEvent(AppShellEvent.SelectDestination(AgentoDestination.Home))
                     demoSignIn.consumeSuccess()
                 }
                 val accountsState by accounts.state.collectAsStateWithLifecycle()
@@ -1256,31 +1264,21 @@ class MainActivity : ComponentActivity() {
                 val backgroundTargetSummaries by app.runtime.backgroundTargetSummaries.collectAsStateWithLifecycle()
                 val targetConnectionStates by app.runtime.targetConnectionStates.collectAsStateWithLifecycle()
                 val targetTurnQuotaFailures by app.runtime.targetTurnQuotaFailures.collectAsStateWithLifecycle()
-                LaunchedEffect(runtimeConnectionState, notificationPermissionRequested) {
+                LaunchedEffect(runtimeConnectionState) {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                         runtimeConnectionState.name != "Connected" ||
-                        notificationPermissionRequested
+                        notificationPrompt.getBoolean("requested", false)
                     ) return@LaunchedEffect
-                    notificationPermissionRequested = true
+                    notificationPrompt.edit().putBoolean("requested", true).apply()
                     if (ContextCompat.checkSelfPermission(
                             this@MainActivity,
                             Manifest.permission.POST_NOTIFICATIONS,
-                        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                        !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
                     ) {
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
-                if (showNotificationSettings) AlertDialog(
-                    onDismissRequest = { showNotificationSettings = false },
-                    title = { Text(localizedContext.getString(R.string.push_permission_title)) },
-                    text = { Text(localizedContext.getString(R.string.push_permission_detail)) },
-                    confirmButton = { TextButton(onClick = {
-                        showNotificationSettings = false
-                        startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
-                    }) { Text(localizedContext.getString(R.string.push_open_settings)) } },
-                    dismissButton = { TextButton(onClick = { showNotificationSettings = false }) { Text(localizedContext.getString(R.string.push_not_now)) } },
-                )
                 if (showPushDiagnostics) {
                     val status = runCatching { app.runtime.pushDiagnostics() }.getOrNull()
                     LaunchedEffect(showPushDiagnostics) {
@@ -1328,17 +1326,16 @@ class MainActivity : ComponentActivity() {
                 val computerDirectory = localStartup?.first ?: com.andysagent.ragent.core.datastore.ComputerDirectory()
                 val currentWorkbenchTargetId = temporaryControlTargetId ?: computerDirectory.activeTargetId
                 val usingLocalRuntime = computerDirectory.computers.any { it.instanceId == currentWorkbenchTargetId && it.localRuntime }
-                LaunchedEffect(localStartup != null, usingLocalRuntime, accountsState.isDemoAccount, accountsState.accountId, accountsState.status) {
-                    if (localStartup == null) {
-                        demoConnection.deactivate()
-                        return@LaunchedEffect
-                    }
-                    if (usingLocalRuntime) {
+                val sessionOwner = localStartup?.second?.accountId
+                LaunchedEffect(sessionOwner, usingLocalRuntime, accountsState.isDemoAccount, accountsState.accountId,
+                    accountsState.status, pendingComputerConnectionId) {
+                    // One owner for the demo gate. A late SignedOut snapshot must not
+                    // deactivate a new login, or start discovery over the user's target.
+                    if (sessionOwner == null || sessionOwner != accountsState.accountId || usingLocalRuntime) {
                         demoConnection.deactivate()
                     } else if (accountsState.isDemoAccount) {
-                        demoConnection.activate(requireNotNull(accountsState.accountId))
-                    } else if (accountsState.status == com.andysagent.ragent.feature.workbench.accounts.GoogleAccountStatus.SignedOut ||
-                        accountsState.hasVerifiedAccountSession) {
+                        if (pendingComputerConnectionId == null) demoConnection.activate(sessionOwner)
+                    } else if (accountsState.status == GoogleAccountStatus.SignedOut || accountsState.hasVerifiedAccountSession) {
                         demoConnection.deactivate()
                     }
                 }
@@ -1360,7 +1357,7 @@ class MainActivity : ComponentActivity() {
                     val failure = targetTurnQuotaFailures[failedTargetId] ?: return@LaunchedEffect
                     if (pendingComputerConnectionId != failedTargetId) {
                         app.runtime.clearTargetTurnQuotaFailure(failedTargetId)
-                        reportComputerConnectionFailure(failure)
+                        reportComputerConnectionFailure(failure, failedTargetId)
                     }
                 }
                 val tabletDualPane = windowSizeClass.widthSizeClass == androidx.compose.material3.windowsizeclass.WindowWidthSizeClass.Expanded &&
@@ -1389,9 +1386,6 @@ class MainActivity : ComponentActivity() {
                 val accountSessionMetadataLoaded = localStartup != null
                 LaunchedEffect(runtimeConnectionState, computerDirectory.activeTargetId) {
                     demoConnection.connectionChanged(computerDirectory.activeTargetId, runtimeConnectionState)
-                }
-                LaunchedEffect(accountSessionMetadataLoaded, accountSessionMetadata?.accountId) {
-                    if (accountSessionMetadataLoaded && accountSessionMetadata == null) demoConnection.deactivate()
                 }
 
                 LaunchedEffect(currentWorkbenchTargetId) {
@@ -1441,7 +1435,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 val hasLocalRuntime = computerDirectory.computers.any { it.localRuntime }
-                val showWelcomeAtLaunch = !hasLocalRuntime && shouldShowWelcomeAtLaunch(
+                val resumingComputer = pendingComputerConnectionId != null
+                val showWelcomeAtLaunch = !hasLocalRuntime && !resumingComputer && shouldShowWelcomeAtLaunch(
                     startupOnboardingLoading = startupOnboardingLoading,
                     hasPendingGoogleBinding = pendingGoogleBinding != null,
                     welcomeSuppressedBySignIn = welcomeSuppressedBySignIn,
@@ -1459,6 +1454,7 @@ class MainActivity : ComponentActivity() {
                     computerDirectory,
                     pendingGoogleBinding,
                     welcomeSuppressedBySignIn,
+                    resumingComputer,
                     temporaryControlActive,
                     startupOnboardingLoading,
                     accountsState.status,
@@ -1585,10 +1581,12 @@ class MainActivity : ComponentActivity() {
                     archive = activeArchive.copy(enabled = !temporaryControlActive),
                     destination = shellState.destination,
                     settingsPage = shellState.settingsPage,
+                    filesProjectId = shellState.filesProjectId,
                     settingsParentPage = shellState.settingsBackStack.lastOrNull() ?: SettingsPage.Overview,
                     chatOpen = shellState.chatOpen,
                     agentOpen = shellState.agentOpen,
                     sessionSearchQuery = shellState.sessionSearchQuery,
+                    projectParentQuery = shellState.catalogQuery,
                     connection = shellState.connection,
                     activeCarrier = activeCarrier,
                     chatConnection = chatState.connection,
@@ -1635,7 +1633,10 @@ class MainActivity : ComponentActivity() {
                     workbenchExecutionPolicyLocked = chatState.workbenchExecutionPolicyLocked,
                     runtimePickerOpen = chatState.runtimePickerOpen,
                     sessionMenuOpen = chatState.sessionMenuOpen,
-                    sessionActionInProgress = chatState.sessionActionInProgress,
+                    // File uploads reserve an ID before the first message is accepted.
+                    // Do not expose session actions for an uncommitted conversation.
+                    sessionActionInProgress = chatState.sessionActionInProgress ||
+                        chatState.sessionId?.let { it in chatState.provisionalSessionIds } == true,
                     thinkingEffort = chatState.thinkingEffort,
                     selectedEffort = chatState.selectedEffort,
                     effortPickerOpen = chatState.effortPickerOpen,
@@ -1804,7 +1805,6 @@ class MainActivity : ComponentActivity() {
                     organizationTransport = organizationTargetTransport ?: if (tabletDualPane) tabletChatBinding.transport else app.runtime.transport,
                     // The assistant always belongs to the primary computer, including in split view.
                     assistantTransport = assistantHost,
-                    assistantSessions = currentWorkbenchTargetId?.let { app.runtime.existingTargetSessions(it, assistantHost) },
                     verifiedOrganizationTargetId = organizationTargetId.takeIf { organizationTargetTransport != null },
                     verifiedOrganizationAccountId = organizationProfileAccount.takeIf { organizationTargetTransport != null },
                     pendingResponsibilityNavigation = pendingResponsibilityNavigation,
@@ -1882,8 +1882,9 @@ class MainActivity : ComponentActivity() {
                         pendingBrowserAgreement = true
                         pendingGoogleSignIn = request
                     },
-                    onRequestDemoSignIn = { requestRagentAuth(RagentAuthMode.SignIn) },
-                    onRequestRagentRegistration = { requestRagentAuth(RagentAuthMode.Register) },
+                    onRequestDemoSignIn = { requestRagentAuth(RagentAuthMode.SignIn, pairingLoginRequest) },
+                    onRequestPasskeySignIn = if (passkeyEnabled) ({ requestRagentAuth(RagentAuthMode.Passkey, pairingLoginRequest) }) else null,
+                    onRequestRagentRegistration = { requestRagentAuth(RagentAuthMode.Register, pairingLoginRequest) },
                     onRequestComputerDiscovery = {
                         requestError = null
                         runtimeScope.launch {
@@ -1992,6 +1993,7 @@ class MainActivity : ComponentActivity() {
                                         page = event.page,
                                         keepChat = tabletDualPane,
                                         returnToOrigin = event.returnToOrigin,
+                                        projectId = event.projectId,
                                     ),
                                 )
                                 if (event.page == SettingsPage.ComputerManagement && accounts.state.value.hasVerifiedAccountSession) {
@@ -2036,62 +2038,32 @@ class MainActivity : ComponentActivity() {
                                 shell.onEvent(AppShellEvent.SetLinkPreviewEnabled(event.enabled))
                                 runtimeScope.launch { app.runtime.configStore.setLinkPreviewEnabled(event.enabled) }
                             }
-                            is WorkbenchEvent.SelectRemoteTarget -> {
-                                runtimeScope.launch {
-                                    val linked = computerDirectory.computers
-                                        .any { it.instanceId == event.instanceId }
-                                    if (linked) {
-                                        runCatching { app.runtime.selectTarget(event.instanceId) }
-                                            .onFailure { error ->
-                                                requestError = error.message ?: "Could not switch computers."
-                                            }
-                                    } else {
-                                        pendingComputerConnectionId = event.instanceId
-                                        pendingComputerConnectionIsPrimary = true
-                                        app.runtime.clearTargetTurnQuotaFailure(event.instanceId)
-                                        val hasStoredAccountSession = runCatching {
-                                            app.runtime.configStore.accountSession.first() != null
-                                        }.getOrDefault(false)
-                                        if (!hasStoredAccountSession) {
-                                            pendingGoogleSignIn = GoogleSignInRequest.ManageDevices
-                                        } else {
-                                            runCatching {
-                                                app.runtime.ensureAccountSession()
-                                                app.runtime.pairFromAccountComputer(
-                                                    event.instanceId,
-                                                    app.runtime.accountDeviceAlias,
-                                                )
-                                            }.onSuccess {
-                                                pendingComputerConnectionId = null
-                                                accounts.onEvent(AccountsEvent.Refresh)
-                                                refreshAccountDirectory(app)
-                                            }.onFailure { error ->
-                                                pendingComputerConnectionId = null
-                                                reportComputerConnectionFailure(error)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            is WorkbenchEvent.SelectRemoteTarget,
                             is WorkbenchEvent.ConnectRemoteTarget -> {
+                                val targetId = when (event) {
+                                    is WorkbenchEvent.SelectRemoteTarget -> event.instanceId
+                                    is WorkbenchEvent.ConnectRemoteTarget -> event.instanceId
+                                    else -> return@eventHandler
+                                }
                                 if (pendingComputerConnectionId != null) return@eventHandler
-                                val linkedTarget = computerDirectory.computers.firstOrNull { it.instanceId == event.instanceId }
-                                // A target without a reusable local connection is
-                                // still an account-owned computer. Re-run the
-                                // signed Accounts rendezvous instead of treating
-                                // directory metadata as a target credential.
+                                val linkedTarget = computerDirectory.computers.firstOrNull { it.instanceId == targetId }
+                                // A cached pairing can outlive a revoked account session.
+                                // Both switching and connecting require signed rendezvous in account mode.
                                 if (shouldUseExistingComputerTarget(
                                         linkedTarget,
-                                        accountDirectoryMode = accounts.state.value.hasVerifiedAccountSession,
+                                        accountDirectoryMode = accountSessionMetadata != null || accounts.state.value.hasVerifiedAccountSession,
                                     )) {
-                                    runtimeScope.launch { runCatching { app.runtime.selectTarget(event.instanceId) } }
+                                    runtimeScope.launch {
+                                        runCatching { app.runtime.selectTarget(targetId) }
+                                            .onFailure { error -> reportComputerConnectionFailure(error) }
+                                    }
                                 } else {
-                                    pendingComputerConnectionId = event.instanceId
+                                    pendingComputerConnectionId = targetId
                                     pendingComputerConnectionIsPrimary =
-                                        computerDirectory.activeTarget?.instanceId == event.instanceId
+                                        event is WorkbenchEvent.SelectRemoteTarget || computerDirectory.activeTarget?.instanceId == targetId
                                     requestError = null
                                     computerConnectionError = null
-                                    app.runtime.clearTargetTurnQuotaFailure(event.instanceId)
+                                    app.runtime.clearTargetTurnQuotaFailure(targetId)
                                     runtimeScope.launch {
                                         val hasStoredAccountSession = runCatching {
                                             app.runtime.configStore.accountSession.first() != null
@@ -2125,29 +2097,26 @@ class MainActivity : ComponentActivity() {
                                             app.runtime.ensureAccountSession()
                                             if (pendingComputerConnectionIsPrimary) {
                                                 app.runtime.pairFromAccountComputer(
-                                                    event.instanceId,
+                                                    targetId,
                                                     app.runtime.accountDeviceAlias,
                                                 )
                                             } else {
                                                 app.runtime.connectAccountComputerInBackground(
-                                                    event.instanceId,
+                                                    targetId,
                                                     app.runtime.accountDeviceAlias,
                                                 )
                                                 // A signed rendezvous only starts the carrier. Keep the
                                                 // connecting state until this exact target is usable.
-                                                app.runtime.awaitBackgroundComputerConnected(event.instanceId)
+                                                app.runtime.awaitBackgroundComputerConnected(targetId)
                                             }
                                         }.onSuccess {
-                                            pendingComputerConnectionId = null
-                                            pendingComputerConnectionIsPrimary = true
+                                            clearPendingComputer()
                                             accounts.onEvent(AccountsEvent.Refresh)
                                             refreshAccountDirectory(app)
                                         }.onFailure { error ->
-                                            pendingComputerConnectionId = null
-                                            pendingComputerConnectionIsPrimary = true
                                             accounts.onEvent(AccountsEvent.Refresh)
-                                            app.runtime.clearTargetTurnQuotaFailure(event.instanceId)
-                                            reportComputerConnectionFailure(error)
+                                            app.runtime.clearTargetTurnQuotaFailure(targetId)
+                                            reportComputerConnectionFailure(error, targetId)
                                         }
                                     }
                                 }
@@ -2176,7 +2145,7 @@ class MainActivity : ComponentActivity() {
                                 chat.onEvent(ChatEvent.DiscardUnsentNewSession)
                                 shell.onEvent(AppShellEvent.CloseChat)
                             }
-                            is WorkbenchEvent.SessionSearchChanged -> shell.onEvent(AppShellEvent.SessionSearchChanged(event.value))
+                            is WorkbenchEvent.SessionSearchChanged -> shell.onEvent(AppShellEvent.SessionSearchChanged(event.value, event.catalog))
                             is WorkbenchEvent.OpenProjectSessions -> {
                                 projects.onEvent(ProjectsEvent.SelectProject(event.projectId))
                                 shell.onEvent(AppShellEvent.OpenProjectSessions(event.projectId, keepChat = tabletDualPane))
@@ -2457,8 +2426,14 @@ class MainActivity : ComponentActivity() {
                     onSendCode = demoSignIn::requestEmailCode,
                     onSubmit = { demoSignIn.submit(this@MainActivity::offerRagentPasswordSave) },
                     onSavedPassword = demoSignIn::signInWithSavedPassword,
+                    mfa = app.runtime.accountSessions,
+                    onVerify = { demoSignIn.verify(it, this@MainActivity::offerRagentPasswordSave) },
+                    onReturnToPassword = demoSignIn::returnToPassword,
+                    beginPasskeyLogin = { app.runtime.accountSessions.beginRagentPasskeyLogin(app.runtime.accountDeviceAlias) },
+                    finishPasskeyLogin = demoSignIn::finishPasskeyLogin,
                     onDismiss = {
-                        signInVoiceConsentPending = false
+                        if (ragentAuthRequest == GoogleSignInRequest.ManageDevices) clearPendingComputer()
+                        ragentAuthRequest = null
                         demoSignIn.dismiss()
                     },
                 )
@@ -2469,14 +2444,17 @@ class MainActivity : ComponentActivity() {
                         backdropLayer = signInBackdrop.takeIf { signInBackdropReady },
                         ragentMode = ragentMode,
                         onDemoSignIn = { requestRagentAuth(RagentAuthMode.SignIn, request) },
+                        onPasskeySignIn = if (passkeyEnabled) ({ requestRagentAuth(RagentAuthMode.Passkey, request) }) else null,
                         onConfirm = {
                             pendingGoogleSignIn = null
-                            signInVoiceConsentPending = true
                             if (ragentMode == null && request == GoogleSignInRequest.Account) {
                                 accounts.onEvent(AccountsEvent.SignIn)
                             }
                             when {
-                                ragentMode != null -> demoSignIn.open(ragentMode)
+                                ragentMode != null -> {
+                                    ragentAuthRequest = request
+                                    demoSignIn.open(ragentMode)
+                                }
                                 pendingBrowserAgreement -> browserSignInRequest = request
                                 else -> googleSignInToLaunch = request
                             }
@@ -2529,7 +2507,6 @@ class MainActivity : ComponentActivity() {
                             browserSignInRetryTick += 1
                         },
                         onCancel = {
-                            signInVoiceConsentPending = false
                             browserSignInError = null
                             when (activeBrowserRequest) {
                                 GoogleSignInRequest.Account -> accounts.onEvent(AccountsEvent.SignInCancelled)
@@ -2646,7 +2623,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("ragent.signin.voiceConsentPending", signInVoiceConsentPending)
         outState.putBoolean("ragent.setup.scannerReturnToWelcome", scannerReturnToWelcomeOnFailure)
         pendingPairingScanFromWelcome?.let { outState.putBoolean("ragent.setup.fromWelcome", it) }
         outState.putStringArrayList("ragent.navigation.consumed", ArrayList(consumedNotificationKeys))
@@ -2679,6 +2655,7 @@ internal fun GoogleSignInConfirmationDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onDemoSignIn: (() -> Unit)? = null,
+    onPasskeySignIn: (() -> Unit)? = null,
     ragentMode: RagentAuthMode? = null,
     backdropLayer: GraphicsLayer? = null,
 ) {
@@ -2693,7 +2670,7 @@ internal fun GoogleSignInConfirmationDialog(
     )
     AgentoDialog(
         title = stringResource(WorkbenchR.string.sign_in_agreement_title),
-        confirmLabel = stringResource(WorkbenchR.string.voice_cloud_consent_accept),
+        confirmLabel = stringResource(WorkbenchR.string.pairing_continue),
         dismissLabel = stringResource(WorkbenchR.string.settings_cancel),
         opaqueFallback = true,
         textureAlpha = 0f,
@@ -2712,19 +2689,19 @@ internal fun GoogleSignInConfirmationDialog(
                 text = when (ragentMode) {
                     RagentAuthMode.Register -> stringResource(WorkbenchR.string.ragent_register_title)
                     RagentAuthMode.SignIn -> stringResource(WorkbenchR.string.ragent_login_title)
+                    RagentAuthMode.Passkey -> stringResource(WorkbenchR.string.mfa_login)
                     RagentAuthMode.ResetPassword -> stringResource(WorkbenchR.string.ragent_reset_title)
                     null -> detail
                 },
                 style = androidx.compose.material3.MaterialTheme.typography.bodyLarge,
                 color = LocalRagentColors.current.secondaryContent,
             )
-            Text(
-                text = stringResource(WorkbenchR.string.voice_cloud_upload_disclosure),
-                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                color = LocalRagentColors.current.secondaryContent,
-            )
             TextButton(onClick = { uriHandler.openUri("https://support.agentoncloud.com/privacy/") }) {
                 Text(stringResource(WorkbenchR.string.first_privacy))
+            }
+            onPasskeySignIn?.takeIf { ragentMode == null }?.let { passkey ->
+                AgentoButton(text = stringResource(WorkbenchR.string.mfa_login), onClick = passkey,
+                    actionWidth = AgentoActionWidth.Primary, secondary = true)
             }
             onDemoSignIn?.takeIf { ragentMode == null }?.let { onDemo ->
                 AgentoButton(

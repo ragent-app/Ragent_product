@@ -64,8 +64,19 @@ class PairingQrScannerActivity : ComponentActivity() {
     private var cameraProvider: ProcessCameraProvider? = null
     private var status by mutableStateOf<String?>(null)
 
+    private var denied by mutableStateOf(false)
+    private val cameraSettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            denied = false
+            status = null
+            startCamera()
+        }
+    }
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startCamera() else fail(getString(R.string.pairing_qr_camera_permission_required))
+        if (granted) startCamera() else {
+            denied = true
+            status = getString(R.string.pairing_qr_camera_permission_required)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,6 +141,10 @@ class PairingQrScannerActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             Text(status ?: getString(WorkbenchR.string.journey_scanner_hint), color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                            if (denied) AgentoButton(text = getString(WorkbenchR.string.settings_title),
+                                actionWidth = AgentoActionWidth.Short,
+                                onClick = { cameraSettings.launch(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", packageName, null))) })
                             AgentoButton(text = getString(android.R.string.cancel),
                                 actionWidth = AgentoActionWidth.Short,
                                 onClick = { setResult(RESULT_CANCELED); finish() })
@@ -141,10 +156,17 @@ class PairingQrScannerActivity : ComponentActivity() {
     }
 
     private fun startCamera() {
-        val providerFuture = ProcessCameraProvider.getInstance(this)
+        val providerFuture = runCatching { ProcessCameraProvider.getInstance(this) }.getOrElse {
+            fail(getString(R.string.pairing_qr_camera_start_failed))
+            return
+        }
         providerFuture.addListener({
             if (isFinishing || isDestroyed) return@addListener
-            val provider = providerFuture.get()
+            // CameraX may fail asynchronously before there is any provider to bind.
+            val provider = runCatching { providerFuture.get() }.getOrElse {
+                fail(getString(R.string.pairing_qr_camera_start_failed))
+                return@addListener
+            }
             cameraProvider = provider
             val preview = Preview.Builder().build().also { useCase ->
                 previewView?.let { useCase.surfaceProvider = it.surfaceProvider }
@@ -187,8 +209,13 @@ class PairingQrScannerActivity : ComponentActivity() {
             }
             runCatching {
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-            }.onFailure { fail(getString(R.string.pairing_qr_camera_start_failed, it.message.orEmpty())) }
+                val camera = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                    CameraSelector.DEFAULT_BACK_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                }
+                provider.bindToLifecycle(this, camera, preview, analysis)
+            }.onFailure { fail(getString(R.string.pairing_qr_camera_start_failed)) }
         }, ContextCompat.getMainExecutor(this))
     }
 

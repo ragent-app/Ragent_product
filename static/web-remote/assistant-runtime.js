@@ -1,12 +1,12 @@
-import { extractModelsFromApiResponse, normalizeEffortLevels } from './chat-view.js';
-import { t } from './i18n.js';
+import { effortChoices, extractModelsFromApiResponse } from './chat-view.js';
+import { getLocale, t } from './i18n.js';
 import { formatAgentLabel, isHarnessInstalled, providerIdentity, renderModelProvidersPage } from './runtime-settings-view.js';
 import { control, group, view } from './workbench-ui.js';
 
 export const ASSISTANT_TOOLS = ['codex', 'claude'];
 
 // One instance belongs to one home conversation. Nothing is stored in browser
-// preferences. A successful turn persists the selection on its host.
+// preferences. Older hosts accept a selection with the next successful turn.
 export function createAssistantRuntime({ state, request, openSheet, closeSheet, showToast, changed }) {
   let revision = 0;
   let staged = false;
@@ -16,18 +16,19 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
   let catalog = null;
   let error = '';
   let loading = null;
+  let saving = null;
   let redraw;
 
   function reset() {
     revision++;
     profiles = [];
     tools = [];
-    catalog = selection = loading = redraw = null;
+    catalog = selection = loading = saving = redraw = null;
     staged = false;
     error = '';
   }
   function restore(runtime) {
-    if (staged) return;
+    if (staged || saving) return;
     if (runtime?.providerProfile && ASSISTANT_TOOLS.includes(runtime.tool)) {
       selection = { tool: runtime.tool, providerProfile: runtime.providerProfile,
         model: runtime.model || '', effort: runtime.effort || '' };
@@ -39,14 +40,19 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
   function model() {
     return catalog?.models.find(item => item.id === selection?.model);
   }
-  function efforts() {
-    const current = model();
+  function efforts(current = model()) {
     // The assistant endpoint validates the selected model's levels, never
     // tool-wide defaults (a provider may include non-reasoning models).
-    return current?.effortLevels?.length ? normalizeEffortLevels(current) : [];
+    if (current?.effortLevels?.length) return effortChoices(current);
+    return current?.reasoning?.levels?.length ? effortChoices(current, current.reasoning.levels) : [];
   }
-  function preferred(p) {
-    return { tool: p.agentType, providerProfile: p.id, model: p.modelPolicy?.defaultModel || p.defaultModel || '', effort: '' };
+  async function modelsFor(p) {
+    const params = new URLSearchParams({ tool: p.agentType, provider: p.id });
+    const data = await request('/api/models?' + params);
+    const result = extractModelsFromApiResponse(data, p.agentType);
+    result.models = result.models.filter(item =>
+      (!item.providerProfileId || item.providerProfileId === p.id) && item.id.endsWith('@' + p.id));
+    return result;
   }
   function publish() {
     const p = profile();
@@ -54,7 +60,8 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
       modelLabel: model()?.label } : null, Boolean(error || profiles.length || staged));
     redraw?.();
   }
-  function refresh(saved) {
+  function refresh(saved, homeSummary) {
+    if (saving) return saving;
     if (saved) {
       selection = { tool: saved.tool, providerProfile: saved.providerId, model: saved.model || '', effort: '' };
       staged = true;
@@ -64,23 +71,22 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     catalog = null;
     loading = (async () => {
       try {
-        const [providers, harnesses] = await Promise.all([request('/api/native-providers'), request('/api/harnesses')]);
+        const [providers, harnesses, home] = await Promise.all([
+          request('/api/native-providers'), request('/api/harnesses'), homeSummary?.catch(() => undefined),
+        ]);
         if (id !== revision) return;
-        tools = harnesses.harnesses.filter(h => ASSISTANT_TOOLS.includes(h.id) && h.supportedOnPlatform !== false);
+        if (home !== undefined) restore(home?.contextSummary?.runtime);
+        tools = harnesses.harnesses.filter(h => ASSISTANT_TOOLS.includes(h.id)
+          && (h.supportedOnPlatform !== false || isHarnessInstalled(h)));
         profiles = providers.providers.filter(p => p.id && p.enabled !== false && p.credentialOk === true &&
           !p.migrationRequired && tools.some(tool => tool.id === p.agentType && isHarnessInstalled(tool)));
-        // Do not silently route an existing conversation to another account.
         const p = profile();
         if (!p) return;
-        const params = new URLSearchParams({ tool: p.agentType, provider: p.id });
-        const data = await request('/api/models?' + params);
+        const data = await modelsFor(p);
         if (id !== revision) return;
-        catalog = extractModelsFromApiResponse(data, p.agentType);
-        const suffix = '@' + p.id;
-        catalog.models = catalog.models.filter(item =>
-          (!item.providerProfileId || item.providerProfileId === p.id) && (!item.id.includes('@') || item.id.endsWith(suffix)));
+        catalog = data;
         const requested = selection.model || catalog.defaultModel;
-        const current = catalog.models.find(m => m.id === requested || m.id === requested + suffix);
+        const current = catalog.models.find(m => m.id === requested || m.id === requested + '@' + p.id);
         selection.model = current?.id || selection.model || catalog.models[0]?.id || '';
         if (!efforts().some(level => level.id === selection.effort)) selection.effort = '';
       } catch (err) {
@@ -96,7 +102,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     return loading;
   }
   async function forTurn() {
-    while (loading) await loading;
+    while (loading || saving) await (loading || saving);
     if (!staged) return undefined;
     if (!selection) return null;
     if (error || !profile()) throw new Error(error || t('prefs.add_provider'));
@@ -104,8 +110,8 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     return { ...selection };
   }
   function accepted(sent, saved) {
-    if (sent === undefined || Boolean(sent) !== Boolean(selection)
-      || (sent && Object.keys(sent).some(key => sent[key] !== selection[key]))) return;
+    if (sent === undefined || Boolean(sent) !== Boolean(selection) || Boolean(sent) !== Boolean(saved)
+      || (sent && Object.keys(sent).some(key => sent[key] !== selection[key] || sent[key] !== saved[key]))) return;
     staged = false;
     restore(saved);
     publish();
@@ -114,13 +120,44 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     const token = mount.dataset.detailToken;
     const generation = state.connectGeneration;
     const active = () => generation === state.connectGeneration && mount.dataset.detailToken === token;
-    const select = next => {
-      if (!active()) return;
+    function select(next, models = null) {
+      if (!active() || saving) return;
       closeSheet();
-      staged = true;
-      selection = next;
-      void refresh();
-    };
+      const id = ++revision;
+      loading = null;
+      error = '';
+      if (!state.capabilities?.assistantRuntimeSettings) {
+        selection = next;
+        staged = true;
+        catalog = models;
+        publish();
+        return;
+      }
+      // Do not replace the last working selection until the host confirms it.
+      saving = (async () => {
+        try {
+          const result = await request('/api/responsibilities/voice/sessions', {
+            assistantHome: true, language: getLocale(), deviceType: 'web', runtime: next,
+          });
+          if (id !== revision || generation !== state.connectGeneration) return;
+          const summary = result.session?.contextSummary;
+          const saved = summary?.runtime;
+          if (!summary?.assistantHome || Boolean(next) !== Boolean(saved) ||
+              (next && Object.keys(next).some(key => saved[key] !== next[key]))) throw new Error(t('assistant.save_failed'));
+          selection = next;
+          catalog = models;
+          staged = false;
+        } catch {
+          if (id === revision && generation === state.connectGeneration) showToast(t('assistant.save_failed'));
+        } finally {
+          if (id === revision) {
+            saving = null;
+            publish();
+          }
+        }
+      })();
+      draw();
+    }
     const add = family => {
       if (!active()) return;
       renderModelProvidersPage({
@@ -129,77 +166,92 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
         computerName: state.activeComputer?.alias || state.activeComputer?.instanceId,
         firstSetup: true, initialAgentType: family, allowedTools: ASSISTANT_TOOLS,
         openSheet, closeSheet, showToast, onOpenHarnesses: openTools,
-        onProviderSaved(saved) { if (active()) void refresh(saved); },
+        async onProviderSaved(saved) {
+          if (!active()) return;
+          await refresh();
+          if (!active()) return;
+          const added = profiles.find(p => p.id === saved.providerId && p.agentType === saved.tool);
+          if (added) chooseModel(added);
+          else showToast(error || t('providers.load_failed'));
+        },
       });
     };
     const options = (title, rows) => openSheet({ title: t(title), renderBody(body) {
       body.append(group('', rows));
     } });
+    function chooseEffort(p, entry, data) {
+      const levels = efforts(entry);
+      const next = effort => select({ tool: p.agentType, providerProfile: p.id, model: entry.id, effort }, data);
+      if (!levels.length) return next('');
+      const current = selection?.model === entry.id ? selection.effort : entry.defaultEffort || '';
+      options('chat.thinking_effort', [{ id: '', label: t('assistant.default_effort') }, ...levels].map(level => ({
+        title: level.label, checked: level.id === current, onClick: () => next(level.id),
+      })));
+    }
+    function chooseModel(p) {
+      if (!active()) return;
+      let dismissed = false;
+      openSheet({ title: t('chat.model'), onClose() { dismissed = true; }, async renderBody(body) {
+        body.append(view('p', 'rg-field-note', t('ws.loading')));
+        const data = p === profile() && catalog?.models.length ? catalog : await modelsFor(p).catch(() => null);
+        if (!active() || dismissed) return;
+        const rows = data?.models.length ? data.models.map(item => ({
+          title: item.label, checked: item.id === selection?.model, onClick: () => chooseEffort(p, item, data),
+        })) : [{ title: t('chat.no_models'), subtitle: t('nav.refresh'), onClick: () => chooseModel(p) }];
+        body.replaceChildren(group('', rows));
+      } });
+    }
     const chooseProvider = tool => options('chat.provider', [
-      ...profiles.filter(item => item.agentType === tool).map(item => ({
-        title: item.displayName || item.name || item.id, checked: profile() === item,
-        onClick: () => item === profile() ? closeSheet() : select(preferred(item)),
+      ...profiles.filter(item => !tool || item.agentType === tool).map(item => ({
+        title: item.displayName || item.name || item.id, subtitle: tool ? '' : formatAgentLabel(item.agentType),
+        checked: item === profile(), onClick: () => chooseModel(item),
       })),
-      { title: t('prefs.add_provider'), icon: 'plus', onClick: () => add(tool) },
+      { title: t('prefs.add_provider'), icon: 'plus', onClick: () => tool ? add(tool) : chooseTool() },
     ]);
+    function chooseTool() {
+      if (!tools.length && !selection) {
+        closeSheet();
+        openTools();
+        return;
+      }
+      options('chat.choose_tool', [...tools.map(h => ({
+        title: formatAgentLabel(h.id), icon: 'mark-' + h.id, checked: h.id === selection?.tool,
+        subtitle: isHarnessInstalled(h) ? '' : t('harnesses.status.not_installed'),
+        onClick: () => profiles.some(item => item.agentType === h.id) ? chooseProvider(h.id) : add(h.id),
+      })), { title: t('harnesses.source.bundled'), subtitle: t('assistant.builtin'), checked: !selection,
+        onClick: () => select(null) }]);
+    }
     function draw() {
       if (!active()) { if (redraw === draw) redraw = null; return; }
-      const p = profile();
-      const tool = selection?.tool;
-      const chooseTool = () => options('chat.choose_tool', [...tools.map(h => ({
-        title: formatAgentLabel(h.id), icon: 'mark-' + h.id, checked: h.id === tool,
-        subtitle: isHarnessInstalled(h) ? '' : t('harnesses.status.not_installed'),
-        onClick() {
-          const matches = profiles.filter(item => item.agentType === h.id);
-          if (!matches.length) return add(h.id);
-          if (tool === h.id && p) return closeSheet();
-          if (matches.length > 1) return chooseProvider(h.id);
-          select(preferred(matches[0]));
-        },
-      })), { title: t('harnesses.source.bundled'), subtitle: t('assistant.builtin'), checked: !tool,
-        onClick: () => select(null) }]);
-      const rows = [{ title: t('chat.tool'), value: tool ? formatAgentLabel(tool) :
-          t(first && !staged ? 'chat.choose_tool' : 'harnesses.source.bundled'), onClick: chooseTool }];
-      if (tool) rows.push({ title: t('chat.provider'), value: p?.displayName || p?.name || p?.id || t('prefs.add_provider'),
-        onClick: () => chooseProvider(tool) });
-      if (p) rows.push({ title: t('chat.model'), value: loading ? t('ws.loading') : model()?.label || t('chat.no_models'),
-        disabled: Boolean(loading),
-        onClick: () => options('chat.model', catalog?.models.length ? catalog.models.map(item => ({
-          title: item.label, checked: item.id === selection.model, onClick: () => {
-            if (!active()) return;
-            closeSheet();
-            staged = true;
-            selection.model = item.id;
-            if (!efforts().some(level => level.id === selection.effort)) selection.effort = '';
-            publish();
-          },
-        })) : [{ title: t('chat.no_models'), subtitle: t('nav.refresh'), onClick() { closeSheet(); void refresh(); } }]) });
+      const p = profile(), tool = selection?.tool;
+      const pickProvider = () => chooseProvider(p?.agentType);
+      const pickModel = () => p ? chooseModel(p) : pickProvider();
       const levels = efforts();
-      if (levels.length) {
-        const defaults = { id: '', label: t('chat.default_model') };
-        rows.push({ title: t('chat.thinking_effort'),
-          value: (levels.find(item => item.id === selection.effort) || defaults).label,
-          onClick: () => options('chat.thinking_effort', [defaults, ...levels].map(level => ({
-            title: level.label, checked: level.id === selection.effort, onClick() {
-              if (!active()) return;
-              closeSheet();
-              staged = true;
-              selection.effort = level.id;
-              publish();
-            },
-          }))) });
-      }
+      const rows = [
+        { title: t('chat.tool'), value: loading && !tool ? t('ws.loading') :
+          tool ? formatAgentLabel(tool) : t('harnesses.source.bundled'), onClick: chooseTool },
+        { title: t('chat.provider'), value: p?.displayName || p?.name || p?.id || selection?.providerProfile || '—',
+          onClick: pickProvider },
+        { title: t('chat.model'), value: loading ? t('ws.loading') : model()?.label || (tool ? t('chat.no_models') : t('chat.choose_provider_first')),
+          onClick: pickModel },
+        { title: t('chat.thinking_effort'), value: levels.length
+            ? levels.find(l => l.id === selection.effort)?.label || t('assistant.default_effort') : !p ? t('chat.choose_provider_first') : '—',
+          onClick() {
+            if (!model()) return pickModel();
+            if (levels.length) return chooseEffort(p, model(), catalog);
+            showToast(t('assistant.fixed_effort'));
+          } },
+      ];
       mount.replaceChildren(group('', [{ title: t('assistant.device'), icon: 'laptop',
         value: state.activeComputer?.alias || state.activeComputer?.instanceId, onClick: connect }]),
-      group(t('assistant.inference'), rows), view('p', 'rg-field-note', error || t(p ? 'assistant.provider_note' : 'assistant.next_turn')),
+      group(t('assistant.inference'), rows.map(row => ({ ...row, disabled: Boolean(loading || saving) }))),
+      view('p', 'rg-field-note', error || t(p ? 'assistant.provider_note' : 'assistant.builtin')),
       group('', [{ title: t('assistant.voice_settings'), icon: 'audio-lines', onClick: voice }]));
       if (error) mount.append(control('rg-btn', () => void refresh(), t('nav.refresh')));
-      else if (!loading && !p && (tool || (first && !staged))) mount.append(control('rg-btn',
-        () => tool ? add(tool) : chooseTool(), t(tool ? 'prefs.add_provider' : 'chat.choose_tool')));
-      else if (!loading && first) mount.append(control('rg-btn', home, t('assistant.begin')));
+      else if (!loading && !saving && first) mount.append(control('rg-btn', home, t('assistant.begin')));
     }
     redraw = draw;
     draw();
   }
-  return { reset, restore, refresh, forTurn, accepted, settings };
+  return { reset, refresh, forTurn, accepted, settings };
 }

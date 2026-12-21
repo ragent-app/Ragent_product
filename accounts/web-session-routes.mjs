@@ -99,6 +99,7 @@ export async function handleWebSessionRoutes({
           googleEnabled: Boolean(trimString(googleWebClientId)),
           passwordEnabled: broker.canSignInPasswordAccounts === true,
           ragentPasswordEnabled: broker.canSignInRagentAccounts === true,
+          passkeyEnabled: broker.canUsePasskey === true,
           registrationEnabled: broker.canRegisterRagentAccounts === true,
         },
         {
@@ -178,9 +179,15 @@ export async function handleWebSessionRoutes({
         username: body?.username,
         email: body?.email,
         password: body?.password,
+        secondFactor: body?.secondFactor,
+        passkey: body?.passkey,
         device: body?.device,
         signature: body?.signature,
       });
+      if (completed.status === 'verification_required') {
+        jsonResponse(res, 200, completed);
+        return true;
+      }
       const csrfToken = computeWebCsrfToken(webCsrfSecret, completed.rawCredential);
       const maxAgeSeconds = Math.max(60, Math.floor((Date.parse(completed.expiresAt) - Date.now()) / 1000));
       jsonResponse(
@@ -445,6 +452,9 @@ export async function handleWebSessionRoutes({
     const clearCookies = statusCode === 401 && path === '/v1/owner-auth/web/session/me'
       ? { 'Set-Cookie': buildClearWebSessionCookies({ secure: secureCookie }) }
       : {};
+    if (statusCode === 429 && Number.isSafeInteger(error.retryAfterSeconds) && error.retryAfterSeconds > 0) {
+      clearCookies['Retry-After'] = String(error.retryAfterSeconds);
+    }
     jsonResponse(
       res,
       statusCode,

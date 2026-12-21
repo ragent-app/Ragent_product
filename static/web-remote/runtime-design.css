@@ -81,6 +81,29 @@
 .assistant-tools .runtime-picker .runtime-choice + .runtime-choice::before {left:58px}
 .assistant-tools .runtime-more {display:flex;margin-top:9px;gap:4px;color:var(--rt-muted);font-size:15px;font-weight:470}
 .assistant-tools .runtime-more svg {opacity:.75}
+/* The welcome controls must stay above the dock on landscape phones. */
+@media (max-height: 520px) {
+  .assistant-stage.choosing .assistant-thread {padding-block:10px 14px}
+  .assistant-stage.choosing .assistant-guide {margin-top:6px;font-size:14px;line-height:1.45}
+  .assistant-stage.choosing h1 {font-size:22px}
+  .assistant-tools .runtime-choice {min-height:58px;padding:5px 12px;gap:8px}
+  .assistant-tools .runtime-choice-label {font-size:16px}
+  .assistant-tools .runtime-choice-copy {gap:1px}
+  .assistant-tools .runtime-more {min-height:44px;margin-top:2px}
+  .assistant-tools .runtime-picker .runtime-choice + .runtime-choice::before {left:47px}
+}
+@media (min-width:540px) and (max-height:520px) {
+  .assistant-stage.choosing .assistant-intro {
+    display:grid;
+    grid-template-columns:minmax(0, 1fr) minmax(278px, 54%);
+    grid-template-rows:1fr auto 1fr;
+    justify-items:center;
+    column-gap:18px;
+  }
+  .assistant-stage.choosing .assistant-ring {align-self:end}
+  .assistant-stage.choosing .assistant-guide {align-self:start}
+  .assistant-stage.choosing .assistant-tools {grid-column:2;grid-row:1/4;margin:0}
+}
 .runtime-choice-copy { min-width: 0; flex: 1; display: grid; gap: 4px; }
 .runtime-choice-label { font-size: 16px; font-weight: 530; }
 .runtime-choice > svg:last-child { color: var(--rt-muted); opacity: .66; }

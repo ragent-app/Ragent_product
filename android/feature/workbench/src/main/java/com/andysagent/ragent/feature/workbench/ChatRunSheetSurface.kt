@@ -394,7 +394,7 @@ private fun RunMetricsSection(metrics: RunMetricsUiState, fileCount: Int, traceC
                 if (metadata.isNotEmpty()) Text(text = metadata.joinToString(" · "),
                     modifier = Modifier.testTag("run-context-metadata").runIslandReadingItem(), style = RagentTextStyles.caption,
                     color = colors.secondaryContent)
-                context.failure?.let { Text(text = stringResource(R.string.run_details_error_value, it),
+                context.failure?.let { Text(text = stringResource(R.string.run_details_error_value, presentRunNotice(it)),
                     modifier = Modifier.testTag("run-context-failure").runIslandReadingItem(), style = MaterialTheme.typography.bodySmall,
                     color = colors.error) }
             }

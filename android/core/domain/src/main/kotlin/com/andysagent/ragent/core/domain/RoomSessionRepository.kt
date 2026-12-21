@@ -44,7 +44,6 @@ import com.andysagent.ragent.core.model.RuntimeCatalog
 import com.andysagent.ragent.core.model.RuntimeCatalogMetadata
 import com.andysagent.ragent.core.model.RuntimeCatalogStatus
 import com.andysagent.ragent.core.model.RuntimeModelOption
-import com.andysagent.ragent.core.model.isCodexTextModel
 import com.andysagent.ragent.core.model.RuntimeProviderOption
 import com.andysagent.ragent.core.model.RuntimeToolOption
 import com.andysagent.ragent.core.model.QueuedMessage
@@ -3882,35 +3881,6 @@ class RoomSessionRepository(
             .joinToString("") { "%02x".format(it) }
         return "message-attachment:$digest"
     }
-
-    private fun parseRuntimeModels(tool: String, modelsJson: JsonObject?): List<RuntimeModelOption> =
-        (modelsJson?.get("models") as? JsonArray).orEmpty().mapNotNull { modelElement ->
-            val model = modelElement as? JsonObject ?: return@mapNotNull null
-            val modelId = model.string("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            if ((tool == "codex" || tool == "codex-cli") && !isCodexTextModel(modelId)) return@mapNotNull null
-            val provider = modelId.substringAfterLast('@', "").takeIf { it.isNotBlank() }
-            val serviceTiers = model["serviceTiers"] as? JsonArray
-            val capabilities = model["capabilities"] as? JsonObject
-            val serviceTier = capabilities?.get("serviceTier") as? JsonObject
-            val supportsFast = serviceTiers?.any { (it as? JsonPrimitive)?.content == "fast" } == true
-                || (serviceTier?.get("supportsFast") as? JsonPrimitive)?.booleanOrNull == true
-            val reasoning = model["reasoning"] as? JsonObject
-            val toolReasoning = modelsJson?.get("reasoning") as? JsonObject
-            val levelsJson = (model["effortLevels"] as? JsonArray)
-                ?: (reasoning?.get("levels") as? JsonArray)
-                ?: if (reasoning?.string("kind") in listOf("none", "toggle")) null else
-                    (modelsJson?.get("effortLevels") as? JsonArray)
-                        ?: (toolReasoning?.get("levels") as? JsonArray)
-            val levels = levelsJson.orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                .filter { it.isNotBlank() }.distinct()
-            val default = model.string("defaultEffort") ?: reasoning?.string("default")
-                ?: toolReasoning?.string("default")
-            val defaultModel = modelsJson?.string("defaultModel")
-            RuntimeModelOption(modelId, model.string("label") ?: modelId, provider, supportsFast,
-                levels, default?.takeIf { it in levels },
-                (model["isDefault"] as? JsonPrimitive)?.booleanOrNull == true ||
-                    (!defaultModel.isNullOrBlank() && (modelId == defaultModel || modelId.substringBeforeLast('@') == defaultModel)))
-        }
 
     private fun parseRuntimeProviders(providersJson: JsonObject?): List<RuntimeProviderOption> =
         (providersJson?.get("providers") as? JsonArray).orEmpty().mapNotNull { providerElement ->

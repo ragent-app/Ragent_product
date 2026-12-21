@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,6 +79,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -147,6 +149,7 @@ fun RunDock(
     onRemoveQueuedMessage: (QueuedMessageUiState) -> Unit = {},
     goalMode: Boolean = false,
     goalText: String = "",
+    goalDraft: MutableState<String?> = remember(goalText) { mutableStateOf(null) },
     autoContinue: Boolean = false,
     goalExpanded: Boolean = false,
     onExpandGoal: () -> Unit = {},
@@ -158,6 +161,7 @@ fun RunDock(
     onApproveAlways: ((String) -> Unit)? = null,
     onSubmitElicitation: (String, String, String?) -> Unit = { _, _, _ -> },
     pendingAsyncQuestions: List<AsyncQuestion> = emptyList(),
+    pendingAnswers: PendingAnswers = remember { PendingAnswers() },
     submittingAsyncQuestionIds: Set<String> = emptySet(),
     asyncQuestionExpanded: Boolean = false,
     onExpandAsyncQuestions: () -> Unit = {},
@@ -165,6 +169,8 @@ fun RunDock(
     onSubmitAsyncQuestionReplies: (List<AsyncQuestionReply>, String) -> Unit = { _, _ -> },
     onSelectApprovalAction: (String, String, Boolean) -> Unit = { _, _, _ -> },
 ) {
+    val pendingIds = pendingAsyncQuestions.map { it.id }.toSet()
+    LaunchedEffect(pendingAnswers, pendingIds) { pendingAnswers.retain(pendingIds) }
     val hasPendingAsyncQuestions = pendingAsyncQuestions.isNotEmpty()
     val hasOtherCapsules = approval != null || hasPendingAsyncQuestions || queuedMessages.isNotEmpty()
     val hasGoal = goalMode && goalExpanded
@@ -188,7 +194,7 @@ fun RunDock(
         ) {
             val maxCapsuleWidth = maxWidth * 0.75f
             when {
-                approval != null -> {
+                !hasGoal && approval != null -> {
                     Row(
                         modifier = Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -231,7 +237,7 @@ fun RunDock(
                     }
                     }
                 }
-                hasPendingAsyncQuestions || queuedMessages.isNotEmpty() -> {
+                !hasGoal && (hasPendingAsyncQuestions || queuedMessages.isNotEmpty()) -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -240,6 +246,7 @@ fun RunDock(
                         if (hasPendingAsyncQuestions) {
                             AsyncQuestionIsland(
                                 pendingQuestions = pendingAsyncQuestions,
+                                answers = pendingAnswers,
                                 submittingIds = submittingAsyncQuestionIds,
                                 expanded = asyncQuestionExpanded && !queueExpanded,
                                 onExpand = onExpandAsyncQuestions,
@@ -268,6 +275,7 @@ fun RunDock(
                 }
                 hasGoal -> {
                     GoalIsland(
+                        goalDraft = goalDraft,
                         goalText = goalText,
                         autoContinue = autoContinue,
                         expanded = goalExpanded,
@@ -289,6 +297,7 @@ fun RunDock(
 
 @Composable
 private fun GoalIsland(
+    goalDraft: MutableState<String?>,
     goalText: String,
     autoContinue: Boolean,
     expanded: Boolean,
@@ -365,6 +374,7 @@ private fun GoalIsland(
         ) { isExpanded ->
             if (isExpanded) {
                 GoalCardContent(
+                    goalDraft = goalDraft,
                     goalText = goalText,
                     autoContinue = autoContinue,
                     onCollapse = onCollapse,
@@ -555,6 +565,7 @@ private fun GoalCompactPillContent(
 
 @Composable
 private fun GoalCardContent(
+    goalDraft: MutableState<String?>,
     goalText: String,
     autoContinue: Boolean,
     onCollapse: () -> Unit,
@@ -564,10 +575,11 @@ private fun GoalCardContent(
 ) {
     val colors = LocalRagentColors.current
     val isDark = colors.canvas.red < 0.5f
-    var currentInput by remember(goalText) { mutableStateOf(goalText) }
+    val currentInput = goalDraft.value ?: goalText
+    val canSubmit = autoContinue || currentInput.isNotBlank()
     val closeDesc = stringResource(R.string.goal_close)
     val inputDescription = stringResource(R.string.goal_input)
-    val clearDesc = stringResource(if (goalText.isNotBlank()) R.string.goal_clear else R.string.goal_disable)
+    val clearDesc = stringResource(if (goalText.isNotBlank()) R.string.goal_clear else R.string.project_cancel)
     val isDirty = currentInput.trim() != goalText.trim()
     val showStatus = isDirty || autoContinue || goalText.isNotBlank()
     val statusText = when {
@@ -583,12 +595,12 @@ private fun GoalCardContent(
     val insetCardBg = colors.primaryContent.copy(alpha = if (isDark) 0.065f else 0.038f)
     val primaryLabel = when {
         autoContinue -> stringResource(R.string.goal_pause)
-        isDirty -> stringResource(R.string.goal_save)
+        isDirty || !canSubmit -> stringResource(R.string.goal_save)
         else -> stringResource(R.string.goal_start)
     }
     val primaryGlyph = when {
         autoContinue -> AgentoWebGlyph.Pause
-        isDirty -> AgentoWebGlyph.TargetArrow
+        isDirty || !canSubmit -> AgentoWebGlyph.TargetArrow
         else -> AgentoWebGlyph.Play
     }
 
@@ -674,7 +686,7 @@ private fun GoalCardContent(
                 }
                 BasicTextField(
                     value = currentInput,
-                    onValueChange = { currentInput = it },
+                    onValueChange = { goalDraft.value = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("goal-objective-input")
@@ -722,17 +734,20 @@ private fun GoalCardContent(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
                     .clip(AgentoShapes.PillShape)
-                    .background(colors.actionPrimary)
+                    .background(if (canSubmit) colors.actionPrimary else colors.actionPrimary.copy(alpha = .35f))
+                    .semantics { if (!canSubmit) disabled() }
                     .agentoPressScale(
                         pressedScale = 0.97f,
-                        onClick = {
-                            when {
-                                autoContinue -> onToggleAutoContinue()
-                                isDirty -> {
-                                    onSaveGoal(currentInput.trim())
-                                    onCollapse()
+                        onClick = if (!canSubmit) null else {
+                            {
+                                when {
+                                    autoContinue -> onToggleAutoContinue()
+                                    isDirty -> {
+                                        onSaveGoal(currentInput.trim())
+                                        onCollapse()
+                                    }
+                                    else -> onToggleAutoContinue()
                                 }
-                                else -> onToggleAutoContinue()
                             }
                         },
                     )
@@ -1025,6 +1040,7 @@ internal fun Modifier.islandTapShield(): Modifier = pointerInput(Unit) {
 @Composable
 private fun AsyncQuestionIsland(
     pendingQuestions: List<AsyncQuestion>,
+    answers: PendingAnswers,
     submittingIds: Set<String>,
     expanded: Boolean,
     onExpand: () -> Unit,
@@ -1122,6 +1138,7 @@ private fun AsyncQuestionIsland(
                     Column(Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                         AsyncQuestionsCardContent(
                             questions = pendingQuestions,
+                            answers = answers,
                             submittingIds = submittingIds,
                             onSubmitReplies = onSubmitReplies,
                             collapsibleWhenAnswered = false,

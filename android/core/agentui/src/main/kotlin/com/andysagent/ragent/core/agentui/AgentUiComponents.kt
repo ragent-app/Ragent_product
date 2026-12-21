@@ -2038,7 +2038,8 @@ fun AgentComposer(
     var firstLineHeightPx by remember { mutableIntStateOf(0) }
     val fullscreenActive = fullscreen || fullscreenProgress > 0f
     val composerMotion = LocalMotionPolicy.current
-    var pendingEditorFocus by remember { mutableStateOf(false) }
+    var pendingEditorFocus by remember { mutableStateOf(fullscreen) }
+    var editorPlaced by remember { mutableStateOf(false) }
     var dismissedSlashQuery by remember { mutableStateOf<String?>(null) }
 
     // Expansion is an interaction state, not a focus state. The persistent
@@ -2090,8 +2091,11 @@ fun AgentComposer(
     }
 
     // Request focus after the expanded constraints reach the persistent editor.
-    LaunchedEffect(isExpanded, pendingEditorFocus, enabled) {
-        if (isExpanded && pendingEditorFocus && enabled) {
+    LaunchedEffect(isExpanded, pendingEditorFocus, enabled, editorPlaced) {
+        if (isExpanded && pendingEditorFocus && enabled && editorPlaced) {
+            // A pane change remounts the editor while its scroll parents are still
+            // being placed. Do not request IME relocation before that first layout.
+            withFrameNanos { }
             focusRequester.requestFocus()
             pendingEditorFocus = false
         }
@@ -2200,9 +2204,11 @@ fun AgentComposer(
     // only then starts another shrink. Content measurement includes the
     // editor's font-scaled rich-decoration insets, not just text glyph height.
     val selectedCapabilitiesHeight = if (selectedCapabilities.isNotEmpty()) 38.dp else 0.dp
+    // Keep the 48dp expand target above the send rail.
+    val editorMinHeight = if (isOverVisibleLines) 48.dp else RagentSizes.ComposerTextMinHeight
     val inlineEditorHeight = (with(composerDensity) { textContentHeightPx.toDp() } +
         topPadding + bottomPadding).coerceIn(
-        RagentSizes.ComposerTextMinHeight, RagentSizes.ComposerMaxHeight,
+        editorMinHeight, RagentSizes.ComposerMaxHeight,
     ) + selectedCapabilitiesHeight
     val inlineHeight = (if (stackEditor) expandedRailHeight else compactRailHeight) + if (stackEditor) {
         inlineEditorHeight
@@ -2351,7 +2357,7 @@ fun AgentComposer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(if (fullscreenActive) Modifier.fillMaxSize() else Modifier.heightIn(
-                                min = if (compactEditor) 0.dp else RagentSizes.ComposerTextMinHeight,
+                                min = if (compactEditor) 0.dp else editorMinHeight,
                                 // userBody is 27.5sp line-height: five lines plus the
                                 // 12dp/8dp editor insets fit inside the existing 160dp
                                 // design-system cap. The sixth line is the first one
@@ -2401,6 +2407,7 @@ fun AgentComposer(
                                 .fillMaxWidth()
                                 .then(if (fullscreenActive) Modifier.fillMaxHeight() else Modifier)
                                 .testTag(if (fullscreenActive) "fullscreen-composer-editor" else "inline-composer-editor")
+                                .onGloballyPositioned { editorPlaced = it.size.height > 0 && it.size.width > 0 }
                                 .focusRequester(focusRequester)
                                 .onFocusChanged { state ->
                                     if (state.isFocused && !isExpanded) expandEditorAndFocus()

@@ -58,8 +58,13 @@
     <string name="ml_assistant_builtin">Intégré</string>
     <string name="ml_assistant_model">Modèle</string>
     <string name="ml_assistant_effort">Effort de raisonnement</string>
-    <string name="ml_assistant_note">L’assistant intégré n’utilise pas de modèle externe.</string>
+    <string name="ml_assistant_note">Pour choisir le modèle ou le niveau de raisonnement, sélectionnez un fournisseur Codex ou Claude Code.</string>
     <string name="ml_assistant_voice">Réglages vocaux</string>
     <string name="ml_assistant_runtime_note">Dès la prochaine question, cet ordinateur enverra vos demandes au fournisseur choisi. Si vous changez de fournisseur, le nouveau ne recevra pas vos anciens messages.</string>
     <string name="ml_assistant_fixed_effort">Ce modèle ne permet pas de régler le niveau de raisonnement.</string>
+    <string name="ml_assistant_update">Mettez Ragent à jour sur votre ordinateur pour choisir un modèle.</string>
+    <string name="ml_assistant_save_failed">Impossible d’enregistrer les réglages sur votre ordinateur.</string>
+    <string name="ml_tablet_empty_title">Choisissez un projet ou une discussion</string>
+    <string name="ml_tablet_empty_detail">Ouvrez les discussions à gauche pour commencer.</string>
+    <string name="ml_assistant_lookup_failed">Impossible de charger les réglages de l’assistant. Vérifiez la connexion et réessayez.</string>
 </resources>

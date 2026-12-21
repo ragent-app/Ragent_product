@@ -408,6 +408,18 @@ function isNoticeEvent(ev) {
   return type === 'status' || role === 'system';
 }
 
+function terminalNotice(ev, text) {
+  const notice = isNoticeEvent(ev) || ev.type === 'error';
+  if ((notice || /^\s*(?:error|runner launch failed|codex broker)/i.test(text))
+    && /CODEX_BROKER_(?:STATE_UNCERTAIN|BINDING_MISMATCH)|CODEX_APP_SERVER_BROKER_(?:ACCESS_DENIED|UNAVAILABLE)|Cannot establish whether the existing Codex broker/i.test(text)) {
+    return { status: 'failed', label: t('chat.broker_unavailable') };
+  }
+  if (notice && /^(?:error\s*[:：]\s*)?cancel(?:l)?ed[.!]?$/i.test(text.trim())) {
+    return { status: 'cancelled', label: t('chat.plan.state.cancelled') };
+  }
+  return null;
+}
+
 function isProcessOnlyEvent(ev) {
   const type = String(ev?.type || '').toLowerCase();
   return PROCESS_ONLY_TYPES.has(type);
@@ -654,6 +666,18 @@ export function normalizeEffortLevels(modelMeta, toolEffortLevels = null) {
     const mapped = keyMap[id.toLowerCase()];
     const lbl = mapped ? t(`chat.effort.${mapped}`) : (typeof item === 'string' ? id : (item?.label || id));
     return { id, label: lbl };
+  });
+}
+
+export function effortChoices(model, fallback) {
+  const levels = normalizeEffortLevels(model, fallback);
+  // The same model can offer both xhigh and max. Keep their wire IDs
+  // separate, and never assign a description by position in the catalog.
+  return levels.map((level) => {
+    const id = level.id.toLowerCase();
+    if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(id)) return level;
+    const label = t('chat.effort.' + (id === 'max' ? 'maximum' : id));
+    return { ...level, label, hint: t('chat.effort_hint.' + id) };
   });
 }
 
@@ -937,6 +961,7 @@ export function createNativeChatController({
   mountEl,
   getTransport,
   getActiveComputer,
+  getRuntimeOwner,
   onOpenComputerSwitcher,
   onCreateProject,
   onOpenRunDetails,
@@ -985,6 +1010,9 @@ export function createNativeChatController({
 
     // Live run state
     runStatus: 'idle', // idle | running | waiting | failed | completed
+    terminalNotice: '',
+    runtimeCandidate: null,
+    draftPreference: null,
     activeRunId: '',
     runStartedAt: 0,
     runEndedAt: 0,
@@ -1016,7 +1044,6 @@ export function createNativeChatController({
     composerFullscreen: false,
     planMode: false,
     modeOverride: null,
-    sessionGoalMode: false,
     fastResponses: false,
     voiceListening: false,
     voiceRecognition: null,
@@ -1484,15 +1511,27 @@ export function createNativeChatController({
   textarea.addEventListener('focus', () => {
     if (mountEl.dataset.team === 'graph') showMainConversation(true);
   });
+  let lastTimelineWidth = 0;
+  let lastTimelineHeight = 0;
   const composerObserver = new ResizeObserver(() => {
     syncComposerHeight();
     const space = composerHost.offsetHeight;
     mountEl.style.setProperty('--chat-foot', space + 'px');
     scrollBottomFab.style.setProperty('--composer-clearance', space + 'px');
     placePopover();
+    lastTimelineWidth = timelineScroll.clientWidth;
+    lastTimelineHeight = timelineScroll.clientHeight;
+    // A shorter viewport or a taller composer can hide the last actions
+    // without firing a scroll event. Preserve an existing tail lock only.
+    if (ctx.paneVisible && ctx.followTail && !ctx.loadingOlder && !ctx.composerFullscreen
+        && lastTimelineHeight > 0
+        && timelineScroll.scrollHeight - lastTimelineHeight - timelineScroll.scrollTop > 2) {
+      timelineScroll.scrollTop = timelineScroll.scrollHeight;
+    }
   });
   composerObserver.observe(composerHost);
   composerObserver.observe(mountEl);
+  composerObserver.observe(timelineScroll);
   composerObserver.observe(planBadge);
 
   timelineScroll.addEventListener('pointerdown', () => {
@@ -1575,7 +1614,9 @@ export function createNativeChatController({
       autoScrollIgnoreUntil = 0;
       ctx.followTail = true;
       checkVisibleReply();
-    } else if (Date.now() > autoScrollIgnoreUntil) {
+    } else if (Date.now() > autoScrollIgnoreUntil
+        && lastTimelineWidth === timelineScroll.clientWidth && lastTimelineHeight === timelineScroll.clientHeight) {
+      // A viewport resize can clamp scrollTop before the ResizeObserver runs.
       ctx.followTail = false;
     }
     scrollBottomFab.hidden = ctx.followTail || timelineScroll.scrollHeight <= timelineScroll.clientHeight + 120;
@@ -1655,6 +1696,76 @@ export function createNativeChatController({
     if (commit) requestAnimationFrame(() => textarea.focus());
   }
 
+  function currentGoal() {
+    return ctx.runtimeEdits.goal ?? ctx.pendingCreation?.goal ?? ctx.sessionMeta?.goal;
+  }
+
+  // A goal is a complete intent. Sending enabled alone discards the objective
+  // on the host. Keep the editor local until Save, including before first send.
+  function openGoalEditor() {
+    const generation = ctx.openGeneration;
+    const original = currentGoal();
+    onOpenSheet({
+      title: t('chat.actions.session_goal'),
+      renderBody(container) {
+        const form = document.createElement('form');
+        form.className = 'plan-revision-form goal-form';
+        const input = document.createElement('textarea');
+        input.className = 'text-input';
+        input.maxLength = 480;
+        input.rows = 4;
+        input.required = true;
+        input.value = original?.objective || '';
+        input.placeholder = t('goal.prompt');
+        input.setAttribute('aria-label', t('chat.actions.session_goal'));
+        const options = document.createElement('div');
+        options.className = 'goal-options';
+        let enabled = original?.enabled !== false;
+        const toggle = createAgentoSwitch(enabled, next => { enabled = next; }, t('goal.enable'));
+        const count = document.createElement('span');
+        count.className = 'rg-field-note';
+        options.append(toggle, document.createTextNode(t('goal.enable')), count);
+        const save = document.createElement('button');
+        save.type = 'submit';
+        save.className = 'pill-btn pill-btn-primary rg-action';
+        save.textContent = t('providers.save');
+        function sync() {
+          count.textContent = input.value.length + ' / 480';
+          save.disabled = !input.value.trim();
+        }
+        input.addEventListener('input', sync);
+        sync();
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          // Match the host's normalizeSessionGoalIntent for pasted lines.
+          const objective = input.value.replace(/\s+/g, ' ').trim();
+          if (!objective || save.disabled || generation !== ctx.openGeneration) return;
+          const latest = currentGoal();
+          if (!ctx.runtimeEdits.goal && latest?.objective === objective && latest.enabled === enabled) {
+            // An unchanged PATCH would reset the goal's progress snapshot.
+            onCloseSheet?.();
+            return;
+          }
+          input.readOnly = toggle.disabled = save.disabled = true;
+          if (ctx.runtimeEdits.goal) ctx.runtimeSaveError = '';
+          const goal = { objective, enabled, tokenBudget: latest?.tokenBudget ?? null, chasing: enabled && latest?.chasing === true };
+          await persistSessionRuntime({ goal });
+          if (generation !== ctx.openGeneration || !form.isConnected) return;
+          if (ctx.runtimeSaveError || currentGoal()?.objective !== objective || currentGoal()?.enabled !== enabled) {
+            input.readOnly = toggle.disabled = false;
+            sync();
+            if (!ctx.runtimeSaveError) onToast?.(t('assistant.save_failed'));
+            return;
+          }
+          onCloseSheet?.();
+        });
+        form.append(input, options, save);
+        container.appendChild(form);
+        requestAnimationFrame(() => { if (input.isConnected) input.focus(); });
+      },
+    });
+  }
+
   // ---- Exact Android ComposerActionSheet (ChatComposerAddons.kt:173-560) ----
   function openComposerActionSheet(more = false) {
     closePopover();
@@ -1722,10 +1833,6 @@ export function createNativeChatController({
         const d1 = document.createElement('div');
         d1.className = 'composer-action-divider';
         group1.appendChild(d1);
-        group1.appendChild(makeToggleRow('target-arrow', t('chat.actions.session_goal'), ctx.sessionGoalMode, (next) => {
-          ctx.sessionGoalMode = next;
-          void persistSessionRuntime({ goal: { enabled: next } });
-        }));
         if (more) container.appendChild(group1);
 
         // 3. Group 2: Agents & apps + Connectors
@@ -1752,6 +1859,16 @@ export function createNativeChatController({
           });
           return row;
         };
+
+        const goalRow = makeNavRow('target-arrow', t('chat.actions.session_goal'), openGoalEditor);
+        const goal = currentGoal();
+        if (goal?.objective) {
+          const summary = document.createElement('span');
+          summary.className = 'chat-row-value';
+          summary.textContent = goal.enabled === false ? t('ws.apps.disabled') : goal.objective;
+          goalRow.insertBefore(summary, goalRow.lastElementChild);
+        }
+        group1.appendChild(goalRow);
 
         if (!more) {
           const settings = makeNavRow('sliders', t('chat.runtime_settings'), () =>
@@ -1867,13 +1984,26 @@ export function createNativeChatController({
     return list.find((p) => p.id === pid)?.name || '';
   }
 
+  function visibleRunStatus() {
+    if (awaitingReply()) return 'waiting';
+    if (ctx.runStatus === 'running' || ctx.runStatus === 'waiting') return ctx.runStatus;
+    return ctx.terminalNotice || ctx.runStatus;
+  }
+
   function notifyOuterState() {
+    // Legacy hosts do not expose provider retries. Show only the observed wait,
+    // without guessing whether an upstream service or the network is at fault.
+    const indicator = timelineInner.querySelector('.live-thinking-row > span:last-child');
+    if (indicator && ctx.runStatus === 'running') {
+      const next = progressLabel() || t('chat.processing');
+      if (indicator.textContent !== next) indicator.textContent = next;
+    }
     onSessionStateChange?.({
       sessionId: ctx.sessionId,
       projectId: projectIdForChat(),
       projectName: resolveProjectName(),
       title: ctx.sessionMeta?.title || ctx.sessionMeta?.name || t('chat.new_conversation'),
-      runStatus: ctx.runStatus,
+      runStatus: visibleRunStatus(),
       stepCount: ctx.stepTraces.length,
       fileCount: ctx.changedFiles.length,
       pendingApprovalsCount: ctx.pendingApprovals.length,
@@ -1952,7 +2082,16 @@ export function createNativeChatController({
       if (!ctx.sessionId && !ctx.pendingCreation && id === activeToolId && parsed.models.length > 0) {
         const hasCurrent = ctx.selectedModel && parsed.models.some((m) => m.id === ctx.selectedModel);
         if (!hasCurrent) {
-          ctx.selectedModel = parsed.defaultModel || parsed.models[0].id;
+          const cached = !ctx.setupSelection && !ctx.selectedProvider && !ctx.selectedModel &&
+            !Object.keys(ctx.runtimeEdits).length ? ctx.draftPreference : null;
+          const preferred = cached?.tool === id && parsed.models.find(m => {
+            const profile = m.providerProfileId || /@([\w.-]+)$/.exec(m.id)?.[1] || '';
+            return profile === cached.provider && (m.id === cached.model || m.id === cached.model + '@' + profile);
+          });
+          ctx.selectedModel = preferred?.id || parsed.defaultModel || parsed.models[0].id;
+          if (preferred && effortChoices(preferred, parsed.effortLevels).some(level => level.id === cached.effort)) {
+            ctx.selectedEffort = cached.effort;
+          }
         }
       }
       renderComposerControls();
@@ -1976,13 +2115,61 @@ export function createNativeChatController({
     }
   }
 
+  // Only remember a model after a successful reply. Never inherit permissions or project.
+  function runtimeKey() {
+    const owner = getRuntimeOwner?.();
+    const device = getActiveComputer?.()?.instanceId;
+    return owner && device ? 'ragent.runtime.' + JSON.stringify([owner, device]) : '';
+  }
+
+  async function rememberedRuntime(transport) {
+    try {
+      const key = runtimeKey();
+      const saved = key && JSON.parse(localStorage.getItem(key));
+      if (saved?.tool && saved?.model) return saved;
+    } catch {}
+    // A new browser can use the device preference also used by Android.
+    // Revalidate it against the catalog before selecting any model.
+    try {
+      const res = await transport.fetch('/api/runtime-selection', { method: 'GET', lane: 'bg' });
+      const pref = res.ok && (await res.json())?.selection;
+      if (pref?.selectedTool && pref.selectedModel) {
+        const provider = pref.selectedProviderProfile || /@([\w.-]+)$/.exec(pref.selectedModel)?.[1] || '';
+        return { tool: pref.selectedTool, provider, model: pref.selectedModel, effort: pref.selectedEffort };
+      }
+    } catch {}
+    return null;
+  }
+
+  function runtimeCandidate(requestId) {
+    const model = ctx.selectedModel;
+    const tool = ctx.selectedTool;
+    const provider = ctx.selectedProvider || getSelectedModelMeta()?.providerProfileId || /@([\w.-]+)$/.exec(model)?.[1] || '';
+    return { requestId, key: runtimeKey(), selection: { tool, provider, model, effort: ctx.selectedEffort } };
+  }
+
+  function rememberRuntime(turn) {
+    const candidate = ctx.runtimeCandidate;
+    if (!candidate || turn.userRequestId !== candidate.requestId || visibleRunStatus() !== 'idle') return;
+    const { key, selection } = candidate;
+    ctx.runtimeCandidate = null;
+    if (!key || key !== runtimeKey() || !selection.tool || !selection.model) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(selection));
+    } catch {}
+  }
+
   async function loadToolsCatalog({ refresh = false } = {}) {
     const transport = getTransport?.();
     if (!transport?.isRealtimeConnected?.()) return;
     const generation = ctx.openGeneration;
     if (refresh) ctx.modelsByTool.clear();
     try {
-      const res = await transport.fetch('/api/tools', { method: 'GET', lane: 'bg' });
+      const usePreference = !ctx.sessionId && !ctx.pendingCreation && !ctx.setupSelection && !ctx.selectedTool;
+      const [res, preference] = await Promise.all([
+        transport.fetch('/api/tools', { method: 'GET', lane: 'bg' }),
+        usePreference ? rememberedRuntime(transport) : null,
+      ]);
       if (!res.ok) return;
       const data = await res.json().catch(() => ({}));
       if (generation !== ctx.openGeneration) return;
@@ -2010,7 +2197,10 @@ export function createNativeChatController({
             ? ctx.sessionMeta.tool
             : '';
           const requested = ctx.setupSelection || ctx.sessionMeta;
-          ctx.selectedTool = fromSession || toolForFamily(requested?.tool)?.id || list[0].id;
+          if (usePreference && !ctx.selectedTool) ctx.draftPreference = preference;
+          const saved = !ctx.sessionId && !ctx.pendingCreation && !requested ? ctx.draftPreference : null;
+          ctx.selectedTool = fromSession || toolForFamily(requested?.tool)?.id
+            || list.find(item => item.id === saved?.tool)?.id || list[0].id;
         }
         renderComposerControls();
         if (ctx.popoverMode) renderPopover();
@@ -2057,11 +2247,12 @@ export function createNativeChatController({
   function compactRuntimeLabels(tool, model) {
     const toolId = tool?.id || ctx.selectedTool || '';
     const modelId = model?.id || ctx.selectedModel || '';
-    const providerId = ctx.selectedProvider || /@([\w.-]+)$/.exec(modelId)?.[1] || '';
+    const providerId = ctx.selectedProvider || model?.providerProfileId || /@([\w.-]+)$/.exec(modelId)?.[1] || '';
     const preset = ctx.setupSelection?.tool === toolId && ctx.setupSelection?.providerProfile === providerId
       ? ctx.setupSelection : null;
     const toolLabel = tool?.label || preset?.toolLabel || (/^codex$/i.test(toolId) ? 'Codex' : toolId);
-    const providerLabel = ctx.providers.find(p => p.id === providerId)?.label || preset?.providerLabel || '';
+    const providerLabel = ctx.providers.find(p => p.id === providerId)?.label || preset?.providerLabel
+      || (providerId && model?.label?.includes(' · ') ? model.label.split(' · ').at(-1) : '');
     const key = JSON.stringify([toolId, providerId, modelId]);
     if (retainedModelLabel?.key !== key) retainedModelLabel = null;
     const label = model?.label || (preset?.model === modelId && preset?.modelLabel);
@@ -2132,6 +2323,9 @@ export function createNativeChatController({
     editBanner.hidden = !ctx.editingRequestId;
 
     fsTitle.textContent = ctx.composerFullscreen ? t('chat.edit_message') : '';
+    fsToggleBtn.title = t(ctx.composerFullscreen ? 'assistant.shrink' : 'chat.fullscreen_edit');
+    fsToggleBtn.setAttribute('aria-label', fsToggleBtn.title);
+    fsToggleBtn.setAttribute('aria-expanded', String(ctx.composerFullscreen));
     fsToggleBtn.replaceChildren(createIconSvg(ctx.composerFullscreen ? 'compress' : 'expand', 16));
 
     // Sync dynamic placeholder, aria-labels, and badges with active locale
@@ -2165,7 +2359,8 @@ export function createNativeChatController({
     const toolMeta = getSelectedToolMeta();
     const modelMeta = getSelectedModelMeta();
     const labels = compactRuntimeLabels(toolMeta, modelMeta);
-    const runtimeSummary = [labels.toolLabel, labels.modelLabel || labels.providerLabel].filter(Boolean).join(' · ');
+    const runtimeSummary = [labels.toolLabel, labels.modelLabel, labels.providerLabel]
+      .filter((label, i, all) => label && all.indexOf(label) === i).join(' · ');
     const configure = (ctx.toolsLoaded && !ctx.toolsCatalog.length && onConfigureAI) || needsProvider();
     const chipLabel = configure ? t('prefs.add_provider') : runtimeSummary || t('chat.choose_tool');
     if (sheetRuntimeSummary && sheetRuntimeSummary.textContent !== chipLabel) sheetRuntimeSummary.textContent = chipLabel;
@@ -2392,18 +2587,6 @@ export function createNativeChatController({
     if (ctx.draftProjectId) popoverEl.append(teamButton(t('chat.clear_project'), () => pick('')));
   }
 
-  function effortChoices(model, fallback) {
-    const levels = normalizeEffortLevels(model, fallback);
-    // The same model can offer both xhigh and max. Keep their wire IDs
-    // separate, and never assign a description by position in the catalog.
-    return levels.map((level) => {
-      const id = level.id.toLowerCase();
-      if (!['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(id)) return level;
-      const label = t('chat.effort.' + (id === 'max' ? 'maximum' : id));
-      return { ...level, label, hint: t('chat.effort_hint.' + id) };
-    });
-  }
-
   function placePopover() {
     if (!ctx.popoverMode) return;
     popoverEl.style.bottom = '';
@@ -2456,7 +2639,8 @@ export function createNativeChatController({
 
     // An unfiltered catalog still selects a specific model@provider. Reflect
     // that provider without forcing a catalog reload or altering the draft.
-    const effectiveProvider = ctx.selectedProvider || /@([\w.-]+)$/.exec(modelMeta?.id || '')?.[1] || '';
+    const effectiveProvider = ctx.selectedProvider || modelMeta?.providerProfileId
+      || /@([\w.-]+)$/.exec(modelMeta?.id || ctx.selectedModel || '')?.[1] || '';
     if (ctx.popoverMode === 'runtime' || ctx.popoverMode === 'inference') {
       const inference = ctx.popoverMode === 'inference';
       pickerHeader(t(inference ? 'chat.inference' : 'chat.runtime_settings'), inference || isRuntimeSheet());
@@ -2510,8 +2694,10 @@ export function createNativeChatController({
           if (choice.id !== ctx.selectedProvider || ctx.runtimeSaveError) {
             ctx.setupSelection = null;
             ctx.selectedProvider = choice.id;
-            ctx.selectedModel = '';
-            void persistSessionRuntime({ providerProfile: choice.id, model: '' });
+            // Pinning the implicit provider must not replace the model shown
+            // on the draft with the provider catalog's first recommendation.
+            ctx.selectedModel = choice.id === effectiveProvider ? (ctx.selectedModel || modelMeta?.id || '') : '';
+            void persistSessionRuntime({ providerProfile: choice.id, model: ctx.selectedModel });
           }
           ctx.popoverMode = 'models';
           void loadModelsForTool(activeToolId, { refresh: true });
@@ -2737,7 +2923,8 @@ export function createNativeChatController({
           opt.appendChild(chk);
         }
         opt.addEventListener('click', () => {
-          if (tl.id !== ctx.selectedTool) {
+          const changed = tl.id !== ctx.selectedTool;
+          if (changed) {
             ctx.setupSelection = null;
             delete ctx.runtimeEdits.providerProfile;
             ctx.selectedProvider = '';
@@ -2745,7 +2932,7 @@ export function createNativeChatController({
           }
           ctx.selectedTool = tl.id;
           const cached = getModelsEntryForTool(tl.id);
-          const firstModel = cached?.defaultModel || cached?.models?.[0]?.id || tl.models?.[0]?.id || '';
+          const firstModel = (!changed && ctx.selectedModel) || cached?.defaultModel || cached?.models?.[0]?.id || tl.models?.[0]?.id || '';
           ctx.selectedModel = firstModel;
           ctx.popoverMode = providerFamily() ? 'providers' : 'models';
           if (ctx.popoverMode === 'providers') void loadProviders();
@@ -2966,13 +3153,35 @@ export function createNativeChatController({
     }
     if (!('effort' in edits)) ctx.selectedEffort = session.effort || 'medium';
     if (!('serviceTier' in edits)) ctx.fastResponses = String(session.serviceTier || '').trim().toLowerCase() === 'fast';
-    if (!('goal' in edits)) ctx.sessionGoalMode = session.goal?.enabled === true;
     if (!('riskMode' in edits)) {
       ctx.selectedRiskMode = String(session.riskMode || session.permissionMode || '').trim();
       ctx.selectedRiskModeExplicit = Boolean(ctx.selectedRiskMode &&
         (session.riskModeExplicit || ctx.selectedRiskMode !== resolveAccountDefaultRiskMode()));
     }
     if (['runtime', 'inference', 'providers', 'models', 'tools', 'risk', 'effort'].includes(ctx.popoverMode)) renderPopover();
+  }
+
+  function retryDescription(activity) {
+    const retry = activity?.providerRetry;
+    if (activity?.kind !== 'provider_retry' || !retry || activity.state !== 'working') return '';
+    return t(retry.reason === 'network' ? 'chat.retry_network' : 'chat.retry_provider',
+      { n: Math.max(1, Number(retry.attempt) || 1) });
+  }
+
+  function awaitingReply() {
+    if (!['running', 'waiting'].includes(ctx.runStatus)) return false;
+    if (ctx.pendingApprovals.length) return Boolean(ctx.pendingApprovals[0].questions?.length);
+    return ctx.asyncQuestionGroups.some(group => !group.followup &&
+      (!ctx.activeRunId || !group.event?.runId || group.event.runId === ctx.activeRunId) &&
+      group.items.some(item => !item.answered));
+  }
+
+  function progressLabel() {
+    if (awaitingReply()) return t('chat.question.pending');
+    const label = ctx.retryText || ctx.currentAction || ctx.liveProgressText;
+    if (label || ctx.streamingText || !ctx.runStartedAt) return label;
+    const seconds = Math.floor((Date.now() - ctx.runStartedAt) / 1000);
+    return seconds >= 15 ? t('chat.await_progress', { n: seconds }) : '';
   }
 
   function applySnapshot(data, revision) {
@@ -2990,7 +3199,8 @@ export function createNativeChatController({
     ctx.hasOlder = Boolean(data?.hasOlder || data?.hasMoreBefore || data?.pagination?.hasOlder || data?.pagination?.hasMoreBefore);
 
     const runActivity = data?.runActivity || data?.session?.activity || null;
-    ctx.liveProgressText = String(runActivity?.progress?.text || '').trim();
+    ctx.retryText = retryDescription(runActivity);
+    ctx.liveProgressText = String(runActivity?.turnProgress?.text || runActivity?.progress?.text || '').trim();
     const activeRun = data?.session?.activity?.run || data?.activeRun || data?.run || null;
     ctx.activeRunId = String(activeRun?.id || activeRun?.runId || runActivity?.runId || '').trim();
     const rawStarted = activeRun?.startedAt || activeRun?.createdAt || runActivity?.since || 0;
@@ -3050,9 +3260,16 @@ export function createNativeChatController({
     const files = new Set();
     const summaryMap = buildToolSummaryMap(ctx.events);
     const active = new Map();
+    ctx.terminalNotice = '';
     let tokenSum = 0;
     for (const ev of ctx.events) {
       const type = String(ev?.type || '').toLowerCase();
+      if (isUserEvent(ev)) ctx.terminalNotice = '';
+      else if (isNoticeEvent(ev) || ['error', 'message', 'assistant_message'].includes(type)) {
+        const notice = terminalNotice(ev, extractEventText(ev));
+        if (notice) ctx.terminalNotice = notice.status;
+        else if (isIndependentReply(ev)) ctx.terminalNotice = '';
+      }
       const inRun = ctx.runStatus === 'running' && Boolean(ctx.activeRunId) && ev.runId === ctx.activeRunId;
       if (inRun && type === 'codex_summary_title') {
         const txt = String(ev.turnProgressText || ev.title || '').trim();
@@ -3109,7 +3326,7 @@ export function createNativeChatController({
     );
   }
 
-  async function openSession(sessionId, projectId = '', initial = null) {
+  async function openSession(sessionId, projectId = '', initial = null, deferCatalog = false) {
     const transport = getTransport?.();
     const gen = ++ctx.openGeneration;
     clearTimeout(reviewTimer);
@@ -3127,6 +3344,9 @@ export function createNativeChatController({
     }
     ctx.sessionId = nextId;
     ctx.sessionMeta = null;
+    ctx.runtimeCandidate = null;
+    ctx.draftPreference = null;
+    ctx.terminalNotice = '';
     retainedModelLabel = null;
     ctx.modeOverride = null;
     clearRunDetails();
@@ -3147,7 +3367,7 @@ export function createNativeChatController({
     ctx.draftDiscovery = null;
     ctx.selectedProvider = ctx.setupSelection?.providerProfile || '';
     ctx.queueBusy.clear();
-    ctx.activeRunId = ctx.currentAction = ctx.liveProgressText = '';
+    ctx.activeRunId = ctx.currentAction = ctx.liveProgressText = ctx.retryText = '';
     ctx.stepTraces = [];
     ctx.changedFiles = [];
     ctx.team = [];
@@ -3202,7 +3422,6 @@ export function createNativeChatController({
     ctx.selectedRiskMode = '';
     ctx.selectedRiskModeExplicit = false;
     ctx.planMode = false;
-    ctx.sessionGoalMode = false;
     ctx.fastResponses = false;
     renderComposerControls();
 
@@ -3211,7 +3430,7 @@ export function createNativeChatController({
       notifyOuterState();
       renderComposerControls();
       renderTimeline();
-      void loadToolsCatalog();
+      if (!deferCatalog) void loadToolsCatalog();
       return;
     }
 
@@ -3330,6 +3549,7 @@ export function createNativeChatController({
       ctx.runStatus,
       ctx.activeRunId,
       ctx.currentAction,
+      ctx.retryText,
       ctx.liveProgressText,
       queuedMessages().map((q) => q.requestId).join(','),
       aprIds,
@@ -3473,6 +3693,7 @@ export function createNativeChatController({
       if (incoming.length) {
         ctx.asyncQuestionGroups = extractAsyncQuestionsFromEvents(ctx.events, ctx.acceptedAsyncAnswers);
       }
+      if (Object.hasOwn(data, 'runActivity')) ctx.retryText = retryDescription(deltaRunActivity);
       const statusRaw = String(activeRun?.status || deltaRunState || data?.status || data?.session?.status || '').toLowerCase();
       if (ctx.pendingApprovals.some(isBlockingApproval) || deltaActionRequired || statusRaw.includes('approval') || statusRaw === 'waiting' || statusRaw === 'waiting_user') {
         ctx.runStatus = 'waiting';
@@ -3481,10 +3702,12 @@ export function createNativeChatController({
       } else if (statusRaw === 'failed' || statusRaw === 'error') {
         ctx.runStatus = 'failed';
         ctx.streamingText = '';
+        ctx.retryText = '';
         ctx.liveProgressText = '';
       } else if (statusRaw === 'completed' || statusRaw === 'idle' || statusRaw === 'cancelled' || (activeRun === null && !deltaRunState)) {
         ctx.runStatus = 'idle';
         ctx.streamingText = '';
+        ctx.retryText = '';
       }
       if (incoming.length) {
         deriveRunArtifactsFromEvents();
@@ -3866,6 +4089,7 @@ export function createNativeChatController({
       const activePlanMode = ctx.planMode;
       const modeAtSend = ctx.modeOverride;
       const revision = ctx.runtimeRevision;
+      const candidate = runtimeCandidate(requestId);
       // Ordinary messages inherit the host's current tool, profile and model.
       // A resend instead inherits the original run, so it needs the explicit
       // session selection. Effort is a per-turn argument on both paths.
@@ -3931,6 +4155,8 @@ export function createNativeChatController({
         for (const a of savedDraft.attachments) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
       }
       if (!respData?.queued) {
+        ctx.runtimeCandidate = candidate;
+        ctx.retryText = '';
         ctx.optimisticTurns.push({ requestId, text: sendText, attachments: uploadedAttachments, createdAt: Date.now() });
         reconcileOptimisticTurns();
         ctx.runStatus = 'running';
@@ -4370,7 +4596,7 @@ export function createNativeChatController({
     text.textContent = expand ? t('chat.graph') + ' · ' + t('chat.member_count', { n: ctx.team.length }) : t('chat.main');
     if (!expand) {
       const status = document.createElement('small');
-      status.textContent = ctx.currentAction || ctx.liveProgressText ||
+      status.textContent = ctx.retryText || ctx.currentAction || ctx.liveProgressText ||
         timelineInner.querySelector('.turn-group:last-child .turn-assistant-prose')?.textContent ||
         ctx.sessionMeta?.title || '';
       if (status.textContent) text.appendChild(status);
@@ -4586,7 +4812,7 @@ export function createNativeChatController({
         for (const event of turn.outsideEntries) {
           if (isProcessOnlyEvent(event)) continue;
           const text = extractEventText(event).trim();
-          if (text) teamNote(content, text, 'team-answer');
+          if (text) teamNote(content, terminalNotice(event, text)?.label || text, 'team-answer');
         }
       }
       if (direction === 'before') content.scrollTop = oldTop + content.scrollHeight - oldHeight;
@@ -5264,14 +5490,33 @@ export function createNativeChatController({
         }
         const text = extractEventText(ev);
         const attachments = Array.isArray(ev?.attachments) ? ev.attachments : [];
-        if (isNoticeEvent(ev)) {
+        const terminal = terminalNotice(ev, text);
+        const brokerFailure = terminal?.status === 'failed';
+        if (isNoticeEvent(ev) || terminal) {
           if (!text.trim()) return;
           const notice = document.createElement('div');
-          const errLike = String(ev.level || ev.status || '').includes('err')
+          const errLike = brokerFailure || String(ev.level || ev.status || '').includes('err')
             || String(ev.status || '').includes('fail')
             || /^\s*(?:error|failed)\s*[:：]/i.test(text);
           notice.className = `timeline-notice${errLike ? ' is-error' : ''}`;
-          notice.textContent = text;
+          const trigger = /^(scheduled trigger fired|event trigger fired|trigger queued): (.+)$/u.exec(text);
+          const triggerKey = trigger && ({
+            'scheduled trigger fired': 'ws.triggers.scheduled_sent',
+            'event trigger fired': 'ws.triggers.event_fired',
+            'trigger queued': 'ws.triggers.queued',
+          })[trigger[1]];
+          notice.textContent = terminal?.label || (triggerKey ? t(triggerKey) + ' · ' + trigger[2] : text);
+          if (brokerFailure && turn.isLastTurn) {
+            const change = document.createElement('button');
+            change.type = 'button';
+            change.className = 'pill-btn pill-btn-sm';
+            change.textContent = t('chat.provider');
+            change.addEventListener('click', () => {
+              openPopover('providers', plusBtn, { fromActions: true });
+              void loadProviders();
+            });
+            notice.append(' ', change);
+          }
           groupEl.appendChild(notice);
           return;
         }
@@ -5291,6 +5536,7 @@ export function createNativeChatController({
         });
         groupEl.appendChild(block);
         if (turn.isLastTurn && settled) {
+          if (isCompletedAssistantMessage(ev) && isIndependentReply(ev)) rememberRuntime(turn);
           const node = block.querySelector('.turn-assistant-prose, .msg-attachments-strip');
           reviewReply = node && isCompletedAssistantMessage(ev) ? { node, event: ev } : null;
         }
@@ -5323,7 +5569,7 @@ export function createNativeChatController({
       const dot = document.createElement('span');
       dot.className = 'status-dot running';
       const txt = document.createElement('span');
-      txt.textContent = ctx.currentAction || ctx.liveProgressText || t('chat.processing');
+      txt.textContent = progressLabel() || t('chat.processing');
       const actionKey = [ctx.sessionId, ctx.activeRunId, txt.textContent].join('|');
       if (ctx.revealedAction !== actionKey) txt.className = 'live-action-wipe';
       ctx.revealedAction = actionKey;
@@ -5456,7 +5702,7 @@ export function createNativeChatController({
     }
 
     if (attachments.length) {
-      block.appendChild(buildAttachmentsStrip(attachments));
+      block.appendChild(buildAttachmentsStrip(attachments, { assistant: true }));
     }
 
     // Older replies retain only the read-only actions.
@@ -5510,13 +5756,16 @@ export function createNativeChatController({
     return block;
   }
 
-  function buildAttachmentsStrip(attachments) {
+  function buildAttachmentsStrip(attachments, { assistant = false } = {}) {
     const strip = document.createElement('div');
     strip.className = 'msg-attachments-strip';
     const transport = getTransport?.();
 
     for (const att of attachments) {
-      const name = att.originalName || att.filename || att.name || t('chat.attachment');
+      const label = att.originalName || att.filename || att.name || t('chat.attachment');
+      // Older deliveries retained the closing Markdown delimiter on a path.
+      // User uploads and the asset address must stay byte-for-byte intact.
+      const name = assistant ? String(label).replace(/^([^`]+\.[a-z0-9]{1,12})`{1,3}$/i, '$1') : label;
       const mime = String(att.mimeType || '');
       const url = att.downloadUrl || att.url || (att.assetId ? `/api/assets/${encodeURIComponent(att.assetId)}/download` : '');
 
@@ -6344,7 +6593,9 @@ export function createNativeChatController({
         }
         ctx.runtimeRevision++;
         const session = data?.session || mergeSessionDelta(ctx.sessionMeta || ctx.pendingCreation, changes);
-        if (ctx.sessionId) syncSessionMeta(session, ctx.runtimeRevision);
+        if (ctx.sessionId) {
+          syncSessionMeta(session, ctx.runtimeRevision);
+        }
         else ctx.pendingCreation = session;
       }
     }).catch((error) => {
@@ -6487,6 +6738,9 @@ export function createNativeChatController({
     startNewSession(projectId = '', initial = null) {
       void openSession('', projectId, initial);
     },
+    resetForDevice() {
+      void openSession('', '', null, true);
+    },
     dismissOverlay: goBack,
     getDraftSummary() {
       return ctx.draftText.trim().slice(0, 100) || ctx.attachments[0]?.name || '';
@@ -6594,8 +6848,6 @@ export function createNativeChatController({
       plusBtn.setAttribute('aria-label', t('chat.actions.title'));
       micBtn.title = t('chat.voice.start');
       micBtn.setAttribute('aria-label', t('chat.voice.start'));
-      fsToggleBtn.title = t('chat.fullscreen_edit');
-      fsToggleBtn.setAttribute('aria-label', t('chat.fullscreen_edit'));
       renderComposerControls();
       if (ctx.popoverMode) renderPopover();
       renderTimeline();
@@ -6631,13 +6883,14 @@ export function createNativeChatController({
       const durationMs = runInfo.get(latestTurnRun)?.duration ?? (ctx.runStartedAt > 0
         ? Math.max(0, (ctx.runEndedAt || Date.now()) - ctx.runStartedAt)
         : 0);
-      const toolCallCount = ctx.stepTraces.filter((s) => s.isTool).length || ctx.stepTraces.length;
+      const toolCallCount = ctx.stepTraces.filter((s) => s.isTool).length;
       return {
+        awaitingReply: awaitingReply(),
         sessionId: ctx.sessionId,
         projectId: projectIdForChat(),
         projectName: resolveProjectName(),
         title: ctx.sessionMeta?.title || ctx.sessionMeta?.name || t('chat.new_conversation'),
-        runStatus: ctx.runStatus,
+        runStatus: visibleRunStatus(),
         activeRunId: ctx.activeRunId,
         runStartedAt: ctx.runStartedAt,
         durationMs,
@@ -6645,7 +6898,7 @@ export function createNativeChatController({
         totalTokens: ctx.totalTokens,
         toolLabel: toolMeta?.label || ctx.selectedTool || '',
         modelLabel: modelMeta?.label || ctx.selectedModel || '',
-        liveProgressText: ctx.runStatus === 'running' ? ctx.currentAction || ctx.liveProgressText : '',
+        liveProgressText: ctx.runStatus === 'running' ? progressLabel() : '',
         stepTraces: [...ctx.stepTraces],
         changedFiles: [...ctx.changedFiles],
         pendingApprovals: [...ctx.pendingApprovals],

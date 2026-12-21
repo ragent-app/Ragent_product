@@ -12,13 +12,15 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.andysagent.ragent.core.agentui.runtimeEffortLabel
 import com.andysagent.ragent.core.designsystem.*
-import com.andysagent.ragent.core.domain.SessionRepository
 import com.andysagent.ragent.core.model.RuntimeModelOption
 import com.andysagent.ragent.core.network.RagentTransport
 import com.andysagent.ragent.feature.organization.data.AssistantRuntime
 import com.andysagent.ragent.feature.organization.data.assistantRuntime
 import com.andysagent.ragent.feature.organization.presentation.ButlerViewModel
+import com.andysagent.ragent.feature.organization.presentation.ButlerUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 private enum class InferenceField(val title: Int) {
     Tool(R.string.ct_tool),
@@ -32,31 +34,45 @@ private fun effortName(id: String): String = runtimeEffortLabel(id).ifBlank { "�
 
 private fun assistantToolName(tool: String) = if (tool == "claude") "Claude Code" else providerRuntimeLabel(tool)
 
+internal fun ButlerUiState.assistantUnavailableText(): Int = when {
+    assistantLookupFailed -> R.string.ml_assistant_lookup_failed
+    assistantLegacyHost || assistantAvailable == true -> R.string.ml_assistant_update
+    else -> R.string.ragent_home_unavailable
+}
+
 @Composable
 internal fun AssistantInferenceSettings(
     model: ButlerViewModel?,
     transport: RagentTransport?,
-    sessions: SessionRepository?,
     onEvent: (WorkbenchEvent) -> Unit,
 ) {
     val ui = model?.uiState?.collectAsStateWithLifecycle()?.value
-    val enabled = ui?.assistantRuntimeSupported == true && transport != null && sessions != null &&
-        !LocalRestrictedDemoEnvironment.current
+    val repository = remember(transport) { transport?.let { WebParityRepository(it) } }
+    val connected = model != null && repository != null
+    val available = connected && ui?.assistantRuntimeSupported == true
     val selected = ui?.pendingAssistantRuntime ?: ui?.voiceSession?.assistantRuntime() ?: AssistantRuntime("builtin")
     val builtIn = selected.tool == "builtin"
     val builtinName = stringResource(R.string.ml_assistant_builtin)
-    var page by remember(enabled) { mutableStateOf<InferenceField?>(null) }
+    val defaultName = stringResource(R.string.settings_permission_default)
+    var page by remember { mutableStateOf<InferenceField?>(null) }
     var draft by remember { mutableStateOf(selected) }
+    var tools by remember { mutableStateOf<List<WebHarness>?>(null) }
     var providers by remember { mutableStateOf<List<WebProvider>?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(model) { model?.refreshHome() }
-    LaunchedEffect(enabled, retry) {
-        if (!enabled || transport == null) return@LaunchedEffect
+    LaunchedEffect(available, retry) {
+        if (!available || repository == null) return@LaunchedEffect
         failed = false
         providers = null
+        tools = null
         try {
-            providers = WebParityRepository(transport).assistantProviders()
+            coroutineScope {
+                val accounts = async { repository.assistantProviders() }
+                val harnesses = repository.loadHarnesses().filter { it.id == "codex" || it.id == "claude" }
+                tools = harnesses
+                providers = accounts.await().filter { p -> harnesses.any { it.id == p.agentType && it.installed } }
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { failed = true }
     }
@@ -65,6 +81,7 @@ internal fun AssistantInferenceSettings(
         onEvent(WorkbenchEvent.OpenSettingsPage(target, returnToOrigin = true))
     }
     val current = providers?.firstOrNull { it.agentType == selected.tool && it.id == selected.providerProfile }
+    val saving = ui?.assistantRuntimeSaving == true
     Column(Modifier.fillMaxWidth()) {
         MobileList.Label(stringResource(R.string.ct_inference))
         InferenceField.entries.forEach { field ->
@@ -72,32 +89,45 @@ internal fun AssistantInferenceSettings(
                 InferenceField.Tool -> if (builtIn) builtinName else assistantToolName(selected.tool)
                 InferenceField.Provider -> current?.name ?: selected.providerProfile.ifBlank { "—" }
                 InferenceField.Model -> selected.model.removeSuffix("@${selected.providerProfile}").ifBlank { "—" }
-                InferenceField.Effort -> effortName(selected.effort)
-            }
-            val legacyTarget = when (field) {
-                InferenceField.Tool -> SettingsPage.Harnesses
-                InferenceField.Provider -> SettingsPage.ModelProviders
-                else -> null
-            }
-            val open: (() -> Unit)? = when {
-                enabled -> ({
-                    draft = selected
-                    page = if (builtIn || current == null) InferenceField.Tool else field
-                })
-                legacyTarget != null -> ({ manage(legacyTarget) })
-                else -> null
+                InferenceField.Effort -> when {
+                    builtIn -> "—"
+                    selected.effort.isBlank() -> defaultName
+                    else -> effortName(selected.effort)
+                }
             }
             MobileList.Item(null, stringResource(field.title), value = value, assistant = true,
-                index = field.ordinal, count = InferenceField.entries.size, chevron = open != null, onClick = open)
+                index = field.ordinal, count = InferenceField.entries.size, enabled = !saving,
+                onClick = {
+                    if (!connected) onEvent(WorkbenchEvent.OpenComputerSetup)
+                    else {
+                        // A removed profile must not confine the picker to a tool with no usable accounts.
+                        draft = if (current == null && field != InferenceField.Tool) AssistantRuntime("builtin") else selected
+                        page = when {
+                            field == InferenceField.Tool -> field
+                            builtIn || current == null -> InferenceField.Provider
+                            else -> field
+                        }
+                    }
+                })
         }
-        Text(stringResource(if (builtIn) R.string.ml_assistant_note else R.string.ml_assistant_runtime_note),
-            Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp),
+        val note = when {
+            !connected -> R.string.workbench_connect_device_detail
+            ui?.assistantAvailable != null && !available -> ui.assistantUnavailableText()
+            ui?.assistantRuntimeFailure != null -> R.string.ml_assistant_save_failed
+            builtIn -> R.string.ml_assistant_note
+            else -> R.string.ml_assistant_runtime_note
+        }
+        Text(stringResource(note), Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp),
             color = LocalRagentColors.current.secondaryContent, style = MaterialTheme.typography.bodySmall.copy(
                 fontSize = 13.sp, lineHeight = 20.sp, letterSpacing = (-.28).sp))
+        if (saving) AgentoProgress(modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
+        else ui?.assistantRuntimeFailure?.let { choice ->
+            ManagementAction(stringResource(R.string.ragent_home_retry), { model?.selectAssistantRuntime(choice) }, emphasized = true)
+        }
     }
 
     val stage = page ?: return
-    if (model == null || sessions == null || !enabled) return
+    if (model == null || repository == null) return
     val provider = providers?.firstOrNull { it.agentType == draft.tool && it.id == draft.providerProfile }
     val needsModels = stage == InferenceField.Model || stage == InferenceField.Effort
     var models by remember(draft.tool, draft.providerProfile, retry) { mutableStateOf<List<RuntimeModelOption>?>(null) }
@@ -105,7 +135,7 @@ internal fun AssistantInferenceSettings(
     LaunchedEffect(provider, needsModels, retry) {
         if (!needsModels || provider == null || models != null) return@LaunchedEffect
         try {
-            models = sessions.loadRuntimeModels(provider.agentType, provider.id).filter { it.provider == provider.id }
+            models = repository.assistantModels(provider)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { modelFailure = true }
     }
@@ -115,33 +145,53 @@ internal fun AssistantInferenceSettings(
     })
     ConnectionSheet(stringResource(stage.title), { page = null }, onBack = back) {
         val dismiss = LocalModalBottomSheetDismiss.current ?: { page = null }
+        if (stage == InferenceField.Provider && draft.tool == "builtin") {
+            Text(stringResource(R.string.ml_assistant_note), color = LocalRagentColors.current.secondaryContent)
+        }
         fun choose(runtime: AssistantRuntime) {
             model.selectAssistantRuntime(runtime)
             dismiss()
         }
-        if (stage == InferenceField.Tool) {
+        if (stage == InferenceField.Tool && available) {
             MobileList.Item(null, builtinName, assistant = true, chevron = false, selected = builtIn,
                 onClick = { choose(AssistantRuntime("builtin")) })
         }
+        val loading = providers == null || (needsModels && provider != null && models == null)
         when {
+            !available && ui?.assistantAvailable != null -> {
+                Text(stringResource(ui.assistantUnavailableText()),
+                    color = LocalRagentColors.current.secondaryContent)
+                ManagementAction(stringResource(R.string.ragent_home_retry), { model.refreshHome() }, emphasized = true)
+            }
             failed || (needsModels && modelFailure) ->
                 ManagementAction(stringResource(R.string.runtime_retry_load_error), { retry++ }, emphasized = true)
-            providers == null || (needsModels && provider != null && models == null) ->
+            !available || loading ->
                 AgentoProgress(modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
             else -> {
+                val choices = providers.orEmpty().filter { draft.tool == "builtin" || it.agentType == draft.tool }
                 val options: List<Pair<String, String>> = when (stage) {
-                    InferenceField.Tool -> providers.orEmpty().map { it.agentType }.distinct().map { it to assistantToolName(it) }
-                    InferenceField.Provider -> providers.orEmpty().filter { it.agentType == draft.tool }.map { it.id to it.name }
+                    InferenceField.Tool -> tools.orEmpty().map { it.id to assistantToolName(it.id) }
+                    InferenceField.Provider -> choices.map {
+                        it.id to if (draft.tool == "builtin") "${it.name} · ${assistantToolName(it.agentType)}" else it.name
+                    }
                     InferenceField.Model -> models.orEmpty().map { it.id to it.label.removeSuffix("@${draft.providerProfile}") }
-                    InferenceField.Effort -> pickedModel?.effortLevels.orEmpty().map { it to effortName(it) }
+                    InferenceField.Effort -> pickedModel?.effortLevels.orEmpty().takeIf { it.isNotEmpty() }?.let { levels ->
+                        listOf("" to defaultName) + levels.map { it to effortName(it) }
+                    }.orEmpty()
                 }
                 if (options.isEmpty()) {
-                    if (stage == InferenceField.Effort && pickedModel != null) {
-                        Text(stringResource(R.string.ml_assistant_fixed_effort), color = LocalRagentColors.current.secondaryContent)
-                    } else {
-                        Text(stringResource(R.string.runtime_provider_none_detail), color = LocalRagentColors.current.secondaryContent)
-                        ManagementAction(stringResource(R.string.runtime_provider_none_settings),
-                            { manage(SettingsPage.ModelProviders) }, emphasized = true)
+                    when {
+                        stage == InferenceField.Effort && pickedModel != null ->
+                            Text(stringResource(R.string.ml_assistant_fixed_effort), color = LocalRagentColors.current.secondaryContent)
+                        stage == InferenceField.Effort && !models.isNullOrEmpty() ->
+                            ManagementAction(stringResource(R.string.ml_assistant_model), { page = InferenceField.Model }, emphasized = true)
+                        tools.orEmpty().none { it.installed } ->
+                            ManagementAction(stringResource(R.string.runtime_none_settings), { manage(SettingsPage.Harnesses) }, emphasized = true)
+                        else -> {
+                            Text(stringResource(R.string.runtime_provider_none_detail), color = LocalRagentColors.current.secondaryContent)
+                            ManagementAction(stringResource(R.string.runtime_provider_none_settings),
+                                { manage(SettingsPage.ModelProviders) }, emphasized = true)
+                        }
                     }
                 } else {
                     Column(Modifier.fillMaxWidth()) {
@@ -152,16 +202,20 @@ internal fun AssistantInferenceSettings(
                                 InferenceField.Model -> draft.model
                                 InferenceField.Effort -> draft.effort
                             }
+                            val install = stage == InferenceField.Tool && tools.orEmpty().none { it.id == id && it.installed }
                             MobileList.Item(if (stage == InferenceField.Tool) runtimeMark(id) else null, label,
+                                value = if (install) stringResource(R.string.runtime_none_settings) else null,
                                 index = index, count = options.size, selected = active == id, assistant = true,
                                 chevron = stage != InferenceField.Effort, onClick = {
                                     when (stage) {
-                                        InferenceField.Tool -> {
+                                        InferenceField.Tool -> if (install) manage(SettingsPage.Harnesses) else {
                                             if (draft.tool != id) draft = AssistantRuntime(id)
                                             page = InferenceField.Provider
                                         }
                                         InferenceField.Provider -> {
-                                            if (draft.providerProfile != id) draft = AssistantRuntime(draft.tool, id)
+                                            val next = choices.first { it.id == id }
+                                            if (draft.providerProfile != id || draft.tool != next.agentType)
+                                                draft = AssistantRuntime(next.agentType, id)
                                             page = InferenceField.Model
                                         }
                                         InferenceField.Model -> {

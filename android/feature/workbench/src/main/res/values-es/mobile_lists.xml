@@ -58,8 +58,13 @@
     <string name="ml_assistant_builtin">Integrado</string>
     <string name="ml_assistant_model">Modelo</string>
     <string name="ml_assistant_effort">Esfuerzo de razonamiento</string>
-    <string name="ml_assistant_note">El asistente integrado no utiliza modelos externos.</string>
+    <string name="ml_assistant_note">Para elegir un modelo o el nivel de razonamiento, selecciona primero un proveedor de Codex o Claude Code.</string>
     <string name="ml_assistant_voice">Configuración de voz</string>
     <string name="ml_assistant_runtime_note">A partir de tu próxima pregunta, el equipo enviará tus solicitudes al proveedor elegido. Si cambias de proveedor, el nuevo no recibirá tus mensajes anteriores.</string>
     <string name="ml_assistant_fixed_effort">Este modelo no permite ajustar el nivel de razonamiento.</string>
+    <string name="ml_assistant_update">Actualiza Ragent en el equipo conectado para elegir un modelo.</string>
+    <string name="ml_assistant_save_failed">No se han podido guardar los ajustes en el equipo.</string>
+    <string name="ml_tablet_empty_title">Elige un proyecto o una conversación</string>
+    <string name="ml_tablet_empty_detail">Abre los chats de la izquierda para empezar.</string>
+    <string name="ml_assistant_lookup_failed">No se pudieron cargar los ajustes del asistente. Comprueba la conexión e inténtalo de nuevo.</string>
 </resources>
