@@ -75,6 +75,14 @@ export function resolveSessionClass(session) {
 
   if (!hasExplicitClass
       && plane === 'user'
+      && session.sessionKind === 'assistant_home') {
+    // Dedicated assistant_home sessions are non-user-addressable internal execution
+    // sessions and must never be auto-projected into ROOT_LEADERSHIP.
+    return null;
+  }
+
+  if (!hasExplicitClass
+      && plane === 'user'
       && typeof session.delegatedFromSessionId === 'string'
       && session.delegatedFromSessionId.trim()) {
     // Legacy delegated sessions remain legacy user-plane sessions. They are

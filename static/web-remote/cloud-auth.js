@@ -405,6 +405,44 @@ export class RagentCloudAuthClient {
     throw Object.assign(new Error('Timed out waiting for computer to accept connection.'), { code: 'computer_timeout' });
   }
 
+  async getAsrUsage({ signal = null } = {}) {
+    return this._json('/v1/owner-auth/account/asr/usage', { method: 'GET', signal });
+  }
+
+  async setAsrConsent(action, policyVersion = 'account-asr-openai-transcription-v3', { signal = null } = {}) {
+    return this._json('/v1/owner-auth/account/asr/consent', {
+      method: 'POST',
+      signal,
+      body: action === 'accept' ? { action, policyVersion } : { action },
+    });
+  }
+
+  async transcribeAudioWav(wavArrayBuffer, { requestId = '', signal = null } = {}) {
+    const idempotencyKey = requestId || randomId('asr', 16);
+    const headers = {
+      Accept: 'application/json',
+      'Content-Type': 'audio/wav',
+      'Idempotency-Key': idempotencyKey,
+    };
+    const token = this._getCsrf();
+    if (token) headers['X-Ragent-CSRF'] = token;
+    const res = await this.fetch(this._url('/v1/owner-auth/account/asr/transcriptions'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: wavArrayBuffer,
+      ...(signal ? { signal } : {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data?.error || data?.message || `Speech transcription failed (${res.status})`);
+      err.status = res.status;
+      err.code = data?.code || '';
+      throw err;
+    }
+    return data;
+  }
+
   releaseTurnConnectionBeacon(connectionId) {
     if (!connectionId || typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return false;
     const payload = JSON.stringify({

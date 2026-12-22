@@ -299,12 +299,22 @@ function normalizeStoredSessionMeta(meta) {
     : 'user';
   const explicitClass = Object.prototype.hasOwnProperty.call(normalized, 'sessionClass');
   const sessionClass = normalizeSessionClass(normalized.sessionClass);
+  const isAssistantHomeSession = normalized.sessionKind === 'assistant_home';
   const isLegacyDelegatedSession = !explicitClass
     && plane === 'user'
     && (typeof normalized.delegatedFromSessionId === 'string' && normalized.delegatedFromSessionId.trim());
-  if (!explicitClass && plane === 'user' && !isLegacyDelegatedSession) {
+  if (!explicitClass && plane === 'user' && !isLegacyDelegatedSession && !isAssistantHomeSession) {
     normalized.sessionClass = 'ROOT_LEADERSHIP';
     normalized.userAddressable = true;
+  } else if (isAssistantHomeSession) {
+    if (normalized.userAddressable !== false) {
+      normalized.userAddressable = false;
+      changed = true;
+    }
+    if (normalized.sessionClass === 'ROOT_LEADERSHIP') {
+      delete normalized.sessionClass;
+      changed = true;
+    }
   } else if (sessionClass === 'ROOT_LEADERSHIP' && plane === 'user') {
     if (!Object.prototype.hasOwnProperty.call(normalized, 'userAddressable')) {
       normalized.userAddressable = true;

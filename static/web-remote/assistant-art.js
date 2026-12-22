@@ -37,24 +37,70 @@ export function pearl(){
 }
 
 let session=null,state='idle';
+const TARGET_SAMPLE_RATE=16000;
+const MAX_CAPTURE_SAMPLES=Math.floor(TARGET_SAMPLE_RATE*19.5);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const clamp=x=>Math.max(0,Math.min(1,x));
 const smooth=(a,b,dt,rise,fall)=>a+(b-a)*(1-Math.exp(-dt/(b>a?rise:fall)));
+function downsampleTo16k(chunks,totalLen,inRate){
+ if(!totalLen||!inRate)return new Int16Array(0);
+ const ratio=inRate/TARGET_SAMPLE_RATE;
+ const outLen=Math.min(MAX_CAPTURE_SAMPLES,Math.floor(totalLen/ratio));
+ if(outLen<=0)return new Int16Array(0);
+ const merged=new Float32Array(totalLen);
+ let off=0;
+ for(const c of chunks){merged.set(c,off);off+=c.length}
+ const out=new Int16Array(outLen);
+ for(let i=0;i<outLen;i++){
+  const start=Math.floor(i*ratio);
+  const end=Math.min(totalLen,Math.max(start+1,Math.floor((i+1)*ratio)));
+  let acc=0;
+  for(let j=start;j<end;j++)acc+=merged[j];
+  const sample=Math.max(-1,Math.min(1,acc/(end-start)));
+  out[i]=sample<0?Math.round(sample*0x8000):Math.round(sample*0x7fff);
+ }
+ return out;
+}
+function encodePcm16Wav(pcm16){
+ const dataBytes=pcm16.length*2;
+ const buf=new ArrayBuffer(44+dataBytes);
+ const view=new DataView(buf);
+ const write=(offset,str)=>{for(let i=0;i<str.length;i++)view.setUint8(offset+i,str.charCodeAt(i))};
+ write(0,'RIFF');view.setUint32(4,36+dataBytes,true);write(8,'WAVE');
+ write(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);
+ view.setUint16(22,1,true);view.setUint32(24,TARGET_SAMPLE_RATE,true);
+ view.setUint32(28,TARGET_SAMPLE_RATE*2,true);view.setUint16(32,2,true);
+ view.setUint16(34,16,true);write(36,'data');view.setUint32(40,dataBytes,true);
+ new Uint8Array(buf,44).set(new Uint8Array(pcm16.buffer,pcm16.byteOffset,dataBytes));
+ return buf;
+}
 function disconnect(s){
  if(!s)return;
  cancelAnimationFrame(s.frame);clearTimeout(s.timeout);
  if(s.ctx)s.ctx.onstatechange=null;
 
  for(const t of s.stream?.getTracks()||[]){t.onended=t.onmute=t.onunmute=null;t.stop()}
+ if(s.proc){s.proc.onaudioprocess=null;try{s.proc.disconnect()}catch{}}
+ if(s.sink){try{s.sink.disconnect()}catch{}}
  s.node?.disconnect();s.analyser?.disconnect();
+ s.chunks=null;s.sampleCount=0;
  if(s.ctx&&s.ctx.state!=='closed')s.ctx.close().catch(()=>{})
+}
+export function takeMeterWav(){
+ const s=session;
+ if(!s||!s.capturePcm||!s.chunks||!s.sampleCount)return null;
+ const pcm16=downsampleTo16k(s.chunks,s.sampleCount,s.sampleRate||TARGET_SAMPLE_RATE);
+ if(!pcm16.length)return null;
+ return {wav:encodePcm16Wav(pcm16),durationMs:Math.floor(pcm16.length/TARGET_SAMPLE_RATE*1000),speechMs:Math.round(s.speechMs||0)};
 }
 export function stopMeter(){
  const s=session;session=null;state='idle';disconnect(s)
 }
-export function startMeter(active,portrait,wave,notify){
+export function startMeter(active,portrait,wave,notify,options={}){
  stopMeter();
- const s=session={frame:0};
+ const capturePcm=options?.capturePcm===true;
+ const onVad=typeof options?.onVad==='function'?options.onVad:null;
+ const s=session={frame:0,capturePcm,onVad,chunks:capturePcm?[]:null,sampleCount:0,sampleRate:TARGET_SAMPLE_RATE,speechMs:0,silenceMs:0,totalMs:0,spoke:false};
  state='request';
  const done=next=>{
   if(session!==s)return;
@@ -64,6 +110,7 @@ export function startMeter(active,portrait,wave,notify){
   const Context=window.AudioContext||window.webkitAudioContext;
   if(!Context||!navigator.mediaDevices?.getUserMedia)return done('unavailable');
   const ctx=s.ctx=new Context({latencyHint:'interactive'});
+  s.sampleRate=ctx.sampleRate||TARGET_SAMPLE_RATE;
   const live=ctx.resume();
   live.catch(()=>done('unavailable'));
   const analyser=s.analyser=ctx.createAnalyser();
@@ -82,7 +129,22 @@ export function startMeter(active,portrait,wave,notify){
    track.onunmute=()=>{if(s===session){state='live';notify(state)}};
    const hp=ctx.createBiquadFilter();hp.type='highpass';hp.frequency.value=78;
    s.node=ctx.createMediaStreamSource(stream);
-   s.node.connect(hp);hp.connect(analyser)
+   s.node.connect(hp);hp.connect(analyser);
+   if(capturePcm&&typeof ctx.createScriptProcessor==='function'){
+    const maxInputSamples=Math.ceil(MAX_CAPTURE_SAMPLES*(s.sampleRate/TARGET_SAMPLE_RATE));
+    const proc=s.proc=ctx.createScriptProcessor(4096,1,1);
+    const sink=s.sink=ctx.createGain();
+    sink.gain.value=0;
+    proc.onaudioprocess=event=>{
+     if(session!==s||state==='muted'||!s.chunks||s.sampleCount>=maxInputSamples)return;
+     const input=event.inputBuffer.getChannelData(0);
+     const remaining=maxInputSamples-s.sampleCount;
+     const copy=remaining<input.length?input.slice(0,remaining):new Float32Array(input);
+     s.chunks.push(copy);
+     s.sampleCount+=copy.length;
+    };
+    hp.connect(proc);proc.connect(sink);sink.connect(ctx.destination);
+   }
   }
   const check=()=>{if(session===s&&ctx.state!=='running')done('lost')};
   s.timeout=setTimeout(check,2400);
@@ -163,6 +225,14 @@ function meter(s, active, portrait, wave){
   const target=state==='muted'?0:Math.pow(z,1.5);
   energy=smooth(energy,target,dt,.019,.086);
   body=smooth(body,energy,dt,.046,.205);
+  if(s.capturePcm&&state==='live'){
+   const dtMs=dt*1000;
+   s.totalMs+=dtMs;
+   const speaking=z>.18||energy>.075;
+   if(speaking){s.spoke=true;s.speechMs+=dtMs;s.silenceMs=0}
+   else if(s.spoke){s.silenceMs+=dtMs}
+   s.onVad?.({speaking,speechMs:s.speechMs,silenceMs:s.silenceMs,totalMs:s.totalMs,energy});
+  }
   phase+=dt*(.78+1.75*body);
   let strongest=-100;
   for(let j=0;j<band.length;j++){

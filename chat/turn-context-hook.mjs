@@ -27,7 +27,7 @@ export async function buildTurnContextHook(session = {}, { organizationIdentity 
     sessionLabels = buildSessionLabelsPromptBlock(session, { knownGroups });
   }
   let organizationStatus = '';
-  if (ORG_PROJECTION_V2_ENABLED && (session?.sessionPlane === 'organization' || session?.organizationId || session?.sessionClass === 'ROOT_LEADERSHIP')) {
+  if (ORG_PROJECTION_V2_ENABLED && session?.sessionKind !== 'assistant_home' && (session?.sessionPlane === 'organization' || session?.organizationId || session?.sessionClass === 'ROOT_LEADERSHIP')) {
     try {
       organizationStatus = renderOrganizationContextProjection(await buildOrganizationContextProjection({ session }));
     } catch (error) {

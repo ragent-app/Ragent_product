@@ -9,6 +9,7 @@ import { accountAsrPeriodStart, accountAsrUtcDayStart, DEFAULT_ASR_GLOBAL_DAILY_
 import { createAccountAsrService } from '../accounts/asr-service.mjs';
 import { createAccountAsrPostgresStore } from '../accounts/asr-postgres-store.mjs';
 import { startAccountsServer } from '../accounts/server.mjs';
+import { computeWebCsrfToken } from '../accounts/web-session-cookie.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -507,6 +508,45 @@ try {
     body: Buffer.from('{}') });
   assert.equal(unsupported.status, 415);
   assert.equal(JSON.parse(unsupported.body).code, 'asr_audio_content_type_unsupported');
+
+  // Web session cookie + CSRF authentication support for ASR routes
+  const csrfToken = computeWebCsrfToken(server.webCsrfSecret, credential);
+  const webCookie = `ragent_web_session=${encodeURIComponent(credential)}; ragent_web_csrf=${encodeURIComponent(csrfToken)}`;
+  const webUsage = await makeHttpRequest(port, { method: 'GET',
+    path: '/accounts/v1/owner-auth/account/asr/usage?period=2026-11',
+    headers: { cookie: webCookie } });
+  assert.equal(webUsage.status, 200);
+  assert.equal(JSON.parse(webUsage.body).consent.granted, false);
+
+  const webMissingCsrf = await makeHttpRequest(port, { method: 'POST',
+    path: '/accounts/v1/owner-auth/account/asr/consent',
+    headers: { cookie: webCookie, origin: 'http://127.0.0.1:0', 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ action: 'accept', policyVersion: ACCOUNT_ASR_CONSENT_POLICY_VERSION })) });
+  assert.equal(webMissingCsrf.status, 403);
+  assert.equal(JSON.parse(webMissingCsrf.body).code, 'web_csrf_invalid');
+
+  const webConsent = await makeHttpRequest(port, { method: 'POST',
+    path: '/accounts/v1/owner-auth/account/asr/consent',
+    headers: { cookie: webCookie, origin: 'http://127.0.0.1:0', 'x-ragent-csrf': csrfToken, 'content-type': 'application/json' },
+    body: Buffer.from(JSON.stringify({ action: 'accept', policyVersion: ACCOUNT_ASR_CONSENT_POLICY_VERSION })) });
+  assert.equal(webConsent.status, 200);
+  assert.equal(JSON.parse(webConsent.body).consent.granted, true);
+
+  const webMissingCsrfAudio = await makeHttpRequest(port, { method: 'POST',
+    path: '/accounts/v1/owner-auth/account/asr/transcriptions',
+    headers: { cookie: webCookie, origin: 'http://127.0.0.1:0', 'content-type': 'audio/wav', 'idempotency-key': 'asr_web_cookie_0001' },
+    body: audio });
+  assert.equal(webMissingCsrfAudio.status, 403);
+  assert.equal(JSON.parse(webMissingCsrfAudio.body).code, 'web_csrf_invalid');
+
+  const webPost = await makeHttpRequest(port, { method: 'POST',
+    path: '/accounts/v1/owner-auth/account/asr/transcriptions',
+    headers: { cookie: webCookie, origin: 'http://127.0.0.1:0', 'x-ragent-csrf': csrfToken,
+      'content-type': 'audio/wav', 'idempotency-key': 'asr_web_cookie_0001' },
+    body: audio });
+  assert.equal(webPost.status, 200);
+  assert.equal(JSON.parse(webPost.body).text, '真实 HTTP 音频');
+  assert.equal(httpProviderCalls, 2);
 } finally {
   await server.close();
   rmSync(tempDir, { recursive: true, force: true });

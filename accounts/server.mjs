@@ -674,22 +674,23 @@ export async function startAccountsServer(options = {}) {
   const asrUsagePath = '/v1/owner-auth/account/asr/usage';
   const asrConsentPath = '/v1/owner-auth/account/asr/consent';
   const asrPath = (path) => [...new Set([path, ...(basePath && basePath !== '/' ? [`${basePath}${path}`] : [])])];
+  const resolveAccountCredential = (request, { requireCsrf = false } = {}) => resolveWebSessionCredential(
+    { method: request.method, headers: request.headers },
+    {
+      publicBaseUrl: serverOptions.publicBaseUrl,
+      allowedWebOrigins: app.allowedWebOrigins,
+      csrfSecret: app.webCsrfSecret,
+      webRemoteEnabled: app.webRemoteEnabled,
+      requireCsrf,
+    },
+  ).credential;
   if (attachmentRelay) {
     // Keep the body as a stream. The relay applies its own reservation-bound
     // byte limit and pipeline backpressure; it must never be buffered by Fastify.
     fastify.addContentTypeParser('application/vnd.ragent.attachment-relay',
       (_request, payload, done) => done(null, payload));
     const bearer = request => /^Bearer\s+([A-Za-z0-9_-]+)$/i.exec(request.headers.authorization || '')?.[1] || '';
-    const relayAccountCredential = (request, { requireCsrf = false } = {}) => resolveWebSessionCredential(
-      { method: request.method, headers: request.headers },
-      {
-        publicBaseUrl: serverOptions.publicBaseUrl,
-        allowedWebOrigins: app.allowedWebOrigins,
-        csrfSecret: app.webCsrfSecret,
-        webRemoteEnabled: app.webRemoteEnabled,
-        requireCsrf,
-      },
-    ).credential;
+    const relayAccountCredential = resolveAccountCredential;
     for (const path of asrPath('/v1/owner-auth/account/attachment-relay/reservations')) {
       fastify.post(path, { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }, async (request, reply) => {
         reply.headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
@@ -797,9 +798,8 @@ export async function startAccountsServer(options = {}) {
         || (body.action === 'revoke' && body.policyVersion !== undefined && typeof body.policyVersion !== 'string')) {
         return reply.code(400).send({ code: 'asr_consent_invalid' });
       }
-      const authorization = request.headers.authorization || '';
-      const credential = /^Bearer\s+(.+)$/i.exec(authorization)?.[1] || '';
       try {
+        const credential = resolveAccountCredential(request, { requireCsrf: true });
         const result = await app.asrService.setConsent({ credential, action: body.action,
           policyVersion: body.policyVersion || '' });
         return reply.code(200).send(result);
@@ -820,8 +820,6 @@ export async function startAccountsServer(options = {}) {
       if (!app.asrService || app.asrStatus === 'unavailable' || app.asrStatus === 'unconfigured') {
         return reply.code(503).send({ code: 'asr_unavailable' });
       }
-      const authorization = request.headers.authorization || '';
-      const credential = /^Bearer\s+(.+)$/i.exec(authorization)?.[1] || '';
       const controller = new AbortController();
       const abortIfDisconnected = () => {
         if (!reply.raw.writableEnded && !controller.signal.aborted) controller.abort();
@@ -829,6 +827,7 @@ export async function startAccountsServer(options = {}) {
       request.raw.once('aborted', abortIfDisconnected);
       reply.raw.once('close', abortIfDisconnected);
       try {
+        const credential = resolveAccountCredential(request, { requireCsrf: true });
         const result = await app.asrService.transcribeAudio({ credential,
           requestId: String(request.headers['idempotency-key'] || ''), audio: request.body, signal: controller.signal });
         return reply.code(200).send(result);
@@ -851,9 +850,8 @@ export async function startAccountsServer(options = {}) {
       if (!app.asrService || app.asrStatus === 'unavailable') {
         return reply.code(503).send({ code: 'asr_unavailable' });
       }
-      const authorization = request.headers.authorization || '';
-      const credential = /^Bearer\s+(.+)$/i.exec(authorization)?.[1] || '';
       try {
+        const credential = resolveAccountCredential(request, { requireCsrf: false });
         const result = await app.asrService.getUsage({ credential, period: request.query?.period });
         return reply.code(200).send(result);
       } catch (error) {

@@ -7,11 +7,28 @@ import {
 } from './chat-view.js';
 import { renderModelProvidersPage, providerIdentity } from './runtime-settings-view.js';
 import { ASSISTANT_TOOLS, assistantRuntimeErrorCopy, createAssistantRuntime } from './assistant-runtime.js';
-import { pearl, startMeter, stopMeter } from './assistant-art.js';
+import { pearl, startMeter, stopMeter, takeMeterWav } from './assistant-art.js';
 import { projectAssistantTimelineEntries } from './timeline-order.js';
 
 const VOICE = '/api/responsibilities/voice/sessions';
 const READ_KEY = 'ragent.assistant.readVoice';
+const CLOUD_ASR_POLICY = 'account-asr-openai-transcription-v3';
+function resolveSpeechLang(locale) {
+  const map = {
+    en: 'en-US',
+    'zh-CN': 'zh-CN',
+    'zh-TW': 'zh-TW',
+    ja: 'ja-JP',
+    ko: 'ko-KR',
+    fr: 'fr-FR',
+    es: 'es-ES',
+  };
+  return map[locale] || 'en-US';
+}
+function isTouchVoiceDevice() {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '') || (navigator.maxTouchPoints || 0) > 0;
+}
 export function assistantUnavailableKey(capabilities) {
   if (!capabilities || !Object.keys(capabilities).length) return 'assistant.lookup_failed';
   return capabilities.assistantHome === false ? 'assistant.offline' : 'assistant.runtime_update';
@@ -56,7 +73,7 @@ function confirmationFor(card) {
   return { path: endpoint.path, payload };
 }
 
-export function createAssistant({ mount, state, connect, configure, verifyOwner, openTools, newProject, startChat, openSheet, closeSheet, showToast, pushHistoryLayer }) {
+export function createAssistant({ mount, state, cloudAuth = null, connect, configure, verifyOwner, openTools, newProject, startChat, openSheet, closeSheet, showToast, pushHistoryLayer }) {
   const el = (tag, cls, content = '') => {
     const node = document.createElement(tag);
     node.className = cls;
@@ -77,6 +94,8 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
   let host = '', epoch = 0, session = '', recognition, mode = 'text', voiceGeneration = 0;
   let pending = false, loading, initialized = false, providers, chosen, activeTurn, readiness = null, lookupFailed = false;
   let capabilities = null, agentSessionId = '', pendingAgentApprovals = [];
+  let asrUsage = null, asrAccountId = '', asrUsagePromise = null, preferBrowserVoice = false;
+  let voiceEngine = '', voiceFinalizing = false, cloudSpeechMs = 0;
   const failedTurns = new Set();
   let language, setupKey, accessMode, providerRequest = 0;
   const completed = new Set();
@@ -387,7 +406,15 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
   for (let i = 0; i < 13; i++) wave.append(el('i', ''));
   const signal = el('div', 'assistant-signal');
   signal.append(wave);
-  const mic = action('', () => mode === 'paused' ? startVoice() : pause());
+  const mic = action('', () => {
+    if (mode === 'voice' && voiceEngine === 'cloud' && cloudSpeechMs >= 200 && !voiceFinalizing) {
+      void finishCloudVoice();
+    } else if (mode === 'paused') {
+      startVoice();
+    } else {
+      pause();
+    }
+  });
   const close = action('', leave);
   controls.append(keyboard, signal, mic, close);
   const runtimeBanner = el('div', 'assistant-runtime-banner');
@@ -887,6 +914,11 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     if (!ready()) initialized = false;
     if (!available() && mode !== 'text') leave();
     renderIntro();
+    const accountId = currentCloudAccountId();
+    if (accountId && accountId !== asrAccountId && !asrUsagePromise) {
+      asrUsage = null;
+      void refreshAsrUsage();
+    }
     if (!ready() || loading || initialized || pending) return;
     const id = epoch;
     if (available()) loading = load(id);
@@ -1324,6 +1356,34 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
       if (id === epoch) { pending = false; renderIntro(); }
     }
   }
+  function currentCloudAccountId() {
+    return cloudAuth?.session?.authenticated === true ? String(cloudAuth.session?.account?.accountId || 'signed-in') : '';
+  }
+  function refreshAsrUsage({ force = false } = {}) {
+    const accountId = currentCloudAccountId();
+    if (!accountId || typeof cloudAuth?.getAsrUsage !== 'function') {
+      asrUsage = null;
+      asrAccountId = '';
+      asrUsagePromise = null;
+      return Promise.resolve(null);
+    }
+    if (!force && asrAccountId === accountId && asrUsage) return Promise.resolve(asrUsage);
+    if (!force && asrAccountId === accountId && asrUsagePromise) return asrUsagePromise;
+    asrAccountId = accountId;
+    const reqAccount = accountId;
+    const promise = cloudAuth.getAsrUsage().then(data => {
+      if (currentCloudAccountId() !== reqAccount) return null;
+      asrUsage = data || null;
+      return asrUsage;
+    }).catch(() => {
+      if (currentCloudAccountId() === reqAccount && !asrUsage) asrUsage = null;
+      return asrUsage;
+    }).finally(() => {
+      if (asrUsagePromise === promise) asrUsagePromise = null;
+    });
+    asrUsagePromise = promise;
+    return promise;
+  }
   function pause(message = t('assistant.paused'), toText = false) {
     ++voiceGeneration;
     const rec = recognition;
@@ -1336,56 +1396,254 @@ export function createAssistant({ mount, state, connect, configure, verifyOwner,
     // error must not reset the resting ring's animation or duplicate it.
     if (portrait.firstElementChild?.style.getPropertyValue('--power')) portrait.innerHTML = pearl();
     for (const bar of wave.children) bar.removeAttribute('style');
+    voiceEngine = '';
+    voiceFinalizing = false;
+    cloudSpeechMs = 0;
     mode = toText ? 'text' : 'paused';
     dictation = '';
     voiceHint = toText ? '' : message;
     renderIntro();
   }
-  function startVoice() {
-    const Recognizer = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognizer) return showToast(t('chat.voice.unsupported'));
-    if (pending || !available()) return;
+  function openCloudVoiceConsentSheet(onBrowserFallback) {
+    const accountId = currentCloudAccountId();
+    openSheet({
+      title: t('assistant.cloud_voice_title'),
+      renderBody(container) {
+        const note = el('p', 'rg-field-note', t('assistant.cloud_voice_body'));
+        const actions = el('div', 'assistant-consent-actions');
+        actions.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin-top:16px;';
+        const enableBtn = action('btn btn-primary', async () => {
+          enableBtn.disabled = true;
+          try {
+            const res = await cloudAuth.setAsrConsent('accept', CLOUD_ASR_POLICY);
+            if (currentCloudAccountId() === accountId) {
+              asrUsage = { ...(asrUsage || { available: true }), consent: res?.consent || { granted: true, policyVersion: CLOUD_ASR_POLICY } };
+            }
+            closeSheet();
+            startCloudVoice();
+          } catch (err) {
+            enableBtn.disabled = false;
+            showToast(err?.message || t('chat.voice.error'));
+          }
+        });
+        enableBtn.textContent = t('assistant.cloud_voice_enable');
+        actions.append(enableBtn);
+        if (onBrowserFallback) {
+          const browserBtn = action('btn btn-secondary', () => {
+            preferBrowserVoice = true;
+            closeSheet();
+            onBrowserFallback();
+          });
+          browserBtn.textContent = t('assistant.cloud_voice_browser');
+          actions.append(browserBtn);
+        }
+        const cancelBtn = action('btn btn-ghost', () => closeSheet());
+        cancelBtn.textContent = t('common.cancel') || 'Cancel';
+        actions.append(cancelBtn);
+        container.append(note, actions);
+      },
+    });
+  }
+  async function finishCloudVoice() {
+    if (voiceFinalizing || voiceEngine !== 'cloud' || mode !== 'voice') return;
+    voiceFinalizing = true;
+    const gen = voiceGeneration;
+    const id = epoch;
+    const captured = takeMeterWav();
+    stopMeter();
+    mount.classList.remove('vLive');
+    if (portrait.firstElementChild?.style.getPropertyValue('--power')) portrait.innerHTML = pearl();
+    for (const bar of wave.children) bar.removeAttribute('style');
+    if (!captured || captured.durationMs < 500 || captured.speechMs < 150) {
+      pause(t('chat.voice.no_speech'));
+      return;
+    }
+    voiceEngine = '';
+    mode = 'paused';
+    dictation = '';
+    voiceHint = t('assistant.transcribing');
+    renderIntro();
+    try {
+      const result = await cloudAuth.transcribeAudioWav(captured.wav);
+      if (gen !== voiceGeneration || id !== epoch) return;
+      voiceFinalizing = false;
+      const words = String(result?.text || '').trim();
+      if (!words) {
+        pause(t('chat.voice.no_speech'));
+        return;
+      }
+      dictation = words;
+      updatePresence();
+      pause('');
+      void send(words, true);
+    } catch (err) {
+      if (gen !== voiceGeneration || id !== epoch) return;
+      voiceFinalizing = false;
+      if (err?.code === 'asr_consent_required') {
+        void refreshAsrUsage({ force: true });
+        pause(t('chat.voice.error'));
+        return;
+      }
+      if (err?.code === 'asr_unavailable') {
+        if (asrUsage) asrUsage.available = false;
+        pause(t('chat.voice.error'));
+        showToast(t('chat.voice.error'));
+        return;
+      }
+      pause(err?.message || t('chat.voice.error'));
+    }
+  }
+  function startCloudVoice() {
+    if (pending || !available() || voiceFinalizing) return;
     if (mode === 'text') pushHistoryLayer('assistant-voice');
-    // Keep the existing permission hint during a retry. Do not briefly open
-    // a second "start speaking" caption before the microphone is available.
-    pause(mode === 'paused' ? voiceHint : '');
+    pause('');
     mode = 'voice';
+    voiceEngine = 'cloud';
+    cloudSpeechMs = 0;
     const gen = voiceGeneration;
     field.blur();
     renderIntro();
     mount.classList.add('vLive');
     if (!history.childElementCount) body.scrollTop = 0;
     startMeter(mount, portrait, wave, status => {
-      if (gen !== voiceGeneration || mode !== 'voice') return;
+      if (gen !== voiceGeneration || mode !== 'voice' || voiceEngine !== 'cloud') return;
       if (status === 'muted') { voiceHint = t('assistant.paused'); dictation = ''; updatePresence(); return; }
       if (status === 'denied') return pause(t('assistant.mic_denied'));
       if (status === 'unavailable') return pause(t('assistant.mic_unavailable'));
       if (status !== 'live') return pause(t('chat.voice.error'));
       voiceHint = '';
-      if (recognition) return updatePresence();
-      const rec = recognition = new Recognizer();
-      rec.lang = getLocale();
-      rec.interimResults = true;
-      rec.onstart = () => { if (rec === recognition) updatePresence(); };
-      rec.onresult = event => {
-        if (rec !== recognition) return;
-        const result = event.results[event.resultIndex];
-        const words = result[0].transcript.trim();
-        dictation = words;
-        updatePresence();
-        if (result.isFinal && words) {
-          pause('');
-          void send(words, true);
+      updatePresence();
+    }, {
+      capturePcm: true,
+      onVad({ speechMs, silenceMs, totalMs }) {
+        if (gen !== voiceGeneration || mode !== 'voice' || voiceEngine !== 'cloud' || voiceFinalizing) return;
+        cloudSpeechMs = speechMs;
+        if ((speechMs >= 250 && silenceMs >= 1300) || totalMs >= 19000) {
+          void finishCloudVoice();
         }
-      };
-      rec.onerror = event => {
-        if (rec !== recognition) return;
-        pause(t(event.error === 'not-allowed' ? 'assistant.mic_denied' :
-          event.error === 'audio-capture' ? 'assistant.mic_unavailable' : 'chat.voice.error'));
-      };
-      rec.onend = () => { if (rec === recognition) pause(); };
-      try { rec.start(); } catch { pause(t('chat.voice.error')); }
+      },
     });
+  }
+  function startBrowserVoice(Recognizer, { disableMeter = false } = {}) {
+    if (pending || !available() || voiceFinalizing) return;
+    if (mode === 'text') pushHistoryLayer('assistant-voice');
+    pause(mode === 'paused' ? voiceHint : '');
+    mode = 'voice';
+    voiceEngine = 'browser';
+    const gen = voiceGeneration;
+    field.blur();
+    renderIntro();
+    mount.classList.add('vLive');
+    if (!history.childElementCount) body.scrollTop = 0;
+    const rec = recognition = new Recognizer();
+    rec.lang = resolveSpeechLang(getLocale());
+    rec.interimResults = true;
+    let committed = false;
+    let meterActive = false;
+    let meterRetryDone = false;
+    const useMeter = !disableMeter && !isTouchVoiceDevice();
+    rec.onstart = () => {
+      if (rec !== recognition || gen !== voiceGeneration || mode !== 'voice') return;
+      voiceHint = '';
+      updatePresence();
+      if (useMeter) {
+        meterActive = true;
+        startMeter(mount, portrait, wave, status => {
+          if (rec !== recognition || gen !== voiceGeneration || mode !== 'voice') return;
+          if (status === 'muted') { voiceHint = t('assistant.paused'); dictation = ''; updatePresence(); return; }
+          if (status === 'live') { voiceHint = ''; updatePresence(); return; }
+          // Do not abort browser SpeechRecognition if the secondary visual meter cannot open the mic.
+          meterActive = false;
+          stopMeter();
+        });
+      }
+    };
+    rec.onresult = event => {
+      if (rec !== recognition || gen !== voiceGeneration) return;
+      let combined = '';
+      for (let i = 0; i < event.results.length; i += 1) {
+        combined += event.results[i]?.[0]?.transcript || '';
+      }
+      const words = combined.trim();
+      dictation = words;
+      updatePresence();
+      const latest = event.results[event.results.length - 1];
+      if (latest?.isFinal && words && !committed) {
+        committed = true;
+        pause('');
+        void send(words, true);
+      }
+    };
+    rec.onerror = event => {
+      if (rec !== recognition || gen !== voiceGeneration) return;
+      if (event.error === 'audio-capture' && meterActive && !meterRetryDone) {
+        meterRetryDone = true;
+        stopMeter();
+        recognition = null;
+        startBrowserVoice(Recognizer, { disableMeter: true });
+        return;
+      }
+      const key = event.error === 'not-allowed' || event.error === 'service-not-allowed'
+        ? 'assistant.mic_denied'
+        : event.error === 'audio-capture'
+          ? 'assistant.mic_unavailable'
+          : event.error === 'no-speech'
+            ? 'chat.voice.no_speech'
+            : event.error === 'network'
+              ? 'chat.voice.network_error'
+              : 'chat.voice.error';
+      pause(t(key));
+    };
+    rec.onend = () => {
+      if (rec !== recognition || gen !== voiceGeneration) return;
+      const finalWords = dictation.trim();
+      if (!committed && finalWords) {
+        committed = true;
+        pause('');
+        void send(finalWords, true);
+        return;
+      }
+      pause();
+    };
+    try {
+      rec.start();
+    } catch {
+      pause(t('chat.voice.error'));
+    }
+  }
+  function startVoice() {
+    if (pending || !available() || voiceFinalizing) return;
+    const Recognizer = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const accountId = currentCloudAccountId();
+    if (accountId && asrAccountId !== accountId) {
+      asrUsage = null;
+      asrAccountId = accountId;
+    }
+    const cloudAvailable = Boolean(accountId && !preferBrowserVoice && asrUsage?.available === true);
+    if (cloudAvailable) {
+      if (asrUsage.consent?.granted === true) {
+        startCloudVoice();
+        return;
+      }
+      openCloudVoiceConsentSheet(Recognizer ? () => startBrowserVoice(Recognizer) : null);
+      return;
+    }
+    if (accountId && !preferBrowserVoice && !asrUsage) {
+      void refreshAsrUsage();
+      if (!Recognizer) {
+        void refreshAsrUsage().then(data => {
+          if (data?.available === true) {
+            if (data.consent?.granted === true) startCloudVoice();
+            else openCloudVoiceConsentSheet(null);
+          } else {
+            showToast(t('chat.voice.unsupported'));
+          }
+        });
+        return;
+      }
+    }
+    if (!Recognizer) return showToast(t('chat.voice.unsupported'));
+    startBrowserVoice(Recognizer);
   }
   function dismiss() {
     if (mode !== 'text') { leave(); return true; }

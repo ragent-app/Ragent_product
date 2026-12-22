@@ -7650,9 +7650,11 @@ async function enrichSessionMeta(meta, options = {}) {
       delegationResults: delegationProjection.results,
     } : {}),
   };
-  const resolvedSessionClass = resolveSessionClass(meta);
+  const resolvedSessionClass = meta.sessionKind === 'assistant_home' ? null : resolveSessionClass(meta);
   if (resolvedSessionClass) session.sessionClass = resolvedSessionClass;
-  if (resolvedSessionClass === 'ROOT_LEADERSHIP') {
+  if (meta.sessionKind === 'assistant_home') {
+    session.userAddressable = false;
+  } else if (resolvedSessionClass === 'ROOT_LEADERSHIP') {
     session.userAddressable = meta.userAddressable !== false;
   } else if (isManagedSessionClass(resolvedSessionClass) || meta.sessionPlane === 'organization') {
     session.userAddressable = false;
@@ -10104,7 +10106,12 @@ async function maybeStartNativeProviderFailover(sessionId, finalizedRun, manifes
       || failedSession.delegatedFromSessionId
       || ['collaboration_task', 'collaboration_resume', 'swarm_wakeup'].includes(manifest?.internalOperation)) return null;
   let preventProviderSwitch = false;
-  if (failedSession?.sessionClass === 'ROOT_LEADERSHIP') {
+  if (failedSession?.sessionClass === 'ROOT_LEADERSHIP'
+      && (failedSession.sessionPlane || 'user') === 'user'
+      && failedSession.userAddressable !== false
+      && failedSession.sessionKind !== 'assistant_home'
+      && !failedSession.parentSessionId
+      && !failedSession.delegatedFromSessionId) {
     const { readSessionRuntimeConstraints } = await import('./session-collaboration-settings.mjs');
     const { selectRuntimeConstraints } = await import('./organization-runtime-decision.mjs');
     const { constraints } = await readSessionRuntimeConstraints(sessionId);
@@ -14842,7 +14849,12 @@ async function submitHttpMessageInternal(sessionId, text, images, options = {}) 
       rotationStore: createAgyRotationStore({ configDir: CONFIG_DIR }),
     });
   }
-  if (session.sessionClass === 'ROOT_LEADERSHIP' && (session.sessionPlane || 'user') === 'user') {
+  if (session.sessionClass === 'ROOT_LEADERSHIP'
+      && (session.sessionPlane || 'user') === 'user'
+      && session.userAddressable !== false
+      && session.sessionKind !== 'assistant_home'
+      && !session.parentSessionId
+      && !session.delegatedFromSessionId) {
     const { readSessionRuntimeConstraints } = await import('./session-collaboration-settings.mjs');
     const { assertRuntimeConstraints, selectRuntimeConstraints } = await import('./organization-runtime-decision.mjs');
     const { constraints } = await readSessionRuntimeConstraints(sessionId);

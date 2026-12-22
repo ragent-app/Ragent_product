@@ -1727,7 +1727,7 @@ function verifyLocalOwner() {
 // One assistant per host. Catalog/connection events must not replace a live editor.
 function ensureAssistant() {
   return assistant ??= createAssistant({
-    mount: els.homeBodyMount, state, showToast, pushHistoryLayer,
+    mount: els.homeBodyMount, state, cloudAuth: isLocalHostMode ? null : cloudAuth, showToast, pushHistoryLayer,
     verifyOwner: isLocalHostMode ? verifyLocalOwner : null,
     startChat: (runtime, initialText) => openChatOverlay({ startNew: true, runtime, initialText }),
     connect: () => !isLocalHostMode && !state.computers.length ? openBindNewComputerSheet() : openComputerSwitcherSheet(),

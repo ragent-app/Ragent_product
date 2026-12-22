@@ -59,10 +59,53 @@ try {
   assert.equal(created.sessionKind, 'assistant_home');
   assert.equal(created.assistantPrincipalId, principalId);
   assert.equal(created.userAddressable, false);
+  assert.notEqual(created.sessionClass, 'ROOT_LEADERSHIP', 'assistant_home must never be classified as ROOT_LEADERSHIP');
   assert.equal(created.folder, expectedWorkspace);
 
   const persisted = await findAssistantHomeSession(principalId);
   assert.equal(persisted?.id, created.id);
+  assert.notEqual(persisted?.sessionClass, 'ROOT_LEADERSHIP');
+
+  // 1b. Self-heal legacy assistant_home metadata loaded from disk (e.g. after upgrading from 0.2.3)
+  const { findSessionMeta, flushSessionsMetaNow, withSessionsMetaMutation } = await import('../chat/session-meta-store.mjs');
+  const { readFileSync, utimesSync } = await import('node:fs');
+  const { CHAT_SESSIONS_FILE } = await import('../lib/config.mjs');
+  await flushSessionsMetaNow();
+  const legacyDisk = JSON.parse(readFileSync(CHAT_SESSIONS_FILE, 'utf8'));
+  legacyDisk.push({
+    id: 'sess_legacy_home',
+    sessionKind: 'assistant_home',
+    sessionPlane: 'user',
+    sessionClass: 'ROOT_LEADERSHIP',
+    userAddressable: true,
+    folder: expectedWorkspace,
+    tool: 'codex',
+    name: 'Legacy Home',
+  });
+  writeFileSync(CHAT_SESSIONS_FILE, JSON.stringify(legacyDisk, null, 2), 'utf8');
+  const bump = new Date(Date.now() + 2000);
+  utimesSync(CHAT_SESSIONS_FILE, bump, bump);
+  const healed = await findSessionMeta('sess_legacy_home');
+  assert.equal(healed?.userAddressable, false);
+  assert.notEqual(healed?.sessionClass, 'ROOT_LEADERSHIP');
+  await withSessionsMetaMutation(async (metas, save) => {
+    const idx = metas.findIndex((m) => m.id === 'sess_legacy_home');
+    if (idx !== -1) { metas.splice(idx, 1); await save(metas); }
+  });
+
+  // 1c. Real sendMessage on assistant_home must never throw COLLABORATION_ROOT_REQUIRED
+  const { sendMessage: realSendMessage } = await import('../chat/session-manager.mjs');
+  try {
+    await realSendMessage(created.id, 'What can you do', [], {
+      requestId: 'req_real_collab_guard_test',
+      source: 'assistant_home',
+      interactionMode: 'agent',
+    });
+  } catch (err) {
+    assert.notEqual(err?.code, 'COLLABORATION_ROOT_REQUIRED', 'sendMessage must not reject assistant_home with COLLABORATION_ROOT_REQUIRED');
+    assert.ok(!String(err?.message || '').includes('Only a user root session can configure collaboration'),
+      `unexpected collaboration root error: ${err?.message}`);
+  }
 
   const reused = await ensureHomeAssistantSession({
     principalId,
