@@ -4829,6 +4829,38 @@ button {
   color: var(--text-secondary);
 }
 
+.provider-quota-reset,
+.provider-quota-status {
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+
+.provider-quota-status.is-error {
+  color: var(--status-attention);
+  opacity: 1;
+}
+
+.usage-quotas-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usage-quota-card {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usage-quota-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 /* Workspace Files & Preview */
 .workspace-scope-bar {
   margin-bottom: 8px;

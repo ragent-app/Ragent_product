@@ -1,4 +1,4 @@
-import { effortChoices, extractModelsFromApiResponse } from './chat-view.js';
+import { readPickerCatalog, catalogMessage, effortChoices, extractModelsFromApiResponse } from './chat-view.js';
 import { getLocale, t } from './i18n.js';
 import { formatAgentLabel, isHarnessInstalled, providerIdentity, renderModelProvidersPage } from './runtime-settings-view.js';
 import { control, group, view } from './workbench-ui.js';
@@ -65,10 +65,15 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
     if (current?.effortLevels?.length) return effortChoices(current);
     return current?.reasoning?.levels?.length ? effortChoices(current, current.reasoning.levels) : [];
   }
-  async function modelsFor(p) {
+  async function modelsFor(p, force = false) {
     const params = new URLSearchParams({ tool: p.agentType, provider: p.id });
-    const data = await request('/api/models?' + params);
+    if (force) params.set('refresh', '1');
+    const generation = revision;
+    const data = await readPickerCatalog(params, request, () => generation === revision);
+    if (generation !== revision) throw new Error(t('runtime.failed'));
+    if (data.catalog?.status === 'unavailable') throw new Error(catalogMessage(data.catalog, t));
     const result = extractModelsFromApiResponse(data, p.agentType);
+    result.notice = catalogMessage(data.catalog, t);
     result.models = result.models.filter(item =>
       (!item.providerProfileId || item.providerProfileId === p.id) && item.id.endsWith('@' + p.id));
     return result;
@@ -225,16 +230,16 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
         title: level.label, checked: level.id === current, onClick: () => next(level.id),
       })));
     }
-    function chooseModel(p) {
+    function chooseModel(p, force = false) {
       if (!active()) return;
       let dismissed = false;
       openSheet({ title: t('chat.model'), onClose() { dismissed = true; }, async renderBody(body) {
         body.append(view('p', 'rg-field-note', t('ws.loading')));
-        const data = p === profile() && catalog?.models.length ? catalog : await modelsFor(p).catch(() => null);
+        const data = await modelsFor(p, force).catch(err => ({ notice: err.message }));
         if (!active() || dismissed) return;
         const rows = data?.models.length ? data.models.map(item => ({
           title: item.label, checked: item.id === selection?.model, onClick: () => chooseEffort(p, item, data),
-        })) : [{ title: t('chat.no_models'), subtitle: t('nav.refresh'), onClick: () => chooseModel(p) }];
+        })) : [{ title: data?.notice || t('chat.no_models'), subtitle: t('nav.refresh'), onClick: () => chooseModel(p, true) }];
         body.replaceChildren(group('', rows));
       } });
     }
@@ -285,7 +290,7 @@ export function createAssistantRuntime({ state, request, openSheet, closeSheet, 
       mount.replaceChildren(group('', [{ title: t('assistant.device'), icon: 'laptop',
         value: state.activeComputer?.alias || state.activeComputer?.instanceId, onClick: connect }]),
       group(t('assistant.inference'), rows.map(row => ({ ...row, disabled: Boolean(loading || saving) }))),
-      view('p', 'rg-field-note', error || t(p ? 'assistant.provider_note' : 'assistant.builtin')),
+      view('p', 'rg-field-note', error || catalog?.notice || t(p ? 'assistant.provider_note' : 'assistant.builtin')),
       group('', [{ title: t('assistant.voice_settings'), icon: 'audio-lines', onClick: voice }]));
       if (error) mount.append(control('rg-btn', () => void refresh(), t('nav.refresh')));
       else if (!loading && !saving && first) mount.append(control('rg-btn', home, t('assistant.begin')));

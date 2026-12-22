@@ -242,6 +242,23 @@ function createFormField(labelText, inputEl) {
 // =========================================================================
 // 1. Native Model Providers Page (/api/native-providers + OAuth jobs)
 // =========================================================================
+function formatQuotaResetTime(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
 function parseProviderQuota(rawQuota) {
   if (!rawQuota || typeof rawQuota !== 'object') return null;
   const windows = (Array.isArray(rawQuota.windows) ? rawQuota.windows : [])
@@ -252,11 +269,17 @@ function parseProviderQuota(rawQuota) {
         : (typeof item.usedPercent === 'number' && Number.isFinite(item.usedPercent)
           ? 100 - item.usedPercent
           : null);
-      if (rem === null || rem < 0 || rem > 100) return null;
+      const count = Number.isFinite(item.remaining) && item.remaining >= 0 ? item.remaining : null;
+      if ((rem === null && count === null) || rem < 0 || rem > 100) return null;
+      const group = String(item.group || '').trim();
+      const rawLabel = String(item.label || item.id || '').trim();
+      const label = group && rawLabel && group.toLowerCase() !== rawLabel.toLowerCase()
+        ? `${group} · ${rawLabel}`
+        : (rawLabel || group);
       return {
         id: String(item.id || ''),
-        label: String(item.label || item.group || item.id || '').trim(),
-        remainingPercent: Math.round(rem),
+        label,
+        remainingPercent: rem === null ? null : Math.round(rem), remainingCount: count,
         resetsAt: String(item.resetsAt || '').trim(),
       };
     })
@@ -274,22 +297,41 @@ function parseProviderQuota(rawQuota) {
     .filter(Boolean);
   const planName = String(rawQuota.planName || '').trim();
   const status = String(rawQuota.status || '').trim();
+  const errorMessage = rawQuota.error?.code === 'claude_usage_only' ? t('runtime.claude') : '';
   if (!planName && !windows.length && !balances.length && !status) return null;
-  return { status, planName, windows, balances };
+  return { status, planName, windows, balances, errorMessage };
 }
 
-function renderQuotaBox(quotaRaw) {
+export function renderQuotaBox(quotaRaw) {
   const parsed = parseProviderQuota(quotaRaw);
   if (!parsed) return null;
   const box = document.createElement('div');
   box.className = 'provider-quota-box';
+  const info = [quotaRaw.source, quotaRaw.fetchedAt && new Date(quotaRaw.fetchedAt).toLocaleString(),
+    quotaRaw.refreshing && t('providers.quota.refreshing')].filter(Boolean).join(' · ');
+  if (info) box.append(view('small', 'provider-quota-status', info));
+  if (Number.isFinite(quotaRaw.extraUsage?.balance)) {
+    box.append(view('span', 'provider-quota-balance', `${t('providers.quota.balance')} ${quotaRaw.extraUsage.balance}`));
+  }
   if (parsed.planName) {
     const plan = document.createElement('span');
     plan.className = 'provider-quota-plan';
     plan.textContent = parsed.planName;
     box.appendChild(plan);
   }
-  for (const w of parsed.windows.slice(0, 4)) {
+  if (parsed.status === 'error' || parsed.status === 'not_configured' || parsed.status === 'unsupported' || parsed.status === 'unavailable') {
+    const statusEl = document.createElement('span');
+    statusEl.className = `provider-quota-status${parsed.status === 'error' ? ' is-error' : ''}`;
+    statusEl.textContent = parsed.errorMessage
+      || (parsed.status === 'not_configured' ? t('providers.quota.not_configured') : t('providers.quota.unavailable'));
+    box.appendChild(statusEl);
+  } else if (parsed.status === 'stale') {
+    const staleEl = document.createElement('span');
+    staleEl.className = 'provider-quota-status';
+    staleEl.textContent = parsed.errorMessage ? `${t('providers.quota.stale')} · ${parsed.errorMessage}` : t('providers.quota.stale');
+    box.appendChild(staleEl);
+  }
+  for (const w of parsed.windows.slice(0, 6)) {
     const row = document.createElement('div');
     row.className = 'provider-quota-row';
     const meta = document.createElement('div');
@@ -297,7 +339,10 @@ function renderQuotaBox(quotaRaw) {
     const lbl = document.createElement('span');
     lbl.textContent = w.label || t('providers.quota.window');
     const pct = document.createElement('span');
-    pct.textContent = t('providers.quota.remaining', { pct: w.remainingPercent });
+    pct.textContent = [
+      w.remainingPercent !== null && t('providers.quota.remaining', { pct: w.remainingPercent }),
+      w.remainingCount !== null && t('runtime.count') + ' ' + w.remainingCount.toLocaleString(),
+    ].filter(Boolean).join(' · ');
     meta.append(lbl, pct);
     const bar = document.createElement('div');
     bar.className = 'provider-quota-track';
@@ -305,7 +350,14 @@ function renderQuotaBox(quotaRaw) {
     fill.className = `provider-quota-fill${w.remainingPercent <= 15 ? ' is-low' : ''}`;
     fill.style.width = `${Math.max(0, Math.min(100, w.remainingPercent))}%`;
     bar.appendChild(fill);
-    row.append(meta, bar);
+    row.append(meta);
+    if (w.remainingPercent !== null) row.append(bar);
+    if (w.resetsAt) {
+      const resetEl = document.createElement('span');
+      resetEl.className = 'provider-quota-reset';
+      resetEl.textContent = t('providers.quota.resets', { time: formatQuotaResetTime(w.resetsAt) });
+      row.appendChild(resetEl);
+    }
     box.appendChild(row);
   }
   for (const b of parsed.balances.slice(0, 2)) {
@@ -986,20 +1038,28 @@ export function renderModelProvidersPage({
           const quota = renderQuotaBox(quotaById.get(provider.id) ?? provider.quota);
           if (quota) summary.append(quota);
           const actions = [{ title: t('providers.edit'), icon: 'edit', onClick: () => openProviderEditor(provider) }];
-          if (provider.credentialOk && installed) {
+          if (provider.credentialOk && installed && provider.enabled !== false &&
+              !(agentType === 'claude' && provider.authType !== 'api-key')) {
             actions.push({ icon: 'refresh', title: t(refreshingQuotaIds.has(provider.id) ? 'providers.quota.refreshing' : 'providers.quota.refresh'),
               disabled: refreshingQuotaIds.has(provider.id), async onClick() {
                 if (refreshingQuotaIds.has(provider.id)) return;
                 refreshingQuotaIds.add(provider.id);
                 closeSheet();
                 try {
-                const qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(provider.id)}/quota/refresh`, {
+                const generation = renderSeq;
+                let qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(provider.id)}/quota/refresh`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: '{}',
                 });
-                if (qRes?.quota) quotaById.set(provider.id, qRes.quota);
-                showToast(t('providers.quota.updated'));
+                for (let i = 1; qRes?.quota?.refreshing && i <= 8; i++) {
+                  await new Promise(resolve => setTimeout(resolve, Math.min(i * 1000, 5000)));
+                  if (generation !== renderSeq || isMountStale()) return;
+                  qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(provider.id)}/quota`, { method: 'GET' });
+                }
+                if (generation !== renderSeq || isMountStale()) return;
+                quotaById.set(provider.id, qRes?.quota || { status: 'unavailable' });
+                showToast(t(qRes?.quota?.status === 'ok' && !qRes.quota.refreshing ? 'providers.quota.updated' : 'providers.quota.unavailable'));
                 } catch (err) {
                   showToast(err?.message || t('providers.action_failed'));
                 } finally {
@@ -1046,9 +1106,10 @@ export function renderModelProvidersPage({
         renderList();
         return;
       }
-      const [provRes, harnRes] = await Promise.all([
+      const [provRes, harnRes, quotaRes] = await Promise.all([
         apiJson(transport, '/api/native-providers', { method: 'GET' }),
         apiJson(transport, '/api/harnesses', { method: 'GET' }).catch(() => null),
+        apiJson(transport, '/api/native-providers/quotas?auto=1', { method: 'GET' }).catch(() => null),
       ]);
       if (seq !== renderSeq || isMountStale()) return;
       providers = Array.isArray(provRes?.providers) ? provRes.providers : [];
@@ -1061,27 +1122,23 @@ export function renderModelProvidersPage({
       harnessLoadFailed = !Array.isArray(harnRes?.harnesses);
       harnesses = harnessLoadFailed ? [] : harnRes.harnesses;
       addBtn.disabled = harnessLoadFailed;
-      for (const p of providers) {
-        if (p?.id && p?.quota && typeof p.quota === 'object') {
-          quotaById.set(p.id, p.quota);
+      quotaById.clear();
+      const updateQuotas = (values, attempt) => {
+        if (seq !== renderSeq || isMountStale() || !values) return;
+        for (const [id, quota] of Object.entries(values)) {
+          if (!refreshingQuotaIds.has(id)) quotaById.set(id, quota || { status: 'unavailable' });
         }
-      }
+        if (attempt) renderList();
+        if (attempt >= 8 || !Object.values(values).some(q => q?.refreshing)) return;
+        setTimeout(async () => {
+          if (seq !== renderSeq || isMountStale()) return;
+          const next = await apiJson(transport, '/api/native-providers/quotas', { method: 'GET' }).catch(() => null);
+          updateQuotas(next?.quotas, attempt + 1);
+        }, Math.min(5000, 1000 * (attempt + 1)));
+      };
+      updateQuotas(quotaRes?.quotas, 0);
       renderList();
 
-      // Hydrate cached quotas asynchronously in background matching Android WebParityViewModel.kt:893
-      const installedIds = new Set(harnesses.filter(isHarnessInstalled).map((h) => h.id));
-      const needQuota = providers.filter((p) => p?.id && p?.credentialOk && installedIds.has(p.agentType) && !quotaById.has(p.id));
-      if (needQuota.length) {
-        void Promise.all(needQuota.map(async (p) => {
-          if (seq !== renderSeq || isMountStale()) return;
-          try {
-            const qRes = await apiJson(transport, `/api/native-providers/${encodeURIComponent(p.id)}/quota`, { method: 'GET' });
-            if (qRes?.quota) quotaById.set(p.id, qRes.quota);
-          } catch {}
-        })).then(() => {
-          if (seq === renderSeq && !isMountStale()) renderList();
-        });
-      }
     } catch (err) {
       if (seq !== renderSeq || isMountStale()) return;
       mount.replaceChildren();
@@ -1229,7 +1286,12 @@ export function renderHarnessesPage({
       const target = String(harness?.targetVersion || harness?.harnessVersion || harness?.version || '').trim();
       const detail = [];
       if (detected) detail.push(`v${detected}`);
-      if (target) detail.push(target.toLowerCase() === 'latest' ? t('harnesses.channel_latest') : `${t('harnesses.target')} ${target}`);
+      else if (installed && harness.versionProbePending) detail.push(t('harnesses.probing'));
+      else if (installed) detail.push(t('runtime.unknown'));
+      if (harness.versionCheckedAt) detail.push(new Date(harness.versionCheckedAt).toLocaleString());
+      if (target && (!detected || target !== detected)) {
+        detail.push(target.toLowerCase() === 'latest' ? t('harnesses.channel_latest') : `${t('harnesses.target')} ${target}`);
+      }
       if (installed && harness.installationSource === 'bundled') detail.push(t('harnesses.source.bundled'));
 
       const statePill = document.createElement('span');
@@ -1286,7 +1348,8 @@ export function renderHarnessesPage({
       }
 
       const rows = installed ? installedRows : availableRows;
-      const value = supported ? t(installed ? 'nav.manage' : 'harnesses.install') : stateLabel;
+      const versionBadge = installed ? (detected ? `v${detected}` : (harness.versionProbePending ? t('harnesses.probing') : '')) : '';
+      const value = supported ? (versionBadge || t(installed ? 'nav.manage' : 'harnesses.install')) : stateLabel;
       rows.push({ title: label, icon: ['codex','claude'].includes(harness.id) ? 'mark-' + harness.id : 'cpu', value,
         onClick() {
           openSheet({ title: label, renderBody(body) {
@@ -1304,15 +1367,20 @@ export function renderHarnessesPage({
   const capturedMountToken = mount?.dataset?.detailToken || '';
   const isMountStale = () => Boolean(capturedMountToken && mount?.dataset?.detailToken !== capturedMountToken);
 
-  async function loadAndRender({ force = false } = {}) {
+  async function loadAndRender({ force = false, attempt = 0 } = {}) {
     if (isMountStale()) return;
     const seq = ++renderSeq;
-    mount.replaceChildren(buildSkeletonCard());
+    if (!attempt) mount.replaceChildren(buildSkeletonCard());
     try {
       const res = await apiJson(transport, force ? '/api/harnesses?refresh=1' : '/api/harnesses', { method: 'GET' });
       if (seq !== renderSeq || isMountStale()) return;
       harnesses = Array.isArray(res?.harnesses) ? res.harnesses : [];
       renderList();
+      if (!force && attempt < 8 && harnesses.some(h => isHarnessInstalled(h) && h.versionProbePending)) {
+        setTimeout(() => {
+          if (seq === renderSeq && !isMountStale()) void loadAndRender({ attempt: attempt + 1 });
+        }, Math.min(5000, 1000 * (attempt + 1)));
+      }
     } catch (err) {
       if (seq !== renderSeq || isMountStale()) return;
       mount.replaceChildren();

@@ -6,6 +6,7 @@
 // - Breakdown by Project / Tool / Model with proportional bars
 
 import { t } from './i18n.js';
+import { renderQuotaBox } from './runtime-settings-view.js';
 
 function formatCompactNumber(n) {
   const num = Number(n) || 0;
@@ -114,8 +115,112 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
   let model = null;
   let requestSeq = 0;
   let savedHeatmapScrollLeft = null;
+  let quotaProviders = [];
+  let quotasById = {};
+  let quotasLoading = true;
+  let quotasRefreshing = false;
 
   const tzOffsetMinutes = -new Date().getTimezoneOffset();
+
+  let quotaGeneration = 0;
+  async function fetchQuotas({ refresh = false } = {}) {
+    if (isMountStale()) return;
+    const generation = ++quotaGeneration;
+    if (refresh) quotasRefreshing = true;
+    else quotasLoading = true;
+    draw();
+    try {
+      const [provRes, quotaRes] = await Promise.all([
+        transport.fetch('/api/native-providers', { method: 'GET', lane: 'bg' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        transport.fetch(refresh ? '/api/native-providers/quotas/refresh' : '/api/native-providers/quotas?auto=1', {
+          method: refresh ? 'POST' : 'GET',
+          lane: 'bg',
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      if (generation !== quotaGeneration || isMountStale()) return;
+      quotaProviders = Array.isArray(provRes?.providers) ? provRes.providers : [];
+      quotasById = quotaRes?.quotas || {};
+      quotasLoading = false;
+      for (let i = 1; i <= 8 && Object.values(quotasById).some(q => q?.refreshing); i++) {
+        draw();
+        await new Promise(resolve => setTimeout(resolve, Math.min(i * 1000, 5000)));
+        if (generation !== quotaGeneration || isMountStale()) return;
+        const next = await transport.fetch('/api/native-providers/quotas', { method: 'GET', lane: 'bg' })
+          .then(r => r.ok ? r.json() : null).catch(() => null);
+        if (generation !== quotaGeneration || isMountStale() || !next?.quotas) return;
+        quotasById = next.quotas;
+      }
+    } finally {
+      if (generation !== quotaGeneration || isMountStale()) return;
+      quotasLoading = false;
+      quotasRefreshing = false;
+      draw();
+    }
+  }
+
+  function renderQuotasSection() {
+    const section = document.createElement('div');
+    section.className = 'section-block';
+    const head = document.createElement('div');
+    head.className = 'section-header-row';
+    const title = document.createElement('h3');
+    title.className = 'section-overline';
+    title.textContent = t('usage.quotas_title');
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'pill-btn pill-btn-ghost pill-btn-sm';
+    refreshBtn.disabled = quotasRefreshing;
+    refreshBtn.textContent = t(quotasRefreshing ? 'providers.quota.refreshing' : 'usage.quotas_refresh');
+    refreshBtn.addEventListener('click', () => { void fetchQuotas({ refresh: true }); });
+    head.append(title, refreshBtn);
+    section.appendChild(head);
+
+    const visible = quotaProviders.filter((p) => p?.id && quotasById[p.id]);
+    if (quotasLoading && !visible.length) {
+      const card = document.createElement('div');
+      card.className = 'grouped-card quiet-card-body';
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = t('usage.quotas_loading');
+      card.appendChild(p);
+      section.appendChild(card);
+      return section;
+    }
+    if (!visible.length) {
+      const card = document.createElement('div');
+      card.className = 'grouped-card quiet-card-body';
+      const p = document.createElement('p');
+      p.className = 'muted-copy';
+      p.textContent = t('usage.quotas_empty');
+      card.appendChild(p);
+      section.appendChild(card);
+      return section;
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'usage-quotas-grid';
+    for (const provider of visible) {
+      const q = quotasById[provider.id];
+      const card = document.createElement('div');
+      card.className = 'grouped-card usage-quota-card';
+      const rowHead = document.createElement('div');
+      rowHead.className = 'usage-quota-head';
+      const name = document.createElement('strong');
+      name.className = 'row-title';
+      name.textContent = provider.displayName || provider.id;
+      const metaTag = document.createElement('span');
+      metaTag.className = 'provider-quota-plan';
+      metaTag.textContent = provider.agentType;
+      rowHead.append(name, metaTag);
+      card.appendChild(rowHead);
+
+      const quotaBox = renderQuotaBox(q);
+      if (quotaBox) card.appendChild(quotaBox);
+      grid.appendChild(card);
+    }
+    section.appendChild(grid);
+    return section;
+  }
 
   async function fetchUsage(dateOverride = '') {
     if (isMountStale()) return;
@@ -148,6 +253,7 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     const prevScroll = mountEl.querySelector('.heatmap-scroll');
     if (prevScroll) savedHeatmapScrollLeft = prevScroll.scrollLeft;
     mountEl.replaceChildren();
+    mountEl.appendChild(renderQuotasSection());
 
     if (loading && !model) {
       const card = document.createElement('div');
@@ -363,5 +469,6 @@ export async function renderUsageStatsPage({ mountEl, transport, computerName })
     mountEl.appendChild(bdSection);
   }
 
+  void fetchQuotas({ refresh: false });
   await fetchUsage('');
 }

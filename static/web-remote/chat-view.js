@@ -655,6 +655,33 @@ function normalizeModelEntry(entry) {
   };
 }
 
+export async function readPickerCatalog(params, read, active, preview) {
+  const deadline = Date.now() + 35000;
+  let delay = 1000;
+  for (;;) {
+    const data = await read('/api/models?' + params);
+    const catalog = data?.catalog;
+    if (!catalog?.refreshing || !active() || Date.now() + delay > deadline) return data;
+    if (data.models?.length) preview?.(data);
+    params.delete('refresh');
+    await new Promise(resolve => setTimeout(resolve, delay));
+    if (!active()) return data;
+    delay = Math.min(delay + 1000, 5000);
+  }
+}
+
+export function catalogMessage(catalog, t) {
+  if (catalog?.refreshing) return t('chat.loading_models');
+  if (catalog?.status === 'stale') return t('runtime.cached') + ' ' +
+    (catalog.fetchedAt ? new Date(catalog.fetchedAt).toLocaleString() : '');
+  if (catalog?.status !== 'unavailable') return '';
+  const code = catalog.error?.code || '';
+  if (/ACCOUNT|CREDENTIAL|BINDING|PROVIDER_DISABLED/.test(code)) return t('runtime.account');
+  if (code === 'MODEL_LIST_FILTERED') return t('runtime.filtered');
+  if (code === 'MODEL_LIST_EMPTY') return t('chat.no_models');
+  return t('runtime.failed');
+}
+
 export function extractModelsFromApiResponse(data, toolId) {
   const seen = new Set();
   const models = [];
@@ -2193,7 +2220,7 @@ export function createNativeChatController({
   function getModelsForTool(toolId) {
     const id = String(toolId || '').trim();
     const cached = getModelsEntryForTool(id);
-    if (cached && Array.isArray(cached.models) && cached.models.length) {
+    if (cached && (!cached.transport || cached.transport === getTransport?.()) && Array.isArray(cached.models) && cached.models.length) {
       return cached.models;
     }
     if (ctx.selectedProvider) return [];
@@ -2210,11 +2237,14 @@ export function createNativeChatController({
     if (!id || !transport?.isRealtimeConnected?.()) return [];
     const key = modelCatalogKey(id);
     const generation = ctx.openGeneration;
-    const existing = ctx.modelsByTool.get(key);
+    const previous = ctx.modelsByTool.get(key);
+    const existing = previous?.transport === transport ? previous : null;
     if (!refresh && existing?.loading) return existing.models || [];
-    if (!refresh && existing?.loaded && existing.models.length > 0) return existing.models;
+    if (!refresh && existing?.loaded && existing.models.length > 0 &&
+        existing.transport === transport && Date.now() < existing.validUntil) return existing.models;
 
     const request = {
+      transport,
       models: existing?.models || [],
       defaultModel: existing?.defaultModel || '',
       effortLevels: existing?.effortLevels || null,
@@ -2230,17 +2260,31 @@ export function createNativeChatController({
       const params = new URLSearchParams({ tool: id });
       if (ctx.selectedProvider) params.set('provider', ctx.selectedProvider);
       if (refresh) params.set('refresh', '1');
-      const query = '/api/models?' + params;
-      const res = await transport.fetch(query, { method: 'GET', lane: 'bg' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json().catch(() => ({}));
+      const active = () => generation === ctx.openGeneration && getTransport?.() === transport &&
+        ctx.modelsByTool.get(key) === request && key === modelCatalogKey(ctx.selectedTool);
+      const data = await readPickerCatalog(params, async query => {
+        const res = await transport.fetch(query, { method: 'GET', lane: 'bg' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      }, active, interim => {
+        Object.assign(request, extractModelsFromApiResponse(interim, id), {
+          notice: t('runtime.cached') + ' ' + new Date(interim.catalog.fetchedAt).toLocaleString(),
+        });
+        if (ctx.popoverMode === 'models') renderPopover();
+      });
+      if (!active()) {
+        if (ctx.modelsByTool.get(key) === request) ctx.modelsByTool.delete(key);
+        return [];
+      }
       const parsed = extractModelsFromApiResponse(data, id);
       if (generation !== ctx.openGeneration || ctx.modelsByTool.get(key) !== request) return [];
       ctx.modelsByTool.set(key, {
-        ...parsed,
+        ...parsed, transport,
+        validUntil: data.catalog?.status === 'fresh' ? Number(data.catalog.expiresAt || 0) : 0,
         loading: false,
         loaded: true,
-        error: '',
+        notice: catalogMessage(data.catalog, t),
+        error: data.catalog?.status === 'unavailable' ? catalogMessage(data.catalog, t) : '',
       });
 
       // A different provider may be selected before its predecessor responds.
@@ -2249,7 +2293,11 @@ export function createNativeChatController({
       const activeToolId = ctx.selectedTool || ctx.sessionMeta?.tool || ctx.toolsCatalog[0]?.id || '';
       if (!ctx.sessionId && !ctx.pendingCreation && id === activeToolId && parsed.models.length > 0) {
         const hasCurrent = ctx.selectedModel && parsed.models.some((m) => m.id === ctx.selectedModel);
-        if (!hasCurrent) {
+        if (!hasCurrent && ctx.selectedModel) {
+          ctx.selectedModel = '';
+          ctx.selectedEffort = '';
+          ctx.modelsByTool.get(key).notice = t('chat.choose_model');
+        } else if (!hasCurrent) {
           const cached = !ctx.setupSelection && !ctx.selectedProvider && !ctx.selectedModel &&
             !Object.keys(ctx.runtimeEdits).length ? ctx.draftPreference : null;
           const preferred = cached?.tool === id && parsed.models.find(m => {
@@ -2269,6 +2317,7 @@ export function createNativeChatController({
       if (generation !== ctx.openGeneration || ctx.modelsByTool.get(key) !== request) return [];
       const prev = ctx.modelsByTool.get(key);
       ctx.modelsByTool.set(key, {
+        transport,
         models: prev?.models || [],
         defaultModel: prev?.defaultModel || '',
         effortLevels: prev?.effortLevels || null,
@@ -3016,9 +3065,15 @@ export function createNativeChatController({
         const empty = document.createElement('div');
         empty.className = 'popover-supporting';
         empty.style.padding = '8px 4px';
-        empty.textContent = t('chat.no_models');
+        empty.textContent = modelsEntry?.notice || (modelsEntry?.error ? t('runtime.failed') : t('chat.no_models'));
         list.appendChild(empty);
       } else {
+        if (modelsEntry?.notice) {
+          const notice = document.createElement('div');
+          notice.className = 'popover-supporting';
+          notice.textContent = modelsEntry.notice;
+          list.appendChild(notice);
+        }
         for (const m of models) {
           const selected = (ctx.selectedModel || modelMeta?.id) === m.id;
           const opt = document.createElement('button');
