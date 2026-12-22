@@ -1520,6 +1520,8 @@ function isOwnerOnlyRoute(pathname, method) {
   if (pathname === '/api/device-pairing/devices' && method === 'GET') return true;
   if (/^\/api\/device-pairing\/devices\/[^/]+\/revoke$/.test(pathname) && method === 'POST') return true;
   if (pathname === '/api/native-providers' && ['GET', 'POST'].includes(method)) return true;
+  if (pathname === '/api/native-providers/quotas' && method === 'GET') return true;
+  if (pathname === '/api/native-providers/quotas/refresh' && method === 'POST') return true;
   if (/^\/api\/native-providers\/[^/]+\/quota$/.test(pathname) && method === 'GET') return true;
   if (/^\/api\/native-providers\/[^/]+\/quota\/refresh$/.test(pathname) && method === 'POST') return true;
   if (/^\/api\/native-providers\/[^/]+$/.test(pathname) && ['DELETE', 'PATCH'].includes(method)) return true;

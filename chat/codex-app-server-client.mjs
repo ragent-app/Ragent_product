@@ -458,6 +458,54 @@ export async function listCodexAppServerModels({
   });
 }
 
+export async function readCodexAppServerRateLimits({
+  toolId = 'codex',
+  codexHomeDir,
+  cwd = process.cwd(),
+  timeoutMs = 15_000,
+  expectedAccountId = '',
+  upstreamFile = '',
+  upstreamArgs = null,
+  environment = null,
+  ensureBrokerImpl = ensureCodexAppServerBroker,
+  connectImpl = connect,
+  existingBrokerOnly = false,
+} = {}) {
+  const home = trimString(codexHomeDir);
+  if (!home) throw new Error('Codex home is required for account/rateLimits/read');
+  const startedAt = Date.now();
+  let command = trimString(upstreamFile);
+  let env = environment && typeof environment === 'object'
+    ? { ...environment, CODEX_HOME: home }
+    : null;
+  if (!command && !existingBrokerOnly) {
+    const invocation = await resolveCodexToolInvocation(toolId, { codexHomeDir: home });
+    command = invocation.command;
+    env = invocation.env;
+  }
+  let socketPath = codexAppServerBrokerSocketPath(home);
+  if (!existingBrokerOnly) {
+    const baseArgs = Array.isArray(upstreamArgs) ? upstreamArgs : ['app-server', '--stdio'];
+    socketPath = await ensureCodexBrokerForClient({
+      codexHomeDir: home,
+      command,
+      args: baseArgs,
+      includeSharedWindowsHook: !Array.isArray(upstreamArgs) && process.platform === 'win32' && !WORKBENCH_EXECUTION_POLICY,
+      cwd: trimString(cwd) || process.cwd(),
+      env: env || { ...process.env, CODEX_HOME: home },
+      expectedAccountId,
+      timeoutMs,
+      ensureBrokerImpl,
+    });
+  }
+  const remainingMs = Math.max(1_000, Math.max(1_000, timeoutMs) - (Date.now() - startedAt));
+  return requestCodexCapabilityCatalogFromBroker(socketPath, 'account/rateLimits/read', {}, {
+    timeoutMs: remainingMs,
+    connectImpl,
+    expectedAccountId,
+  });
+}
+
 const CODEX_CAPABILITY_METHODS = Object.freeze({
   skills: { method: 'skills/list', params: (cwd, refresh) => ({ cwds: [cwd], forceReload: refresh }) },
   mcp: { method: 'mcpServerStatus/list', params: () => ({ detail: 'toolsAndAuthOnly', limit: 100 }), paginated: true },
@@ -543,7 +591,7 @@ async function requestCodexCapabilityCatalogFromBroker(socketPath, method, param
         }
         if (message?.id !== requestId) continue;
         if (message.error) {
-          finish(new Error(readErrorMessage(message.error)));
+          finish(Object.assign(new Error(readErrorMessage(message.error)), { code: message.error.code }));
           return;
         }
         finish(null, message.result && typeof message.result === 'object' ? message.result : {});

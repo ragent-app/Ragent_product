@@ -330,6 +330,58 @@ function normalizeWorkspaceSessionId(value) {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+// Bound both the number of active collectors and duplicate work across clients.
+// Only the final store commit holds a filesystem lock.
+const quotaJobs = new Map();
+const quotaQueue = [];
+let activeQuotaJobs = 0;
+function drainQuotaQueue() {
+  while (activeQuotaJobs < 3 && quotaQueue.length) {
+    const { key, run } = quotaQueue.shift();
+    activeQuotaJobs++;
+    Promise.resolve().then(run).catch(() => {
+      console.warn('[quota] refresh failed');
+    }).finally(() => {
+      quotaJobs.delete(key);
+      activeQuotaJobs--;
+      drainQuotaQueue();
+    });
+  }
+}
+
+async function readQuota(context, provider, { force, auto, single = false }) {
+  const id = provider.id;
+  if (provider.enabled === false) return null;
+  const auth = await context.registry.getAuthProfile(provider.authProfileId);
+  const empty = { providerId: id, windows: [], refreshing: false, canRefresh: false };
+  if (!auth) return { ...empty, status: 'not_configured' };
+  const official = (provider.agentType === 'codex' || provider.agentType === 'agy') && auth.authType === 'oauth';
+  const manualApi = provider.agentType !== 'agy' && auth.authType === 'api-key';
+  const key = await context.quotaStore.binding(id, provider, auth);
+  if (!key) return { ...empty, status: 'not_configured' };
+  const current = await context.quotaStore.get(id, key);
+  if (provider.agentType === 'claude' && auth.authType === 'oauth-token') {
+    return current || { ...empty, status: 'unsupported', source: 'claude-code', error: { code: 'claude_usage_only' } };
+  }
+  if (!official && !manualApi) return { ...empty, status: 'unsupported' };
+  const checked = Date.parse(current?.checkedAt);
+  const age = Date.now() - checked;
+  const due = !Number.isFinite(checked) || age < 0 || age >= (current?.status === 'ok' ? 300000 : 60000);
+  const requested = official ? force || (auto && due) : single && force;
+  if (requested && !quotaJobs.has(key) && (!current?.retryAfter || Date.parse(current.retryAfter) <= Date.now())) {
+    quotaJobs.set(key, true);
+    quotaQueue.push({ key, run: () => context.refreshProviderQuota({
+      provider, authProfile: auth, secretStore: context.secretStore,
+      quotaStore: context.quotaStore, configDir: CONFIG_DIR, expectedBinding: key,
+    }) });
+    drainQuotaQueue();
+  }
+  const refreshing = quotaJobs.has(key);
+  if (!current && !refreshing && !official) return null;
+  return { ...(current || { ...empty, status: refreshing ? 'pending' : 'unavailable' }),
+    refreshing, canRefresh: true, retryAfterMs: refreshing ? 1000 : null };
+}
+
 function getNativeProviderManagementContext() {
   return import('../lib/provider-runtime/index.mjs').then(({
     createNativeProviderRegistry,
@@ -1172,6 +1224,32 @@ export async function handleControlRoutes({
     return true;
   }
 
+  if ((pathname === '/api/native-providers/quotas' && req.method === 'GET')
+      || (pathname === '/api/native-providers/quotas/refresh' && req.method === 'POST')) {
+    if (authSession?.role !== 'owner') {
+      writeJson(res, 403, { error: 'Owner access required' });
+      return true;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const context = await getNativeProviderManagementContext();
+      const profiles = await context.registry.listProviderProfiles();
+      const options = { force: req.method === 'POST', auto: parsedUrl.query?.auto === '1' };
+      const quotas = Object.create(null);
+      await Promise.all(profiles.map(async provider => {
+        try {
+          quotas[provider.id] = await readQuota(context, provider, options);
+        } catch {
+          quotas[provider.id] = { status: 'error', windows: [], error: { code: 'quota_error' } };
+        }
+      }));
+      writeJson(res, 200, { nativeRuntime: true, quotas });
+    } catch (error) {
+      writeJson(res, 502, { error: 'Failed to query provider quotas' });
+    }
+    return true;
+  }
+
   const nativeProviderQuotaRefreshMatch = pathname.match(/^\/api\/native-providers\/([^/]+)\/quota\/refresh$/);
   const nativeProviderQuotaMatch = pathname.match(/^\/api\/native-providers\/([^/]+)\/quota$/);
   if ((nativeProviderQuotaRefreshMatch && req.method === 'POST')
@@ -1184,14 +1262,7 @@ export async function handleControlRoutes({
     try {
       const context = await getNativeProviderManagementContext();
       const providerId = decodeURIComponent((nativeProviderQuotaRefreshMatch || nativeProviderQuotaMatch)[1]);
-      // The old agy-control token is a migration source only.  Ensure a legacy
-      // install is imported before resolving the requested profile, then use
-      // the registry/SecretStore path just like every other provider.
-      await migrateLegacyAgyProvider({
-        registry: context.registry,
-        secretStore: context.secretStore,
-      }).catch(() => null);
-      let provider = await context.registry.getProviderProfile(providerId);
+      const provider = await context.registry.getProviderProfile(providerId);
       if (!provider) {
         writeJson(res, 404, { error: 'Provider not found' });
         return true;
@@ -1201,21 +1272,16 @@ export async function handleControlRoutes({
         writeJson(res, 404, { error: 'Provider credential profile not found' });
         return true;
       }
-      const quota = req.method === 'POST'
-        ? await context.refreshProviderQuota({
-          provider,
-          authProfile,
-          secretStore: context.secretStore,
-          quotaStore: context.quotaStore,
-        })
-        : await context.quotaStore.get(providerId);
+      const quota = await readQuota(context, provider, {
+        single: true, force: req.method === 'POST', auto: parsedUrl.query?.auto === '1',
+      });
       writeJson(res, 200, {
         nativeRuntime: true,
         providerId,
         quota: quota || null,
       });
     } catch (error) {
-      writeJson(res, 502, { error: error?.message || 'Failed to query provider quota' });
+      writeJson(res, 502, { error: 'Failed to query provider quota' });
     }
     return true;
   }
