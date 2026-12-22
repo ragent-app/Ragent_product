@@ -24,6 +24,7 @@ const AUTH_HOSTS = new Set([
   "ragent.agentoncloud.com",
   "ragent.andyscodexagent.cyou",
 ]);
+const MANUAL_DOWNLOAD_URL = "https://www.agentoncloud.com/downloads";
 
 let mainWindow = null;
 let pollTimer = null;
@@ -129,13 +130,27 @@ function createTray() {
   }
 }
 
-async function queryUpdate() {
-  const metadataDir = path.resolve(app.getAppPath(), process.platform === "linux" ? "../../../app" : process.platform === "darwin" ? "../../../../app" : process.platform === "win32" ? "../.." : "../../..");
+function resolveMetadataDir() {
+  return path.resolve(app.getAppPath(), process.platform === "linux" ? "../../../app" : process.platform === "darwin" ? "../../../../app" : process.platform === "win32" ? "../.." : "../../..");
+}
+
+async function readInstalledIdentity() {
+  const metadataDir = resolveMetadataDir();
   let currentVersion = (await fs.readFile(path.join(metadataDir, ".ragent-package-version"), "utf8")).trim();
   if (process.platform !== "win32") currentVersion = currentVersion.split("+")[0];
-  const currentCommit = await fs.readFile(path.join(metadataDir, ".ragent-source-commit"), "utf8").catch(() => "");
-  const currentBuild = await fs.readFile(path.join(metadataDir, ".ragent-package-build"), "utf8").catch(() => "");
+  const currentCommit = (await fs.readFile(path.join(metadataDir, ".ragent-source-commit"), "utf8").catch(() => "")).trim();
+  const currentBuild = (await fs.readFile(path.join(metadataDir, ".ragent-package-build"), "utf8").catch(() => "")).trim();
+  return { metadataDir, currentVersion, currentCommit, currentBuild };
+}
+
+async function queryUpdate() {
+  const { currentVersion, currentCommit, currentBuild } = await readInstalledIdentity();
   return updateCheck.check(currentVersion, undefined, { currentCommit, currentBuild });
+}
+
+function publishUpdate(state) {
+  updateState = autoUpdate.mergeUpdateState(updateState, state);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:update-state", updateState);
 }
 
 async function refreshUpdate() {
@@ -143,9 +158,10 @@ async function refreshUpdate() {
   if (updatePending) return updatePending;
   updatePending = (async () => {
     try {
-      updateState = { status: "ready", ...(await queryUpdate()) };
+      const next = { status: "ready", ...(await queryUpdate()) };
+      updateState = autoUpdate.mergeUpdateState(updateState, next);
     } catch {
-      updateState = { status: "error" };
+      if (updateState.status !== "installError") updateState = { status: "error" };
     }
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:update-state", updateState);
     return updateState;
@@ -153,25 +169,81 @@ async function refreshUpdate() {
   return updatePending;
 }
 
-function publishUpdate(state) {
-  updateState = { ...updateState, ...state };
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:update-state", updateState);
+function openManualDownload() {
+  const downloadDestination = updateState && updateCheck.releaseAssetUrl(updateState.downloadUrl)
+    ? updateState.downloadUrl
+    : MANUAL_DOWNLOAD_URL;
+  return shell.openExternal(downloadDestination).then(() => true).catch(() => {
+    reportExternalOpenFailure("manual-download");
+    return false;
+  });
+}
+
+function formatUpdateStamp() {
+  return new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+}
+
+function publishResultError(result) {
+  publishUpdate({
+    status: "installError",
+    errorPhase: result.phase || result.errorPhase || "install",
+    errorCode: result.errorCode || "installation-failed",
+    errorMessage: result.errorMessage || "",
+    ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
+    logPath: result.logPath || "",
+    installerLogPath: result.installerLogPath || "",
+  });
 }
 
 async function readUpdateResult(attempt = 0) {
   if (typeof app.getPath !== "function") return;
-  const resultFile = path.join(app.getPath("userData"), "ragent-update-result.json");
+  const userData = app.getPath("userData");
+  const resultFile = path.join(userData, "ragent-update-result.json");
   try {
     const result = JSON.parse(await fs.readFile(resultFile, "utf8"));
     if (result.status === "pending" && attempt < 120) {
       setTimeout(() => void readUpdateResult(attempt + 1), 2000);
-    } else if (result.status === "installed" || result.status === "failed") {
-      publishUpdate({ status: result.status === "installed" ? "installed" : "installError" });
-      if (result.status === "installed" && /^[a-f0-9]{64}$/.test(result.digest || "")) {
-        try { await autoUpdate.clearCachedPackage(path.join(app.getPath("userData"), "ragent-update-cache"), result.digest); }
+      return;
+    }
+    if (result.status === "installed") {
+      const actual = await readInstalledIdentity().catch(() => ({ currentVersion: "", currentBuild: "", currentCommit: "" }));
+      const verification = autoUpdate.verifyInstalledIdentity({
+        actualVersion: actual.currentVersion,
+        actualBuild: actual.currentBuild,
+        actualCommit: actual.currentCommit,
+        targetVersion: result.targetVersion || "",
+        targetBuild: result.targetBuild || "",
+        targetCommit: result.targetCommit || "",
+      });
+      if (!verification.ok) {
+        const mismatchRecord = {
+          ...result,
+          status: "failed",
+          phase: "post-verify",
+          errorCode: "post-verify-mismatch",
+          errorMessage: verification.reason,
+          installedVersion: actual.currentVersion,
+          installedBuild: actual.currentBuild,
+          installedCommit: actual.currentCommit,
+          timestamp: new Date().toISOString(),
+        };
+        await fs.writeFile(resultFile, JSON.stringify(mismatchRecord), { mode: 0o600 }).catch(() => {});
+        publishResultError(mismatchRecord);
+        return;
+      }
+      const digest = /^[a-f0-9]{64}$/.test(result.digest || "") ? result.digest : (/^[a-f0-9]{64}$/.test(result.targetDigest || "") ? result.targetDigest : "");
+      if (digest) {
+        try { await autoUpdate.clearCachedPackage(path.join(userData, "ragent-update-cache"), digest); }
         catch { if (attempt < 120) setTimeout(() => void readUpdateResult(attempt + 1), 2000); return; }
       }
+      const historyFile = path.join(userData, "last-update-result.json");
+      await fs.writeFile(historyFile, JSON.stringify({ ...result, status: "installed", verifiedAt: new Date().toISOString() }), { mode: 0o600 }).catch(() => {});
       await fs.unlink(resultFile).catch(() => {});
+      publishUpdate({ status: "installed", clearError: true });
+      return;
+    }
+    if (result.status === "failed") {
+      publishResultError(result);
     }
   } catch { /* No previous update result. */ }
 }
@@ -180,34 +252,126 @@ async function installUpdate() {
   if (installationPending) return false;
   if (!updateState.updateAvailable || !updateCheck.releaseAssetUrl(updateState.downloadUrl)) return false;
   installationPending = (async () => {
-    let resultFile;
+    let resultFile = "";
+    let logFile = "";
+    let installerLogFile = "";
+    let targetVersion = "";
+    let targetBuild = "";
+    let targetCommit = "";
+    let targetDigest = "";
     try {
-      publishUpdate({ status: "checking" });
+      publishUpdate({ status: "checking", clearError: true });
       const latest = await queryUpdate();
-      if (!latest.updateAvailable) { publishUpdate({ ...latest, status: "ready" }); return; }
-      publishUpdate({ ...latest });
+      if (!latest.updateAvailable) { publishUpdate({ ...latest, status: "ready", clearError: true }); return; }
+      publishUpdate({ ...latest, clearError: true });
+      if (latest.manualUpdateRequired) {
+        publishUpdate({ ...latest, status: "ready", clearError: true });
+        await openManualDownload();
+        return;
+      }
+      const userData = app.getPath("userData");
+      const logsDir = path.join(userData, "logs");
+      await fs.mkdir(logsDir, { recursive: true, mode: 0o700 });
+      await autoUpdate.pruneUpdateLogs(logsDir, 10);
+      const stamp = `${formatUpdateStamp()}-${Math.random().toString(16).slice(2, 8)}`;
+      logFile = path.join(logsDir, `auto-update-${stamp}.log`);
+      installerLogFile = process.platform === "win32" ? path.join(logsDir, `ragent-setup-${stamp}.log`) : "";
+      targetVersion = String(updateState.latestVersion || "").replace(/^v/i, "");
+      targetBuild = String(updateState.targetBuild || "");
+      targetCommit = String(updateState.targetCommit || "");
+      targetDigest = String(updateState.packageSha256 || "");
+      resultFile = path.join(userData, "ragent-update-result.json");
+      const pendingBase = {
+        schemaVersion: 1,
+        platform: process.platform,
+        targetVersion,
+        targetBuild,
+        targetCommit,
+        digest: targetDigest,
+        logPath: logFile,
+        installerLogPath: installerLogFile,
+      };
+      await fs.writeFile(resultFile, JSON.stringify({ ...pendingBase, status: "pending", phase: "downloading", timestamp: new Date().toISOString() }), { mode: 0o600 });
       publishUpdate({ status: "downloading", progress: 0 });
-      const downloaded = await autoUpdate.downloadPackage(updateState, { cacheRoot: path.join(app.getPath("userData"), "ragent-update-cache"), onProgress: (bytes, total) => publishUpdate({ status: "downloading", progress: total ? Math.floor(bytes * 100 / total) : null }) });
+      const downloaded = await autoUpdate.downloadPackage(updateState, { cacheRoot: path.join(userData, "ragent-update-cache"), onProgress: (bytes, total) => publishUpdate({ status: "downloading", progress: total ? Math.floor(bytes * 100 / total) : null }) });
       publishUpdate({ status: "waiting" });
-      const metadataDir = path.resolve(app.getAppPath(), process.platform === "linux" ? "../../../app" : process.platform === "darwin" ? "../../../../app" : process.platform === "win32" ? "../.." : "../../..");
+      const metadataDir = resolveMetadataDir();
       const appRoot = process.platform === "darwin" ? path.resolve(metadataDir, "../../..") : metadataDir;
-      resultFile = path.join(app.getPath("userData"), "ragent-update-result.json");
-      await fs.writeFile(resultFile, '{"status":"pending"}\n', { mode: 0o600 });
-      const result = await autoUpdate.startInstaller({ ...downloaded, appRoot, executable: process.execPath, resultFile, packageSha256: updateState.packageSha256, servicePort: Number(configuredPort),
-        onStatus: status => publishUpdate({ status }), onReadyToQuit: () => app.quit() });
-      if (result.installed) { await fs.writeFile(resultFile, JSON.stringify({ status: "installed", digest: updateState.packageSha256 }), { mode: 0o600 }); await autoUpdate.clearCachedPackage(path.join(app.getPath("userData"), "ragent-update-cache"), updateState.packageSha256).catch(() => {}); publishUpdate({ status: "installed" }); app.relaunch(); app.quit(); }
+      await fs.writeFile(resultFile, JSON.stringify({ ...pendingBase, status: "pending", phase: "handoff", timestamp: new Date().toISOString() }), { mode: 0o600 });
+      const result = await autoUpdate.startInstaller({
+        ...downloaded,
+        appRoot,
+        executable: process.execPath,
+        resultFile,
+        packageSha256: targetDigest,
+        servicePort: Number(configuredPort),
+        targetVersion,
+        targetBuild,
+        targetCommit,
+        logFile,
+        installerLogFile,
+        onStatus: status => publishUpdate({ status }),
+        onReadyToQuit: () => app.quit(),
+      });
+      if (result.installed) {
+        await fs.writeFile(resultFile, JSON.stringify({ ...pendingBase, status: "installed", phase: "installed", verifiedInfo: result.verifiedInfo || null, timestamp: new Date().toISOString() }), { mode: 0o600 });
+        publishUpdate({ status: "installed", clearError: true });
+        if (process.platform === "linux") {
+          const relaunchArgs = [...process.argv.slice(1).filter((arg) => arg !== "--ragent-post-update-relaunch"), "--ragent-post-update-relaunch"];
+          if (typeof app.releaseSingleInstanceLock === "function") app.releaseSingleInstanceLock();
+          app.relaunch({ args: relaunchArgs });
+        } else {
+          app.relaunch();
+        }
+        app.quit();
+      }
     } catch (error) {
       console.error("Ragent update failed:", error.message);
-      publishUpdate({ status: "installError" });
-      if (resultFile) await fs.unlink(resultFile).catch(() => {});
+      const failureRecord = {
+        schemaVersion: 1,
+        platform: process.platform,
+        status: "failed",
+        phase: error.phase || "install",
+        errorCode: error.code || error.message || "installation-failed",
+        errorMessage: error.message || "installation-failed",
+        ...(error.exitCode !== undefined ? { exitCode: error.exitCode } : {}),
+        logPath: error.logFile || logFile,
+        installerLogPath: error.installerLogFile || installerLogFile,
+        targetVersion,
+        targetBuild,
+        targetCommit,
+        digest: targetDigest,
+        timestamp: new Date().toISOString(),
+      };
+      if (resultFile) await fs.writeFile(resultFile, JSON.stringify(failureRecord), { mode: 0o600 }).catch(() => {});
+      publishResultError(failureRecord);
     }
   })().finally(() => { installationPending = null; });
   return true;
 }
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+function acquireSingleInstanceLock() {
+  if (app.requestSingleInstanceLock()) return Promise.resolve(true);
+  if (process.platform !== "linux" || !process.argv.includes("--ragent-post-update-relaunch")) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    let attempts = 0;
+    const tryLock = () => {
+      attempts += 1;
+      if (app.requestSingleInstanceLock()) return resolve(true);
+      if (attempts >= 15) return resolve(false);
+      setTimeout(tryLock, 200);
+    };
+    setTimeout(tryLock, 200);
+  });
+}
+
+void acquireSingleInstanceLock().then((locked) => {
+  if (!locked) {
+    app.quit();
+    return;
+  }
   app.on("second-instance", () => {
     showMainWindow();
     if (!managerLoaded && !serviceStartPromise && getServiceManager()) {
@@ -225,18 +389,18 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     app.setAppUserModelId("com.ragent.desktop-manager");
     createMainWindow();
     createTray();
+    await readUpdateResult();
     void refreshUpdate();
-    void readUpdateResult();
     updateTimer = setInterval(() => void refreshUpdate(), 6 * 60 * 60 * 1000);
   });
 
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => { quitting = true; });
-}
+});
 
 function isLocalServiceUrl(value) {
   try {
@@ -361,6 +525,19 @@ function createMainWindow() {
   ipcMain.handle("desktop:update-open", async (event) => {
     if (event.sender !== mainWindow?.webContents || !updateState.updateAvailable || !updateCheck.releaseAssetUrl(updateState.downloadUrl)) return false;
     return installUpdate();
+  });
+  ipcMain.handle("desktop:update-open-download", async (event) => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    return openManualDownload();
+  });
+  ipcMain.handle("desktop:update-dismiss-error", async (event) => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    if (typeof app.getPath === "function") {
+      await fs.unlink(path.join(app.getPath("userData"), "ragent-update-result.json")).catch(() => {});
+    }
+    publishUpdate({ status: "ready", clearError: true });
+    await refreshUpdate();
+    return true;
   });
   ipcMain.handle("desktop:write-text", async (event, value) => {
     if (event.sender !== mainWindow?.webContents || typeof value !== "string") return false;

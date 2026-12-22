@@ -17,4 +17,16 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/ragent/start-service</annotate>
   </action>
+  <action id="com.agentoncloud.ragent.apply-update">
+    <description>Update Ragent application package</description>
+    <description xml:lang="zh_CN">更新 Ragent 应用程序包</description>
+    <message>Authentication is required to install the Ragent update</message>
+    <message xml:lang="zh_CN">需要管理员权限以安装 Ragent 更新</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/opt/ragent/Desktop/resources/app/update-linux.sh</annotate>
+  </action>
 </policyconfig>

@@ -25,13 +25,19 @@ internal static class RagentSetup {
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragent";
     private static bool quiet;
     private static string ownerSid;
+    private static string logFile;
 
     [STAThread] private static int Main(string[] args) {
         string temp = null;
         try {
             quiet = Has(args, "/quiet") || Has(args, "/q") || Has(args, "/qn") || Has(args, "/passive") || Has(args, "/qb");
-            if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+            logFile = ResolveLogFile(args);
+            Log("Ragent Setup starting quiet=" + quiet);
+            if (new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)) {
+                Log("Refusing elevated invocation");
+                try { SetStatus("elevated-not-supported", 1); } catch (Exception) {}
                 throw new InvalidOperationException("Run Ragent Setup without administrator elevation. Windows Installer will request approval for the service when needed.");
+            }
             ownerSid = WindowsIdentity.GetCurrent().User.Value;
             temp = Path.Combine(Path.GetTempPath(), "Ragent-setup-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
@@ -53,15 +59,19 @@ internal static class RagentSetup {
                 return a == 3010 || b == 3010 ? 3010 : 0;
             }
             int user = RunInstall(desktop, args, false);
+            Log("Desktop MSI exit code: " + user);
             if (!Succeeded(user)) {
+                try { SetStatus("desktop-install-failed", user); } catch (Exception) {}
                 if (user != 1602) Report("The desktop installation did not finish. Run Ragent Setup again to retry.");
                 return user;
             }
             RegisterSetup(machine, desktop);
             SetStatus("installing-service", 0);
             int service = RunInstall(machine, args, true);
+            Log("Machine MSI exit code: " + service);
             if (!Succeeded(service)) {
-                SetStatus("service-install-failed", service);
+                SetStatus("desktop-updated-service-failed", service);
+                Log("Split state detected: desktop=" + user + " machine=" + service);
                 Report("The desktop was installed or updated, but the service installation did not finish. Run Ragent Setup again to complete or repair the installation.");
                 return service;
             }
@@ -73,8 +83,25 @@ internal static class RagentSetup {
             }
             SetStatus("installed", 0);
             return user == 3010 || service == 3010 ? 3010 : 0;
-        } catch (Exception error) { Report("Ragent Setup could not finish. Run it again to retry.\n\n" + error.Message); return 1; }
+        } catch (Exception error) { Log("Setup exception: " + error); Report("Ragent Setup could not finish. Run it again to retry.\n\n" + error.Message); return 1; }
         finally { if (temp != null) try { Directory.Delete(temp, true); } catch (IOException) {} catch (UnauthorizedAccessException) {} }
+    }
+    private static string ResolveLogFile(string[] args) {
+        foreach (string a in args) {
+            if (a != null && a.StartsWith("/log=", StringComparison.OrdinalIgnoreCase) && a.Length > 5) {
+                string candidate = a.Substring(5).Trim('"');
+                if (!String.IsNullOrWhiteSpace(candidate)) return candidate;
+            }
+        }
+        return Path.Combine(Path.GetTempPath(), "Ragent-setup-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + ".log");
+    }
+    private static void Log(string message) {
+        try {
+            if (String.IsNullOrWhiteSpace(logFile)) return;
+            string parent = Path.GetDirectoryName(logFile);
+            if (!String.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            File.AppendAllText(logFile, "[" + DateTime.UtcNow.ToString("o") + "] " + message + Environment.NewLine, Encoding.UTF8);
+        } catch (Exception) {}
     }
     private static bool Has(string[] args, string value) { foreach (string a in args) if (String.Equals(a, value, StringComparison.OrdinalIgnoreCase)) return true; return false; }
     private static bool Succeeded(int code) { return code == 0 || code == 3010; }
@@ -119,6 +146,10 @@ internal static class RagentSetup {
     }
     private static int RunInstall(string msi, string[] args, bool machine) {
         var command = new StringBuilder("/i ").Append(Quote(msi)).Append(" /norestart ARPSYSTEMCOMPONENT=1");
+        if (!String.IsNullOrWhiteSpace(logFile)) {
+            string msiLog = logFile + (machine ? ".machine.msi.log" : ".desktop.msi.log");
+            command.Append(" /l*v ").Append(Quote(msiLog));
+        }
         if (!machine) command.Append(" RAGENT_INPLACE_UPDATE=1");
         if (MsiQueryProductState(Property(msi, "ProductCode")) == 5) command.Append(" REINSTALL=ALL REINSTALLMODE=vomus");
         if (machine) command.Append(" /passive ").Append(Quote("RAGENT_OWNER_SID=" + ownerSid));

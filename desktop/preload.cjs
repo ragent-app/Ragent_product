@@ -6,6 +6,8 @@ contextBridge.exposeInMainWorld("ragentDesktop", Object.freeze({
   getUpdateState: () => ipcRenderer.invoke("desktop:update-get"),
   checkForUpdates: () => ipcRenderer.invoke("desktop:update-check"),
   openUpdate: () => ipcRenderer.invoke("desktop:update-open"),
+  openManualDownload: () => ipcRenderer.invoke("desktop:update-open-download"),
+  dismissUpdateError: () => ipcRenderer.invoke("desktop:update-dismiss-error"),
   onUpdateState: (listener) => {
     if (typeof listener !== "function") return () => {};
     const handler = (_event, state) => listener(state);

@@ -18,6 +18,8 @@
   const currentVersion = doc.getElementById("desktopManagerCurrentVersion");
   const latestVersion = doc.getElementById("desktopManagerLatestVersion");
   const updateStatus = doc.getElementById("desktopManagerUpdateStatus");
+  const updateDetail = doc.getElementById("desktopManagerUpdateDetail");
+  const manualDownloadButton = doc.getElementById("desktopManagerManualDownloadBtn");
   const pairingPanel = doc.getElementById("desktopManagerPairingPanel");
   const pairingButton = doc.getElementById("desktopManagerStartPairingBtn");
   const externalStatus = doc.getElementById("desktopManagerExternalStatus");
@@ -130,12 +132,32 @@
     if (currentVersion) currentVersion.textContent = state.currentVersion || "—";
     if (latestVersion) latestVersion.textContent = state.latestVersion || "—";
     const busy = ["downloading", "waiting", "installing"].includes(state.status);
-    if (updateButton) { updateButton.hidden = !state.updateAvailable; updateButton.disabled = busy; }
+    const manualRequired = Boolean(state.manualUpdateRequired);
+    if (updateButton) { updateButton.hidden = !state.updateAvailable || manualRequired; updateButton.disabled = busy; }
     if (checkButton) checkButton.disabled = state.status === "checking" || busy;
+    if (manualDownloadButton) manualDownloadButton.hidden = !(state.status === "installError" || manualRequired);
     if (updateStatus) {
-      const key = ["checking", "error", "downloading", "waiting", "installing", "installed", "installError"].includes(state.status) ? state.status : state.buildChanged ? "buildChanged" : state.updateAvailable ? "available" : state.buildIdentityUnavailable ? "buildUnknown" : "current";
-      const fallback = { checking: "Checking for updates…", error: "Could not check for updates. Please try again.", available: "A new version is available.", buildChanged: "The published build differs from this installation.", buildUnknown: "The published build could not be compared with this installation.", current: "You are up to date.", downloading: "Downloading update…", waiting: "Waiting for running tasks to finish…", installing: "Installing update…", installed: "Update installed. Restarting…", installError: "Update failed. Please retry or download the installer from the website." };
+      const key = state.status === "installError" ? "installError"
+        : ["checking", "error", "downloading", "waiting", "installing", "installed"].includes(state.status) ? state.status
+          : manualRequired ? "manualRequired"
+            : state.buildChanged ? "buildChanged"
+              : state.updateAvailable ? "available"
+                : state.buildIdentityUnavailable ? "buildUnknown"
+                  : "current";
+      const fallback = { checking: "Checking for updates…", error: "Could not check for updates. Please try again.", available: "A new version is available.", manualRequired: "This version requires manual update from the website.", buildChanged: "The published build differs from this installation.", buildUnknown: "The published build could not be compared with this installation.", current: "You are up to date.", downloading: "Downloading update…", waiting: "Waiting for running tasks to finish…", installing: "Installing update…", installed: "Update installed. Restarting…", installError: "Update failed. Please retry or download the installer from the website." };
       updateStatus.textContent = translate(`desktopManager.updateStatus.${key}`, fallback[key]) + (key === "downloading" && Number.isInteger(state.progress) ? ` ${state.progress}%` : "");
+    }
+    if (updateDetail) {
+      const parts = [];
+      if (state.status === "installError") {
+        if (state.errorPhase) parts.push(`phase=${state.errorPhase}`);
+        if (state.errorCode) parts.push(`code=${state.errorCode}`);
+        if (state.exitCode !== undefined && state.exitCode !== null) parts.push(`exit=${state.exitCode}`);
+        if (state.logPath) parts.push(`log=${state.logPath}`);
+        if (state.installerLogPath) parts.push(`setupLog=${state.installerLogPath}`);
+      }
+      updateDetail.textContent = parts.join(" · ");
+      updateDetail.hidden = parts.length === 0;
     }
   }
   root.ragentDesktop?.onUpdateState?.(renderUpdate);
@@ -143,6 +165,9 @@
   checkButton?.addEventListener("click", async () => {
     renderUpdate({ status: "checking" });
     try { renderUpdate(await root.ragentDesktop.checkForUpdates()); } catch { renderUpdate({ status: "error" }); }
+  });
+  manualDownloadButton?.addEventListener("click", async () => {
+    try { await root.ragentDesktop?.openManualDownload?.(); } catch {}
   });
   updateButton?.addEventListener("click", async () => {
     try { if (await root.ragentDesktop.openUpdate()) return; } catch {}

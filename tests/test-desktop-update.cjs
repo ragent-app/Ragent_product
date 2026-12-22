@@ -82,6 +82,20 @@ const asset = { name: "Ragent-1.2.3-windows-x64-setup.exe", browser_download_url
   assert.equal((await check("1.2.3", malformed, { currentCommit: olderCommit })).buildIdentityUnavailable, true);
   const duplicateMarker = async () => ({ ok: true, json: async () => [{ tag_name: "v1.2.3", body: (`<!-- ragent-build:0.0.24:${publishedCommit}:sha256:${digest} -->`).repeat(2), assets: [{ ...asset, digest: `sha256:${digest}` }] }] });
   assert.equal((await check("1.2.3", duplicateMarker, { currentCommit: olderCommit })).buildIdentityUnavailable, true);
+  // targetBuild / targetCommit propagation and ragent-min-auto-update safeguard
+  const withBuild = await check("1.2.2", labeled, { currentCommit: olderCommit, currentBuild: "0.0.23" });
+  assert.equal(withBuild.targetBuild, "0.0.24");
+  assert.equal(withBuild.targetCommit, publishedCommit);
+  assert.equal(withBuild.manualUpdateRequired, undefined);
+  const minAutoBody = `<!-- ragent-build:1.0.96:${publishedCommit}:sha256:${digest} --><!-- ragent-min-auto-update:windows:0.2.5 --><!-- ragent-min-auto-update:win32:0.2.4 --><!-- ragent-min-auto-update:macos:0.3.0 -->`;
+  const minAutoFetch = async () => ({ ok: true, json: async () => [{ tag_name: "v0.2.5", body: minAutoBody, assets: [{ ...asset, name: "Ragent-0.2.5-windows-x64-setup.exe", browser_download_url: "https://github.com/ragent-app/Ragent_product/releases/download/v0.2.5/Ragent-0.2.5-windows-x64-setup.exe", digest: `sha256:${digest}` }] }] });
+  const belowMin = await check("0.2.4", minAutoFetch);
+  assert.equal(belowMin.manualUpdateRequired, true);
+  assert.equal(belowMin.minAutoUpdateVersion, "0.2.5");
+  const atMin = await check("0.2.5", minAutoFetch, { currentCommit: publishedCommit, currentBuild: "1.0.96" });
+  assert.equal(atMin.manualUpdateRequired, undefined);
+  const linuxOnlyMin = async () => ({ ok: true, json: async () => [{ tag_name: "v0.2.5", body: `<!-- ragent-min-auto-update:linux:0.2.5 -->`, assets: [{ ...asset, name: "Ragent-0.2.5-windows-x64-setup.exe", browser_download_url: "https://github.com/ragent-app/Ragent_product/releases/download/v0.2.5/Ragent-0.2.5-windows-x64-setup.exe" }] }] });
+  assert.equal((await check("0.2.4", linuxOnlyMin)).manualUpdateRequired, undefined);
   await assert.rejects(check("unknown", fetcher));
   await assert.rejects(check("1.0.0", async () => ({ ok: false })));
   console.log("desktop update checks passed");

@@ -4,10 +4,82 @@ const path = require("node:path");
 const os = require("node:os");
 const { createHash } = require("node:crypto");
 const { spawn } = require("node:child_process");
-const { createReadStream } = require("node:fs");
-const { releaseAssetUrl } = require("./update-check.cjs");
+const { createWriteStream, createReadStream } = require("node:fs");
+const { releaseAssetUrl, version: parseVersion, compare: compareVersions } = require("./update-check.cjs");
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_STDERR_TAIL = 4096;
 const HOSTS = new Set(["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com"]);
+const ERROR_FIELDS = ["errorPhase", "errorCode", "errorMessage", "exitCode", "logPath", "installerLogPath"];
+
+function normalizeMarkerVersion(value) {
+  return String(value || "").trim().replace(/^v/i, "").split("+")[0];
+}
+
+function verifyInstalledIdentity({ actualVersion = "", actualBuild = "", actualCommit = "", targetVersion = "", targetBuild = "", targetCommit = "" } = {}) {
+  const normTargetVer = normalizeMarkerVersion(targetVersion);
+  const normActualVer = normalizeMarkerVersion(actualVersion);
+  if (normTargetVer) {
+    if (!normActualVer) return { ok: false, reason: "missing-installed-version" };
+    const tv = parseVersion(normTargetVer);
+    const av = parseVersion(normActualVer);
+    if (tv && av ? compareVersions(tv, av) !== 0 : normTargetVer !== normActualVer) {
+      return { ok: false, reason: `version-mismatch:${normActualVer}!=${normTargetVer}` };
+    }
+  }
+  const normTargetBuild = normalizeMarkerVersion(targetBuild);
+  const normActualBuild = normalizeMarkerVersion(actualBuild);
+  if (normTargetBuild && normActualBuild) {
+    const tb = parseVersion(normTargetBuild);
+    const ab = parseVersion(normActualBuild);
+    if (tb && ab ? compareVersions(tb, ab) !== 0 : normTargetBuild !== normActualBuild) {
+      return { ok: false, reason: `build-mismatch:${normActualBuild}!=${normTargetBuild}` };
+    }
+  }
+  const normTargetCommit = String(targetCommit || "").trim().toLowerCase();
+  const normActualCommit = String(actualCommit || "").trim().toLowerCase();
+  if (normTargetCommit && normActualCommit) {
+    if (normTargetCommit !== normActualCommit) {
+      return { ok: false, reason: `commit-mismatch:${normActualCommit.slice(0, 8)}!=${normTargetCommit.slice(0, 8)}` };
+    }
+  }
+  return { ok: true };
+}
+
+function mergeUpdateState(currentState, incomingState) {
+  const current = currentState && typeof currentState === "object" ? currentState : {};
+  if (!incomingState || typeof incomingState !== "object") return current;
+  const clearError = incomingState.clearError === true || ["downloading", "waiting", "installing", "installed"].includes(incomingState.status);
+  const next = { ...current, ...incomingState };
+  delete next.clearError;
+  if (current.status === "installError" && incomingState.status === "ready" && !clearError) {
+    next.status = "installError";
+    for (const field of ERROR_FIELDS) {
+      if (current[field] !== undefined && incomingState[field] === undefined) next[field] = current[field];
+    }
+  } else if (clearError) {
+    for (const field of ERROR_FIELDS) delete next[field];
+  }
+  return next;
+}
+
+async function pruneUpdateLogs(logsDir, maxFiles = 10) {
+  try {
+    const entries = await fs.readdir(logsDir);
+    const logs = [];
+    for (const name of entries) {
+      if (!/^auto-update-.*\.log$/.test(name)) continue;
+      const fullPath = path.join(logsDir, name);
+      const stat = await fs.stat(fullPath).catch(() => null);
+      if (stat && stat.isFile()) logs.push({ fullPath, mtimeMs: stat.mtimeMs });
+    }
+    logs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const entry of logs.slice(maxFiles)) {
+      await fs.unlink(entry.fullPath).catch(() => {});
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") { /* best-effort log pruning */ }
+  }
+}
 
 function cacheName(digest, platform, arch) {
   if (!/^[a-f0-9]{64}$/.test(digest || "") || !/^(win32|darwin|linux)$/.test(platform) || !/^(x64|arm64)$/.test(arch)) throw Error("invalid-cache-identity");
@@ -28,8 +100,8 @@ async function matchingPackage(file, info) {
     return hash.digest("hex") === info.packageSha256;
   } catch (error) { if (error.code === "ENOENT") return false; throw error; }
 }
-async function downloadPackage(info, { fetchImpl = fetch, tempRoot = os.tmpdir(), cacheRoot = path.join(tempRoot, "ragent-update-cache"), onProgress = () => {}, platform = process.platform, arch = process.arch } = {}) {
-  if (!releaseAssetUrl(info.downloadUrl, platform, arch) || !/^[a-f0-9]{64}$/.test(info.packageSha256 || "")) throw Error("missing-verified-release-metadata");
+async function downloadPackage(info, { fetchImpl = fetch, tempRoot = os.tmpdir(), cacheRoot = path.join(tempRoot, "ragent-update-cache"), onProgress = () => {}, platform = process.platform, arch = process.arch, target } = {}) {
+  if (!releaseAssetUrl(info.downloadUrl, platform, arch, target) || !/^[a-f0-9]{64}$/.test(info.packageSha256 || "")) throw Error("missing-verified-release-metadata");
   if (platform === "win32" && !new URL(info.downloadUrl).pathname.toLowerCase().endsWith("-setup.exe")) throw Error("unsupported-windows-installer");
   if (info.packageSize != null && (!Number.isSafeInteger(info.packageSize) || info.packageSize <= 0 || info.packageSize > MAX_BYTES)) throw Error("invalid-package-size");
   await fs.mkdir(cacheRoot, { recursive: true, mode: 0o700 });
@@ -75,28 +147,142 @@ async function downloadPackage(info, { fetchImpl = fetch, tempRoot = os.tmpdir()
   } catch (error) { if (handle) await handle.close().catch(() => {}); await fs.rm(staging, { recursive: true, force: true }).catch(() => {}); throw error; }
 }
 
-async function startInstaller({ file, directory, appRoot, executable, resultFile, packageSha256, servicePort = 7690, onStatus = () => {}, onReadyToQuit = () => {}, platform = process.platform, spawnImpl = spawn }) {
+function parseProtocolJson(line, prefix) {
+  if (!line.startsWith(prefix)) return null;
+  const payload = line.slice(prefix.length).trim();
+  if (!payload) return {};
+  try {
+    const parsed = JSON.parse(payload);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch { return {}; }
+}
+
+async function startInstaller({ file, directory, appRoot, executable, resultFile, packageSha256, servicePort = 7690, targetVersion = "", targetBuild = "", targetCommit = "", logFile = "", installerLogFile = "", onStatus = () => {}, onReadyToQuit = () => {}, platform = process.platform, spawnImpl = spawn }) {
   if (!/^[a-f0-9]{64}$/.test(packageSha256 || "")) throw Error("missing-verified-release-metadata");
   const script = platform === "win32" ? "update-windows.ps1" : platform === "darwin" ? "update-macos.sh" : "update-linux.sh";
-  const copied = path.join(directory, script);
-  await fs.copyFile(path.join(__dirname, script), copied);
-  const common = [file, appRoot, executable, String(process.pid), resultFile, String(servicePort), packageSha256];
+  const resolvedLogFile = logFile || path.join(directory, "auto-update.log");
+  const resolvedInstallerLogFile = installerLogFile || (platform === "win32" ? path.join(directory, "ragent-setup.log") : "");
+  let copied = "";
+  if (platform !== "linux") {
+    copied = path.join(directory, script);
+    await fs.copyFile(path.join(__dirname, script), copied);
+  }
+  const common = [file, appRoot, executable, String(process.pid), resultFile, String(servicePort), packageSha256, String(targetVersion || ""), String(targetBuild || ""), String(targetCommit || "")];
   let command, args;
-  if (platform === "win32") { command = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"); args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", copied, ...common]; }
-  else if (platform === "darwin") { command = "/bin/bash"; args = [copied, ...common]; }
-  else if (platform === "linux") { command = "/usr/bin/pkexec"; args = ["/opt/ragent/Desktop/resources/app/update-linux.sh", ...common]; }
-  else throw Error("unsupported-platform");
-  const child = spawnImpl(command, args, { detached: platform !== "linux", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-  child.stderr.resume();
-  let ready = false, buffer = "";
-  child.stdout.setEncoding("utf8"); child.stdout.on("data", text => { buffer += text; const lines = buffer.split(/\r?\n/); buffer = lines.pop(); for (const line of lines) {
-    if (line === "RAGENT_WAITING") onStatus("waiting");
-    if (line === "RAGENT_INSTALLING") onStatus("installing");
-    if (line === "RAGENT_READY") { ready = true; onStatus("installing"); onReadyToQuit(); }
-  }});
+  if (platform === "win32") {
+    command = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", copied, ...common, resolvedLogFile, resolvedInstallerLogFile];
+  } else if (platform === "darwin") {
+    command = "/bin/bash";
+    args = [copied, ...common, resolvedLogFile];
+  } else if (platform === "linux") {
+    command = "/usr/bin/pkexec";
+    args = ["/opt/ragent/Desktop/resources/app/update-linux.sh", ...common];
+  } else throw Error("unsupported-platform");
+
+  let logStream = null;
+  try {
+    await fs.mkdir(path.dirname(resolvedLogFile), { recursive: true, mode: 0o700 });
+    logStream = createWriteStream(resolvedLogFile, { flags: "a", mode: 0o600 });
+    logStream.on("error", () => {});
+  } catch { logStream = null; }
+  const writeLog = (label, text) => {
+    if (!logStream) return;
+    logStream.write(`[${new Date().toISOString()}] [${label}] ${text}${text.endsWith("\n") ? "" : "\n"}`);
+  };
+  const closeLog = () => new Promise(done => {
+    if (!logStream || logStream.destroyed) return done();
+    logStream.once("finish", done);
+    logStream.once("error", done);
+    logStream.end();
+  });
+  writeLog("start", `platform=${platform} command=${command} targetVersion=${targetVersion} targetBuild=${targetBuild} targetCommit=${targetCommit}`);
+
+  const child = spawnImpl(command, args, { detached: platform !== "linux", windowsHide: platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+  let ready = false, installing = false, verified = false, verifiedInfo = null, structuredError = null;
+  let stdoutBuffer = "", stderrTail = "";
+  const handleStdoutLine = (rawLine) => {
+    const line = String(rawLine || "").trim();
+    if (!line) return;
+    if (line === "RAGENT_WAITING") { onStatus("waiting"); return; }
+    if (line === "RAGENT_INSTALLING") { installing = true; onStatus("installing"); return; }
+    if (line === "RAGENT_READY") { ready = true; onStatus("installing"); onReadyToQuit(); return; }
+    if (line === "RAGENT_VERIFIED" || line.startsWith("RAGENT_VERIFIED:")) {
+      verified = true;
+      verifiedInfo = line.startsWith("RAGENT_VERIFIED:") ? parseProtocolJson(line, "RAGENT_VERIFIED:") : {};
+      return;
+    }
+    if (line.startsWith("RAGENT_ERROR:")) {
+      structuredError = parseProtocolJson(line, "RAGENT_ERROR:");
+    }
+  };
+  if (child.stdout) {
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", text => {
+      writeLog("stdout", text);
+      stdoutBuffer += text;
+      const lines = stdoutBuffer.split(/\r?\n/);
+      stdoutBuffer = lines.pop();
+      for (const line of lines) handleStdoutLine(line);
+    });
+  }
+  if (child.stderr) {
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", text => {
+      const chunk = String(text || "");
+      writeLog("stderr", chunk);
+      stderrTail = (stderrTail + chunk).slice(-MAX_STDERR_TAIL);
+    });
+  }
+
+  const makeError = (message, code, phase, exitCode, signal) => {
+    const err = Error(message);
+    err.code = code;
+    err.phase = phase;
+    err.exitCode = exitCode;
+    err.signal = signal || null;
+    err.logFile = resolvedLogFile;
+    if (resolvedInstallerLogFile) err.installerLogFile = resolvedInstallerLogFile;
+    if (stderrTail) err.stderrTail = stderrTail;
+    return err;
+  };
+
   return new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", code => { if (platform !== "linux" && ready) return resolve({ handedOff: true }); if (code === 0) resolve({ installed: true }); else reject(Error(code === 126 || code === 127 ? "authorization-cancelled" : "installation-failed")); });
+    let settled = false;
+    child.once("error", async error => {
+      if (settled) return;
+      settled = true;
+      writeLog("error", error.message || String(error));
+      await closeLog();
+      error.logFile = resolvedLogFile;
+      if (resolvedInstallerLogFile) error.installerLogFile = resolvedInstallerLogFile;
+      reject(error);
+    });
+    child.once("exit", async (code, signal) => {
+      if (settled) return;
+      settled = true;
+      if (stdoutBuffer.trim()) handleStdoutLine(stdoutBuffer);
+      writeLog("exit", `code=${code} signal=${signal || "none"} ready=${ready} installing=${installing} verified=${verified}`);
+      await closeLog();
+      if (platform !== "linux") {
+        if (ready) return resolve({ handedOff: true, logFile: resolvedLogFile });
+        if (code === 126 || code === 127) {
+          return reject(makeError("authorization-cancelled", "authorization-cancelled", structuredError?.phase || "handoff", code, signal));
+        }
+        const errCode = code === 0 ? "handoff-failed" : (structuredError?.code || "installation-failed");
+        const errPhase = structuredError?.phase || "handoff";
+        return reject(makeError(structuredError?.message || errCode, errCode, errPhase, code, signal));
+      }
+      if (code === 0 && installing && verified) {
+        return resolve({ installed: true, verified: true, verifiedInfo, logFile: resolvedLogFile });
+      }
+      if (code === 126 || code === 127) {
+        return reject(makeError("authorization-cancelled", "authorization-cancelled", structuredError?.phase || "install", code, signal));
+      }
+      const errCode = code === 0 ? "installation-unverified" : (structuredError?.code || "installation-failed");
+      const errPhase = structuredError?.phase || (installing ? "post-verify" : "install");
+      reject(makeError(structuredError?.message || errCode, errCode, errPhase, code, signal));
+    });
   });
 }
-module.exports = { downloadPackage, startInstaller, clearCachedPackage, MAX_BYTES };
+module.exports = { downloadPackage, startInstaller, clearCachedPackage, verifyInstalledIdentity, mergeUpdateState, pruneUpdateLogs, MAX_BYTES };
