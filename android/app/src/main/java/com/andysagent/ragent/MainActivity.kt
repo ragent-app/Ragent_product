@@ -142,6 +142,9 @@ import com.andysagent.ragent.feature.workbench.GoogleSignInSuccessAction
 import com.andysagent.ragent.feature.workbench.WorkbenchEvent
 import com.andysagent.ragent.feature.workbench.WorkbenchUiState
 import com.andysagent.ragent.feature.workbench.SettingsPage
+import com.andysagent.ragent.feature.workbench.AppUpdatePhase
+import com.andysagent.ragent.update.AppUpdateEngine
+import com.andysagent.ragent.update.AppUpdateEngineFactory
 import com.andysagent.ragent.feature.workbench.WebParityViewModel
 import com.andysagent.ragent.feature.workbench.WebParityViewModelFactory
 import com.andysagent.ragent.feature.workbench.WebParityEvent
@@ -296,6 +299,9 @@ internal fun computerConnectionFailureUi(error: Throwable): ComputerConnectionFa
 @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
 class MainActivity : ComponentActivity() {
     private lateinit var pairingScannerLauncher: androidx.activity.result.ActivityResultLauncher<Intent>
+    private lateinit var playUpdateLauncher: androidx.activity.result.ActivityResultLauncher<androidx.activity.result.IntentSenderRequest>
+    private lateinit var unknownSourcesLauncher: androidx.activity.result.ActivityResultLauncher<Intent>
+    private lateinit var appUpdateEngine: AppUpdateEngine
     private var activePairingOnboarding: PairingOnboardingViewModel? = null
     private var scannerReturnToWelcomeOnFailure by mutableStateOf(false)
     private var pendingScanOutcome by mutableStateOf<Pair<Int, Intent?>?>(null)
@@ -454,6 +460,18 @@ class MainActivity : ComponentActivity() {
             }
             activePairingOnboarding = null
         }
+        playUpdateLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            appUpdateEngine.onActivityResult(this, result.resultCode)
+        }
+        unknownSourcesLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            appUpdateEngine.onUnknownSourcesResult(this)
+        }
+        appUpdateEngine = AppUpdateEngineFactory.create(
+            context = applicationContext,
+            scope = lifecycleScope,
+            playUpdateLauncher = playUpdateLauncher,
+            unknownSourcesLauncher = unknownSourcesLauncher,
+        )
         val transparentSystemBar = SystemBarStyle.auto(
             lightScrim = AndroidColor.TRANSPARENT,
             darkScrim = AndroidColor.TRANSPARENT,
@@ -512,6 +530,11 @@ class MainActivity : ComponentActivity() {
             val appTheme = storedAppTheme ?: AppTheme.System
             val appLanguage = storedAppLanguage ?: AppLanguage.System
             val appLanguageLoaded = storedAppLanguage != null
+            val appUpdateState by appUpdateEngine.state.collectAsStateWithLifecycle()
+            LaunchedEffect(Unit) {
+                delay(2500)
+                appUpdateEngine.checkForUpdates(manual = false)
+            }
             LaunchedEffect(storedAppTheme) {
                 val resolvedTheme = storedAppTheme ?: return@LaunchedEffect
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -2399,6 +2422,10 @@ class MainActivity : ComponentActivity() {
                     },
                     attentionState = attentionState,
                     onAttentionEvent = attention::onEvent,
+                    appUpdateState = appUpdateState,
+                    onCheckAppUpdate = { appUpdateEngine.checkForUpdates(manual = true) },
+                    onStartAppUpdate = { appUpdateEngine.startUpdate(this@MainActivity) },
+                    onCompleteAppUpdate = { appUpdateEngine.completeUpdate() },
                     onAttentionOpenSession = { sessionId ->
                         runtimeScope.launch {
                             tabletChatBinding.bind(app.runtime.sessions.delegate.value, currentWorkbenchTargetId, app.runtime.transport.delegate.value)
@@ -2431,6 +2458,48 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 com.andysagent.ragent.feature.workbench.ContentReportHost(contentReports)
+                if (appUpdateState.showPromptDialog) {
+                    val isDownloaded = appUpdateState.phase == AppUpdatePhase.Downloaded
+                    val dialogTitle = stringResource(
+                        if (isDownloaded) WorkbenchR.string.app_update_dialog_downloaded_title
+                        else WorkbenchR.string.app_update_dialog_available_title,
+                    )
+                    val dialogBody = if (isDownloaded) {
+                        stringResource(WorkbenchR.string.app_update_dialog_downloaded_body)
+                    } else {
+                        stringResource(
+                            WorkbenchR.string.app_update_dialog_available_body,
+                            appUpdateState.latestVersion
+                                ?: appUpdateState.latestVersionCode?.let { "build $it" }
+                                ?: "",
+                        )
+                    }
+                    AlertDialog(
+                        onDismissRequest = { appUpdateEngine.dismissPrompt() },
+                        title = { Text(dialogTitle) },
+                        text = { Text(dialogBody) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    if (isDownloaded) appUpdateEngine.completeUpdate()
+                                    else appUpdateEngine.startUpdate(this@MainActivity)
+                                },
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (isDownloaded) WorkbenchR.string.app_update_action_restart_install
+                                        else WorkbenchR.string.app_update_action_update_now,
+                                    ),
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { appUpdateEngine.dismissPrompt() }) {
+                                Text(stringResource(WorkbenchR.string.app_update_action_later))
+                            }
+                        },
+                    )
+                }
                 com.andysagent.ragent.feature.workbench.accounts.RagentAccountAuthDialog(
                     activity = this@MainActivity,
                     state = demoSignInState,
@@ -2631,6 +2700,20 @@ class MainActivity : ComponentActivity() {
         pendingBrowserAgreement = false
         pendingRagentAuthMode = mode
         pendingGoogleSignIn = request
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::appUpdateEngine.isInitialized) {
+            appUpdateEngine.onResume(this)
+        }
+    }
+
+    override fun onDestroy() {
+        if (::appUpdateEngine.isInitialized) {
+            appUpdateEngine.destroy()
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

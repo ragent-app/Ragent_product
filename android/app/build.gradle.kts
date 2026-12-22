@@ -65,7 +65,7 @@ val verifyPlayReleaseInputs = tasks.register("verifyPlayReleaseInputs") {
     }
 }
 tasks.configureEach {
-    if (name == "bundleRelease" || name == "signReleaseBundle") dependsOn(verifyPlayReleaseInputs)
+    if (name == "bundlePlayRelease" || name == "signPlayReleaseBundle" || name == "bundleRelease" || name == "signReleaseBundle") dependsOn(verifyPlayReleaseInputs)
     if (openSourceBuild && (name.contains("Release", ignoreCase = true))) {
         doFirst { error("ragentOpenSourceBuild is restricted to local debug builds") }
     }
@@ -112,6 +112,18 @@ android {
         versionCode = playVersionCode ?: 99999
         versionName = playVersionName ?: "0.2.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"github\"")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
+        }
     }
 
     signingConfigs {
@@ -178,6 +190,7 @@ android {
     buildFeatures {
         compose = true
         aidl = true
+        buildConfig = true
         if (openSourceBuild) resValues = true
     }
     // The in-app language selector must work even when Play initially installs
@@ -241,6 +254,8 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.firebase.messaging)
+    "playImplementation"(libs.play.app.update)
+    "playImplementation"(libs.play.app.update.ktx)
 
     testImplementation(libs.kotlin.test.junit)
 

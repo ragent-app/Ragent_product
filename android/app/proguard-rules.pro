@@ -77,3 +77,7 @@
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.datatransport.**
+
+# Google Play In-App Updates (play flavor only)
+-keep class com.google.android.play.core.** { *; }
+-dontwarn com.google.android.play.core.**

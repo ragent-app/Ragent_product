@@ -24,6 +24,7 @@ composeRichEditor = "1.0.0-rc10"
 firebaseMessaging = "24.1.0"
 googleServices = "4.5.0"
 appfunctions = "1.0.0-alpha13"
+playAppUpdate = "2.1.0"
 
 [libraries]
 kotlin-test-junit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
@@ -71,6 +72,8 @@ robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectr
 jetbrains-markdown = { module = "org.jetbrains:markdown", version.ref = "jetbrainsMarkdown" }
 compose-rich-editor = { module = "com.mohamedrejeb.richeditor:richeditor-compose", version.ref = "composeRichEditor" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging", version.ref = "firebaseMessaging" }
+play-app-update = { module = "com.google.android.play:app-update", version.ref = "playAppUpdate" }
+play-app-update-ktx = { module = "com.google.android.play:app-update-ktx", version.ref = "playAppUpdate" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -401,6 +401,10 @@ fun WorkbenchScreen(
     onAttentionEvent: (AttentionEvent) -> Unit = {},
     onAttentionOpenSession: (String) -> Unit = {},
     brokerEnrollmentController: BrokerEnrollmentController? = null,
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onCheckAppUpdate: () -> Unit = {},
+    onStartAppUpdate: () -> Unit = {},
+    onCompleteAppUpdate: () -> Unit = {},
     windowSizeClass: AgentoWindowSizeClass = AgentoWindowSizeClass.Compact,
     modifier: Modifier = Modifier,
 ) {
@@ -735,6 +739,10 @@ fun WorkbenchScreen(
                     assistantSettingsSource = webParityViewModel,
                     accountsViewModel = accountsViewModel,
                     brokerEnrollmentController = brokerEnrollmentController,
+                    appUpdateState = appUpdateState,
+                    onCheckAppUpdate = onCheckAppUpdate,
+                    onStartAppUpdate = onStartAppUpdate,
+                    onCompleteAppUpdate = onCompleteAppUpdate,
                     onRequestGoogleSignIn = onRequestGoogleSignIn,
                     onRequestComputerDiscovery = onRequestComputerDiscovery,
                     connectingTargetId = connectingTargetId,
@@ -818,6 +826,10 @@ fun WorkbenchScreen(
                         state = navigationState.copy(chatOpen = false, projectDialogOpen = !state.chatOpen && state.projectDialogOpen),
                         accountsViewModel = accountsViewModel,
                         brokerEnrollmentController = brokerEnrollmentController,
+                        appUpdateState = appUpdateState,
+                        onCheckAppUpdate = onCheckAppUpdate,
+                        onStartAppUpdate = onStartAppUpdate,
+                        onCompleteAppUpdate = onCompleteAppUpdate,
                         onRequestGoogleSignIn = onRequestGoogleSignIn,
                         onRequestComputerDiscovery = onRequestComputerDiscovery,
                         connectingTargetId = connectingTargetId,
@@ -1319,6 +1331,10 @@ private fun PrimaryNavigationSurface(
     assistantSettingsSource: WebParityViewModel?,
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
+    appUpdateState: AppUpdateUiState,
+    onCheckAppUpdate: () -> Unit,
+    onStartAppUpdate: () -> Unit,
+    onCompleteAppUpdate: () -> Unit,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
     onRequestComputerDiscovery: () -> Unit,
     connectingTargetId: String?,
@@ -1408,6 +1424,10 @@ private fun PrimaryNavigationSurface(
                         },
                         accountsViewModel = accountsViewModel,
                         brokerEnrollmentController = brokerEnrollmentController,
+                        appUpdateState = appUpdateState,
+                        onCheckAppUpdate = onCheckAppUpdate,
+                        onStartAppUpdate = onStartAppUpdate,
+                        onCompleteAppUpdate = onCompleteAppUpdate,
                         onRequestGoogleSignIn = onRequestGoogleSignIn,
                         onRequestComputerDiscovery = onRequestComputerDiscovery,
                         connectingTargetId = connectingTargetId,
@@ -6211,6 +6231,10 @@ private fun SettingsSurface(
     onAssistantSettings: (Boolean) -> Unit,
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
+    appUpdateState: AppUpdateUiState,
+    onCheckAppUpdate: () -> Unit,
+    onStartAppUpdate: () -> Unit,
+    onCompleteAppUpdate: () -> Unit,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
     onRequestComputerDiscovery: () -> Unit,
     connectingTargetId: String?,
@@ -6249,6 +6273,10 @@ private fun SettingsSurface(
                     SettingsOverviewContent(
                         accountsViewModel = accountsViewModel,
                         brokerEnrollmentController = brokerEnrollmentController,
+                        appUpdateState = appUpdateState,
+                        onCheckAppUpdate = onCheckAppUpdate,
+                        onStartAppUpdate = onStartAppUpdate,
+                        onCompleteAppUpdate = onCompleteAppUpdate,
                         onRequestGoogleSignIn = onRequestGoogleSignIn,
                         state = state.copy(settingsPage = SettingsPage.Overview),
                         onEvent = onEvent,
@@ -6340,6 +6368,10 @@ private fun SettingsSurface(
                 page = page,
                 state = state,
                 accountsViewModel = accountsViewModel,
+                appUpdateState = appUpdateState,
+                onCheckAppUpdate = onCheckAppUpdate,
+                onStartAppUpdate = onStartAppUpdate,
+                onCompleteAppUpdate = onCompleteAppUpdate,
                 onRequestGoogleSignIn = onRequestGoogleSignIn,
                 onEvent = onEvent,
                 modifier = Modifier.fillMaxSize(),
@@ -6352,6 +6384,10 @@ private fun SettingsSurface(
 private fun SettingsOverviewContent(
     accountsViewModel: AccountsViewModel?,
     brokerEnrollmentController: BrokerEnrollmentController?,
+    appUpdateState: AppUpdateUiState,
+    onCheckAppUpdate: () -> Unit,
+    onStartAppUpdate: () -> Unit,
+    onCompleteAppUpdate: () -> Unit,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
     state: WorkbenchUiState,
     onEvent: (WorkbenchEvent) -> Unit,
@@ -6901,6 +6937,10 @@ private fun SettingsDetailSurface(
     page: SettingsPage,
     state: WorkbenchUiState,
     accountsViewModel: AccountsViewModel?,
+    appUpdateState: AppUpdateUiState,
+    onCheckAppUpdate: () -> Unit,
+    onStartAppUpdate: () -> Unit,
+    onCompleteAppUpdate: () -> Unit,
     onRequestGoogleSignIn: (GoogleSignInRequest) -> Unit,
     onEvent: (WorkbenchEvent) -> Unit,
     modifier: Modifier,
@@ -7168,6 +7208,57 @@ private fun SettingsDetailSurface(
                                 MobileList.Item(AgentoWebGlyph.Device, stringResource(R.string.settings_android),
                                     value = Build.VERSION.RELEASE.orEmpty() + " · SDK " + Build.VERSION.SDK_INT,
                                     index = 2, count = 3, chevron = false)
+                            }
+                        }
+                        item(key = "version-updates") {
+                            val hasChannel = appUpdateState.channelLabel.isNotBlank()
+                            val rowCount = if (hasChannel) 2 else 1
+                            val statusText = when (appUpdateState.phase) {
+                                AppUpdatePhase.Idle -> null
+                                AppUpdatePhase.Checking -> stringResource(R.string.app_update_status_checking)
+                                AppUpdatePhase.UpToDate -> stringResource(R.string.app_update_status_up_to_date)
+                                AppUpdatePhase.Available -> stringResource(
+                                    R.string.app_update_status_available,
+                                    appUpdateState.latestVersion
+                                        ?: appUpdateState.latestVersionCode?.let { "build $it" }
+                                        ?: "",
+                                )
+                                AppUpdatePhase.Downloading -> appUpdateState.downloadProgress?.let {
+                                    stringResource(R.string.app_update_status_downloading, it)
+                                } ?: stringResource(R.string.app_update_status_downloading_indeterminate)
+                                AppUpdatePhase.Downloaded -> stringResource(R.string.app_update_status_downloaded)
+                                AppUpdatePhase.Installing -> stringResource(R.string.app_update_status_installing)
+                                AppUpdatePhase.Error -> appUpdateState.errorMessage?.takeIf(String::isNotBlank)
+                                    ?: stringResource(R.string.app_update_status_error)
+                            }
+                            val actionTitle = when (appUpdateState.phase) {
+                                AppUpdatePhase.Available -> stringResource(R.string.app_update_action_update_now)
+                                AppUpdatePhase.Downloaded -> stringResource(R.string.app_update_action_restart_install)
+                                else -> stringResource(R.string.app_update_check_title)
+                            }
+                            val actionClick: (() -> Unit)? = when (appUpdateState.phase) {
+                                AppUpdatePhase.Checking, AppUpdatePhase.Downloading, AppUpdatePhase.Installing -> null
+                                AppUpdatePhase.Available -> onStartAppUpdate
+                                AppUpdatePhase.Downloaded -> onCompleteAppUpdate
+                                AppUpdatePhase.Idle, AppUpdatePhase.UpToDate, AppUpdatePhase.Error -> onCheckAppUpdate
+                            }
+                            Column(Modifier.widthIn(max = RagentSizes.ContentMaxWidth).fillMaxWidth()
+                                .testTag("settings-app-update-section")) {
+                                MobileList.Label(stringResource(R.string.app_update_section_title))
+                                if (hasChannel) {
+                                    MobileList.Item(AgentoWebGlyph.SitePackage, stringResource(R.string.app_update_channel_label),
+                                        value = appUpdateState.channelLabel, index = 0, count = rowCount, chevron = false)
+                                }
+                                MobileList.Item(
+                                    AgentoWebGlyph.Info,
+                                    actionTitle,
+                                    value = statusText,
+                                    index = if (hasChannel) 1 else 0,
+                                    count = rowCount,
+                                    chevron = actionClick != null,
+                                    modifier = Modifier.testTag("settings-app-update-action"),
+                                    onClick = actionClick,
+                                )
                             }
                         }
                         item {

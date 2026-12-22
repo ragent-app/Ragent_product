@@ -642,4 +642,24 @@
     <string name="settings_policy_apply_current_session">Apply to current chat (next message)</string>
     <string name="settings_policy_current_session_synced">Current chat is already using this mode</string>
     <string name="settings_policy_current_session_locked">Locked to Strict mode by host execution policy</string>
+    <string name="app_update_section_title">Updates</string>
+    <string name="app_update_channel_label">Distribution channel</string>
+    <string name="app_update_check_title">Check for updates</string>
+    <string name="app_update_status_checking">Checking…</string>
+    <string name="app_update_status_up_to_date">Up to date</string>
+    <string name="app_update_status_available">Available: %1$s</string>
+    <string name="app_update_status_downloading">Downloading… %1$d%%</string>
+    <string name="app_update_status_downloading_indeterminate">Downloading…</string>
+    <string name="app_update_status_downloaded">Ready to install</string>
+    <string name="app_update_status_installing">Installing…</string>
+    <string name="app_update_status_error">Update check failed</string>
+    <string name="app_update_dialog_available_title">Update available</string>
+    <string name="app_update_dialog_available_body">A new version of Ragent (%1$s) is available. Update now?</string>
+    <string name="app_update_dialog_downloaded_title">Update ready</string>
+    <string name="app_update_dialog_downloaded_body">The update has finished downloading. Restart Ragent to finish installing.</string>
+    <string name="app_update_action_update_now">Update now</string>
+    <string name="app_update_action_restart_install">Restart &amp; install</string>
+    <string name="app_update_action_later">Later</string>
+    <string name="app_update_error_permission_needed">Allow installing unknown apps to finish the update.</string>
+    <string name="app_update_error_store_unavailable">Google Play Store is unavailable on this device.</string>
 </resources>
