@@ -9,6 +9,43 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
+data class RuntimeModelSnapshot(
+    val models: List<RuntimeModelOption>,
+    val staleAt: String? = null,
+    val errorCode: String? = null,
+)
+
+suspend fun readRuntimeModelSnapshot(
+    tool: String,
+    provider: String,
+    modelLevelsOnly: Boolean = false,
+    read: suspend () -> JsonObject,
+): RuntimeModelSnapshot {
+    val start = kotlin.time.TimeSource.Monotonic.markNow()
+    var wait = 1000L
+    while (true) {
+        val root = read()
+        val catalog = root["catalog"] as? JsonObject
+        val bound = catalog?.string("providerProfileId")
+        if (!bound.isNullOrBlank() && bound != provider) return RuntimeModelSnapshot(emptyList(), errorCode = "CODEX_ACCOUNT_UNVERIFIED")
+        val pending = (catalog?.get("refreshing") as? JsonPrimitive)?.booleanOrNull == true
+        val models = parseRuntimeModels(tool, root, modelLevelsOnly)
+            .filter { it.provider == provider || (!modelLevelsOnly && it.provider == null) }
+            .map { if (it.provider == null) it.copy(provider = provider) else it }
+        if (pending && models.isEmpty() && start.elapsedNow().inWholeMilliseconds + wait < 35000) {
+            kotlinx.coroutines.delay(wait)
+            wait = (wait + 1000).coerceAtMost(5000)
+            continue
+        }
+        val code = (catalog?.get("error") as? JsonObject)?.string("code")
+        return RuntimeModelSnapshot(
+            models,
+            catalog?.string("fetchedAt")?.takeIf { pending || catalog.string("status") == "stale" },
+            if (models.isEmpty() && (pending || catalog?.string("status") == "unavailable")) code ?: "MODEL_LIST_UNAVAILABLE" else null,
+        )
+    }
+}
+
 // Sessions support legacy tool-wide reasoning defaults. The home assistant
 // validates against the chosen model only and must never borrow another's levels.
 fun parseRuntimeModels(tool: String, modelsJson: JsonObject?, modelLevelsOnly: Boolean = false): List<RuntimeModelOption> =

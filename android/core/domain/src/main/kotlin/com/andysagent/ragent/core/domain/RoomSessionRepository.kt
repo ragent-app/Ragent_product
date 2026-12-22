@@ -3954,19 +3954,20 @@ class RoomSessionRepository(
         )
     }
 
+    override suspend fun runtimeModelSnapshot(tool: String, providerProfile: String, refresh: Boolean): RuntimeModelSnapshot {
+        val url = "/api/models?tool=${encode(tool)}&provider=${encode(providerProfile)}"
+        var force = refresh
+        return readRuntimeModelSnapshot(tool, providerProfile) {
+            val request = ApiRequest("GET", if (force) "$url&refresh=1" else url)
+            force = false
+            codec.decode(serializer<JsonObject>(), execute(request).body)
+        }
+    }
+
     override suspend fun loadRuntimeModels(tool: String, providerProfile: String): List<RuntimeModelOption> {
-        val response = execute(ApiRequest(
-            "GET",
-            "/api/models?tool=${encode(tool)}&provider=${encode(providerProfile)}",
-        ))
-        val root = codec.decode(serializer<JsonObject>(), response.body)
-        val models = parseRuntimeModels(tool, root)
-        if (models.isEmpty() && (root["catalog"] as? JsonObject)?.string("status") == "unavailable") {
-            throw IllegalStateException("Model catalog unavailable")
-        }
-        return models.map { model ->
-            if (model.provider == null) model.copy(provider = providerProfile) else model
-        }
+        val result = runtimeModelSnapshot(tool, providerProfile, false)
+        check(result.errorCode == null) { "Model catalog unavailable" }
+        return result.models
     }
 
     override suspend fun loadSessionRuntimeSelection(sessionId: String): RuntimeSelection? {

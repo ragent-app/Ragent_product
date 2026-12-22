@@ -121,6 +121,11 @@ data class WebHarness(
     val id: String,
     val name: String,
     val version: String = "",
+    val detectedVersion: String = "",
+    val versionProbePending: Boolean = false,
+    val versionCheckedAt: String? = null,
+    val targetVersion: String = "",
+    val compatibilityStatus: String = "",
     val installed: Boolean = false,
     val commandAvailable: Boolean = false,
     val supportedOnPlatform: Boolean = true,
@@ -135,6 +140,8 @@ data class WebHarnessTarget(
     val available: Boolean = true,
     val detail: String = "",
     val installedHarnessIds: Set<String> = emptySet(),
+    val pendingHarnessIds: Set<String> = emptySet(),
+    val installedHarnessVersions: Map<String, String> = emptyMap(),
     val supportedHarnessIds: Set<String>? = null,
 )
 
@@ -408,6 +415,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         codexProviderId: String? = null,
         usageDays: Int = 180,
         usageSelectedDate: String? = null,
+        forceQuota: Boolean = false,
     ): WebParitySnapshot = when (page) {
         WebParityPage.Agents -> WebParitySnapshot(agents = loadAgents(), availableTools = loadTools())
         WebParityPage.Connectors -> loadConnectors(sessionId, codexProviderId)
@@ -422,7 +430,11 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         WebParityPage.Devices -> WebParitySnapshot()
         WebParityPage.Files -> WebParitySnapshot(files = loadFiles())
         WebParityPage.Triggers -> WebParitySnapshot(triggers = loadTriggers())
-        WebParityPage.Usage -> WebParitySnapshot(usage = loadUsage(usageDays, usageSelectedDate))
+        WebParityPage.Usage -> WebParitySnapshot(
+            usage = loadUsage(usageDays, usageSelectedDate),
+            providers = try { loadProviders(forceQuota = forceQuota) }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { emptyList() },
+        )
     }
 
     suspend fun createAgent(name: String, systemPrompt: String, tool: String, welcomeMessage: String, skills: List<String>, perMessageSystemPrompt: JsonObject? = null, templateContext: JsonObject? = null, collaborationPolicy: JsonObject? = null) {
@@ -753,7 +765,7 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         request("POST", "/api/native-providers/${path(id)}/quota/refresh")
     }
 
-    suspend fun loadHarnesses(): List<WebHarness> = parseWebHarnesses(request("GET", "/api/harnesses"))
+    suspend fun loadHarnesses(force: Boolean = false): List<WebHarness> = parseWebHarnesses(request("GET", if (force) "/api/harnesses?refresh=1" else "/api/harnesses"))
 
     suspend fun installHarness(id: String) {
         request("POST", "/api/harnesses/${path(id)}/install", jsonObject {})
@@ -897,49 +909,67 @@ class WebParityRepository(private val execute: suspend (ApiRequest) -> ApiRespon
         loadProviders(includeQuota = false).filter { it.ready && it.enabled && it.agentType in setOf("codex", "claude") }
 
     internal suspend fun assistantModels(provider: WebProvider): List<RuntimeModelOption> {
-        val result = request("GET", "/api/models?tool=${path(provider.agentType)}&provider=${path(provider.id)}")
-        val models = parseRuntimeModels(provider.agentType, result, modelLevelsOnly = true)
-            .filter { it.provider == provider.id }
-        if (models.isEmpty() && (result["catalog"] as? JsonObject)?.string("status") == "unavailable") {
-            error("Model catalog unavailable")
+        val snapshot = com.andysagent.ragent.core.domain.readRuntimeModelSnapshot(provider.agentType, provider.id, modelLevelsOnly = true) {
+            request("GET", "/api/models?tool=${path(provider.agentType)}&provider=${path(provider.id)}")
         }
-        return models
+        check(snapshot.errorCode == null) { "Model catalog unavailable" }
+        return snapshot.models
     }
 
-    private suspend fun loadProviders(includeQuota: Boolean = true): List<WebProvider> = request("GET", "/api/native-providers")["providers"]?.jsonArray.orEmpty().mapNotNull { value ->
-        val item = value.jsonObject
-        val id = item.string("id") ?: return@mapNotNull null
-        // Hosts may still return legacy scalar or JSON-encoded policy values.
-        val rawModelPolicy = item["modelPolicy"]
-        val modelPolicy = when (rawModelPolicy) {
-            is JsonObject -> rawModelPolicy
-            is JsonPrimitive -> if (rawModelPolicy.isString) runCatching {
-                RagentProtocol.json.parseToJsonElement(rawModelPolicy.content) as? JsonObject
-            }.getOrNull() else null
-            else -> null
+    suspend fun pollQuotas(providers: List<WebProvider>, apply: (List<WebProvider>) -> Unit) {
+        var rows = providers
+        for (attempt in 1..8) {
+            if (rows.none { it.quotaSnapshot?.boolean("refreshing") == true }) break
+            delay(minOf(5000L, attempt * 1000L))
+            val quotas = try { request("GET", "/api/native-providers/quotas")["quotas"] as? JsonObject }
+                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null } ?: break
+            rows = rows.map { it.copy(quotaSnapshot = quotas[it.id] as? JsonObject) }
+            apply(rows)
         }
-        val legacyModelPolicy = (rawModelPolicy as? JsonPrimitive)?.takeIf { it.isString }?.content
-        val quota = item["quota"] ?: if (!includeQuota) null else try { request("GET", "/api/native-providers/${path(id)}/quota")["quota"] } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-        WebProvider(
-            id = id,
-            name = item.string("displayName") ?: id,
-            detail = listOfNotNull(item.string("agentType"), item.string("authType"), item.string("baseUrl")).joinToString(" · "),
-            ready = item.boolean("credentialOk"),
-            agentType = item.string("agentType") ?: "codex",
-            authType = item.string("authType") ?: "api-key",
-            baseUrl = item.string("baseUrl") ?: "",
-            defaultModel = modelPolicy?.string("defaultModel") ?: item.string("defaultModel") ?: legacyModelPolicy.orEmpty(),
-            protocol = item.string("protocol") ?: "responses",
-            enabled = (item["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
-            quota = (quota as? JsonPrimitive)?.contentOrNull.orEmpty(),
-            quotaSnapshot = quota as? JsonObject,
-            modelCount = item.int("modelCount") ?: 0,
-            hasRefreshToken = item.boolean("hasRefreshToken"),
-            syncId = item.string("syncId").orEmpty(),
-            credentialFingerprint = item.string("credentialFingerprint").orEmpty(),
-            modelPolicyIdentity = item["modelPolicy"]?.toString().orEmpty(),
-            quotaPolicyIdentity = item["quotaPolicy"]?.toString().orEmpty(),
-        )
+    }
+
+    private suspend fun loadProviders(includeQuota: Boolean = true, forceQuota: Boolean = false): List<WebProvider> {
+        val providers = request("GET", "/api/native-providers")["providers"]?.jsonArray.orEmpty()
+        val quotas = if (!includeQuota || providers.isEmpty()) null else try {
+            val response = if (forceQuota) request("POST", "/api/native-providers/quotas/refresh")
+                else request("GET", "/api/native-providers/quotas?auto=1")
+            response["quotas"] as? JsonObject
+        } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        return providers.mapNotNull { value ->
+            val item = value.jsonObject
+            val id = item.string("id") ?: return@mapNotNull null
+            // Hosts may still return legacy scalar or JSON-encoded policy values.
+            val rawModelPolicy = item["modelPolicy"]
+            val modelPolicy = when (rawModelPolicy) {
+                is JsonObject -> rawModelPolicy
+                is JsonPrimitive -> if (rawModelPolicy.isString) runCatching {
+                    RagentProtocol.json.parseToJsonElement(rawModelPolicy.content) as? JsonObject
+                }.getOrNull() else null
+                else -> null
+            }
+            val legacyModelPolicy = (rawModelPolicy as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val quota = if (includeQuota) quotas?.get(id) ?: item["quota"] else null
+            WebProvider(
+                id = id,
+                name = item.string("displayName") ?: id,
+                detail = listOfNotNull(item.string("agentType"), item.string("authType"), item.string("baseUrl")).joinToString(" · "),
+                ready = item.boolean("credentialOk"),
+                agentType = item.string("agentType") ?: "codex",
+                authType = item.string("authType") ?: "api-key",
+                baseUrl = item.string("baseUrl") ?: "",
+                defaultModel = modelPolicy?.string("defaultModel") ?: item.string("defaultModel") ?: legacyModelPolicy.orEmpty(),
+                protocol = item.string("protocol") ?: "responses",
+                enabled = (item["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
+                quota = (quota as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                quotaSnapshot = quota as? JsonObject,
+                modelCount = item.int("modelCount") ?: 0,
+                hasRefreshToken = item.boolean("hasRefreshToken"),
+                syncId = item.string("syncId").orEmpty(),
+                credentialFingerprint = item.string("credentialFingerprint").orEmpty(),
+                modelPolicyIdentity = item["modelPolicy"]?.toString().orEmpty(),
+                quotaPolicyIdentity = item["quotaPolicy"]?.toString().orEmpty(),
+            )
+        }
     }
 
     suspend fun loadWorkspaceFiles(directory: String = "", projectId: String? = null): List<WebFile> = loadFiles(directory, projectId)
@@ -1026,10 +1056,17 @@ fun parseWebHarnesses(payload: JsonObject): List<WebHarness> = payload["harnesse
     .mapNotNull { value ->
         val item = value.jsonObject
         val id = item.string("id") ?: return@mapNotNull null
+        val detectedVersion = item.string("detectedVersion") ?: ""
+        val targetVersion = item.string("targetVersion") ?: item.string("harnessVersion") ?: item.string("version") ?: ""
         WebHarness(
             id = id,
             name = item.string("name") ?: id,
-            version = item.string("harnessVersion") ?: item.string("version") ?: "",
+            version = detectedVersion,
+            versionProbePending = item.boolean("versionProbePending"),
+            versionCheckedAt = item.string("versionCheckedAt"),
+            detectedVersion = detectedVersion,
+            targetVersion = targetVersion,
+            compatibilityStatus = item.string("compatibilityStatus") ?: "",
             installed = item.string("installed")?.toBooleanStrictOrNull() ?: item.boolean("available"),
             commandAvailable = item.boolean("commandAvailable"),
             supportedOnPlatform = item.boolean("supportedOnPlatform"),
@@ -1068,7 +1105,7 @@ class WebParityViewModel(
     private val accountDevicesProvider: (suspend () -> List<AccountDirectoryDevice>?)? = null,
     private val accountDeviceRevoker: (suspend (String) -> Unit)? = null,
     private val accountDeviceRenamer: (suspend (String, String) -> Unit)? = null,
-    private val harnessTargetsProvider: (suspend () -> List<WebHarnessTargetSnapshot>)? = null,
+    private val harnessTargetsProvider: (suspend (Boolean) -> List<WebHarnessTargetSnapshot>)? = null,
     private val harnessMutation: (suspend (String, WebHarnessOperation, List<String>) -> List<WebHarnessMutationResult>)? = null,
     private val currentTargetIdProvider: (suspend () -> String?)? = null,
     private val onRuntimeCatalogChanged: (() -> Unit)? = null,
@@ -1163,7 +1200,7 @@ class WebParityViewModel(
                 }
                 refresh(event.page)
             }
-            WebParityEvent.Refresh -> mutableState.value.page?.let { refresh(it, preserveTargetId = loadedPageTargetId) }
+            WebParityEvent.Refresh -> mutableState.value.page?.let { refresh(it, preserveTargetId = loadedPageTargetId, force = true) }
             is WebParityEvent.SelectUsageDays -> {
                 if (mutableState.value.usageDays != event.days) {
                     mutableState.update { it.copy(usageDays = event.days) }
@@ -1610,7 +1647,7 @@ class WebParityViewModel(
         }
     }
 
-    private fun refresh(page: WebParityPage, preserveTargetId: String? = null) {
+    private fun refresh(page: WebParityPage, preserveTargetId: String? = null, force: Boolean = false, attempt: Int = 0) {
         if (page == WebParityPage.ModelProviders && providerInstancesProvider != null && providerRepositoryFactory != null) {
             refreshProviderInstances()
             return
@@ -1666,7 +1703,7 @@ class WebParityViewModel(
                             .map(::toWebDevice),
                     )
                 } else if (page == WebParityPage.Harnesses && harnessTargetsProvider != null) {
-                    val targets = harnessTargetsProvider.invoke()
+                    val targets = harnessTargetsProvider.invoke(force)
                     val activeTargetId = currentTargetIdProvider?.invoke()
                     val active = targets.firstOrNull { it.target.instanceId == activeTargetId && it.target.available }
                         ?: targets.firstOrNull { it.target.available }
@@ -1674,6 +1711,8 @@ class WebParityViewModel(
                         harnesses = active?.harnesses.orEmpty(),
                         harnessTargets = targets.map { it.target },
                     )
+                } else if (page == WebParityPage.Harnesses && force) {
+                    WebParitySnapshot(harnesses = repository.loadHarnesses(true))
                 } else if (page == WebParityPage.Files) {
                     WebParitySnapshot(files = repository.loadWorkspaceFiles(directory, mutableState.value.filesProjectId))
                 } else {
@@ -1683,6 +1722,7 @@ class WebParityViewModel(
                         codexProviderId = mutableState.value.codexManagementProviderId,
                         usageDays = mutableState.value.usageDays,
                         usageSelectedDate = mutableState.value.usageSelectedDate,
+                        forceQuota = force && page == WebParityPage.Usage,
                     )
                 }
             }
@@ -1704,6 +1744,22 @@ class WebParityViewModel(
                                 else it.merge(page, snapshot)
                             merged.copy(loading = false, refreshing = false, providerRotationEnabled = rotation?.first ?: merged.providerRotationEnabled,
                                 providerRotationIds = rotation?.second ?: merged.providerRotationIds)
+                        }
+                        val pending = when (page) {
+                            WebParityPage.Harnesses -> snapshot.harnesses.any { it.versionProbePending } || snapshot.harnessTargets.any { it.pendingHarnessIds.isNotEmpty() }
+                            WebParityPage.ModelProviders, WebParityPage.Usage -> {
+                                repository.pollQuotas(snapshot.providers) { rows ->
+                                    if (generation == pageRefreshGeneration && mutableState.value.page == page && loadedPageTargetId == requestedTarget)
+                                        mutableState.update { it.copy(providers = rows) }
+                                }
+                                false
+                            }
+                            else -> false
+                        }
+                        if (pending && attempt < 8) {
+                            delay(minOf(5000L, 1000L * (attempt + 1)))
+                            if (generation == pageRefreshGeneration && mutableState.value.page == page && currentTargetIdProvider?.invoke() == requestedTarget)
+                                refresh(page, requestedTarget, attempt = attempt + 1)
                         }
                     }
                 }
@@ -1838,6 +1894,19 @@ class WebParityViewModel(
                     val updated = old.providerInstances.map { if (it.instance.id == target.id) result else it }
                     old.copy(providerInstances = updated, refreshing = updated.any { it.loading }).withProviderSelection()
                 }
+                if (result.available && result.snapshot.providers.any { it.quotaSnapshot?.boolean("refreshing") == true }) {
+                    val bound = providerRepositoryFactory!!.invoke(target.id)
+                    bound.pollQuotas(result.snapshot.providers) { rows ->
+                        if (listGeneration == pageRefreshGeneration && instanceGen == providerInstanceGenerations[target.id] &&
+                            mutableState.value.page == WebParityPage.ModelProviders) {
+                            mutableState.update { old ->
+                                old.copy(providerInstances = old.providerInstances.map {
+                                    if (it.instance.id == target.id) it.copy(snapshot = it.snapshot.copy(providers = rows)) else it
+                                }).withProviderSelection()
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1890,7 +1959,7 @@ class WebParityViewModel(
         WebParityPage.Devices -> copy(devices = snapshot.devices)
         WebParityPage.Files -> copy(files = snapshot.files)
         WebParityPage.Triggers -> copy(triggers = snapshot.triggers)
-        WebParityPage.Usage -> copy(usageSummary = snapshot.usageSummary, usage = snapshot.usage)
+        WebParityPage.Usage -> copy(usageSummary = snapshot.usageSummary, usage = snapshot.usage, providers = snapshot.providers)
     }
 
     private fun mutateHarness(id: String, operation: WebHarnessOperation, targetInstanceIds: List<String>) {
@@ -1931,7 +2000,7 @@ class WebParityViewModelFactory(
     private val accountDevicesProvider: (suspend () -> List<AccountDirectoryDevice>?)? = null,
     private val accountDeviceRevoker: (suspend (String) -> Unit)? = null,
     private val accountDeviceRenamer: (suspend (String, String) -> Unit)? = null,
-    private val harnessTargetsProvider: (suspend () -> List<WebHarnessTargetSnapshot>)? = null,
+    private val harnessTargetsProvider: (suspend (Boolean) -> List<WebHarnessTargetSnapshot>)? = null,
     private val harnessMutation: (suspend (String, WebHarnessOperation, List<String>) -> List<WebHarnessMutationResult>)? = null,
     private val currentTargetIdProvider: (suspend () -> String?)? = null,
     private val onRuntimeCatalogChanged: (() -> Unit)? = null,

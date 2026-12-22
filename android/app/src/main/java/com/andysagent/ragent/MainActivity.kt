@@ -884,7 +884,7 @@ class MainActivity : ComponentActivity() {
                                 app.runtime.executeProviderOnInstance(id, request)
                             }
                         },
-                        harnessTargetsProvider = { app.runtime.loadHarnessTargetSnapshots() },
+                        harnessTargetsProvider = { force -> app.runtime.loadHarnessTargetSnapshots(force) },
                         harnessMutation = { id, operation, targetIds ->
                             app.runtime.mutateHarnessOnTargets(id, operation, targetIds)
                         },
@@ -1625,7 +1625,14 @@ class MainActivity : ComponentActivity() {
                     runtimeCatalog = chatState.runtimeCatalog,
                     runtimeSelectionDisplay = chatState.runtimeSelectionDisplay,
                     runtimeModelsLoading = chatState.runtimeModelsLoading,
-                    runtimeModelsError = chatState.runtimeModelsError,
+                    runtimeModelsError = chatState.runtimeModelsError?.let { code ->
+                        stringResource(when {
+                            code.contains("ACCOUNT") || code.contains("CREDENTIAL") || code.contains("BINDING") -> WorkbenchR.string.sp_runtime_account
+                            code == "MODEL_LIST_FILTERED" -> WorkbenchR.string.sp_runtime_filtered
+                            else -> WorkbenchR.string.sp_runtime_failed
+                        })
+                    },
+                    runtimeModelsNotice = chatState.runtimeStaleAt?.let { stringResource(WorkbenchR.string.sp_runtime_cached) + " " + it },
                     runtimeUnavailable = chatState.runtimeUnavailable,
                     runtimeResolving = chatState.runtimeResolving,
                     serviceTier = chatState.serviceTier,

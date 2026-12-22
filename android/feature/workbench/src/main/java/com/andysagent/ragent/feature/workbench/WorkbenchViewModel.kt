@@ -214,6 +214,7 @@ data class WorkbenchUiState(
     val runtimeSelectionDisplay: ComposerRuntimeIdentity? = null,
     val runtimeModelsLoading: Boolean = false,
     val runtimeModelsError: String? = null,
+    val runtimeModelsNotice: String? = null,
     val runtimeUnavailable: Boolean = false,
     val runtimeResolving: Boolean = false,
     val serviceTier: String = "standard",
@@ -659,6 +660,7 @@ class AppShellViewModel(
 
 @Immutable
 data class ChatUiState(
+    val runtimeStaleAt: String? = null,
     val stopRequest: StopRequestState = StopRequestState.None,
     val connection: AgentConnectionStatus = AgentConnectionStatus.Disconnected,
     val runStatus: AgentRunStatus = AgentRunStatus.Idle,
@@ -1481,7 +1483,7 @@ class ChatViewModel(
                     }
                 }
                 updateState { copy(
-                    runtimePickerOpen = false,
+                    runtimePickerOpen = false, runtimeStaleAt = null,
                     runtimeTool = previous?.tool ?: runtimeTool,
                     runtimeProvider = if (previous != null) previous.providerProfile else runtimeProvider,
                     runtimeModel = if (previous != null) previous.model else runtimeModel,
@@ -3820,8 +3822,7 @@ class ChatViewModel(
         val selectionGeneration = ++runtimeModelSelectionGeneration
         val toolId = mutableState.value.runtimeTool
         val normalizedProvider = provider?.trim()?.takeIf { it.isNotEmpty() }
-        val cacheKey = normalizedProvider?.let { toolId to it }
-        val cachedModels = cacheKey?.let { runtimeModelCache[it] }
+        val retry = mutableState.value.runtimeProvider == normalizedProvider && mutableState.value.runtimeModelsError != null
         updateState {
             copy(
                 runtimeProvider = normalizedProvider,
@@ -3832,26 +3833,32 @@ class ChatViewModel(
                 // Provider selection clears the previous model. The model
                 // remains unset until the user explicitly chooses one.
                 runtimeModel = null,
-                runtimeModelsLoading = normalizedProvider != null && cachedModels == null,
+                runtimeModelsLoading = normalizedProvider != null,
+                runtimeStaleAt = null,
                 runtimeModelsError = null,
                 serviceTier = "standard",
             )
         }
         if (normalizedProvider == null) return
-        if (cachedModels != null) {
-            updateRuntimeModels(toolId, cachedModels)
-        }
+        updateRuntimeModels(toolId, emptyList())
         runtimeModelLoadJob = viewModelScope.launch {
             try {
-                val models = fixed.loadRuntimeModels(toolId, normalizedProvider)
+                val snapshot = fixed.runtimeModelSnapshot(toolId, normalizedProvider, retry)
+                val models = snapshot.models
                 if (activeRepository() !== fixed || selectionGeneration != runtimeModelSelectionGeneration
                     || mutableState.value.runtimeTool != toolId
                     || mutableState.value.runtimeProvider != normalizedProvider
                 ) return@launch
+                if (snapshot.errorCode != null) {
+                    runtimeModelCache.remove(toolId to normalizedProvider)
+                    updateState { copy(runtimeModelsLoading = false, runtimeModelsError = snapshot.errorCode) }
+                    return@launch
+                }
                 runtimeModelCache[toolId to normalizedProvider] = models
                 updateRuntimeModels(toolId, models)
                 updateState {
                     copy(
+                        runtimeStaleAt = snapshot.staleAt,
                         runtimeModelsLoading = false,
                         runtimeModelsError = null,
                         runtimeModel = null,
@@ -3871,7 +3878,7 @@ class ChatViewModel(
                         runtimeModelsError = "Models could not be loaded",
                     )
                 }
-                showError(error, "Runtime models could not be loaded")
+                runtimeModelCache.remove(toolId to normalizedProvider)
             }
         }
     }
@@ -4097,12 +4104,19 @@ class ChatViewModel(
             var selected: Pair<RuntimeModelOption, List<RuntimeModelOption>>? = null
             var chosenTool: String? = null
             var preferred: RuntimeSelection? = null
-            for (choice in choices) {
+            // Only a removed global preference may fall back during initial setup.
+            // A bound session or an existing provider must keep its identity.
+            val preferredChoice = choices.firstOrNull()?.takeIf { choice ->
+                currentSession?.model != null || lookupFailed || ordered.any { tool ->
+                    tool.id == choice.tool && (choice.providerProfile == null || tool.providers.any { it.id == choice.providerProfile })
+                }
+            }
+            for (choice in listOfNotNull(preferredChoice)) {
                 val tool = ordered.firstOrNull { it.id == choice.tool } ?: continue
                 val found = select(choice, tool) ?: continue
                 selected = found; chosenTool = tool.id; preferred = choice; break
             }
-            if (selected == null) for (tool in ordered) {
+            if (selected == null && preferredChoice == null) for (tool in ordered) {
                 val found = select(null, tool) ?: continue
                 selected = found; chosenTool = tool.id; break
             }
@@ -4110,8 +4124,10 @@ class ChatViewModel(
                 mutableState.value.sessionId != sessionId || mutableState.value.runtimePickerOpen) return@launch
             val model = selected?.first
             if (model == null || chosenTool == null) {
-                updateState { copy(runtimeTool = "", runtimeProvider = null, runtimeModel = null,
-                    selectedEffort = null, runtimeUnavailable = !lookupFailed, runtimeResolving = false) }
+                val missing = preferredChoice
+                updateState { copy(runtimeTool = missing?.tool.orEmpty(), runtimeProvider = missing?.providerProfile, runtimeModel = null,
+                    selectedEffort = null, runtimeUnavailable = !lookupFailed && missing == null, runtimeResolving = false,
+                    runtimeModelsError = if (missing != null || lookupFailed) "MODEL_LIST_UNAVAILABLE" else null) }
                 return@launch
             }
             val provider = model.provider

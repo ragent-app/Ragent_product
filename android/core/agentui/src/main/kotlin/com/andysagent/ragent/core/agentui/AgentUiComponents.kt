@@ -1961,6 +1961,7 @@ fun AgentComposer(
     runtimeSelectionDisplay: ComposerRuntimeIdentity? = null,
     runtimeModelsLoading: Boolean = false,
     runtimeModelsError: String? = null,
+    runtimeModelsNotice: String? = null,
     serviceTier: String = "standard",
     riskMode: String? = null,
     riskModeLocked: Boolean = false,
@@ -2541,7 +2542,7 @@ fun AgentComposer(
                                 strings = RuntimePickerStrings(
                                     tools = stringResource(R.string.agentui_choose_runtime),
                                     providers = stringResource(R.string.agentui_choose_provider),
-                                    models = stringResource(R.string.agentui_choose_model),
+                                    models = listOfNotNull(stringResource(R.string.agentui_choose_model), runtimeModelsNotice).joinToString(" · "),
                                     returnToTools = stringResource(R.string.agentui_return_to_runtime),
                                     returnToProviders = stringResource(R.string.agentui_return_to_provider),
                                     noProviders = stringResource(R.string.agentui_no_providers_available),

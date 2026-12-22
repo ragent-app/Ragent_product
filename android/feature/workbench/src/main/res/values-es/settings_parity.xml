@@ -155,4 +155,15 @@
     <string name="sp_agent_message_json">Instrucciones por mensaje (JSON)</string>
     <string name="sp_agent_context_json">Contexto de plantilla (JSON)</string>
     <string name="sp_agent_policy_json">Política de colaboración (JSON)</string>
+    <string name="sp_runtime_cached">Última consulta</string>
+    <string name="sp_runtime_account">Comprueba la cuenta e inicia sesión de nuevo</string>
+    <string name="sp_runtime_filtered">No hay modelos permitidos</string>
+    <string name="sp_runtime_failed">Error al cargar. Vuelve a seleccionar la cuenta.</string>
+    <string name="sp_runtime_unknown">Versión desconocida</string>
+    <string name="sp_runtime_claude">Consulta /usage en Claude Code</string>
+    <string name="sp_runtime_count">Restantes</string>
+    <string name="sp_runtime_checking">Comprobando…</string>
+    <string name="sp_runtime_target">Objetivo</string>
+    <string name="sp_runtime_incompatible">Incompatible</string>
+    <string name="sp_runtime_compatible">Compatible</string>
 </resources>

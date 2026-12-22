@@ -240,4 +240,15 @@
     <string name="sp_agent_message_json">Per-message prompt JSON</string>
     <string name="sp_agent_context_json">Template context JSON</string>
     <string name="sp_agent_policy_json">Collaboration policy JSON</string>
+    <string name="sp_runtime_cached">Last known</string>
+    <string name="sp_runtime_account">Check the selected account and sign in again</string>
+    <string name="sp_runtime_filtered">No models allowed in this workspace</string>
+    <string name="sp_runtime_failed">Cannot load models. Select the account again to retry.</string>
+    <string name="sp_runtime_unknown">Version unknown</string>
+    <string name="sp_runtime_claude">Check /usage in Claude Code</string>
+    <string name="sp_runtime_count">Remaining</string>
+    <string name="sp_runtime_checking">Checking…</string>
+    <string name="sp_runtime_target">Target</string>
+    <string name="sp_runtime_incompatible">Incompatible</string>
+    <string name="sp_runtime_compatible">Compatible</string>
 </resources>

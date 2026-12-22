@@ -240,4 +240,15 @@
     <string name="sp_agent_message_json">单条消息提示词 JSON</string>
     <string name="sp_agent_context_json">模板上下文 JSON</string>
     <string name="sp_agent_policy_json">协作策略 JSON</string>
+    <string name="sp_runtime_cached">上次获取</string>
+    <string name="sp_runtime_account">请检查所选账号并重新登录</string>
+    <string name="sp_runtime_filtered">工作区策略未允许任何模型</string>
+    <string name="sp_runtime_failed">模型加载失败，请重新选择账号重试。</string>
+    <string name="sp_runtime_unknown">版本未知</string>
+    <string name="sp_runtime_claude">请在 Claude Code 内查看 /usage</string>
+    <string name="sp_runtime_count">剩余次数</string>
+    <string name="sp_runtime_checking">检测中…</string>
+    <string name="sp_runtime_target">目标版本</string>
+    <string name="sp_runtime_incompatible">不兼容</string>
+    <string name="sp_runtime_compatible">兼容</string>
 </resources>

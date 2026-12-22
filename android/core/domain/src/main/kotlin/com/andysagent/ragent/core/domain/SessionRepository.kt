@@ -373,6 +373,8 @@ interface SessionRepository {
     ): HarnessCapabilityCatalog =
         HarnessCapabilityCatalog(tool = "unknown")
     suspend fun loadRuntimeProviders(tool: String): List<RuntimeProviderOption> = emptyList()
+    suspend fun runtimeModelSnapshot(tool: String, providerProfile: String, refresh: Boolean): RuntimeModelSnapshot =
+        RuntimeModelSnapshot(loadRuntimeModels(tool, providerProfile))
     suspend fun loadRuntimeModels(tool: String, providerProfile: String): List<RuntimeModelOption> = emptyList()
     suspend fun loadSessionRuntimeSelection(sessionId: String): RuntimeSelection? = null
     suspend fun loadGlobalRuntimeSelection(): RuntimeSelection? = null

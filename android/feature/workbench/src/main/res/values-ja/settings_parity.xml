@@ -155,4 +155,15 @@
     <string name="sp_agent_message_json">メッセージ別プロンプト JSON</string>
     <string name="sp_agent_context_json">テンプレートのコンテキスト JSON</string>
     <string name="sp_agent_policy_json">共同作業ポリシー JSON</string>
+    <string name="sp_runtime_cached">前回取得</string>
+    <string name="sp_runtime_account">選択したアカウントを確認し再ログインしてください</string>
+    <string name="sp_runtime_filtered">許可されたモデルがありません</string>
+    <string name="sp_runtime_failed">取得失敗。アカウントを選び直してください。</string>
+    <string name="sp_runtime_unknown">バージョン不明</string>
+    <string name="sp_runtime_claude">Claude Code の /usage で確認</string>
+    <string name="sp_runtime_count">残り回数</string>
+    <string name="sp_runtime_checking">確認中…</string>
+    <string name="sp_runtime_target">対象</string>
+    <string name="sp_runtime_incompatible">非対応</string>
+    <string name="sp_runtime_compatible">対応</string>
 </resources>

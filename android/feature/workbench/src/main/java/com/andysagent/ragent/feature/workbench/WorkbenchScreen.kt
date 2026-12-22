@@ -3638,6 +3638,7 @@ private fun ChatSurface(
                 runtimeSelectionDisplay = state.runtimeSelectionDisplay,
                 runtimeModelsLoading = state.runtimeModelsLoading,
                 runtimeModelsError = state.runtimeModelsError,
+                runtimeModelsNotice = state.runtimeModelsNotice,
                 serviceTier = state.serviceTier,
                 riskMode = state.sessionRiskMode,
                 riskModeLocked = state.workbenchExecutionPolicyLocked,

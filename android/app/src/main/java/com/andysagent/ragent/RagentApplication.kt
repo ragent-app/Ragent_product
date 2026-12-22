@@ -2474,13 +2474,16 @@ class AndroidRuntimeGraph internal constructor(
         return executeOnTarget(instanceId, request)
     }
 
-    suspend fun loadHarnessTargetSnapshots(): List<WebHarnessTargetSnapshot> = coroutineScope {
+    suspend fun loadHarnessTargetSnapshots(force: Boolean = false): List<WebHarnessTargetSnapshot> = coroutineScope {
+        val harnessPath = if (force) "/api/harnesses?refresh=1" else "/api/harnesses"
         controlWorkbench?.let { control ->
-            val harnesses = parseWebHarnesses(control.transport.execute(ApiRequest("GET", "/api/harnesses")).body)
+            val harnesses = parseWebHarnesses(control.transport.execute(ApiRequest("GET", harnessPath)).body)
             return@coroutineScope listOf(WebHarnessTargetSnapshot(
                 target = WebHarnessTarget(instanceId = control.instanceId, label = control.instanceId,
                     available = true, detail = "Temporary control", installedHarnessIds =
                     harnesses.filter { it.installed }.mapTo(mutableSetOf()) { it.id },
+                    pendingHarnessIds = harnesses.filter { it.versionProbePending }.mapTo(mutableSetOf()) { it.id },
+                    installedHarnessVersions = harnesses.filter { it.installed && it.detectedVersion.isNotBlank() }.associate { it.id to it.detectedVersion },
                     supportedHarnessIds = harnesses.filter { it.supportedOnPlatform }.mapTo(mutableSetOf()) { it.id }), harnesses = harnesses))
         }
         val computers = configStore.directory.first().computers
@@ -2495,7 +2498,7 @@ class AndroidRuntimeGraph internal constructor(
                 runCatching {
                     val response = executeOnTarget(
                         target.instanceId,
-                        ApiRequest("GET", "/api/harnesses"),
+                        ApiRequest("GET", harnessPath),
                     )
                     val harnesses = parseWebHarnesses(response.body)
                     WebHarnessTargetSnapshot(
@@ -2505,6 +2508,8 @@ class AndroidRuntimeGraph internal constructor(
                             available = true,
                             detail = "Connected",
                             installedHarnessIds = harnesses.filter { it.installed }.mapTo(mutableSetOf()) { it.id },
+                            pendingHarnessIds = harnesses.filter { it.versionProbePending }.mapTo(mutableSetOf()) { it.id },
+                            installedHarnessVersions = harnesses.filter { it.installed && it.detectedVersion.isNotBlank() }.associate { it.id to it.detectedVersion },
                             supportedHarnessIds = harnesses.filter { it.supportedOnPlatform }.mapTo(mutableSetOf()) { it.id },
                         ),
                         harnesses = harnesses,

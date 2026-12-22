@@ -326,6 +326,7 @@ internal fun UsageStatsPage(
     selectedDate: String?,
     onSelectDays: (Int) -> Unit,
     onSelectDate: (String) -> Unit,
+    providers: List<WebProvider> = emptyList(),
 ) {
     val model = remember(usage, selectedDate) { parseUsageStatsUiModel(usage, selectedDate) }
     val bottomPadding = remainingAppSystemBars().asPaddingValues().calculateBottomPadding() + RagentSpacing.Block
@@ -339,6 +340,17 @@ internal fun UsageStatsPage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize().testTag("usage-stats-list"),
     ) {
+        providers.forEach { provider ->
+            val quota = provider.quotaSnapshot ?: return@forEach
+            item(key = "usage-quota-${provider.id}") {
+                SettingsContentCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(RagentSpacing.Standard), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(provider.name, style = MaterialTheme.typography.titleSmall)
+                        ProviderQuotaSection(quota)
+                    }
+                }
+            }
+        }
         if (model == null) {
             item(key = "usage-empty") {
                 AgentoEmptyState(

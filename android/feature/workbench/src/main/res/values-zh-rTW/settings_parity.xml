@@ -155,4 +155,15 @@
     <string name="sp_agent_message_json">單則訊息提示詞 JSON</string>
     <string name="sp_agent_context_json">範本上下文 JSON</string>
     <string name="sp_agent_policy_json">協作策略 JSON</string>
+    <string name="sp_runtime_cached">上次取得</string>
+    <string name="sp_runtime_account">請檢查所選帳號並重新登入</string>
+    <string name="sp_runtime_filtered">工作區政策未允許任何模型</string>
+    <string name="sp_runtime_failed">模型載入失敗，請重新選擇帳號重試。</string>
+    <string name="sp_runtime_unknown">版本未知</string>
+    <string name="sp_runtime_claude">請在 Claude Code 內查看 /usage</string>
+    <string name="sp_runtime_count">剩餘次數</string>
+    <string name="sp_runtime_checking">偵測中…</string>
+    <string name="sp_runtime_target">目標版本</string>
+    <string name="sp_runtime_incompatible">不相容</string>
+    <string name="sp_runtime_compatible">相容</string>
 </resources>

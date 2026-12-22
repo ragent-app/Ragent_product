@@ -227,6 +227,7 @@ fun WebParitySurface(
                             WebParityPage.Triggers -> TriggersPage(state, onEvent)
                             WebParityPage.Usage -> UsageStatsPage(
                                 usage = state.usage,
+                                providers = state.providers,
                                 selectedDays = state.usageDays,
                                 selectedDate = state.usageSelectedDate,
                                 onSelectDays = { onEvent(WebParityEvent.SelectUsageDays(it)) },
@@ -896,15 +897,29 @@ internal fun advertisedProviderHarnessChoices(
 }
 
 @Composable
-private fun ProviderQuotaSection(snapshot: JsonObject) {
+internal fun ProviderQuotaSection(snapshot: JsonObject) {
     val quota = remember(snapshot) { parseProviderQuota(snapshot) }
     Column(Modifier.fillMaxWidth().testTag("provider-quota"), verticalArrangement = Arrangement.spacedBy(RagentSpacing.Grid)) {
         quota.planName?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-        if (quota.status != "ok") {
-            Text(stringResource(if (quota.status == "unsupported") R.string.sp_quota_unsupported else R.string.sp_quota_unavailable), style = MaterialTheme.typography.bodySmall)
+        val stamp = quota.fetchedAt?.let { raw ->
+            runCatching { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault())) }.getOrNull()
+        }
+        val details = listOfNotNull(quota.source, stamp).joinToString(" · ")
+        if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall)
+        if (quota.refreshing) Text(stringResource(R.string.sp_runtime_checking), style = MaterialTheme.typography.bodySmall)
+        if (quota.status != "ok" && quota.status != "stale") {
+            val fallback = when {
+                quota.errorCode == "claude_usage_only" -> R.string.sp_runtime_claude
+                quota.status == "unsupported" -> R.string.sp_quota_unsupported
+                else -> R.string.sp_quota_unavailable
+            }
+            if (!quota.refreshing) Text(stringResource(fallback), style = MaterialTheme.typography.bodySmall)
         } else if (quota.windows.isEmpty() && quota.balances.isEmpty()) {
             Text(stringResource(R.string.sp_quota_no_data), style = MaterialTheme.typography.bodySmall)
         } else {
+            if (quota.status == "stale") {
+                Text(stringResource(R.string.sp_runtime_cached), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             quota.windows.forEach { window ->
                 val title = window.label ?: when (window.id) {
                     "five_hour" -> stringResource(R.string.sp_quota_five_hours)
@@ -913,10 +928,15 @@ private fun ProviderQuotaSection(snapshot: JsonObject) {
                     else -> window.id.replace('_', ' ').ifBlank { stringResource(R.string.sp_quota_window) }
                 }
                 val label = listOfNotNull(window.group, title).distinct().joinToString(" · ")
-                val percent = window.remainingPercent ?: return@forEach
-                val number = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }.format(percent)
-                Text(stringResource(R.string.sp_quota_remaining, label, number), style = MaterialTheme.typography.labelMedium)
-                LinearProgressIndicator(progress = { (percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
+                val percent = window.remainingPercent
+                if (percent != null) {
+                    val number = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }.format(percent)
+                    Text(stringResource(R.string.sp_quota_remaining, label, number), style = MaterialTheme.typography.labelMedium)
+                    LinearProgressIndicator(progress = { (percent / 100).toFloat() }, modifier = Modifier.fillMaxWidth())
+                }
+                window.remainingCount?.let { count ->
+                    Text("$label · ${stringResource(R.string.sp_runtime_count)} ${NumberFormat.getNumberInstance().format(count)}")
+                }
                 val reset = window.resetsAt?.let { raw ->
                     runCatching { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault())) }.getOrNull()
                 }
@@ -1149,7 +1169,7 @@ private fun ProvidersPage(state: WebParityUiState, onEvent: (WebParityEvent) -> 
                                 onCheckedChange = { selected -> onEvent(WebParityEvent.ToggleProviderRotationProvider(provider.id, selected, targetId)) },
                             )
                         }
-                        if (harnessInstalled) RemoteManagementAction(stringResource(R.string.sp_refresh_quota), { onEvent(WebParityEvent.RefreshProviderQuota(provider.id, targetId)) }, enabled = writable)
+                        if (harnessInstalled && provider.enabled && !(provider.agentType == "claude" && provider.authType != "api-key")) RemoteManagementAction(stringResource(R.string.sp_refresh_quota), { onEvent(WebParityEvent.RefreshProviderQuota(provider.id, targetId)) }, enabled = writable)
                         if (state.harnesses.any { it.id == provider.agentType && it.installed } && !restrictedDemo && provider.authType == "oauth" && provider.agentType in setOf("codex", "agy")) {
                             RemoteManagementAction(stringResource(R.string.provider_oauth_reauthenticate), {
                                 onEvent(WebParityEvent.StartProviderOAuth(provider.agentType, provider.name, provider.id, targetId))
@@ -1292,9 +1312,28 @@ private fun HarnessesPage(
             } else {
                 stringResource(R.string.sp_harness_not_installed_on, computerLabel)
             }
+            val versionDetail = if (multipleTargets) null else listOfNotNull(
+                when {
+                    harness.detectedVersion.isNotBlank() -> "v${harness.detectedVersion}"
+                    harness.versionProbePending -> stringResource(R.string.sp_runtime_checking)
+                    harness.installed -> stringResource(R.string.sp_runtime_unknown)
+                    else -> null
+                },
+                harness.targetVersion.takeIf { it.isNotBlank() && it != harness.detectedVersion }?.let {
+                    stringResource(R.string.sp_runtime_target) + " " + it
+                },
+                when (harness.compatibilityStatus) {
+                    "compatible" -> stringResource(R.string.sp_runtime_compatible)
+                    "incompatible" -> stringResource(R.string.sp_runtime_incompatible)
+                    else -> null
+                },
+                harness.versionCheckedAt?.let { raw ->
+                    runCatching { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(Instant.parse(raw).atZone(ZoneId.systemDefault())) }.getOrNull()
+                },
+            ).joinToString(" · ").ifBlank { null }
             val detail = listOfNotNull(
                 targetSummary,
-                harness.version.takeIf { it.isNotBlank() && !multipleTargets }?.let { stringResource(R.string.sp_version_value, it) },
+                versionDetail,
                 harness.installationSource.takeIf { it.isNotBlank() && !multipleTargets }?.let { stringResource(R.string.sp_source_value, it) },
             ).joinToString(" · ")
             RuntimeGroup(Modifier.fillMaxWidth()) {
@@ -1313,8 +1352,15 @@ private fun HarnessesPage(
                             else -> R.string.sp_not_installed
                         }
                         BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 40.dp)) {
+                            val statusLabel = stringResource(status)
+                            val targetVersion = if (status == R.string.sp_installed) target.installedHarnessVersions[harness.id].orEmpty() else ""
                             val statusText: @Composable () -> Unit = {
-                                Text(stringResource(status), style = MaterialTheme.typography.bodySmall,
+                                Text(when {
+                                    targetVersion.isNotBlank() -> "$statusLabel · v$targetVersion"
+                                    harness.id in target.pendingHarnessIds -> stringResource(R.string.sp_runtime_checking)
+                                    status == R.string.sp_installed -> "$statusLabel · " + stringResource(R.string.sp_runtime_unknown)
+                                    else -> statusLabel
+                                }, style = MaterialTheme.typography.bodySmall,
                                     color = if (status == R.string.sp_installed) LocalRagentColors.current.success else LocalRagentColors.current.secondaryContent,
                                     modifier = Modifier.testTag("harness-target-${harness.id}-${target.instanceId}"))
                             }
