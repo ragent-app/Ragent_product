@@ -9,6 +9,7 @@ import { createSecretStore } from '../lib/provider-runtime/secret-store.mjs';
 import {
   createProviderQuotaStore,
   queryProviderQuota,
+  recordRuntimeQuota,
   refreshProviderQuota,
 } from '../lib/provider-runtime/quota.mjs';
 
@@ -29,7 +30,7 @@ async function addProvider({ id, agentType, authType, token, apiKey, baseUrl, qu
       authType,
       tokens: agentType === 'agy'
         ? { tokenFile: token }
-        : { access_token: token, refresh_token: 'refresh-secret' },
+        : { access_token: token, refresh_token: 'refresh-secret', account_id: accountId },
     }
     : authType === 'oauth-token'
       ? { authType, token }
@@ -75,29 +76,30 @@ try {
     secretStore,
     quotaStore,
     now,
-    fetchImpl: async (url, options) => {
-      assert.equal(url, 'https://chatgpt.com/backend-api/wham/usage');
-      assert.equal(options.headers.Authorization, 'Bearer codex-access-secret');
-      assert.equal(options.headers['ChatGPT-Account-Id'], 'acct-codex-1');
-      return response(200, {
-        plan_type: 'pro',
-        rate_limit: {
-          primary_window: { used_percent: 12, limit_window_seconds: 18000, reset_at: 1_800_000_000 },
-          secondary_window: { used_percent: 35, limit_window_seconds: 604800, reset_at: 1_800_100_000 },
-        },
-        credits: { has_credits: true },
-      });
+    readCodexRateLimitsImpl: async ({ context }) => {
+      assert.equal(context.accountId, 'acct-codex-1');
+      const rateLimits = {
+        limitId: 'codex', planType: 'pro',
+        primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1_800_000_000 },
+        secondary: { usedPercent: 35, windowDurationMins: 10080, resetsAt: 1_800_100_000 },
+        credits: { hasCredits: true, balance: 75 },
+      };
+      return { rateLimits, rateLimitsByLimitId: { codex: rateLimits,
+        monthly: { primary: { usedPercent: 10, windowDurationMins: 43200 } },
+      } };
     },
   });
   assert.equal(codexSnapshot.status, 'ok');
   assert.equal(codexSnapshot.planName, 'pro');
-  assert.deepEqual(codexSnapshot.windows.map((window) => [window.id, window.remainingPercent]), [
+  assert.deepEqual(codexSnapshot.windows.map((window) => [window.label, window.remainingPercent]), [
     ['five_hour', 88],
     ['weekly', 65],
+    ['monthly', 90],
   ]);
-  assert.deepEqual(codexSnapshot.extraUsage, { hasCredits: true });
+  assert.deepEqual(codexSnapshot.extraUsage, { hasCredits: true, balance: 75 });
   assert.doesNotMatch(JSON.stringify(codexSnapshot), /codex-access-secret|refresh-secret/);
-  assert.deepEqual(await quotaStore.get('codex-official'), codexSnapshot);
+  assert.deepEqual((await quotaStore.get('codex-official')).windows, codexSnapshot.windows);
+  assert.equal(codexSnapshot.windows[0].resetsAt, new Date(1_800_000_000_000).toISOString());
 
   const claude = await addProvider({
     id: 'claude-official',
@@ -107,27 +109,32 @@ try {
     baseUrl: 'https://api.anthropic.com',
     quotaPolicy: { mode: 'official_subscription', adapter: 'claude' },
   });
-  const claudeSnapshot = await queryProviderQuota({
-    ...claude,
-    secretStore,
-    now,
-    fetchImpl: async (url, options) => {
-      assert.equal(url, 'https://api.anthropic.com/api/oauth/usage');
-      assert.equal(options.headers['anthropic-beta'], 'oauth-2025-04-20');
-      return response(200, {
-        five_hour: { utilization: 20, resets_at: '2026-08-17T15:00:00Z' },
-        seven_day: { utilization: 40, resets_at: '2026-08-20T00:00:00Z' },
-        monthly: { utilization: 10, resets_at: '2026-09-01T00:00:00Z' },
-        extra_usage: { is_enabled: true, monthly_limit: 100, used_credits: 25, currency: 'USD' },
-      });
-    },
+  const inactive = await queryProviderQuota({
+    ...claude, secretStore, now, fetchImpl: () => assert.fail('Claude must not make a direct HTTP request'),
   });
+  assert.equal(inactive.error.code, 'claude_usage_only');
+  const identity = {
+    agentType: 'claude', providerProfileId: claude.provider.id, providerRevision: claude.provider.revision,
+    authProfileId: claude.authProfile.id, authRevision: claude.authProfile.revision,
+    credentialFingerprint: (await secretStore.describeSecret(claude.authProfile.storageRef)).fingerprint,
+  };
+  const observedAt = Date.now();
+  for (const [rateLimitType, utilization] of [['five_hour', 0.20], ['seven_day', 0.40]]) {
+    await recordRuntimeQuota(configDir, identity, {
+      type: 'rate_limit_event', rate_limit_info: { rateLimitType, utilization },
+    }, observedAt);
+  }
+  const claudeSnapshot = await quotaStore.get(claude.provider.id);
   assert.deepEqual(claudeSnapshot.windows.map((window) => [window.id, window.remainingPercent]), [
     ['five_hour', 80],
     ['weekly', 60],
-    ['monthly', 90],
   ]);
-  assert.equal(claudeSnapshot.extraUsage.remaining, 75);
+  assert.equal(claudeSnapshot.canRefresh, false);
+  await secretStore.writeSecret(claude.authProfile.storageRef, { authType: 'oauth-token', token: 'replacement' });
+  await recordRuntimeQuota(configDir, identity, {
+    type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.20 },
+  }, observedAt);
+  assert.equal(await quotaStore.get(claude.provider.id), null, 'old account events cannot repopulate a rebound profile');
 
   const kimi = await addProvider({
     id: 'kimi-coding',
@@ -181,11 +188,11 @@ try {
     secretStore,
     quotaStore,
     now: () => '2026-08-17T12:05:00.000Z',
-    fetchImpl: async () => { throw new Error('offline'); },
+    readCodexRateLimitsImpl: async () => { throw new Error('offline'); },
   });
   assert.equal(stale.status, 'stale');
   assert.equal(stale.windows[0].remainingPercent, 88);
-  assert.equal(stale.error.code, 'network');
+  assert.equal(stale.error.code, 'rpc_error');
 
   const unknown = await addProvider({
     id: 'unknown-api',
@@ -267,7 +274,7 @@ try {
     ['gemini_models_weekly', 90.5, 'Weekly Limit Remaining', 'Gemini Models'],
     ['gemini_models_five_hour', 81, 'Five Hour Limit Remaining', 'Gemini Models'],
   ]);
-  assert.deepEqual(agyCalls[0].args, ['-p', '/quota', '--output-format', 'json', '--print-timeout', '25s']);
+  assert.deepEqual(agyCalls[0].args, ['usage', '--json']);
   assert.equal(agyCalls[0].options.shell, false);
 
   console.log('test-provider-quota: official windows, coding plans, payg balances, agy quota, stale cache and safe unsupported handling OK');

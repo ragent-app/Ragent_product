@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
+import { codexBrokerPolicyBindingDigest } from '../chat/codex-app-server-broker.mjs';
 import { listCodexAppServerCapabilities } from '../chat/codex-app-server-client.mjs';
 
 const requests = [];
@@ -13,7 +14,8 @@ function connectFixture() {
   socket.write = (line) => {
     const request = JSON.parse(line);
     if (request.type === 'ragent-codex-broker-ping') {
-      queueMicrotask(() => { if (!socket.destroyed) socket.emit('data', Buffer.from(`${JSON.stringify({ type: 'ragent-codex-broker-pong', ready: true, accountMatches })}\n`)); });
+      queueMicrotask(() => { if (!socket.destroyed) socket.emit('data', Buffer.from(`${JSON.stringify({ type: 'ragent-codex-broker-pong', ready: true, accountMatches,
+        policyDigest: codexBrokerPolicyBindingDigest(), uid: process.getuid?.() })}\n`)); });
       return true;
     }
     if (!Object.hasOwn(request, 'id')) return true;
