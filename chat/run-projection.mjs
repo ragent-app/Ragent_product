@@ -180,6 +180,7 @@ function buildManifestAwareRun(run, manifest) {
 }
 
 export function createRunProjectionService({
+  onRuntimeQuota,
   buildCodexContextMetricsPayload,
   clipPreview,
   createToolInvocation,
@@ -426,6 +427,11 @@ export function createRunProjectionService({
       let payload = record?.json && typeof record.json === 'object' ? record.json : null;
       if (!payload) {
         try { payload = JSON.parse(line); } catch { parseFailures += 1; }
+      }
+      if (options.quotaSnapshot && onRuntimeQuota && !payload?.ragent_intermediate && !payload?.ragent_acp_replay &&
+          !payload?.parent_tool_use_id && (payload?.type === 'rate_limit_event' || payload?.method === 'account/rateLimits/updated')) {
+        // Quota is advisory. Never block delivery of chat output on storage.
+        void Promise.resolve().then(() => onRuntimeQuota(options.quotaSnapshot, payload, stableTimestamp)).catch(() => {});
       }
       if (payload?.type === 'ragent.approval_response'
         && (payload.autoApproved === true || payload.autoDenied === true)
@@ -921,7 +927,7 @@ export function createRunProjectionService({
       buildManifestAwareRun(run, manifest),
       runtimeInvocation,
       delta.records,
-      { flush: false, countApprovals: true },
+      { flush: false, countApprovals: true, quotaSnapshot: manifest?.nativeRuntimeSnapshot },
     );
     return {
       runtimeInvocation,

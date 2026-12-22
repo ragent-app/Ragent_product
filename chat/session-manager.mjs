@@ -1065,6 +1065,10 @@ const {
   collectNormalizedRunEventDelta,
   releaseRunRuntimeInvocation,
 } = createRunProjectionService({
+  async onRuntimeQuota(snapshot, payload, timestamp) {
+    const { recordRuntimeQuota } = await import('../lib/provider-runtime/quota.mjs');
+    await recordRuntimeQuota(CONFIG_DIR, snapshot, payload, timestamp);
+  },
   buildCodexContextMetricsPayload,
   clipPreview: clipFailurePreview,
   createToolInvocation: async (toolId, prompt = '', options = {}) => {
