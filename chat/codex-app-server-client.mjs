@@ -224,7 +224,8 @@ async function requestCodexModelListFromBroker(socketPath, {
               || message.policyDigest !== codexBrokerPolicyBindingDigest()
               || (expectedDigest && message.accountMatches !== true)
               || (expectedUid !== null && message.uid !== expectedUid)) {
-            finish(new Error('The Codex broker policy or service identity does not match'));
+            finish(Object.assign(new Error('The Codex broker policy or service identity does not match'),
+              { code: 'CODEX_BROKER_BINDING_MISMATCH' }));
             return;
           }
           checkingBinding = false;

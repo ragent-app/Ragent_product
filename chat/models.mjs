@@ -9,7 +9,7 @@ import { getToolDefinitionAsync } from '../lib/tools.mjs';
 import { CODEX_SERVICE_TIER_OPTIONS } from '../lib/codex-service-tier.mjs';
 import { AGY_EFFORT_LEVELS, listAgyModels } from '../lib/agy-manager.mjs';
 import { lookupModelContextWindowTokens } from './model-context-windows.mjs';
-import { classifyOfficialCodexDiscoveryFailure, mayCacheMergedCodexCatalog } from './codex-model-cache-policy.mjs';
+import { classifyOfficialCodexDiscoveryFailure } from './codex-model-cache-policy.mjs';
 import { readPersistentCodexCatalog, writePersistentCodexCatalog } from './codex-model-persistent-cache.mjs';
 import { normalizeModelCatalog, sourceFromModelOrigins } from '../lib/provider-runtime/model-catalog.mjs';
 import { getHarnessProviderProtocols } from '../lib/provider-runtime/harness-bridge.mjs';
@@ -650,12 +650,12 @@ export async function getModelsForTool(toolId, options = {}) {
   return filterWorkbenchModels(await getUnrestrictedModelsForTool(toolId, options), toolId);
 }
 
-async function getUnrestrictedModelsForTool(toolId, { providerProfile = '', fast = false } = {}) {
+async function getUnrestrictedModelsForTool(toolId, { providerProfile = '', fast = false, force = false, picker = false } = {}) {
   const normalizedToolId = String(toolId || '').trim();
   const selectedProviderProfile = String(providerProfile || '').trim();
   const harnessId = TOOL_HARNESS_ALIASES[normalizedToolId] || normalizedToolId;
-  const harness = fast
-    ? (await listHarnesses({ fast })).find((entry) => entry.id === harnessId)
+  const harness = picker || (fast && !force)
+    ? (await listHarnesses({ fast: true })).find((entry) => entry.id === harnessId)
     : await getHarnessDefinition(harnessId);
   if (harness && harness.installed !== true) {
     return {
@@ -666,10 +666,10 @@ async function getUnrestrictedModelsForTool(toolId, { providerProfile = '', fast
     };
   }
   if (toolId === 'claude' || toolId === 'claude-bidi') {
-    return getNativeClaudeModels(selectedProviderProfile, { allowNetwork: !fast });
+    return getNativeClaudeModels(selectedProviderProfile, { allowNetwork: !fast || force });
   }
   if (toolId === 'codex' || toolId === 'codex-cli') {
-    return getCodexModels(selectedProviderProfile, { allowNetwork: !fast });
+    return getCodexModels(selectedProviderProfile, { allowNetwork: !fast || force, force, picker });
   }
   if (toolId === 'agy') {
     const now = Date.now();
@@ -799,15 +799,15 @@ export function invalidateToolModelCatalogCache(toolId = '') {
   }
 }
 
-export async function getToolModelCatalogs(toolId, providerProfile = '', { fast = false, getModelsImpl = getModelsForTool } = {}) {
+export async function getToolModelCatalogs(toolId, providerProfile = '', { fast = false, force = false, snapshot = null, getModelsImpl = getModelsForTool } = {}) {
   const tool = String(toolId || '').trim();
   if (!tool) return [];
   const selectedProviderProfile = String(providerProfile || '').trim();
   const cacheKey = `${tool}\u0000${selectedProviderProfile}`;
   const now = Date.now();
-  let entry = cacheGet(toolCatalogCache, cacheKey);
+  let entry = snapshot || force ? null : cacheGet(toolCatalogCache, cacheKey);
   if (!entry || now - entry.at >= TOOL_CATALOG_CACHE_TTL_MS) {
-    const result = await getModelsImpl(tool, { providerProfile: selectedProviderProfile, fast });
+    const result = snapshot ?? await getModelsImpl(tool, { providerProfile: selectedProviderProfile, fast, force });
     const catalogs = new Map();
     const providerGroups = new Map();
     const providerOrigins = new Map();
@@ -835,7 +835,7 @@ export async function getToolModelCatalogs(toolId, providerProfile = '', { fast 
       const stale = Boolean(official?.fetchedAt && (official.failedAt || now - official.fetchedAt >= PROVIDER_MODEL_LIST_TTL_MS))
         || providerOrigins.get(groupKey)?.includes('stale-cache')
         || (['claude', 'claude-bidi'].includes(tool) && providerOrigins.get(groupKey)?.every((origin) => origin === 'configured'));
-      catalogs.set(groupKey, normalizeModelCatalog({
+      const projected = normalizeModelCatalog({
         providerProfileId: groupKey,
         entries,
         ...(discoveryError ? { error: { code: discoveryError, message: 'Official Codex model discovery failed' } } : {}),
@@ -847,23 +847,34 @@ export async function getToolModelCatalogs(toolId, providerProfile = '', { fast 
         fetchedAt: official ? (official.fetchedAt ? new Date(official.fetchedAt).toISOString() : '') : new Date(now).toISOString(),
         expiresAt: official ? (official.fetchedAt ? official.fetchedAt + PROVIDER_MODEL_LIST_TTL_MS : '') : now + TOOL_CATALOG_CACHE_TTL_MS,
         nowMs: now,
-      }));
+      });
+      if (official) {
+        projected.refreshing = Boolean(official.refreshing);
+        projected.checkedAt = official.failedAt || official.fetchedAt
+          ? new Date(official.failedAt || official.fetchedAt).toISOString() : null;
+        if (official.refreshing) projected.retryAfterMs = 1000;
+        if (!entries.length && official.visibleCount && !discoveryError) {
+          projected.error = { code: 'MODEL_LIST_FILTERED' };
+          projected.status = 'unavailable';
+        }
+      }
+      catalogs.set(groupKey, projected);
     }
     entry = { at: now, catalogs };
     // Codex discovery has its own per-account freshness, retry and single-flight
     // policy. A second projection cache can pin either builtin fallback or a
     // stale upstream result after that underlying catalog has recovered.
     // Always project Codex from the underlying cache on each request.
-    if (!fast && tool !== 'codex' && tool !== 'codex-cli') {
+    if (!snapshot && !fast && tool !== 'codex' && tool !== 'codex-cli') {
       cacheSet(toolCatalogCache, cacheKey, entry);
     }
   }
   return [...entry.catalogs.values()];
 }
 
-export async function getToolModelCatalog(toolId, providerProfileId = '', { fast = false } = {}) {
+export async function getToolModelCatalog(toolId, providerProfileId = '', { fast = false, force = false } = {}) {
   const wanted = String(providerProfileId || '').trim();
-  const catalogs = await getToolModelCatalogs(toolId, wanted, { fast });
+  const catalogs = await getToolModelCatalogs(toolId, wanted, { fast, force });
   if (wanted) return catalogs.find((catalog) => catalog.providerProfileId === wanted) || null;
   // No provider specified: a single-provider tool yields its catalog; a
   // multi-provider tool has no unambiguous catalog and the gate is skipped.
@@ -905,6 +916,7 @@ const OFFICIAL_CODEX_MODEL_CATALOG = [
 // /api/models 请求都卡在超时上）
 const PROVIDER_MODEL_LIST_TTL_MS = 120_000;
 const PROVIDER_MODEL_LIST_FETCH_TIMEOUT_MS = 8_000;
+const OFFICIAL_CODEX_DISCOVERY_TIMEOUT_MS = 20_000;
 const PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS = 60_000;
 const providerModelListCache = new Map();
 const providerModelListRefreshes = new Map();
@@ -1112,13 +1124,16 @@ async function discoverOfficialCodexCatalog(provider, { existingBrokerOnly = fal
   if (!prepared?.ok || !prepared.codexHomeDir) {
     throw Object.assign(new Error('Official Codex provider home is unavailable'), { discoveryStage: 'PREPARE_RETURN', code: prepared?.reason });
   }
+  if (!prepared.oauthAccountId || provider.catalogAccountKey !== codexAccountKey(provider, prepared.oauthAccountId)) {
+    throw Object.assign(new Error('Codex account changed'), { code: 'CODEX_ACCOUNT_UNVERIFIED' });
+  }
   const { listCodexAppServerModels } = await import('./codex-app-server-client.mjs');
   let models;
   try {
     models = await listCodexAppServerModels({
       codexHomeDir: prepared.codexHomeDir,
       expectedAccountId: prepared.oauthAccountId || '',
-      timeoutMs: PROVIDER_MODEL_LIST_FETCH_TIMEOUT_MS,
+      timeoutMs: OFFICIAL_CODEX_DISCOVERY_TIMEOUT_MS,
       existingBrokerOnly,
     });
   } catch (cause) {
@@ -1148,6 +1163,10 @@ function refreshOfficialCodexCatalog(provider, cacheKey, staleEntry = null, { ba
     && !!process.env.RAGENT_RUNNER_LIFECYCLE_SOCKET && !!staleModels?.length;
   const promise = discoverOfficialCodexCatalog(provider, { existingBrokerOnly })
     .then(async (models) => {
+      const [active] = await listProviderRowsForModelCatalog(provider.id);
+      if (active?.catalogAccountKey !== cacheKey) {
+        throw Object.assign(new Error('Account changed during discovery'), { code: 'CODEX_ACCOUNT_UNVERIFIED' });
+      }
       const entry = { at: Date.now(), models };
       cacheSet(officialCodexModelListCache, cacheKey, entry);
       await writePersistentCodexCatalog(CONFIG_DIR, cacheKey, entry);
@@ -1157,6 +1176,10 @@ function refreshOfficialCodexCatalog(provider, cacheKey, staleEntry = null, { ba
       const errorCode = classifyOfficialCodexDiscoveryFailure(error);
       console.warn(`[models] Official Codex discovery failed (${errorCode})`);
       const failedAt = Date.now();
+      if (/ACCOUNT|CREDENTIAL|BINDING|PROVIDER_DISABLED|ACCESS_DENIED/.test(errorCode)) {
+        cacheSet(officialCodexModelListCache, cacheKey, { failedAt, errorCode });
+        return null;
+      }
       cacheSet(officialCodexModelListCache, cacheKey, {
         errorCode,
         ...(Array.isArray(staleModels) ? { models: staleModels } : {}),
@@ -1174,7 +1197,7 @@ function refreshOfficialCodexCatalog(provider, cacheKey, staleEntry = null, { ba
 // Each official account has an isolated, broker-owned Codex home. A normal
 // refresh asks that account's app-server for its real picker catalog; fast
 // reads serve the cached/stable result immediately and refresh in background.
-async function readOfficialCodexCatalog(provider, { allowNetwork = true } = {}) {
+async function readOfficialCodexCatalog(provider, { allowNetwork = true, force = false, picker = false } = {}) {
   const cacheKey = String(provider?.catalogAccountKey || '').trim();
   if (!cacheKey) return [];
   const now = Date.now();
@@ -1186,15 +1209,29 @@ async function readOfficialCodexCatalog(provider, { allowNetwork = true } = {}) 
     if (cached) cacheSet(officialCodexModelListCache, cacheKey, cached);
   }
   const staleModels = Array.isArray(cached?.models) ? cached.models : null;
-  if (cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS && staleModels) {
-    return staleModels;
+  if (!force) {
+    if (cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS && staleModels) {
+      return staleModels;
+    }
+    if (cached?.failedAt && now - cached.failedAt < PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS) {
+      return staleModels || [];
+    }
+    if (!allowNetwork) {
+      if (staleModels?.length) void refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: true });
+      return staleModels || [];
+    }
   }
-  if (cached?.failedAt && now - cached.failedAt < PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS) {
-    return staleModels || [];
-  }
-  if (!allowNetwork) {
-    void refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: true });
-    return staleModels || [];
+  if (picker) {
+    const job = refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: !!staleModels?.length });
+    if (staleModels?.length) return staleModels;
+    let timer;
+    try {
+      return await Promise.race([job, new Promise(resolve => {
+        timer = setTimeout(() => resolve([]), 1000);
+      })]) || [];
+    } finally {
+      clearTimeout(timer);
+    }
   }
   return await refreshOfficialCodexCatalog(provider, cacheKey, cached) || [];
 }
@@ -1213,14 +1250,18 @@ export function parseScopedCodexModel(model) {
 }
 
 // Native registry rows are normalized to the internal catalog shape.
-async function listProviderRowsForModelCatalog() {
+function codexAccountKey(row, accountId) {
+  return createHash('sha256').update(JSON.stringify([row.id, accountId, row.bindingRevision])).digest('hex');
+}
+
+async function listProviderRowsForModelCatalog(selected = '') {
   const { createNativeProviderRegistry, createSecretStore, nativeOAuthAccountId } = await import('../lib/provider-runtime/index.mjs');
   const registry = createNativeProviderRegistry({ configDir: CONFIG_DIR });
   const secretStore = createSecretStore({ configDir: CONFIG_DIR });
   const profiles = await registry.listProviderProfiles().catch(() => []);
   const rows = [];
   for (const profile of profiles) {
-    if (profile.agentType !== 'codex') continue;
+    if (profile.agentType !== 'codex' || profile.enabled === false || (selected && profile.id !== selected)) continue;
     const authProfile = await registry.getAuthProfile(profile.authProfileId).catch(() => null);
     if (!authProfile) continue;
     const resolvedSecret = await secretStore.resolveSecret(authProfile.storageRef).catch(() => null);
@@ -1230,13 +1271,15 @@ async function listProviderRowsForModelCatalog() {
     const authShape = authProfile.authType === 'oauth'
       ? { auth_mode: 'chatgpt' }
       : { OPENAI_API_KEY: apiKey };
+    const bindingRevision = [profile.revision, authProfile.revision, authProfile.createdAt];
     rows.push({
       id: profile.id,
+      bindingRevision,
       // Bind the cache to both provider and verified account identity, so a
       // relogin or replacement account cannot inherit another account's list.
       catalogAccountKey: authProfile.authType === 'oauth' && resolvedSecret?.ok
         && nativeOAuthAccountId(resolvedSecret.tokens)
-        ? createHash('sha256').update(JSON.stringify([profile.id, nativeOAuthAccountId(resolvedSecret.tokens)])).digest('hex') : '',
+        ? codexAccountKey({ id: profile.id, bindingRevision }, nativeOAuthAccountId(resolvedSecret.tokens)) : '',
       name: profile.displayName,
       isCurrent: 0,
       settingsConfig: {
@@ -1256,9 +1299,8 @@ async function listProviderRowsForModelCatalog() {
   return rows;
 }
 
-async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}) {
-  const rows = (await listProviderRowsForModelCatalog())
-    .filter((row) => !providerProfile || row.id === providerProfile);
+async function getCodexModels(providerProfile = '', { allowNetwork = true, force = false, picker = false } = {}) {
+  const rows = await listProviderRowsForModelCatalog(providerProfile);
   if (!Array.isArray(rows) || rows.length === 0) {
     return {
       models: [],
@@ -1275,6 +1317,7 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
   const rowsFingerprint = rows.map((row) => [
     row.id,
     row.catalogAccountKey,
+    JSON.stringify(row.bindingRevision),
     row.isCurrent ? 1 : 0,
     isOfficialRow(row) ? 'oauth' : 'api',
     providerApiFormat(row),
@@ -1283,8 +1326,8 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
     JSON.stringify(row.settingsConfig?.models || []),
   ].join(':')).join('|');
   const cacheKey = rowsFingerprint;
-  const cached = cacheGet(codexModelsCache, cacheKey);
-  if (cached && Date.now() - cached.at < PROVIDER_MODEL_LIST_TTL_MS) {
+  const cached = force ? null : cacheGet(codexModelsCache, cacheKey);
+  if (!rows.some(isOfficialRow) && cached && Date.now() - cached.at < PROVIDER_MODEL_LIST_TTL_MS) {
     return cached.result;
   }
 
@@ -1293,7 +1336,7 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
   const officialRows = rows.filter((row) => isOfficialRow(row));
   const officialCatalogs = await mapWithConcurrency(officialRows, 2, async (row) => ({
     row,
-    catalog: await readOfficialCodexCatalog(row, { allowNetwork }),
+    catalog: await readOfficialCodexCatalog(row, { allowNetwork, force, picker }),
   }));
   const officialCatalogByProvider = new Map(
     officialCatalogs.map(({ row, catalog }) => [row.id, catalog]),
@@ -1365,7 +1408,10 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
     officialCatalogStates: officialRows.map((row) => {
       const entry = cacheGet(officialCodexModelListCache, row.catalogAccountKey);
       return { providerProfileId: row.id, fetchedAt: entry?.at || 0,
-        failedAt: entry?.failedAt || 0, errorCode: entry?.errorCode || '' };
+        visibleCount: officialCatalogByProvider.get(row.id)?.length || 0,
+        refreshing: officialCodexModelListRefreshes.has(row.catalogAccountKey),
+        failedAt: entry?.failedAt || 0,
+        errorCode: !row.catalogAccountKey ? 'CODEX_ACCOUNT_UNVERIFIED' : entry?.errorCode || '' };
     }),
     effortLevels: effortLevels.length > 0 ? effortLevels : null,
     defaultModel: null,
@@ -1381,9 +1427,7 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true } = {}
   // A builtin or stale official catalog is a temporary fallback. Caching the
   // merged result for the full TTL would hide a successful account refresh
   // after the shorter failure cooldown has elapsed.
-  const allOfficialCatalogsFresh = mayCacheMergedCodexCatalog(officialRows,
-    (id) => cacheGet(officialCodexModelListCache, officialRows.find((row) => row.id === id)?.catalogAccountKey), Date.now(), PROVIDER_MODEL_LIST_TTL_MS);
-  if (allowNetwork && allOfficialCatalogsFresh) cacheSet(codexModelsCache, cacheKey, { at: Date.now(), result });
+  if (allowNetwork && !officialRows.length) cacheSet(codexModelsCache, cacheKey, { at: Date.now(), result });
   return result;
 }
 

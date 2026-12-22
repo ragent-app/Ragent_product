@@ -21,7 +21,7 @@ import {
 import { setOwnerPasswordAsync } from '../lib/auth.mjs';
 import { getOwnerAccountBinding, getOwnerAccountBrokerStatus, reserveOwnerAccountFileUpload,
   completeOwnerAccountFileUpload, releaseOwnerAccountFileUpload } from '../lib/owner-account-auth.mjs';
-import { getModelsForTool, getToolModelCatalog, getToolModelCatalogs } from './models.mjs';
+import { getModelsForTool, getToolModelCatalogs } from './models.mjs';
 import { getGloballyInstalledHarnessIdsForProviders } from '../lib/harness-installation-sync.mjs';
 import { getHarnessProviderProtocols } from '../lib/provider-runtime/harness-bridge.mjs';
 import {
@@ -2773,15 +2773,19 @@ export async function handleControlRoutes({
     const fastCatalog = !refreshRequested && !providerProfileId;
     const result = await getModelsForTool(toolId, {
       providerProfile: providerProfileId,
+      picker: true,
       fast: fastCatalog,
+      force: refreshRequested,
     });
     // Provider-scoped catalog metadata (cross-device model catalog contract):
     // per-provider entries carry providerProfileId, source, catalogVersion,
     // and status. Legacy fields (models/effortLevels/defaultModel/reasoning)
     // stay byte-compatible for existing consumers.
     try {
-      const catalog = await getToolModelCatalog(toolId, providerProfileId, { fast: fastCatalog });
-      const catalogs = await getToolModelCatalogs(toolId, providerProfileId, { fast: fastCatalog });
+      const catalogs = await getToolModelCatalogs(toolId, providerProfileId, { snapshot: result });
+      const catalog = providerProfileId
+        ? catalogs.find(item => item.providerProfileId === providerProfileId)
+        : catalogs.length === 1 ? catalogs[0] : null;
       const serializeCatalog = (value) => ({
         providerProfileId: value.providerProfileId,
         catalogVersion: value.catalogVersion,
@@ -2789,6 +2793,9 @@ export async function handleControlRoutes({
         expiresAt: value.expiresAt || null,
         source: value.source,
         status: value.status,
+        refreshing: Boolean(value.refreshing),
+        checkedAt: value.checkedAt || null,
+        retryAfterMs: value.retryAfterMs || null,
         defaultModel: filterWorkbenchModels(value, toolId).defaultModel || null,
         ...(value.defaultModelError ? { defaultModelError: value.defaultModelError } : {}),
         ...(value.error ? { error: value.error } : {}),
@@ -2808,11 +2815,13 @@ export async function handleControlRoutes({
         ...(catalogs.length > 0 ? { catalogs: catalogs.map(serializeCatalog) } : {}),
       };
       if (catalog || catalogs.length > 0) {
-        writeJsonCached(req, res, response);
+        res.setHeader?.('Cache-Control', 'no-store');
+        writeJson(res, 200, response);
         return true;
       }
-    } catch (error) {
-      console.error(`[api] model catalog metadata failed: ${error?.message || String(error)}`);
+    } catch {
+      writeJson(res, 502, { error: 'MODEL_CATALOG_PROJECTION_FAILED' });
+      return true;
     }
     writeJsonCached(req, res, result);
     return true;
