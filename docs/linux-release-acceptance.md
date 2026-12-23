@@ -5,10 +5,10 @@ combination has passed installation compatibility checks. A successful build
 or ELF ABI inspection alone is not evidence of installation compatibility.
 
 The intended Debian-package matrix is Ubuntu 22.04, 24.04 and 26.04 and
-Debian 12 and 13, each on amd64 and arm64. The initial RPM target is RHEL 9
-x86-64. Track every combination independently; a result on a derivative does
-not establish a result on RHEL itself. No additional support is implied by
-this target list.
+Debian 12 and 13, each on amd64 and arm64. Track each combination independently.
+As of 2026-12-23, RHEL 9 and Rocky Linux 9 RPMs are retired from builds,
+acceptance and publication. Preserve historical artifacts and results.
+Exclude RPMs and their metadata from new release manifests.
 
 For each candidate record the public and internal package versions, artifact
 name and SHA-256, full source commit, build environment and toolchain, exact
@@ -28,6 +28,26 @@ reboot coverage. Desktop display, actual provider Runs, device pairing and
 other product functions are separate layers of evidence; do not imply that
 they passed because installation did. Test purge only in a disposable system.
 The broader checklist describes additional product release gates.
+
+## Ubuntu 24.04.5 arm64 installation, 2026-12-23
+
+`Ragent-0.2.6-linux-arm64.deb` (1.0.97) passed installation checks in a
+systemd container on native ARM64. The Ubuntu 24.04.4 build used source
+`5167090cdcd57e210af9080166a0198a8981c35c`. The package SHA-256 was
+`157e5d16e51ca5af3aabfb18535a65a50e1015072d975072bdef11f1c88c3085`.
+
+- apt installed 0.2.5 (1.0.96) and upgraded it to 1.0.97. Four services
+  and two sockets were active, and the storage GC timer was waiting.
+- A new local session had the owner role. Loopback `/healthz` succeeded
+  before and after restarting the main service.
+- Ordinary removal stopped the service and left dpkg in the config-files
+  state. Reinstallation restored the units and health endpoint. The hashes
+  of `auth.json` and `ragent.env` matched the baseline at each step.
+
+The offline container used a private cgroup namespace, SYS_ADMIN and relaxed
+seccomp and AppArmor settings for systemd. Host reboot, kernel compatibility,
+desktop display, purge and real provider Runs remain unverified. The candidate
+directory contains the sanitized record `ARM64-UBUNTU24-ACCEPTANCE.txt`.
 
 ## Evidence for the 0.0.1 candidates
 

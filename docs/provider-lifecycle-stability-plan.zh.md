@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-23，P0、P1 已实施，P2 决策见 §6.4。源码集成见 §6.5，首轮候选验收见 §6.6。Windows 超时恢复见 §6.7，1.0.99 常驻监听与实机验收见 §6.8，发布复核见 §6.9。
+> 状态：2026-12-23，P0、P1 已实施，P2 决策见 §6.4。源码集成见 §6.5，首轮候选验收见 §6.6。Windows 超时恢复见 §6.7，1.0.99 常驻监听见 §6.8，Linux ARM64 安装验收见 §6.9，发布复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -265,12 +265,12 @@ AgY 登录、模型、额度和 Run，Codex `resolveCodexToolInvocation` 及其�
 |---|---|---|
 | Windows x64 | Setup 和两份 MSI，未签名。两份 MSI 均原位升级成功，未单独执行 Setup | 最终 Machine MSI 解包扫描 8,763 个文件，无发现。服务和桌面版本、提交完全一致。健康端点 HTTP 200、ready，Owner 激活就绪 |
 | Ubuntu 24.04.4 x86_64 | DEB 通过 dpkg 原位升级，退出码 0 | 升级前无阻塞 Run，升级后 4 项服务 active，健康端点返回 ok、ready。未覆盖分离用户场景 |
-| Linux arm64 | 在 Ubuntu 24.04.4 构建 DEB，核对架构与内部版本 | 主机没有对应桌面服务，未安装或变更线上服务 |
-| RHEL 9 x86_64 | RPM 已构建 | 没有 RHEL 9 实机安装和服务健康证据 |
+| Linux arm64 | 在 Ubuntu 24.04.4 构建 DEB，核对架构与内部版本 | 首轮未安装，后续隔离验收见 §6.9。未变更线上服务 |
+| RHEL 9 x86_64 | 首轮已构建 RPM | 未进行目标系统验收，后续已停止维护，不纳入发布 |
 | macOS arm64 | DMG，ad-hoc 签名，未公证。已覆盖安装 | 升级前无阻塞 Run，安装后核对 Bundle ID、版本及深度严格签名校验，健康端点恢复 ready。扫描安装目录 9,716 个文件，无未处理发现。登录启动未启用，未验证 LaunchAgent 精简 PATH |
 | Android | GitHub APK，`com.agentoncloud.android`，0.2.6 / 245，证书 SHA-256 与 GitHub 渠道一致 | 按用户指定使用 API 35 x86_64 模拟器，先装同签名 0.2.5 / 244，再用 `adb install -r` 覆盖成功。启动 MainActivity 后显示首次连接页，未配对或登录 |
 
-**Linux 包检查。** 两份 DEB 和一份 RPM 的本地 SHA-256 均与构建主机一致。分别解包扫描，每包 9,274 个文件，无发现。x86_64 构建机 Node 22 产生版本要求警告，包内运行时为 Node 24.24.0。RPM 有缺少 build-id 和重复文件条目警告，仍需在 RHEL 9 复核影响。
+**Linux 包检查。** 两份 DEB 和一份 RPM 的本地 SHA-256 均与构建主机一致。分别解包扫描，每包 9,274 个文件，无发现。x86_64 构建机 Node 22 产生版本要求警告，包内运行时为 Node 24.24.0。历史 RPM 构建曾报告缺少 build-id 和重复文件条目，未验证影响。
 
 **产物追溯。** 本轮产物位于 `G:/AgentoC/release-candidates/` 下的 `{windows,linux,macos,android}-0.2.6-1.0.97-5167090c` 四个目录。Windows 保留 `.build.json` 和 `installation-evidence.json`，其余平台按最终文件名保存 BUILDINFO。仓库生成器不支持 APK，APK 的 BUILDINFO 按更新器的标记格式单独生成。Android 安装版本以 versionCode 245 为准。
 
@@ -320,8 +320,28 @@ AgY 登录、模型、额度和 Run，Codex `resolveCodexToolInvocation` 及其�
 | 异常退出和重启无残留 | 通过。确认无活动任务、无临时授权后终止空闲监听器 243408，原控制面自动恢复，仅有监听器 241352。随后重启控制面，新 PID 242220，仅有监听器 243632。再次调用 CLI 成功，授权到期后仅剩监听器 243072，健康检查为 200。见 `after-listener-exit.txt`、`after-restart.txt`、`reconnect.txt`、`final-state.txt` |
 | 健康状态真实反映可用性 | 通过。未改动健康端点或就绪判定。用原生进程身份、临时管道和真实 CLI 请求交叉核验。未单独模拟父进程崩溃或高负载超时 |
 
-### 6.9 发布边界
+### 6.9 Ubuntu ARM64 隔离安装验收（2026-12-23）
 
-**2026-12-23 复核。** Windows 采用 §6.8 的 1.0.99，替代 1.0.98。空闲周期性 503 在本轮观察中未再出现，Windows 常驻监听专项通过。Linux、macOS 和 Android 保留 §6.6 的提交与构建号，发布元数据应分别使用各自的实际提交和摘要。四个候选目录校验通过。§6.6 的真实账号场景、Linux arm64 和 RHEL 9 安装验收尚未完成，暂缓全平台正式发布。不得为未验证平台写入 Linux 验证标记。远端 Latest 为 `v0.2.5`，未发现 `v0.2.6` 标签。
+**对象与边界。** 使用原生 aarch64 主机上的独立 Ubuntu 24.04 systemd 容器，私有 cgroup 命名空间和独立 cgroup2 挂载。验收期间不映射宿主端口、不安装到宿主。旧版 `0.2.5 / 1.0.96` 和候选版 `0.2.6 / 1.0.97` 均核对包摘要。候选文件为 `Ragent-0.2.6-linux-arm64.deb`，提交 `5167090cdcd57e210af9080166a0198a8981c35c`。差量传输后核对完整包 SHA-256 为 `157e5d16e51ca5af3aabfb18535a65a50e1015072d975072bdef11f1c88c3085`，与发布候选目录和 BUILDINFO 一致。
+
+**验收通过（Ubuntu 24.04.5 LTS arm64 容器）。** 为运行 systemd，临时容器增加 SYS_ADMIN 能力并放宽 seccomp 和 AppArmor 限制，验收时禁用外部网络。未验证默认容器安全策略、宿主内核兼容性、整机重启、桌面显示或真实 Provider 对话。
+
+| 步骤 | 实测结果 |
+|---|---|
+| 安装与覆盖升级 | apt 安装旧版后升级候选包成功，dpkg 显示 `install ok installed`、arm64、1.0.97 |
+| 服务与 Owner | 四项服务、两个套接字 active，存储清理定时器 waiting。回环地址 `/healthz` 成功，新建本地会话返回 `role=owner` |
+| 重启主服务 | 重启后 `/healthz` 恢复成功响应 |
+| 普通卸载 | apt remove 后主服务 inactive，dpkg 显示 `deinstall ok config-files`。未执行 purge |
+| 重装候选包 | 服务、套接字、定时器和健康检查恢复。升级、卸载和重装后 `auth.json` 与 `ragent.env` 的摘要均与升级前一致 |
+
+脱敏记录保存在候选目录 `linux-0.2.6-1.0.97-5167090c/ARM64-UBUNTU24-ACCEPTANCE.txt`。本次容器、临时镜像和远端任务目录已清理。
+
+### 6.10 发布边界
+
+**维护范围。** 自 2026-12-23 起停止维护 RHEL 9 和 Rocky Linux 9 的 RPM。历史验收与资产保留。新版本发布清单、摘要、构建标记和验收门禁均排除 RPM，不得直接将含旧 RPM 的整个候选目录作为上传清单。Linux 桌面继续维护 Ubuntu 和 Debian 的 x86_64、arm64 DEB。
+
+**2026-12-23 复核。** Windows 常驻监听专项通过，采用 §6.8 的 1.0.99（`3eb04d38`）替代 1.0.98。Linux、macOS 和 Android 保留 §6.6 的构建号与提交 `5167090c`。四个候选目录的摘要、公开边界、桌面更新与构建标记检查通过。两份 DEB 已逐一匹配原始摘要和 BUILDINFO，另存 `SHA256SUMS-DEB.txt` 供汇总。发布时逐资产使用实际提交和摘要，并披露 Windows 未签名、macOS 临时签名且未经公证。
+
+**暂缓全平台正式发布。** Ubuntu 24.04 x86_64 原位升级与 arm64 容器安装已有证据，发布说明应区分两者的覆盖范围。其他 Ubuntu 版本和 Debian 组合未完成本版安装验收，不得添加对应验证标记。§6.6 的专用账号与真实对话场景仍待验证。远端 Latest 为 `v0.2.5`，未发现 `v0.2.6` 标签。
 
 本轮授权范围为本地提交、候选构建、覆盖安装与验收。未推送、打标签或发布公开包。推送前仍须核对公开边界及核心回归结果，公开发布另需业主明确指令。
