@@ -32,7 +32,7 @@ test('idle listener re-inspects without issuing authority; only actual native ca
   await f.service.stop();assert.equal(f.service.snapshot().ready,false);assert.equal(f.endpoints[2].closes,1);
 });
 test('confirmed delivery rollback and pipe close permit delayed listening with no new authority',async()=>{
-  for(const code of ['OBC_DELIVERY_UNCONFIRMED','OBC_PEER_DISCONNECTED','OBC_ACTIVATION_FRAME_INVALID','OBC_OPERATION_DENIED','OBC_BINDING_MISMATCH','OBC_EXPIRED','OBC_LAUNCH_NONCE_INVALID','OBC_LAUNCH_NONCE_MISMATCH','OSV_STOPPED']){
+  for(const code of ['OBC_DELIVERY_UNCONFIRMED','OBC_PEER_DISCONNECTED','OBC_ACTIVATION_FRAME_INVALID','OBC_OPERATION_DENIED','OBC_BINDING_MISMATCH','OBC_EXPIRED','OBC_LAUNCH_NONCE_INVALID','OBC_LAUNCH_NONCE_MISMATCH','OBC_TRANSPORT_FAILED','OSV_HELPER_TIMEOUT','OSV_STOPPED']){
     const f=fixture();f.service.start({});await settle();f.endpoints[0].d.reject(error(code));await settle();
     assert.equal(f.endpoints[0].closes,1);assert.equal(f.safetyChecks,1);assert.deepEqual(f.service.snapshot(),{state:'backoff',code,ready:false});assert.equal(f.inspects,1);assert.equal(f.activates,0);
     assert.equal(f.waits[0].ms,250);f.now+=250;f.waits[0].d.resolve();await settle();assert.equal(f.inspects,2);assert.equal(f.service.snapshot().ready,true);assert.equal(f.activates,0);
@@ -44,8 +44,8 @@ test('unconfirmed closure or lifecycle barrier refuses recovery and retains fail
   assert.equal(f.safetyChecks,0);assert.equal(f.waits.length,0);await assert.rejects(f.service.stop(),{code:'OBP_CLOSE_UNCONFIRMED'});assert.equal(f.service.snapshot().state,'cleanup-required');f.endpoints[0].closeError=null;await f.service.stop();assert.equal(f.endpoints[0].closes,3);
   for(const code of ['OSV_REVOCATION_UNCONFIRMED','OSV_RECOVERY_PENDING','OSV_RECOVERY_REFUSED']){const g=fixture();g.safetyError=code;const t=g.service.start({});await settle();g.endpoints[0].d.reject(error('OBC_DELIVERY_UNCONFIRMED'));await assert.rejects(t,{code});assert.equal(g.inspects,1);assert.equal(g.waits.length,0);await g.service.stop();}
 });
-test('trust, ambiguous pipe failure and unknown errors stay closed without retry',async()=>{
-  for(const code of ['OBD_RELEASE_NOT_INSTALLED','OBC_TRANSPORT_FAILED','OSV_ACTIVATION_BINDING_MISMATCH','UNKNOWN']){const f=fixture(),task=f.service.start({});await settle();f.endpoints[0].d.reject(error(code));await assert.rejects(task,{code});assert.equal(f.safetyChecks,0);assert.equal(f.waits.length,0);await f.service.stop();}
+test('trust and unknown errors stay closed without retry',async()=>{
+  for(const code of ['OBD_RELEASE_NOT_INSTALLED','OSV_ACTIVATION_BINDING_MISMATCH','UNKNOWN']){const f=fixture(),task=f.service.start({});await settle();f.endpoints[0].d.reject(error(code));await assert.rejects(task,{code});assert.equal(f.safetyChecks,0);assert.equal(f.waits.length,0);await f.service.stop();}
   for(const change of [f=>{f.trusted.binding={...f.trusted.binding,ownerSid:'S-1-5-21-1-2-3-999'};},f=>{f.trusted.releaseJson=JSON.stringify({...release,helperSha256:'c'.repeat(64)});},f=>{f.trusted.executablePath='changed';}]){
     const f=fixture(),t=f.service.start({});await settle();f.endpoints[0].d.reject(error('OBC_DELIVERY_UNCONFIRMED'));await settle();change(f);f.waits[0].d.resolve();await assert.rejects(t,{code:'OSV_RECOVERY_BINDING_CHANGED'});assert.equal(f.endpoints.length,1);assert.equal(f.activates,0);await f.service.stop();
   }
@@ -62,7 +62,7 @@ test('stop during listener inspection prevents late native publication',async()=
   service.start({});await settle();const stopping=service.stop();assert.equal(signal.aborted,true);d.resolve({});await stopping;assert.equal(served,0);assert.equal(service.snapshot().state,'stopped');
 });
 test('transient inspection timing errors recover via safety barrier and backoff without issuing authority',async()=>{
-  for(const code of ['OSV_INSPECTION_TIMEOUT','OSV_OBSERVATION_STALE','OSV_OBSERVATION_FUTURE']){
+  for(const code of ['OSV_HELPER_TIMEOUT','OSV_INSPECTION_TIMEOUT','OSV_OBSERVATION_STALE','OSV_OBSERVATION_FUTURE']){
     const f=fixture();f.inspectError=code;
     f.service.start({});await settle();
     assert.equal(f.inspects,1);assert.equal(f.safetyChecks,1);assert.deepEqual(f.service.snapshot(),{state:'backoff',code,ready:false});assert.equal(f.waits[0].ms,250);

@@ -57,7 +57,7 @@ test('deadline withdraws and stays expired; explicit recovery re-inspects a new 
   await f.lifecycle.start(context);assert.equal(f.inspects,2);assert.ok(f.lifecycle.snapshot().expiresAtUnixMs>old);await f.lifecycle.stop();
 });
 test('receipt/endpoint failure drains and never automatically retries authority',async()=>{
-  const f=fixture();await f.lifecycle.start(context);f.sets[0].endpoints[0].reject(error('OBC_DELIVERY_UNCONFIRMED'));await settle();assert.deepEqual(f.lifecycle.snapshot(),{state:'failed',code:'OBC_DELIVERY_UNCONFIRMED',ready:false,expiresAtUnixMs:f.now+30000});assert.equal(f.inspects,1);assert.equal(f.signal.aborted,true);assert.equal(f.sets[0].closes,1);await f.lifecycle.stop();
+  const f=fixture();await f.lifecycle.start(context);f.sets[0].endpoints[0].reject(error('OBC_DELIVERY_UNCONFIRMED'));await settle();assert.deepEqual(f.lifecycle.snapshot(),{state:'failed',code:'OBC_DELIVERY_UNCONFIRMED',ready:false,activationReady:true,expiresAtUnixMs:f.now+30000});assert.equal(f.inspects,1);assert.equal(f.signal.aborted,true);assert.equal(f.sets[0].closes,1);await f.lifecycle.stop();
 });
 test('generation capacity failure drains without extending or silently retrying',async()=>{
   const f=fixture();await f.lifecycle.start(context);f.sets[0].refresh=async()=>{throw error('OBS_CAPACITY');};f.sets[0].endpoints[0].resolve({issued:true});await settle();assert.equal(f.lifecycle.snapshot().code,'OBS_CAPACITY');assert.equal(f.sets[0].closes,1);assert.equal(f.inspects,1);await f.lifecycle.stop();

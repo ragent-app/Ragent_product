@@ -38,10 +38,19 @@ try{
     $process=[Diagnostics.Process]::new();$process.StartInfo=$info
     try{
       [void]$process.Start()
+      # Drain both pipes while the pinned helper runs. Waiting first can
+      # block a writer before it exits, even for a valid identity response.
+      $stdout=$process.StandardOutput.ReadToEndAsync()
+      $stderr=$process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
       if(-not $ActivationListener){$peerFacts=@{pid=$OwnerPeerPid;createdTicks=$OwnerPeerCreatedTicks;ownerSid=$installation.ownerSid;ownerSessionId=$OwnerPeerSessionId;controlSid=$installation.controlSid}|ConvertTo-Json -Compress;$process.StandardInput.Write($peerFacts+[char]10)}
       $process.StandardInput.Close()
-      if(-not $process.WaitForExit(5000)){try{$process.Kill()}catch{};throw 'OSV_HELPER_TIMEOUT'}
-      $output=$process.StandardOutput.ReadToEnd();$null=$process.StandardError.ReadToEnd()
+      if(-not $process.WaitForExit(5000)){
+        try{$process.Kill()}catch{if(-not $process.HasExited){throw 'OSV_HELPER_EXIT_UNCONFIRMED'}}
+        if(-not $process.WaitForExit(2000)){throw 'OSV_HELPER_EXIT_UNCONFIRMED'}
+        throw 'OSV_HELPER_TIMEOUT'
+      }
+      $output=$stdout.GetAwaiter().GetResult()
+      $null=$stderr.GetAwaiter().GetResult()
       if($process.ExitCode -ne 0 -or $output.Length -gt 8192){throw 'OSV_SERVICE_IDENTITY_DENIED'}
       $identity=$output|ConvertFrom-Json
       if($identity.kind -cne $(if($ActivationListener){'identity'}else{'peer-identity'})){throw 'OSV_SERVICE_IDENTITY_DENIED'}
