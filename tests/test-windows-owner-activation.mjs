@@ -25,11 +25,11 @@ function fixture(){
     options.signal.addEventListener('abort',()=>d.reject(Object.assign(Error('aborted'),{code:'OBC_ABORTED'})),{once:true});f.endpoints.push(e);return e;
   }});return f;
 }
-test('idle listener re-inspects without issuing authority; only actual native callback reaches activation',async()=>{
+test('idle listener keeps its endpoint without issuing authority; only actual native callback reaches activation',async()=>{
   const f=fixture();f.service.start({});await settle();assert.equal(f.service.snapshot().ready,true);assert.equal(f.activates,0);
-  f.endpoints[0].d.reject(Object.assign(Error('idle'),{code:'OBC_ACTIVATION_IDLE'}));await settle();assert.equal(f.inspects,2);assert.equal(f.activates,0);assert.equal(f.endpoints.length,2);
-  await f.endpoints[1].options.activate({facts:{sessionId:1},frame:{}},{...policy,ownerSessionId:0});assert.equal(f.activates,1);f.endpoints[1].d.resolve();await settle();assert.equal(f.inspects,3);
-  await f.service.stop();assert.equal(f.service.snapshot().ready,false);assert.equal(f.endpoints[2].closes,1);
+  f.now+=31000;await settle();assert.equal(f.inspects,1);assert.equal(f.activates,0);assert.equal(f.endpoints.length,1);
+  await f.endpoints[0].options.activate({facts:{sessionId:1},frame:{}},{...policy,ownerSessionId:0});assert.equal(f.activates,1);f.endpoints[0].d.resolve();await settle();assert.equal(f.inspects,2);
+  await f.service.stop();assert.equal(f.service.snapshot().ready,false);assert.equal(f.endpoints[1].closes,1);
 });
 test('confirmed delivery rollback and pipe close permit delayed listening with no new authority',async()=>{
   for(const code of ['OBC_DELIVERY_UNCONFIRMED','OBC_PEER_DISCONNECTED','OBC_ACTIVATION_FRAME_INVALID','OBC_OPERATION_DENIED','OBC_BINDING_MISMATCH','OBC_EXPIRED','OBC_LAUNCH_NONCE_INVALID','OBC_LAUNCH_NONCE_MISMATCH','OBC_TRANSPORT_FAILED','OSV_HELPER_TIMEOUT','OSV_STOPPED']){

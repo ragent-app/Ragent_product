@@ -309,25 +309,31 @@ partial class WindowsOwnerBootstrap {
     stage="private-policy";var policy=Parse(ParentLine());ActivationPolicy(policy,server,self);
     // Idle listener lifetime is not an authorization deadline. After connect,
     // each authenticated request has its own immutable maximum 30s deadline.
-    watchdog.Change(65000,Timeout.Infinite);
+    if(!server)watchdog.Change(65000,Timeout.Infinite);
     PermitPeerQuery(Str(policy,server?"ownerSid":"controlSid"));Emit(new{kind="identity",facts=self});
     string name="ragent-owner-activation-"+Str(policy,"instanceId");
     if(server){stage="pipe-create";using(var pipe=Server(name,Str(policy,"controlSid"),Str(policy,"ownerSid"))){
-      Emit(new{kind="ready"});stage="connect";var connect=pipe.BeginWaitForConnection(null,null);
-      bool completed=connect.AsyncWaitHandle.WaitOne(30000);
-      try{
-        // On timeout Dispose cancels the pipe, but the framework callback may
-        // still be in flight. Leave its wait handle alive for the GC rather
-        // than close it before the callback has finished signalling it.
-        if(!completed){pipe.Dispose();throw new InvalidOperationException("OBC_ACTIVATION_IDLE");}
-        pipe.EndWaitForConnection(connect);
-      }finally{if(completed)connect.AsyncWaitHandle.Close();}
+      // There is no idle deadline. EOF on the private parent pipe must still
+      // terminate an orphan. This is the sole reader until the first reply.
+      string parentResult=null;int parentExpected=0;
+      var parentReader=new Thread(()=>{
+        try{
+          parentResult=ParentLine();
+          if(Interlocked.CompareExchange(ref parentExpected,0,0)==0)Environment.Exit(2);
+        }catch(Exception){Environment.Exit(2);}
+      });
+      parentReader.IsBackground=true;parentReader.Start();
+      watchdog.Change(Timeout.Infinite,Timeout.Infinite);
+      Emit(new{kind="ready"});stage="connect";pipe.WaitForConnection();
+      long deadline=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000;
+      watchdog.Change(30000,Timeout.Infinite);
       Dictionary<string,object> facts;using(var peer=ActivationPin(pipe,true,policy,out facts)){
-        stage="challenge";var seed=new Dictionary<string,object>{{"instanceId",Str(policy,"instanceId")},{"requestId",Guid.NewGuid().ToString("N")},{"expiresAtUnixMs",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+30000}};
+        stage="challenge";var seed=new Dictionary<string,object>{{"instanceId",Str(policy,"instanceId")},{"requestId",Guid.NewGuid().ToString("N")},{"expiresAtUnixMs",deadline}};
         var challenge=Challenge(seed);challenge["version"]=1;challenge["operation"]="owner.activation.challenge";
-        watchdog.Change(30000,Timeout.Infinite);WriteFrame(pipe,Json.Serialize(challenge));
-        var request=Parse(ReadFrame(pipe));ActivationFrame(request,policy,"request",challenge);stage="issue";Emit(new{kind="request",facts=facts,frame=request});
-        var result=Parse(ParentLine());ActivationFrame(result,policy,"ready",request);WriteFrame(pipe,Json.Serialize(result));
+        WriteFrame(pipe,Json.Serialize(challenge));
+        var request=Parse(ReadFrame(pipe));ActivationFrame(request,policy,"request",challenge);stage="issue";Interlocked.Exchange(ref parentExpected,1);Emit(new{kind="request",facts=facts,frame=request});
+        parentReader.Join();
+        var result=Parse(parentResult);ActivationFrame(result,policy,"ready",request);WriteFrame(pipe,Json.Serialize(result));
         stage="receipt";ActivationFrame(Parse(ReadFrame(pipe)),policy,"receipt",request);
         Emit(new{kind="receipt"});
         var committed=Parse(ParentLine());ActivationFrame(committed,policy,"committed",request);WriteFrame(pipe,Json.Serialize(committed));
