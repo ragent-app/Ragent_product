@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 
@@ -110,38 +110,40 @@ function setupTempHome() {
   return { home, configDir, binDir };
 }
 
-async function startServer({ home, configDir, binDir, port }) {
+function startServer({ home, configDir, binDir, port }) {
   chmodSync(join(binDir, 'codex'), 0o755);
-  const child = spawn(process.execPath, ['chat-server.mjs'], {
+  return spawn(process.execPath, ['chat-server.mjs'], {
     cwd: repoRoot,
     env: {
       ...process.env,
       HOME: home,
-      PATH: `${binDir}:${process.env.PATH || ''}`,
+      PATH: `${binDir}${delimiter}${process.env.PATH || ''}`,
       CHAT_PORT: String(port),
       SECURE_COOKIES: '0',
       RAGENT_CONFIG_DIR: configDir,
       RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES: '1',
       RAGENT_AUTH_SESSION_SECRET: 'test-secret-provider-profile-isolation',
-      RAGENT_PROVIDER_HOMES_DIR: join(configDir, 'provider-homes'),
+      RAGENT_PROVIDER_HOMES_DIR: join(dirname(configDir), 'provider-homes'),
       RAGENT_RUNNER_SUPERVISOR_SOCKET: '',
       RAGENT_RUNNER_SUPERVISOR_REQUIRED: '',
     },
     stdio: ['ignore', 'ignore', 'ignore'],
   });
+}
+
+async function waitForServer(child, port) {
   await waitFor(async () => {
-    if (child.exitCode !== null) {
-      throw new Error(`Server exited during startup with code ${child.exitCode}`);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Server exited during startup: ${child.exitCode ?? child.signalCode}`);
     }
     try { return (await request(port, 'GET', '/api/auth/me')).status === 200; } catch { return false; }
   }, 'server startup');
-  return child;
 }
 
 async function stopServer(child) {
-  if (!child || child.exitCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   child.kill('SIGTERM');
-  await waitFor(() => child.exitCode !== null, 'server shutdown');
+  await waitFor(() => child.exitCode !== null || child.signalCode !== null, 'server shutdown');
 }
 
 async function createSession(port, name) {
@@ -157,9 +159,11 @@ async function createSession(port, name) {
 
 const fixture = setupTempHome();
 const port = await getAvailablePort();
-const server = await startServer({ ...fixture, port });
+let server;
 
 try {
+  server = startServer({ ...fixture, port });
+  await waitForServer(server, port);
   const sessionA = await createSession(port, 'Provider A');
   const sessionB = await createSession(port, 'Provider B');
   assert.equal(sessionA.providerProfile, 'codex-current');
@@ -185,9 +189,8 @@ try {
   });
   assert.equal(invalid.status, 400);
   assert.match(invalid.json.error, /provider does not exist/i);
-
-  console.log('test-http-session-provider-profile-isolation: ok');
 } finally {
   await stopServer(server);
   rmSync(fixture.home, { recursive: true, force: true });
 }
+console.log('test-http-session-provider-profile-isolation: ok');

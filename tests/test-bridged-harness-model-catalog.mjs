@@ -31,6 +31,15 @@ try {
   await writeFile(join(runtimeDir, 'secrets', 'secret-openai.json'), JSON.stringify({ authType: 'api-key', apiKey: 'sk-test-openai' }));
   await writeFile(join(runtimeDir, 'secrets', 'secret-anthropic.json'), JSON.stringify({ authType: 'api-key', apiKey: 'sk-test-anthropic' }));
 
+  // Catalog enumeration checks managed installation paths without launching
+  // either CLI. Keep this check independent of the host's installed tools.
+  process.env.RAGENT_HARNESS_ROOT = join(root, 'harnesses');
+  process.env.RAGENT_PACKAGED_HARNESS_ROOT = join(root, 'no-bundled-runtime');
+  for (const [id, command] of [['opencode', 'opencode'], ['openhands', 'agent-canvas']]) {
+    const bin = join(process.env.RAGENT_HARNESS_ROOT, id, 'node_modules', '.bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, process.platform === 'win32' ? command + '.cmd' : command), '', { mode: 0o700 });
+  }
   process.env.RAGENT_CONFIG_DIR = configDir;
   process.env.HOME = root;
   const { getModelsForTool, getToolModelCatalog } = await import('../chat/models.mjs');

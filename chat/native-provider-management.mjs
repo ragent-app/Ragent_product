@@ -1,7 +1,7 @@
 import { WORKBENCH_EXECUTION_POLICY, assertWorkbenchProviderSetup } from '../lib/workbench-execution-policy.mjs';
 import { createHash, randomUUID } from 'crypto';
 import { performance } from 'node:perf_hooks';
-import { chmod, mkdir, readFile, readdir, rm, stat } from 'fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { delimiter, dirname, join } from 'path';
 
 import { CONFIG_DIR } from '../lib/config.mjs';
@@ -22,7 +22,7 @@ import { resolveToolCommandPathAsync } from '../lib/tools.mjs';
 import { getHarnessDefinition } from '../lib/harness-registry.mjs';
 import { resolveRunnerProxyEnvironment } from '../lib/network-proxy.mjs';
 import { applyAgentSyncProfile, listAgentSyncProfiles } from './apps.mjs';
-import { normalizeQuotaPolicy } from '../lib/provider-runtime/registry.mjs';
+import { computeProfileRevision, normalizeProviderStatus, normalizeQuotaPolicy } from '../lib/provider-runtime/registry.mjs';
 import {
   compareSyncVersions,
   mergeAccountSyncRecords,
@@ -265,33 +265,100 @@ function credentialMutationError(result) {
 
 async function restoreCredentialSecret(secretStore, storageRef, previous) {
   if (previous?.ok && previous.authType === 'api-key') {
-    await secretStore.writeSecret(storageRef, {
+    const result = await secretStore.writeSecret(storageRef, {
       authType: 'api-key',
       apiKey: previous.apiKey,
     });
+    if (!result?.ok) throw new Error('Unable to restore provider credential');
     return;
   }
   if (previous?.ok && previous.authType === 'oauth') {
-    await secretStore.writeSecret(storageRef, {
+    const result = await secretStore.writeSecret(storageRef, {
       authType: 'oauth',
       tokens: previous.tokens,
     });
+    if (!result?.ok) throw new Error('Unable to restore provider credential');
     return;
   }
   if (previous?.ok && previous.authType === 'oauth-token') {
-    await secretStore.writeSecret(storageRef, {
+    const result = await secretStore.writeSecret(storageRef, {
       authType: 'oauth-token',
       token: previous.token,
     });
+    if (!result?.ok) throw new Error('Unable to restore provider credential');
     return;
   }
-  await secretStore.deleteSecret(storageRef);
+  const result = await secretStore.deleteSecret(storageRef);
+  if (!result?.ok) throw new Error('Unable to remove provider credential during recovery');
+}
+
+function credentialRecoveryDir(configDir) {
+  return join(configDir, 'native-provider-runtime', 'credential-recovery');
+}
+
+async function writeRecoveryEntry(configDir, entry) {
+  const dir = credentialRecoveryDir(configDir);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, `${entry.id}.json`);
+  const temp = `${path}.${process.pid}.tmp`;
+  await writeFile(temp, `${JSON.stringify(entry)}\n`, { mode: 0o600, flush: true });
+  await rename(temp, path);
+}
+
+async function removeRecoveryEntry(configDir, secretStore, entry) {
+  if (entry.backupRef) {
+    const result = await secretStore.deleteSecret(entry.backupRef);
+    if (!result?.ok) throw new Error('Unable to remove credential recovery backup');
+  }
+  await rm(join(credentialRecoveryDir(configDir), `${entry.id}.json`), { force: true });
+}
+
+async function readRecoveryEntries(configDir) {
+  const dir = credentialRecoveryDir(configDir);
+  let names;
+  try { names = await readdir(dir); } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+  const entries = [];
+  // A corrupt record must not block other accounts or cause a blind rollback.
+  for (const name of names.filter((item) => /^[a-f0-9-]+\.json$/.test(item))) {
+    try {
+      const entry = JSON.parse(await readFile(join(dir, name), 'utf8'));
+      if (`${entry.id}.json` !== name || entry.version !== 1 || !entry.accountKey || !entry.after
+          || !entry.providerId || !entry.authId || !entry.storageRef || !entry.newFingerprint
+          || (entry.backupRef && entry.backupRef !== `recovery-${entry.id}`)) throw new Error('Invalid recovery entry');
+      entries.push(entry);
+    } catch { entries.push(null); }
+  }
+  return entries;
+}
+
+function authProfileDigest(auth) {
+  return computeProfileRevision({ id: auth.id, agentType: auth.agentType, authType: auth.authType,
+    displayName: auth.displayName, storageRef: auth.storageRef, accountMetadata: auth.accountMetadata || null });
+}
+
+function providerProfileDigest(provider) {
+  return computeProfileRevision({ id: provider.id, agentType: provider.agentType, protocol: provider.protocol,
+    displayName: provider.displayName, baseUrl: provider.baseUrl, authProfileId: provider.authProfileId,
+    enabled: provider.enabled !== false, status: normalizeProviderStatus(provider.status), syncId: provider.syncId || provider.id,
+    modelPolicy: provider.modelPolicy || null, quotaPolicy: normalizeQuotaPolicy(provider.quotaPolicy) });
 }
 
 // All credential writes pass through this helper. The payload is briefly
 // handed to SecretStore, while the CAS ledger receives only metadata. A
 // rejected CAS restores the prior local secret so stale writers cannot alter
 // the active credential even transiently.
+async function invalidateModelCache(agentType = '', providerId = '') {
+  try {
+    const { invalidateToolModelCatalogCache } = await import('./models.mjs');
+    invalidateToolModelCatalogCache(agentType, providerId);
+  } catch {
+    // Cache invalidation is best-effort and must not fail provider mutations.
+  }
+}
+
 async function commitCredentialMutation({
   registry,
   secretStore,
@@ -302,49 +369,103 @@ async function commitCredentialMutation({
   sourceInstanceId,
   configDir = CONFIG_DIR,
   rotate = false,
+  allowTombstoneRevive = false,
   deleted = false,
   previousAuthProfile = null,
+  previousProvider = null,
+  loginJob = null,
 } = {}) {
   const mutationLedger = credentialLedger || createCredentialMutationLedger({ configDir });
   const identity = credentialIdentity(provider, auth);
   const current = await mutationLedger.getRecord(identity.accountKey);
   let previous = null;
-  const authToRestore = previousAuthProfile || auth;
-  const previousAuth = {
-    ...authToRestore,
-    ...(authToRestore.accountMetadata && typeof authToRestore.accountMetadata === 'object'
-      ? { accountMetadata: { ...authToRestore.accountMetadata } }
-      : {}),
-  };
+  let recoveryEntry = null;
+  let secretWriteStarted = false;
+  let storedProvider = provider;
+  let storedAuth = auth;
   const sideEffect = {
+    validate: async (state) => {
+      if (!deleted) {
+        const active = await registry.getProviderProfile(provider.id);
+        const activeAuth = await registry.getAuthProfile(auth.id);
+        if (active?.revision !== previousProvider?.revision || activeAuth?.revision !== previousAuthProfile?.revision
+            || loginRevision(current) !== loginRevision(state.credentials.get(identity.accountKey))) {
+          throw new Error('Provider changed during credential update');
+        }
+      }
+      if (!loginJob) return;
+      assertLoginJobCurrent(loginJob);
+      const expected = loginJob.credentialSnapshot.get(identity.accountKey) || null;
+      const actual = state.credentials.get(identity.accountKey) || null;
+      if (expected !== loginRevision(actual)) {
+        throw new Error('OAuth login was superseded by an account credential change');
+      }
+    },
     apply: async ({ record }) => {
+      if (loginJob) assertLoginJobCurrent(loginJob);
       previous = await secretStore.resolveSecret(auth.storageRef).catch(() => null);
+      const nextAuth = { ...auth, accountMetadata: {
+        ...auth.accountMetadata, accountKey: identity.accountKey,
+        credentialInstanceId: record.credentialInstanceId, credentialVersion: record.credentialVersion,
+      } };
+      if (!deleted) {
+        if (!previousProvider && previous?.ok) throw new Error('Credential already exists');
+        if (!previous || (!previous.ok && previous.reason !== 'not-found')) {
+          throw new Error('Unable to read credential for recovery');
+        }
+        const id = randomUUID();
+        const backupRef = previous.ok ? `recovery-${id}` : '';
+        if (backupRef) {
+          const saved = await secretStore.writeSecret(backupRef, previous);
+          if (!saved?.ok) throw new Error('Unable to save credential recovery backup');
+        }
+        recoveryEntry = {
+          version: 1, id, backupRef, storageRef: auth.storageRef,
+          accountKey: identity.accountKey, providerId: provider.id,
+          sourceInstanceId: sourceInstanceId || '',
+          before: loginRevision(current), after: loginRevision(record),
+          newFingerprint: credentialSecretFingerprint(secretPayload),
+          previousAuth: previousAuthProfile, previousProvider, authId: auth.id,
+          authDigest: authProfileDigest(nextAuth), providerDigest: providerProfileDigest(provider),
+          previousFingerprint: previous.ok ? credentialSecretFingerprint(previous) : null,
+        };
+        try { await writeRecoveryEntry(configDir, recoveryEntry); } catch (error) {
+          if (backupRef) await secretStore.deleteSecret(backupRef).catch(() => {});
+          throw error;
+        }
+      }
       if (deleted) {
+        secretWriteStarted = true;
         const deletedSecret = await secretStore.deleteSecret(auth.storageRef);
         if (!deletedSecret?.ok) {
           throw new Error(`Unable to remove provider credential (${deletedSecret?.reason || 'secret-store-failed'})`);
         }
       } else {
+        secretWriteStarted = true;
         const secretResult = await secretStore.writeSecret(auth.storageRef, secretPayload);
         if (!secretResult?.ok) {
           throw new Error(`Unable to store provider credential (${secretResult.reason || 'secret-store-failed'})`);
         }
       }
-      const nextMetadata = {
-        ...(auth.accountMetadata && typeof auth.accountMetadata === 'object' ? auth.accountMetadata : {}),
-        accountKey: identity.accountKey,
-        credentialInstanceId: record.credentialInstanceId,
-        credentialVersion: record.credentialVersion,
-      };
-      const authResult = await registry.upsertAuthProfile({
-        ...auth,
-        accountMetadata: nextMetadata,
-      });
+      if (loginJob) assertLoginJobCurrent(loginJob);
+      const authResult = await registry.upsertAuthProfile(nextAuth);
       if (!authResult?.ok) throw new Error(authResult.errors?.join(', ') || 'Unable to update credential metadata');
+      storedAuth = authResult.profile;
+      if (!deleted) {
+        const saved = await registry.upsertProviderProfile(provider);
+        if (!saved?.ok) throw new Error(saved?.errors?.join(', ') || 'Unable to store provider');
+        storedProvider = saved.profile;
+      }
+      if (loginJob) assertLoginJobCurrent(loginJob);
     },
+    beforePersist: () => { if (loginJob) assertLoginJobCurrent(loginJob); },
     rollback: async () => {
-      await restoreCredentialSecret(secretStore, auth.storageRef, previous);
-      await registry.upsertAuthProfile(previousAuth).catch(() => {});
+      if (recoveryEntry) {
+        await rollbackCredentialWrite({ configDir, registry, secretStore }, recoveryEntry);
+      } else if (secretWriteStarted) {
+        await restoreCredentialSecret(secretStore, auth.storageRef, previous);
+        await registry.upsertAuthProfile(auth);
+      }
     },
   };
   let result;
@@ -356,7 +477,7 @@ async function commitCredentialMutation({
       sourceDeviceId: sourceInstanceId,
     }, sideEffect);
   } else {
-    result = rotate
+    result = (rotate || (allowTombstoneRevive && Boolean(current?.deletedAt)))
       ? await mutationLedger.rotate({
         accountKey: identity.accountKey,
         previousCredentialInstanceId: current?.credentialInstanceId || '',
@@ -379,7 +500,7 @@ async function commitCredentialMutation({
   }
   return {
     ...result,
-    authProfile: await registry.getAuthProfile(auth.id),
+    authProfile: storedAuth, provider: storedProvider, recoveryEntry,
     accountKey: identity.accountKey,
   };
 }
@@ -452,6 +573,11 @@ function safeJob(job) {
     authHomeDir,
     targetAuthHomeDir,
     baselineAuthSignature,
+    credentialSnapshot,
+    targetRevision,
+    targetExisted,
+    targetAccountKey,
+    superseded,
     ...publicJob
   } = job;
   return { ...publicJob, requiresInput: publicJob.requiresInput && !publicJob.inputSubmitted && publicJob.state === 'awaiting-input' };
@@ -463,6 +589,7 @@ async function ensureLoginRoot() {
 }
 
 async function removeStaging(job) {
+  job.credentialSnapshot?.clear();
   if (!job?.stagingDir) return;
   await rm(job.stagingDir, { recursive: true, force: true }).catch(() => {});
 }
@@ -592,52 +719,20 @@ function buildProvisioningPayload({ agentType, displayName, baseUrl, protocol, m
   };
 }
 
-async function provisionNativeProvider({ registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir = CONFIG_DIR, ...payload }) {
-  return provisionQueue(async () => {
+async function provisionNativeProvider({ registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir = CONFIG_DIR, loginJob = null, alreadyQueued = false, ...payload }) {
+  const run = async () => {
     assertWorkbenchProviderSetup({ agentType: payload.agentType, authType: payload.authType });
     if (WORKBENCH_EXECUTION_POLICY && (await registry.listProviderProfiles()).length) {
       throw Object.assign(new Error('This workbench permits one official Provider'), { code: 'WORKBENCH_EXECUTION_POLICY_DENIED', statusCode: 403 });
     }
     const result = buildProvisioningPayload(payload);
-    const authResult = await registry.upsertAuthProfile(result.auth);
-    if (!authResult?.ok) {
-      throw new Error(authResult.errors?.join(', ') || 'Unable to create auth profile');
-    }
-    const providerResult = await registry.upsertProviderProfile(result.provider);
-    if (!providerResult?.ok) {
-      await registry.deleteAuthProfile(result.auth.id);
-      throw new Error(providerResult.errors?.join(', ') || 'Unable to create provider profile');
-    }
-    let credentialResult;
-    try {
-      credentialResult = await commitCredentialMutation({
-        registry,
-        secretStore,
-        credentialLedger,
-        provider: providerResult.profile,
-        auth: authResult.profile,
-        secretPayload: result.secret,
-        sourceInstanceId,
-        configDir,
-      });
-    } catch (error) {
-      await registry.deleteProviderProfile(result.provider.id);
-      await registry.deleteAuthProfile(result.auth.id);
-      await secretStore.deleteSecret(result.auth.storageRef);
-      throw error;
-    }
-    await recordProviderSyncMutation({
-      registry,
-      secretStore,
-      ledger,
-      provider: providerResult.profile,
-      sourceInstanceId,
+    if (loginJob) await assertLoginCredentialUnchanged(loginJob, credentialLedger, configDir, result.provider, result.auth);
+    return saveCredentialProvider({
+      registry, secretStore, ledger, credentialLedger, configDir, sourceInstanceId,
+      provider: result.provider, auth: result.auth, secretPayload: result.secret, loginJob,
     });
-    return {
-      provider: providerResult.profile,
-      authProfile: credentialResult.authProfile,
-    };
-  });
+  };
+  return alreadyQueued ? run() : provisionQueue(run);
 }
 
 export async function listNativeProviderProfiles({ registry, secretStore, quotaStore, includeAgy = false } = {}) {
@@ -736,16 +831,112 @@ async function recordProviderSyncMutation({
   ledger,
   provider,
   sourceInstanceId,
+  entry = null, configDir = CONFIG_DIR,
 } = {}) {
-  if (!ledger?.nextVersion || !provider || !sourceInstanceId) return;
-  const records = await listProviderSyncRecords({ registry, secretStore, sourceInstanceId });
-  const record = records.find((item) => item.key === (provider.syncId || provider.id));
-  if (!record) return;
-  // The credential may change without changing the ProviderProfile row. Use
-  // the mutation time so an API-key/OAuth refresh is still a real LWW write.
-  record.scope = 'provider';
-  record.version = await ledger.nextVersion(sourceInstanceId);
-  await ledger.merge([record]);
+  if (!provider) return false;
+  const auth = await registry.getAuthProfile(provider.authProfileId);
+  if (!auth) return false;
+  if (!isMachineLocalOAuthProvider({ provider, auth })) {
+    if (!ledger?.nextVersion || !sourceInstanceId) return false;
+    const records = await listProviderSyncRecords({ registry, secretStore, sourceInstanceId });
+    const record = records.find(item => item.key === (provider.syncId || provider.id));
+    if (!record) return false;
+    record.scope = 'provider';
+    record.version = entry?.syncVersion || await ledger.nextVersion(sourceInstanceId);
+    if (entry && !entry.syncVersion) {
+      entry.syncVersion = record.version;
+      await writeRecoveryEntry(configDir, entry);
+    }
+    await ledger.merge([record]);
+  }
+  return true;
+}
+
+async function rollbackCredentialWrite({ registry, secretStore, configDir }, entry) {
+  const provider = await registry.getProviderProfile(entry.providerId);
+  const auth = await registry.getAuthProfile(entry.authId);
+  const secret = await secretStore.resolveSecret(entry.storageRef);
+  const backup = entry.backupRef ? await secretStore.resolveSecret(entry.backupRef) : null;
+  const providerChanged = provider?.revision !== entry.previousProvider?.revision;
+  const authChanged = auth?.revision !== entry.previousAuth?.revision;
+  const fingerprint = secret.ok ? credentialSecretFingerprint(secret) : null;
+  if ((providerChanged && (!provider || providerProfileDigest(provider) !== entry.providerDigest))
+      || (authChanged && (!auth || authProfileDigest(auth) !== entry.authDigest))
+      || (!secret.ok && secret.reason !== 'not-found')
+      || (fingerprint !== entry.previousFingerprint && fingerprint !== entry.newFingerprint)
+      || (entry.backupRef && (!backup?.ok || credentialSecretFingerprint(backup) !== entry.previousFingerprint))) return false;
+  if (fingerprint !== entry.previousFingerprint) await restoreCredentialSecret(secretStore, entry.storageRef, backup);
+  if (providerChanged) {
+    const result = entry.previousProvider ? await registry.upsertProviderProfile(entry.previousProvider)
+      : await registry.deleteProviderProfile(entry.providerId);
+    if (!result.ok) return false;
+  }
+  if (authChanged) {
+    const result = entry.previousAuth ? await registry.upsertAuthProfile(entry.previousAuth)
+      : await registry.deleteAuthProfile(entry.authId);
+    if (!result.ok) return false;
+  }
+  await removeRecoveryEntry(configDir, secretStore, entry);
+  return true;
+}
+
+async function finishCredentialSync(context, entry) {
+  const provider = await context.registry.getProviderProfile(entry.providerId);
+  const auth = await context.registry.getAuthProfile(entry.authId);
+  const secret = await context.secretStore.resolveSecret(entry.storageRef);
+  if (!provider || !auth || !secret.ok || credentialSecretFingerprint(secret) !== entry.newFingerprint
+      || providerProfileDigest(provider) !== entry.providerDigest || authProfileDigest(auth) !== entry.authDigest) return false;
+  if (!await recordProviderSyncMutation({ ...context, provider, entry,
+    sourceInstanceId: entry.sourceInstanceId || context.sourceInstanceId })) return false;
+  await removeRecoveryEntry(context.configDir, context.secretStore, entry);
+  return true;
+}
+
+async function saveCredentialProvider(options) {
+  const { registry, secretStore, ledger, sourceInstanceId, configDir } = options;
+  const credentialLedger = options.credentialLedger || createCredentialMutationLedger({ configDir });
+  const result = await commitCredentialMutation({ ...options, credentialLedger, allowTombstoneRevive: true });
+  await invalidateModelCache(result.provider.agentType, result.provider.id);
+  const entry = result.recoveryEntry;
+  // The credential is already durable. A failed notification must not be
+  // reported as failed login or trigger another credential rotation.
+  let synced = false;
+  try {
+    const finish = () => finishCredentialSync({ registry, secretStore, ledger, sourceInstanceId, configDir }, entry);
+    synced = credentialLedger.withRecoveryLock
+      ? await credentialLedger.withRecoveryLock(state => loginRevision(state.credentials.get(entry.accountKey)) === entry.after && finish())
+      : await finish();
+  } catch { /* startup will retry the same sync version */ }
+  return { provider: result.provider, authProfile: result.authProfile, status: result.status, syncPending: !synced };
+}
+
+// Call during startup before accepting provider mutations. Uncertain entries
+// are retained for operator review; they are never treated as deletions.
+export async function recoverNativeProviderCredentials({
+  registry, secretStore, ledger, credentialLedger, sourceInstanceId,
+  configDir = CONFIG_DIR,
+} = {}) {
+  const mutationLedger = credentialLedger || createCredentialMutationLedger({ configDir });
+  if (!mutationLedger.withRecoveryLock) throw new Error('Credential recovery lock is required');
+  const result = { recovered: 0, synchronized: 0, pending: 0 };
+  const names = await readdir(credentialRecoveryDir(configDir)).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  if (!names.some(name => name.endsWith('.json'))) return result;
+  await mutationLedger.withRecoveryLock(async (state) => {
+    for (const entry of await readRecoveryEntries(configDir)) {
+      if (!entry) { result.pending += 1; continue; }
+      const actual = loginRevision(state.credentials.get(entry.accountKey));
+      const context = { registry, secretStore, ledger, sourceInstanceId, configDir };
+      try {
+        if (actual === entry.after && await finishCredentialSync(context, entry)) result.synchronized += 1;
+        else if (actual === entry.before && await rollbackCredentialWrite(context, entry)) result.recovered += 1;
+        else result.pending += 1;
+      } catch { result.pending += 1; }
+    }
+  });
+  return result;
 }
 
 async function listCredentialSyncRecords({
@@ -1075,7 +1266,11 @@ async function applyCredentialSyncRecord({ registry, secretStore, record } = {})
   }
 }
 
-export async function applyAccountSyncRecords({
+export async function applyAccountSyncRecords(options = {}) {
+  return provisionQueue(() => applyAccountSyncRecordsQueued(options));
+}
+
+async function applyAccountSyncRecordsQueued({
   registry,
   secretStore,
   ledger,
@@ -1175,6 +1370,9 @@ export async function applyAccountSyncRecords({
     records: merged.records,
     counter: state.counter,
   });
+  if (credentialMerged.accepted.length || acceptedRecords.some((record) => record.scope === 'provider')) {
+    await invalidateModelCache();
+  }
   return {
     accepted: [
       ...credentialMerged.accepted.map((identity) => identity),
@@ -1269,21 +1467,27 @@ export async function createNativeApiProvider({ registry, secretStore, ledger, c
     authType: 'api-key',
     apiKey,
   });
-  if (agentType !== 'codex' || payload.discoverModels === false) return result;
+  // Only an explicit import during setup may populate user policy. Normal
+  // creation leaves model discovery to the read-only catalog path.
+  if (agentType !== 'codex' || !(payload.discoverModels === true || typeof payload.discoverModels === 'function')) return result;
   const hydrated = await hydrateCodexModelPolicy({
     result,
-    registry,
     discoverModels: payload.discoverModels,
     requestedDefaultModel: defaultModel,
   });
-  await recordProviderSyncMutation({
-    registry,
-    secretStore,
-    ledger,
-    provider: hydrated.provider,
-    sourceInstanceId,
+  // Only publish the explicit creation-time selection if it still owns
+  // the slot. A delete while the upstream request was pending must win.
+  return provisionQueue(async () => {
+    const active = await registry.getProviderProfile(result.provider.id);
+    const auth = active && await registry.getAuthProfile(active.authProfileId);
+    if (!active || active.enabled === false || active.revision !== result.provider.revision
+        || auth?.revision !== result.authProfile.revision || hydrated === result) return result;
+    const updated = await registry.upsertProviderProfile({ ...active, modelPolicy: hydrated.provider.modelPolicy });
+    if (!updated?.ok) return result;
+    await invalidateModelCache(updated.profile.agentType, updated.profile.id);
+    await recordProviderSyncMutation({ registry, secretStore, ledger, provider: updated.profile, sourceInstanceId });
+    return { ...result, provider: updated.profile };
   });
-  return hydrated;
 }
 
 export async function updateNativeProvider({ registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir = CONFIG_DIR, providerId: rawProviderId, payload = {} } = {}) {
@@ -1316,12 +1520,8 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
           source: 'claude-setup-token',
         },
       };
-      const authResult = migratingLegacyClaudeOAuth
-        ? null
-        : await registry.upsertAuthProfile(nextAuth);
-      if (authResult && !authResult.ok) throw new Error(authResult.errors?.join(', ') || 'Unable to update auth profile');
       const defaultModel = trim(payload.defaultModel);
-      const providerResult = await registry.upsertProviderProfile({
+      const nextProvider = {
         ...provider,
         displayName,
         ...(typeof payload.enabled === 'boolean' ? { enabled: payload.enabled } : {}),
@@ -1331,22 +1531,16 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
           mode: 'official_subscription',
           adapter: 'claude',
         }),
+      };
+      if (token) return saveCredentialProvider({
+        registry, secretStore, ledger, credentialLedger, configDir, sourceInstanceId,
+        provider: nextProvider, auth: nextAuth, previousProvider: provider, previousAuthProfile: auth,
+        secretPayload: { authType: 'oauth-token', token }, rotate: migratingLegacyClaudeOAuth,
       });
-      if (!providerResult?.ok) throw new Error(providerResult.errors?.join(', ') || 'Unable to update provider profile');
-      const credentialResult = token
-        ? await commitCredentialMutation({
-          registry,
-          secretStore,
-          credentialLedger,
-          provider: providerResult.profile,
-          auth: authResult?.profile || nextAuth,
-          secretPayload: { authType: 'oauth-token', token },
-          sourceInstanceId,
-          configDir,
-          rotate: migratingLegacyClaudeOAuth,
-          previousAuthProfile: migratingLegacyClaudeOAuth ? auth : null,
-        })
-        : null;
+      const authResult = await registry.upsertAuthProfile(nextAuth);
+      if (!authResult.ok) throw new Error(authResult.errors?.join(', ') || 'Unable to update auth profile');
+      const providerResult = await registry.upsertProviderProfile(nextProvider);
+      if (!providerResult.ok) throw new Error(providerResult.errors?.join(', ') || 'Unable to update provider profile');
       await recordProviderSyncMutation({
         registry,
         secretStore,
@@ -1355,7 +1549,8 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
         sourceInstanceId,
         configDir,
       });
-      return { provider: providerResult.profile, authProfile: credentialResult?.authProfile || authResult?.profile || nextAuth };
+      await invalidateModelCache(providerResult.profile.agentType, providerResult.profile.id);
+      return { provider: providerResult.profile, authProfile: authResult.profile };
     }
     if (auth.authType === 'oauth') {
       if (provider.agentType === 'claude') {
@@ -1385,6 +1580,7 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
         sourceInstanceId,
         configDir,
       });
+      await invalidateModelCache(providerResult.profile.agentType, providerResult.profile.id);
       return { provider: providerResult.profile, authProfile: authResult.profile };
     }
 
@@ -1408,12 +1604,7 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
       provider.quotaPolicy || inferProviderQuotaPolicy({ baseUrl }),
     );
     const apiKey = trim(payload.apiKey);
-    const authResult = await registry.upsertAuthProfile({
-      ...auth,
-      displayName,
-    });
-    if (!authResult?.ok) throw new Error(authResult.errors?.join(', ') || 'Unable to update auth profile');
-    const providerResult = await registry.upsertProviderProfile({
+    const nextProvider = {
       ...provider,
       displayName,
       ...(typeof payload.enabled === 'boolean' ? { enabled: payload.enabled } : {}),
@@ -1422,20 +1613,16 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
       protocol,
       modelPolicy,
       quotaPolicy,
+    };
+    if (apiKey) return saveCredentialProvider({
+      registry, secretStore, ledger, credentialLedger, configDir, sourceInstanceId, provider: nextProvider,
+      auth: { ...auth, displayName }, previousProvider: provider, previousAuthProfile: auth,
+      secretPayload: { authType: 'api-key', apiKey },
     });
+    const authResult = await registry.upsertAuthProfile({ ...auth, displayName });
+    if (!authResult?.ok) throw new Error(authResult.errors?.join(', ') || 'Unable to update auth profile');
+    const providerResult = await registry.upsertProviderProfile(nextProvider);
     if (!providerResult?.ok) throw new Error(providerResult.errors?.join(', ') || 'Unable to update provider profile');
-    const credentialResult = apiKey
-      ? await commitCredentialMutation({
-        registry,
-        secretStore,
-        credentialLedger,
-        provider: providerResult.profile,
-        auth: authResult.profile,
-        secretPayload: { authType: 'api-key', apiKey },
-        sourceInstanceId,
-        configDir,
-      })
-      : null;
     await recordProviderSyncMutation({
       registry,
       secretStore,
@@ -1443,21 +1630,22 @@ export async function updateNativeProvider({ registry, secretStore, ledger, cred
       provider: providerResult.profile,
       sourceInstanceId,
     });
-    return { provider: providerResult.profile, authProfile: credentialResult?.authProfile || authResult.profile };
+    await invalidateModelCache(providerResult.profile.agentType, providerResult.profile.id);
+    return { provider: providerResult.profile, authProfile: authResult.profile };
   });
 }
 
-async function defaultDiscoverCodexModels() {
+async function defaultDiscoverCodexModels(providerProfile) {
   const { getModelsForTool } = await import('./models.mjs');
-  return getModelsForTool('codex');
+  return getModelsForTool('codex', { providerProfile });
 }
 
-async function hydrateCodexModelPolicy({ result, registry, discoverModels, requestedDefaultModel }) {
+async function hydrateCodexModelPolicy({ result, discoverModels, requestedDefaultModel }) {
   let catalog;
   try {
     catalog = await (typeof discoverModels === 'function'
       ? discoverModels(result.provider.id)
-      : defaultDiscoverCodexModels());
+      : defaultDiscoverCodexModels(result.provider.id));
   } catch {
     // Adding a credential must remain useful even when the upstream is
     // temporarily unavailable. The next /api/models call can retry, while a
@@ -1495,15 +1683,7 @@ async function hydrateCodexModelPolicy({ result, registry, discoverModels, reque
     defaultModel,
     models,
   };
-  const updated = await registry.upsertProviderProfile({
-    ...result.provider,
-    modelPolicy,
-  });
-  if (!updated?.ok) return result;
-  return {
-    ...result,
-    provider: updated.profile,
-  };
+  return { ...result, provider: { ...result.provider, modelPolicy } };
 }
 
 export async function deleteNativeProvider({ registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir = CONFIG_DIR, providerId } = {}) {
@@ -1522,7 +1702,7 @@ export async function deleteNativeProvider({ registry, secretStore, ledger, cred
       configDir,
       deleted: true,
     }) : null;
-    if (credentialResult?.status !== 'accepted') return { ok: false, reason: `credential-${credentialResult.status}` };
+    if (auth && credentialResult?.status !== 'accepted') return { ok: false, reason: `credential-${credentialResult?.status || 'missing'}` };
     const deleted = await registry.deleteProviderProfile(provider.id);
     if (!deleted?.ok) return deleted;
     if (auth) {
@@ -1538,11 +1718,52 @@ export async function deleteNativeProvider({ registry, secretStore, ledger, cred
         deletedAt: version.updatedAt,
       }]);
     }
+    await invalidateModelCache(provider.agentType, provider.id);
+    const { removeProviderCatalog } = await import('./codex-model-persistent-cache.mjs');
+    await removeProviderCatalog(configDir, provider.agentType, provider.id);
     return { ok: true };
   });
 }
 
-async function finalizeOAuthJob(job, { registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir = CONFIG_DIR }) {
+function loginRevision(record) {
+  if (!record) return null;
+  return JSON.stringify([record.credentialInstanceId, record.credentialVersion, record.deletedAt,
+    record.updatedAt, record.version?.counter, record.version?.writerId, record.credentialFingerprint]);
+}
+
+function assertLoginJobCurrent(job) {
+  if (['cancelled', 'failed', 'completed'].includes(job.state) || job.superseded) {
+    throw new Error('OAuth login is no longer active');
+  }
+}
+
+async function assertLoginCredentialUnchanged(job, credentialLedger, configDir, provider, auth) {
+  assertLoginJobCurrent(job);
+  if (!job.credentialSnapshot) return;
+  const key = credentialIdentity(provider, auth).accountKey;
+  const actual = await (credentialLedger || createCredentialMutationLedger({ configDir })).getRecord(key);
+  assertLoginJobCurrent(job);
+  if ((job.credentialSnapshot.get(key) || null) !== loginRevision(actual)) {
+    throw new Error('OAuth login was superseded by an account credential change');
+  }
+}
+
+export async function finalizeOAuthJob(job, options) {
+  return provisionQueue(async () => {
+    const loginBinding = await finalizeOAuthJobQueued(job, options);
+    // Cancellation queued behind a successful commit cannot retroactively
+    // report that the account was never saved.
+    if (job.state === 'finalizing') {
+      job.state = 'completed';
+      job.phase = 'completed';
+      job.failureCode = '';
+    }
+    return loginBinding;
+  });
+}
+
+async function finalizeOAuthJobQueued(job, { registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir = CONFIG_DIR }) {
+  assertLoginJobCurrent(job);
   if (job.agentType === 'agy') {
     const auth = await inspectAgyAuth({ homeDir: job.authHomeDir });
     if (!auth.loggedIn) {
@@ -1558,10 +1779,21 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
     const providerId = trim(job.targetProviderId)
       || `agy-${safeLabel(job.displayName, 'account')}-${randomUUID().slice(0, 8)}`;
     const existingProvider = await registry.getProviderProfile(providerId);
+    if (job.targetProviderId && job.credentialSnapshot && (Boolean(existingProvider) !== job.targetExisted
+        || (existingProvider && existingProvider.revision !== job.targetRevision))) {
+      throw new Error('Provider changed during OAuth login');
+    }
+    assertLoginJobCurrent(job);
     const authProfileId = existingProvider?.authProfileId || `auth-${providerId}`;
     const existingAuth = await registry.getAuthProfile(authProfileId);
     const storageRef = existingAuth?.storageRef || `secret-${providerId}`;
-    const authResult = await registry.upsertAuthProfile({
+    if (job.targetAccountKey && credentialIdentity(existingProvider, existingAuth).accountKey !== job.targetAccountKey) {
+      throw new Error('Provider account changed during OAuth login');
+    }
+    await assertLoginCredentialUnchanged(job, credentialLedger, configDir,
+      existingProvider || { id: providerId, agentType: 'agy' },
+      existingAuth || { storageRef });
+    const nextAuth = {
       id: authProfileId,
       agentType: 'agy',
       authType: 'oauth',
@@ -1574,9 +1806,9 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
           : {}),
         loginSource: 'agy-cli',
       },
-    });
-    if (!authResult?.ok) throw new Error(authResult.errors?.join(', ') || 'Unable to store AgY auth profile');
-    const providerResult = await registry.upsertProviderProfile({
+    };
+    const nextProvider = {
+      ...existingProvider,
       id: providerId,
       agentType: 'agy',
       protocol: 'agy',
@@ -1585,25 +1817,12 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
       authProfileId,
       modelPolicy: existingProvider?.modelPolicy || null,
       quotaPolicy: existingProvider?.quotaPolicy || { mode: 'official_subscription', adapter: 'agy' },
-    });
-    if (!providerResult?.ok) throw new Error(providerResult.errors?.join(', ') || 'Unable to store AgY provider profile');
-    const credentialResult = await commitCredentialMutation({
-      registry,
-      secretStore,
-      credentialLedger,
-      provider: providerResult.profile,
-      auth: authResult.profile,
-      secretPayload: { authType: 'oauth', tokens: { tokenFile } },
-      sourceInstanceId,
-      configDir,
-      rotate: Boolean(existingProvider),
-    });
-    await recordProviderSyncMutation({
-      registry,
-      secretStore,
-      ledger,
-      provider: providerResult.profile,
-      sourceInstanceId,
+    };
+    const credentialResult = await saveCredentialProvider({
+      registry, secretStore, ledger, credentialLedger, configDir, sourceInstanceId,
+      provider: nextProvider, auth: nextAuth, previousProvider: existingProvider, previousAuthProfile: existingAuth,
+      secretPayload: { authType: 'oauth', tokens: { tokenFile } }, rotate: Boolean(existingProvider),
+      loginJob: job.credentialSnapshot ? job : null,
     });
     job.providerId = providerId;
     job.profile = {
@@ -1613,7 +1832,10 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
       authType: 'oauth',
       credentialStored: credentialResult.status === 'accepted',
     };
-    return;
+    return {
+      providerId, revision: credentialResult.provider.revision,
+      instanceId: credentialResult.authProfile.accountMetadata?.credentialInstanceId,
+    };
   }
   if (job.agentType !== 'codex') {
     throw new Error('Only Codex supports Ragent-managed interactive OAuth login');
@@ -1622,6 +1844,9 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
   if (job.targetProviderId) {
     const existingProvider = await registry.getProviderProfile(job.targetProviderId);
     if (!existingProvider) throw new Error('Provider to re-authenticate was not found');
+    if (job.credentialSnapshot && existingProvider.revision !== job.targetRevision) {
+      throw new Error('Provider changed during OAuth login');
+    }
     if (existingProvider.agentType !== 'codex') {
       throw new Error('Provider to re-authenticate does not match the OAuth runtime');
     }
@@ -1648,36 +1873,20 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
         accountKey,
       },
     };
-    const providerResult = await registry.upsertProviderProfile({
-      ...existingProvider,
-      displayName: job.displayName || existingProvider.displayName,
+    if (job.targetAccountKey && accountKey !== job.targetAccountKey) throw new Error('Provider account changed during OAuth login');
+    await assertLoginCredentialUnchanged(job, credentialLedger, configDir, existingProvider, auth);
+    const credentialResult = await saveCredentialProvider({
+      registry, secretStore, ledger, credentialLedger, configDir, sourceInstanceId,
+      provider: { ...existingProvider, displayName: job.displayName || existingProvider.displayName },
+      previousProvider: existingProvider, previousAuthProfile: existingAuth, auth,
+      secretPayload: { authType: 'oauth', tokens }, rotate: true,
+      loginJob: job.credentialSnapshot ? job : null,
     });
-    if (!providerResult?.ok) {
-      throw new Error(providerResult.errors?.join(', ') || 'Unable to update provider profile after OAuth login');
-    }
-    const credentialResult = await commitCredentialMutation({
-      registry,
-      secretStore,
-      credentialLedger,
-      provider: providerResult.profile,
-      auth,
-      secretPayload: { authType: 'oauth', tokens },
-      sourceInstanceId,
-      configDir,
-      rotate: true,
-    });
-    await recordProviderSyncMutation({
-      registry,
-      secretStore,
-      ledger,
-      provider: providerResult.profile,
-      sourceInstanceId,
-    });
-    job.providerId = providerResult.profile.id;
+    job.providerId = existingProvider.id;
     job.profile = {
-      id: providerResult.profile.id,
-      agentType: providerResult.profile.agentType,
-      displayName: providerResult.profile.displayName,
+      id: existingProvider.id,
+      agentType: existingProvider.agentType,
+      displayName: credentialResult.provider.displayName,
       authType: 'oauth',
       credentialStored: credentialResult.status === 'accepted',
     };
@@ -1699,6 +1908,8 @@ async function finalizeOAuthJob(job, { registry, secretStore, ledger, credential
     quotaPolicy: { mode: 'official_subscription', adapter: job.agentType },
     tokens,
     accountMetadata,
+    loginJob: job.credentialSnapshot ? job : null,
+    alreadyQueued: true,
   });
   job.providerId = result.provider.id;
   job.profile = {
@@ -1717,6 +1928,7 @@ export async function startNativeOAuthLogin({
   sourceInstanceId,
   configDir = CONFIG_DIR,
   onProviderChanged,
+  onAgyCatalogReady,
   agentType: rawAgentType,
   displayName: rawDisplayName,
   replaceExisting = false,
@@ -1750,7 +1962,7 @@ export async function startNativeOAuthLogin({
 
   // Validate the complete save prerequisites before asking the user to
   // authorize a new credential. Damaged metadata must fail before CLI spawn.
-  await Promise.all([
+  const [credentialSnapshot] = await Promise.all([
     (credentialLedger || createCredentialMutationLedger({ configDir })).listRecords(),
     (ledger || createProviderSyncLedger({ configDir })).readState(),
   ]);
@@ -1826,8 +2038,12 @@ export async function startNativeOAuthLogin({
     providerHome,
     authHomeDir: agentType === 'agy' ? tempHome : providerHome,
     targetProviderId,
+    targetExisted: Boolean(existingTargetProvider),
+    targetRevision: existingTargetProvider?.revision,
+    targetAccountKey: existingTargetProvider && existingTargetAuth ? credentialIdentity(existingTargetProvider, existingTargetAuth).accountKey : '',
     targetAuthHomeDir: '',
     baselineAuthSignature,
+    credentialSnapshot: new Map(credentialSnapshot.map((record) => [record.key, loginRevision(record)])),
     inputSubmitted: false,
     requiresInput: agentType === 'agy',
     raw: '',
@@ -1853,12 +2069,38 @@ export async function startNativeOAuthLogin({
   const spawnSpec = agentType === 'agy'
     ? buildAgyRuntimeLaunchSpec({ command, args, env })
     : buildPlatformSpawnSpec(command, args, { env });
-  const child = await spawnManagedProviderProcess(spawnSpec, {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    ...(process.platform !== 'win32' ? { detached: true } : {}),
+  await provisionQueue(async () => {
+    for (const previous of loginJobs.values()) {
+      if (previous.agentType !== agentType || previous.targetProviderId !== targetProviderId
+          || ['completed', 'failed', 'cancelled'].includes(previous.state)) continue;
+      previous.superseded = true;
+      await cancelNativeOAuthLoginQueued(previous.id);
+    }
+    loginJobs.set(id, job);
   });
+  let child;
+  try {
+    child = await spawnManagedProviderProcess(spawnSpec, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(process.platform !== 'win32' ? { detached: true } : {}),
+    });
+  } catch (error) {
+    loginJobs.delete(id);
+    await removeStaging(job).catch(() => {});
+    throw error;
+  }
   job.child = child;
-  loginJobs.set(id, job);
+  if (job.state === 'cancelled' || job.superseded) {
+    if (job.superseded && job.state !== 'cancelled') {
+      job.state = 'failed';
+      job.phase = 'finalize-failed';
+      job.failureCode = 'superseded';
+      job.finishedAt = new Date().toISOString();
+    }
+    terminateLoginProcess(child);
+    await removeStaging(job).catch(() => {});
+    return safeJob(job);
+  }
   const capture = (chunk) => {
     job.raw = `${job.raw}${chunk}`.slice(-12_000);
     const projected = projectLoginOutput(job.raw, { agentType: job.agentType });
@@ -1938,11 +2180,22 @@ export async function startNativeOAuthLogin({
     job.state = 'finalizing';
     job.phase = 'finalizing';
     try {
-      await finalizeOAuthJob(job, { registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir });
-      job.state = 'completed';
-      job.phase = 'completed';
-      job.failureCode = '';
-      await Promise.resolve(onProviderChanged?.()).catch(() => {});
+      const loginBinding = await finalizeOAuthJob(job, { registry, secretStore, ledger, credentialLedger, sourceInstanceId, configDir });
+      await Promise.resolve().then(() => onProviderChanged?.(job.profile)).catch(() => {});
+      if (job.agentType === 'agy' && job.providerId) {
+        const providerId = job.providerId;
+        void import('./models.mjs')
+          .then(({ refreshAgyModelsInBackground }) => refreshAgyModelsInBackground(providerId))
+          .then(result => {
+            // Wait for model discovery to release the account lock and finish
+            // any token rotation. Never await a quota request on the login path.
+            const state = result?.officialCatalogStates?.find(item => item.providerProfileId === providerId);
+            if (loginBinding?.instanceId && state?.fetchedAt && !state.errorCode && !state.refreshing) {
+              return onAgyCatalogReady?.(loginBinding);
+            }
+          })
+          .catch(() => {});
+      }
       if (job.agentType === 'codex' && job.providerId) {
         // Discovery is best-effort and must not delay or fail account login.
         // The sync manager only connects to an already-running verified broker.
@@ -1952,6 +2205,7 @@ export async function startNativeOAuthLogin({
           .catch(() => {});
       }
     } catch (error) {
+      if (job.state === 'cancelled') return;
       job.state = 'failed';
       job.phase = 'finalize-failed';
       job.failureCode = 'finalize';
@@ -2026,6 +2280,10 @@ export async function sendNativeOAuthLoginInput(id, rawInput) {
 }
 
 export async function cancelNativeOAuthLogin(id) {
+  return provisionQueue(() => cancelNativeOAuthLoginQueued(id));
+}
+
+async function cancelNativeOAuthLoginQueued(id) {
   const job = loginJobs.get(trim(id));
   if (!job) return null;
   if (!['completed', 'failed', 'cancelled'].includes(job.state)) {

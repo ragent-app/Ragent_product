@@ -28,13 +28,13 @@ try {
   })).ok, true);
   assert.equal((await registry.upsertProviderProfile({
     id: 'zai-glm', agentType: 'claude', protocol: 'anthropic-messages',
-    displayName: 'zai-glm', baseUrl: 'https://api.z.ai/api/anthropic',
+    displayName: 'zai-glm', baseUrl: 'https://catalog.invalid/anthropic',
     authProfileId: 'auth-zai',
     modelPolicy: { defaultModel: 'glm-5.2', sonnet: 'glm-5.2', opus: 'glm-5.2', haiku: 'glm-5-turbo' },
   })).ok, true);
   assert.equal((await registry.upsertProviderProfile({
     id: 'ds-claude', agentType: 'claude', protocol: 'anthropic-messages',
-    displayName: 'deepseek-claude', baseUrl: 'https://api.deepseek.com/anthropic',
+    displayName: 'deepseek-claude', baseUrl: 'https://catalog.invalid/anthropic',
     authProfileId: 'auth-zai',
     modelPolicy: { defaultModel: 'deepseek-v4-flash' },
   })).ok, true);
@@ -42,8 +42,8 @@ try {
   const { getModelsForTool } = await import('../chat/models.mjs');
   const claudeModels = await getModelsForTool('claude');
   const ids = claudeModels.models.map((m) => m.id);
-  // Live /v1/models discovery is unreachable for the fixture's fake keys, so
-  // the catalog falls back to the modelPolicy targets.  Entries now carry the
+  // The reserved .invalid endpoint exercises offline fallback without sending
+  // fixture keys to live services that could reject them. Entries carry the
   // concrete model id (one config exposes every usable model), not the tier
   // alias names.
   // glm-5.2 has a 1M window in the static fallback table → the catalog entry

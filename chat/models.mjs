@@ -1,22 +1,24 @@
 import { filterWorkbenchModels, workbenchToolAllowed } from '../lib/workbench-execution-policy.mjs';
 import { isCodexTextModel } from '../static/chat/codex-text-model.js';
-import { readFile } from 'fs/promises';
-import { createHash } from 'crypto';
+import { readFile, rm, writeFile } from 'fs/promises';
+import { createHash, randomUUID } from 'crypto';
 import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { CODEX_MANAGED_HOME_DIR, CONFIG_DIR } from '../lib/config.mjs';
 import { getToolDefinitionAsync } from '../lib/tools.mjs';
 import { CODEX_SERVICE_TIER_OPTIONS } from '../lib/codex-service-tier.mjs';
-import { AGY_EFFORT_LEVELS, listAgyModels } from '../lib/agy-manager.mjs';
+import { AGY_EFFORT_LEVELS, discoverAgyModels } from '../lib/agy-manager.mjs';
+import { AGY_AUTH_RELATIVE_PATH } from '../lib/agy-runtime.mjs';
 import { lookupModelContextWindowTokens } from './model-context-windows.mjs';
 import { classifyOfficialCodexDiscoveryFailure } from './codex-model-cache-policy.mjs';
-import { readPersistentCodexCatalog, writePersistentCodexCatalog } from './codex-model-persistent-cache.mjs';
+import { acquireNativeOAuthLock } from '../lib/provider-runtime/oauth-lock.mjs';
+import { catalogSlot, removeProviderCatalog, readPersistentCatalog, writePersistentCatalog, CATALOG_MAX_AGE_MS } from './codex-model-persistent-cache.mjs';
 import { normalizeModelCatalog, sourceFromModelOrigins } from '../lib/provider-runtime/model-catalog.mjs';
 import { getHarnessProviderProtocols } from '../lib/provider-runtime/harness-bridge.mjs';
-import { getHarnessDefinition, listHarnesses } from '../lib/harness-registry.mjs';
+import { internalHarnessId, resolveInternalHarnessCommandPath } from '../lib/harness-paths.mjs';
 import { discoverClaudeSetupTokenModels } from './claude-model-discovery.mjs';
+import { acquireAgyAccountLock } from '../lib/provider-runtime/agy-account-lock.mjs';
 
-const codexModelsCache = new Map();
 const agyModelsCache = new Map();
 const agyModelRefreshes = new Map();
 const claudeSetupModelsCache = new Map();
@@ -31,7 +33,12 @@ function cacheGet(map, key) {
   return value;
 }
 
-function cacheSet(map, key, value) {
+const catalogOwners = new WeakMap();
+const invalidatedJobs = new WeakSet();
+let viewRevision = 0;
+
+function cacheSet(map, key, value, owner = '') {
+  if (owner) catalogOwners.set(value, owner);
   map.delete(key);
   map.set(key, value);
   while (map.size > MODEL_CATALOG_CACHE_MAX_ENTRIES) {
@@ -67,22 +74,15 @@ const CODEX_DEFAULT_EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh'];
 const CODEX_GPT_56_EFFORT_LEVELS = [...CODEX_DEFAULT_EFFORT_LEVELS, 'max'];
 const CODEX_GPT_56_SOL_EFFORT_LEVELS = [...CODEX_GPT_56_EFFORT_LEVELS, 'ultra'];
 const CODEX_GPT_6_ASTRA_EFFORT_LEVELS = [...CODEX_GPT_56_SOL_EFFORT_LEVELS];
-const AGY_MODEL_CACHE_TTL_MS = 120_000;
+const CLI_FAILURE_COOLDOWN_MS = 10_000;
 const BRIDGED_HARNESS_IDS = new Set(['pi', 'qwen-code', 'opencode', 'kimi-code', 'goose', 'openhands', 'copilot', 'hermes']);
 const TOOL_HARNESS_ALIASES = Object.freeze({
   'claude-bidi': 'claude',
   'codex-cli': 'codex',
 });
 
-function refreshAgyModelsInBackground(providerProfile = '') {
-  const key = providerProfile || '*';
-  if (agyModelRefreshes.has(key)) return agyModelRefreshes.get(key);
-  const promise = getModelsForTool('agy', { providerProfile, fast: false })
-    .catch(() => null)
-    .finally(() => agyModelRefreshes.delete(key));
-  agyModelRefreshes.set(key, promise);
-  promise.catch(() => {});
-  return promise;
+export function refreshAgyModelsInBackground(providerProfile = '') {
+  return getModelsForTool('agy', { providerProfile, fast: false }).catch(() => null);
 }
 
 const MODEL_EFFORT_LEVEL_PATHS = [
@@ -400,42 +400,135 @@ function buildResponseModel(model, fallbackReasoning = null) {
   };
 }
 
-/**
- * Returns { models, effortLevels } for a given tool.
- * - models: [{ id, label, defaultEffort?, effortLevels? }]
- * - effortLevels: string[] | null (null means tool uses a binary thinking toggle)
- */
+// A generation fences late callbacks even when an account is recreated with
+// the same display id. Disk keys additionally bind the registry revisions.
+const catalogGenerations = new Map();
+const generation = tool => catalogGenerations.get(tool) || 0;
+function discoveryQueue(limit) {
+  const waiting = [];
+  let running = 0;
+  return async task => {
+    if (running >= limit) await new Promise(resolve => waiting.push(resolve));
+    else running++;
+    try { return await task(); }
+    finally {
+      if (waiting.length) waiting.shift()();
+      else running--;
+    }
+  };
+}
+const scheduleDiscovery = { agy: discoveryQueue(2), claude: discoveryQueue(2), codex: discoveryQueue(2) };
 
-// Native mode: enumerate claude provider profiles from the registry and show
-// each provider's tier-alias resolutions as separate entries
-// (`alias@providerId`), mirroring how codex models are scoped per provider.
-// The run launcher accepts `options.providerProfile` for provider selection,
-// so the id keeps the codex `model@providerId` uniqueness contract.
-async function getSetupTokenModels(token, { providerId, allowNetwork = true, refreshAllowed = true } = {}) {
-  // Cache only a fingerprint, never the credential itself. Separate accounts
-  // may have different Claude Code model entitlements.
-  const key = `${providerId}\u0000${createHash('sha256').update(token).digest('hex')}`;
-  const cached = cacheGet(claudeSetupModelsCache, key);
-  const now = Date.now();
-  if (cached?.failedAt && now - cached.failedAt < PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS) return cached;
-  if (cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS && cached.models) return cached;
-  if (!refreshAllowed) return cached || null;
-  let refresh = claudeSetupModelRefreshes.get(key);
-  if (!refresh) {
-    refresh = discoverClaudeSetupTokenModels({ token }).then((models) => {
-      if (Array.isArray(models) && models.length > 0) {
-        return cacheSet(claudeSetupModelsCache, key, { at: Date.now(), models });
-      }
-      return cacheSet(claudeSetupModelsCache, key, { ...cached, failedAt: Date.now() });
-    }).catch(() => {
-      return cacheSet(claudeSetupModelsCache, key, { ...cached, failedAt: Date.now() });
-    }).finally(() => claudeSetupModelRefreshes.delete(key));
-    claudeSetupModelRefreshes.set(key, refresh);
-  }
-  return allowNetwork ? refresh : cached || null;
+function accountBinding(configDir, profile, auth, credential) {
+  return createHash('sha256').update(JSON.stringify([
+    resolve(configDir), profile.agentType, profile.id, profile.revision, auth.id,
+    auth.authType, auth.revision, auth.accountMetadata?.credentialInstanceId, credential,
+  ])).digest('hex');
 }
 
-async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true } = {}) {
+async function bindingStillCurrent(registry, secretStore, configDir, profile, key) {
+  const active = await registry.getProviderProfile(profile.id);
+  if (!active || active.enabled === false || active.revision !== profile.revision) return false;
+  const auth = await registry.getAuthProfile(active.authProfileId);
+  if (!auth) return false;
+  const secret = await secretStore.resolveSecret(auth.storageRef);
+  const credential = active.agentType === 'agy' ? secret?.tokens?.tokenFile : secret?.token;
+  return Boolean(secret?.ok && credential && key === accountBinding(configDir, active, auth, credential));
+}
+
+// The lock covers publication only. A slow CLI must never block account edits.
+// A slot stores only one validated account revision, including across restarts.
+async function publishCatalog(configDir, key, tool, providerId, entry, startedAt, isCurrent) {
+  const slot = catalogSlot(tool, providerId);
+  const directory = join(configDir, 'model-catalog-cache');
+  const lock = await acquireNativeOAuthLock(join(directory, slot + '.publish.lock'), { waitMs: 2000 });
+  try {
+    const previous = await readPersistentCatalog(configDir, key, Date.now(), tool, slot);
+    if (previous?.at > startedAt) return previous;
+    if (!entry) {
+      if (previous && await isCurrent()) await removeProviderCatalog(configDir, tool, providerId);
+      return null;
+    }
+    await writePersistentCatalog(configDir, key, entry, tool, isCurrent, slot);
+    return entry;
+  } finally { await lock.release(); }
+}
+
+async function readCliCatalog({ tool, configDir, profile, auth, credential, registry, secretStore,
+  fast, force, discover, epoch }) {
+  const cache = tool === 'agy' ? agyModelsCache : claudeSetupModelsCache;
+  const jobs = tool === 'agy' ? agyModelRefreshes : claudeSetupModelRefreshes;
+  const key = accountBinding(configDir, profile, auth, credential);
+  let publishKey = key;
+  let task;
+  const current = async () => generation(tool) === epoch
+    && await bindingStillCurrent(registry, secretStore, configDir, profile, publishKey).catch(() => false)
+    && generation(tool) === epoch && !invalidatedJobs.has(task);
+  const now = Date.now();
+  let cached = cacheGet(cache, key);
+  if (!cached) {
+    const persisted = await readPersistentCatalog(configDir, key, now, tool, catalogSlot(tool, profile.id));
+    cached = cacheGet(cache, key) || (persisted && { ...persisted, fromDisk: true });
+  }
+  if (!await current()) return null;
+  cached = cacheGet(cache, key) || cached;
+  if (cached?.at && now - cached.at > CATALOG_MAX_AGE_MS) cached = null;
+  if (!force && (cached?.failedAt ? now - cached.failedAt < CLI_FAILURE_COOLDOWN_MS
+    : cached?.at && !cached.fromDisk && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS)) return cached;
+  task = jobs.get(key);
+  if (!task) {
+    task = scheduleDiscovery[tool](async () => {
+      if (!await current()) return null;
+      const startedAt = Date.now();
+      let errorCode = 'MODEL_LIST_UNAVAILABLE';
+      const models = await discover(current, async (token, synced) => {
+        // Only our own successful, same-instance rotation can change the
+        // publication key. A competing login must never inherit this result.
+        if (synced?.status !== 'synced') throw new Error('AgY credential conflict');
+        const next = await registry.getAuthProfile(auth.id);
+        const metadata = next?.accountMetadata;
+        if (!metadata?.credentialInstanceId || metadata.credentialInstanceId !== auth.accountMetadata?.credentialInstanceId
+            || metadata.credentialVersion !== synced.credentialVersion || next.storageRef !== auth.storageRef) return;
+        publishKey = accountBinding(configDir, profile, next, token);
+        cached = null;
+      }).catch(error => {
+        if (error?.code === 'AGY_ACCOUNT_BUSY') errorCode = error.code;
+        else if (error?.code === 'auth_failed' || /invalid_grant|unauthenticated|unauthorized|login required|authentication failed|not logged in|invalid (?:api key|token)|token (?:expired|revoked)|\b401\b/i.test(error?.message || '')) errorCode = 'auth_failed';
+        return null;
+      });
+      if (!await current()) return null;
+      let entry;
+      if (models?.length) {
+        entry = { at: Date.now(), models };
+        entry = await publishCatalog(configDir, publishKey, tool, profile.id, entry, startedAt, current).catch(() => entry);
+      } else {
+        if (errorCode === 'auth_failed') {
+          cached = null;
+          await publishCatalog(configDir, publishKey, tool, profile.id, null, startedAt, current).catch(() => {});
+        }
+        entry = { ...cached, errorCode, failedAt: Date.now() };
+      }
+      if (!await current() || jobs.get(key) !== task) return null;
+      return cacheSet(cache, publishKey, entry, profile.id);
+    }).catch(() => null).finally(() => {
+      if (jobs.get(key) === task) jobs.delete(key);
+    });
+    catalogOwners.set(task, profile.id);
+    jobs.set(key, task);
+  }
+  return fast && !force ? { ...cached, refreshing: true } : task;
+}
+
+function cliCatalogState(profile, entry) {
+  return { providerProfileId: profile.id, fetchedAt: entry?.at || 0,
+    refreshing: Boolean(entry?.refreshing), failedAt: entry?.failedAt || 0,
+    visibleCount: entry?.models?.length || 0,
+    errorCode: entry?.refreshing ? '' : entry?.errorCode || (entry?.failedAt ? 'MODEL_LIST_UNAVAILABLE' : '') };
+}
+
+async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true, force = false } = {}) {
+  const epoch = generation('claude');
+  const officialCatalogStates = [];
   const { createNativeProviderRegistry, createSecretStore } = await import('../lib/provider-runtime/index.mjs');
   const registry = createNativeProviderRegistry({ configDir: CONFIG_DIR });
   const secretStore = createSecretStore({ configDir: CONFIG_DIR });
@@ -444,11 +537,15 @@ async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true
   const levels = ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
   const models = [];
   for (const profile of profiles) {
-    if (profile.agentType !== 'claude') continue;
+    if (profile.agentType !== 'claude' || profile.enabled === false) continue;
     const authProfile = await registry.getAuthProfile(profile.authProfileId).catch(() => null);
     // Legacy rotating Claude OAuth profiles remain readable for migration, but
     // must not advertise runnable models after the mode was removed.
-    if (authProfile?.authType === 'oauth') continue;
+    if (!authProfile) {
+      officialCatalogStates.push(cliCatalogState(profile, { errorCode: 'auth_failed' }));
+      continue;
+    }
+    if (authProfile.authType === 'oauth') continue;
     const policy = profile.modelPolicy && typeof profile.modelPolicy === 'object'
       ? profile.modelPolicy
       : {};
@@ -475,20 +572,30 @@ async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true
         ? resolvedSecret.apiKey
         : '';
       if (apiKey && profile.baseUrl) {
-        discovered = await fetchProviderModelList({
+        setupCatalog = await fetchProviderModelList({
+          id: profile.id, bindingRevision: [profile.revision, authProfile.revision],
           meta: { apiFormat: 'anthropic' },
           settingsConfig: {
             config: `base_url = "${profile.baseUrl}"\n`,
             auth: { OPENAI_API_KEY: apiKey },
           },
-        }, { allowNetwork });
-      }
+        }, { allowNetwork, force });
+      } else if (!apiKey) setupCatalog = { errorCode: 'auth_failed' };
     } else if (authProfile?.authType === 'oauth-token') {
       const secret = await secretStore.resolveSecret(authProfile.storageRef).catch(() => null);
       if (secret?.ok && secret.authType === 'oauth-token' && secret.token) {
-        setupCatalog = await getSetupTokenModels(secret.token, { providerId: profile.id, allowNetwork, refreshAllowed: Boolean(providerProfile) });
-        discovered = setupCatalog?.models || null;
-      }
+        setupCatalog = await readCliCatalog({
+          tool: 'claude', profile, auth: authProfile, credential: secret.token, registry, secretStore,
+          configDir: CONFIG_DIR, fast: !allowNetwork, force, epoch,
+          discover: () => discoverClaudeSetupTokenModels({ token: secret.token }),
+        });
+        if (!setupCatalog) continue;
+      } else setupCatalog = { errorCode: 'auth_failed' };
+    }
+    if (setupCatalog) {
+      officialCatalogStates.push(cliCatalogState(profile, setupCatalog));
+      if (setupCatalog.errorCode === 'auth_failed') continue;
+      discovered = setupCatalog.models || null;
     }
     const seen = new Set();
     // Claude Code recognizes a `[1m]` suffix on --model to opt into the 1M
@@ -519,7 +626,7 @@ async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true
         label: modelEntry?.resolvedModel && modelEntry.resolvedModel !== id
           ? `${label || id} (${modelEntry.resolvedModel})` : (label || id),
         catalogSource: Array.isArray(discovered) && discovered.length > 0
-          ? (setupCatalog && (setupCatalog.failedAt || Date.now() - setupCatalog.at >= PROVIDER_MODEL_LIST_TTL_MS)
+          ? (setupCatalog && (setupCatalog.fromDisk || setupCatalog.refreshing || setupCatalog.failedAt || Date.now() - setupCatalog.at >= PROVIDER_MODEL_LIST_TTL_MS)
             ? 'stale-cache' : 'discovered') : 'configured',
         ...(window !== null ? { contextWindow: window } : {}),
         capabilities: publicModelCapabilities({ effort: capabilities.effort }),
@@ -552,6 +659,7 @@ async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true
       for (const tier of ['sonnet', 'opus', 'haiku']) pushModel(tier, tier);
     }
   }
+  if (generation('claude') !== epoch) return { models: [], defaultModel: null };
   const discoveredLevels = [...new Set(models.flatMap((model) => model.effortLevels || []))];
   const reasoning = discoveredLevels.length > 0
     ? {
@@ -562,7 +670,7 @@ async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true
     }
     : { kind: 'none', label: 'Thinking' };
   return {
-    models,
+    models, officialCatalogStates,
     effortLevels: discoveredLevels.length > 0 ? discoveredLevels : null,
     defaultModel: null,
     reasoning,
@@ -574,7 +682,7 @@ async function getNativeClaudeModels(providerProfile = '', { allowNetwork = true
 // can be selected by more than one Harness.  Keep this projection read-only:
 // the secret is used only for the existing in-memory /models probe and is
 // never returned to the caller.
-async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowNetwork = true } = {}) {
+async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowNetwork = true, force = false } = {}) {
   const { createNativeProviderRegistry, createSecretStore } = await import('../lib/provider-runtime/index.mjs');
   const registry = createNativeProviderRegistry({ configDir: CONFIG_DIR });
   const secretStore = createSecretStore({ configDir: CONFIG_DIR });
@@ -582,10 +690,11 @@ async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowN
     .filter((profile) => !providerProfile || profile.id === providerProfile);
   const models = [];
   const seen = new Set();
+  const officialCatalogStates = [];
   const supportedProtocols = new Set(getHarnessProviderProtocols(harnessId));
 
   for (const profile of profiles) {
-    if (!profile?.id || !supportedProtocols.has(String(profile.protocol || '').trim().toLowerCase())) continue;
+    if (!profile?.id || profile.enabled === false || !supportedProtocols.has(String(profile.protocol || '').trim().toLowerCase())) continue;
     if (harnessId === 'copilot' && String(profile.protocol || '').trim().toLowerCase() === 'github-copilot'
         && profile.agentType !== 'copilot') continue;
     const auth = await registry.getAuthProfile(profile.authProfileId).catch(() => null);
@@ -603,7 +712,7 @@ async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowN
       ? 'anthropic'
       : 'openai';
     const row = {
-      id: profile.id,
+      id: profile.id, bindingRevision: [profile.revision, auth.revision],
       name: profile.displayName || profile.id,
       meta: { apiFormat },
       settingsConfig: {
@@ -614,9 +723,12 @@ async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowN
     // A GitHub Copilot PAT authenticates the Copilot service, not an OpenAI
     // compatible /models endpoint. Only use the explicit model policy for
     // this protocol; probing it would be both misleading and unauthorized.
-    const discovered = harnessId === 'copilot' && String(profile.protocol || '').trim().toLowerCase() === 'github-copilot'
-      ? []
-      : await fetchProviderModelList(row, { allowNetwork });
+    const catalog = harnessId === 'copilot' && String(profile.protocol || '').trim().toLowerCase() === 'github-copilot'
+      ? null
+      : await fetchProviderModelList(row, { allowNetwork, force });
+    if (catalog) officialCatalogStates.push(cliCatalogState(profile, catalog));
+    if (catalog?.errorCode === 'auth_failed') continue;
+    const discovered = catalog?.models;
     const entries = discovered?.length ? discovered : (configured.length
       ? configured
       : (defaultModel ? [{ id: defaultModel }] : []));
@@ -636,7 +748,7 @@ async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowN
 
   const effortLevels = [...new Set(models.flatMap((model) => model.effortLevels || []))];
   return {
-    models,
+    models, officialCatalogStates,
     effortLevels: effortLevels.length ? effortLevels : null,
     defaultModel: models[0]?.id || null,
     reasoning: effortLevels.length
@@ -647,17 +759,18 @@ async function getBridgedHarnessModels(harnessId, providerProfile = '', { allowN
 
 export async function getModelsForTool(toolId, options = {}) {
   if (!workbenchToolAllowed(toolId)) return filterWorkbenchModels({ models: [], defaultModel: null }, toolId);
-  return filterWorkbenchModels(await getUnrestrictedModelsForTool(toolId, options), toolId);
+  const revision = viewRevision;
+  const result = await getUnrestrictedModelsForTool(toolId, options);
+  return filterWorkbenchModels(revision === viewRevision ? result : { models: [], defaultModel: null }, toolId);
 }
 
 async function getUnrestrictedModelsForTool(toolId, { providerProfile = '', fast = false, force = false, picker = false } = {}) {
   const normalizedToolId = String(toolId || '').trim();
   const selectedProviderProfile = String(providerProfile || '').trim();
   const harnessId = TOOL_HARNESS_ALIASES[normalizedToolId] || normalizedToolId;
-  const harness = picker || (fast && !force)
-    ? (await listHarnesses({ fast: true })).find((entry) => entry.id === harnessId)
-    : await getHarnessDefinition(harnessId);
-  if (harness && harness.installed !== true) {
+  // Discovery needs only local installation state. Looking up the full
+  // Harness definition also contacts the policy service and probes versions.
+  if (internalHarnessId(harnessId) && !await resolveInternalHarnessCommandPath(harnessId)) {
     return {
       models: [],
       effortLevels: null,
@@ -666,88 +779,18 @@ async function getUnrestrictedModelsForTool(toolId, { providerProfile = '', fast
     };
   }
   if (toolId === 'claude' || toolId === 'claude-bidi') {
-    return getNativeClaudeModels(selectedProviderProfile, { allowNetwork: !fast || force });
+    return getNativeClaudeModels(selectedProviderProfile, { allowNetwork: !fast || force, force });
   }
   if (toolId === 'codex' || toolId === 'codex-cli') {
     return getCodexModels(selectedProviderProfile, { allowNetwork: !fast || force, force, picker });
   }
   if (toolId === 'agy') {
-    const now = Date.now();
-    const agyCacheKey = selectedProviderProfile || '*';
-    let cached = cacheGet(agyModelsCache, agyCacheKey);
-    if (fast && (!cached || now - cached.at >= AGY_MODEL_CACHE_TTL_MS)) {
-      // `agy models` starts a provider CLI and may wait on auth/configuration.
-      // Keep the model picker responsive by returning the last known catalog
-      // (or an empty bounded result) and refreshing it off the request path.
-      refreshAgyModelsInBackground(selectedProviderProfile);
-      if (!cached) {
-        return {
-          models: [],
-          effortLevels: [...AGY_EFFORT_LEVELS],
-          defaultModel: null,
-          reasoning: {
-            kind: 'enum',
-            label: 'Thinking',
-            levels: [...AGY_EFFORT_LEVELS],
-            default: 'medium',
-          },
-        };
-      }
-    }
-    if (!cached || now - cached.at >= AGY_MODEL_CACHE_TTL_MS) {
-      const { createNativeProviderRegistry, createSecretStore } = await import('../lib/provider-runtime/index.mjs');
-      const { prepareNativeRunProviderHome } = await import('../lib/provider-runtime/run-provider-prepare.mjs');
-      const registry = createNativeProviderRegistry({ configDir: CONFIG_DIR });
-      const secretStore = createSecretStore({ configDir: CONFIG_DIR });
-      const profiles = (await registry.listProviderProfiles().catch(() => []))
-        .filter((profile) => profile.agentType === 'agy')
-        .filter((profile) => !selectedProviderProfile || profile.id === selectedProviderProfile);
-      const discovered = [];
-      for (const profile of profiles) {
-        const auth = await registry.getAuthProfile(profile.authProfileId).catch(() => null);
-        const status = auth ? await secretStore.describeSecret(auth.storageRef).catch(() => null) : null;
-        if (!status?.ok) continue;
-        const prepared = await prepareNativeRunProviderHome(`catalog-${profile.id}`, {
-          tool: 'agy',
-          runtimeFamily: 'agy-json',
-          options: { runtimeFamily: 'agy-json', providerProfile: profile.id },
-        }, {
-          configDir: CONFIG_DIR,
-          providerHomesRoot: join(CONFIG_DIR, 'provider-runtime-homes', 'catalog'),
-          externalOAuthOwnership: false,
-        }).catch(() => null);
-        if (!prepared?.ok || !prepared.agyHomeDir) continue;
-        const models = await listAgyModels({ agyHomeDir: prepared.agyHomeDir }).catch(() => []);
-        for (const entry of Array.isArray(models) ? models : []) {
-          const id = String(entry?.id || entry || '').trim();
-          if (!id) continue;
-          discovered.push({
-            ...entry,
-            id: `${id}@${profile.id}`,
-            label: `${String(entry?.label || id).trim()} · ${profile.displayName || profile.id}`,
-          });
-        }
-      }
-      cached = { at: now, models: discovered };
-      cacheSet(agyModelsCache, agyCacheKey, cached);
-    }
-    const reasoning = {
-      kind: 'enum',
-      label: 'Thinking',
-      levels: [...AGY_EFFORT_LEVELS],
-      default: 'medium',
-    };
-    return {
-      models: cached.models.map((model) => buildResponseModel(model, reasoning)),
-      effortLevels: [...AGY_EFFORT_LEVELS],
-      defaultModel: cached.models[0]?.id || null,
-      reasoning,
-    };
+    return getAgyModels(selectedProviderProfile, { fast, force });
   }
 
   if (BRIDGED_HARNESS_IDS.has(String(toolId || '').trim())) {
     const harness = String(toolId).trim();
-    const result = await getBridgedHarnessModels(harness, selectedProviderProfile, { allowNetwork: !fast });
+    const result = await getBridgedHarnessModels(harness, selectedProviderProfile, { allowNetwork: !fast || force, force });
     return harness === 'openhands'
       ? { ...result, serviceRequired: true, serviceRuntimeFamily: 'openhands-agent-server' }
       : result;
@@ -784,19 +827,135 @@ async function getUnrestrictedModelsForTool(toolId, { providerProfile = '', fast
 const toolCatalogCache = new Map(); // `${toolId}` -> { at, catalogs: Map<providerProfileId, catalog> }
 const TOOL_CATALOG_CACHE_TTL_MS = 60_000;
 
-export function invalidateToolModelCatalogCache(toolId = '') {
-  const normalized = String(toolId || '').trim();
-  if (!normalized) {
-    toolCatalogCache.clear();
-    return;
-  }
-  const alias = TOOL_HARNESS_ALIASES[normalized];
-  for (const key of toolCatalogCache.keys()) {
-    if (key === normalized || key.startsWith(`${normalized}\u0000`)
-      || (alias && (key === alias || key.startsWith(`${alias}\u0000`)))) {
-      toolCatalogCache.delete(key);
+export function invalidateToolModelCatalogCache(toolId = '', providerId = '') {
+  viewRevision++;
+  const evict = (cache, jobs) => {
+    for (const [key, value] of cache) {
+      if (!providerId || catalogOwners.get(value) === providerId) cache.delete(key);
     }
+    for (const [key, job] of jobs) {
+      if (providerId && catalogOwners.get(job) !== providerId) continue;
+      invalidatedJobs.add(job);
+      jobs.delete(key);
+    }
+  };
+  const id = String(toolId || '').trim();
+  const tool = TOOL_HARNESS_ALIASES[id] || id;
+  for (const [name, cache, jobs] of [
+    ['agy', agyModelsCache, agyModelRefreshes],
+    ['claude', claudeSetupModelsCache, claudeSetupModelRefreshes],
+    ['codex', officialCodexModelListCache, officialCodexModelListRefreshes],
+  ]) {
+    if (tool && tool !== name) continue;
+    if (!providerId) catalogGenerations.set(name, generation(name) + 1);
+    evict(cache, jobs);
   }
+  if (tool !== 'agy') evict(providerModelListCache, providerModelListRefreshes);
+  for (const key of toolCatalogCache.keys()) {
+    const name = key.split('\u0000')[0];
+    if (!tool || (TOOL_HARNESS_ALIASES[name] || name) === tool) toolCatalogCache.delete(key);
+  }
+}
+
+function buildAgyResponse(models, { refreshing = false } = {}) {
+  const reasoning = {
+    kind: 'enum',
+    label: 'Thinking',
+    levels: [...AGY_EFFORT_LEVELS],
+    default: 'medium',
+  };
+  return {
+    models: models.map((model) => ({
+      ...buildResponseModel(model, reasoning),
+      ...(model?.catalogSource ? { catalogSource: model.catalogSource } : {}),
+    })),
+    effortLevels: [...AGY_EFFORT_LEVELS],
+    defaultModel: models[0]?.id || null,
+    reasoning,
+    ...(refreshing ? { refreshing: true } : {}),
+  };
+}
+
+export async function getAgyModels(selectedProviderProfile = '', {
+  fast = false,
+  force = false,
+  configDir = CONFIG_DIR,
+  discoverAgyModelsImpl = discoverAgyModels,
+  prepareRunHomeImpl = null,
+} = {}) {
+  const epoch = generation('agy');
+  const { createNativeProviderRegistry, createSecretStore, createCredentialMutationLedger } =
+    await import('../lib/provider-runtime/index.mjs');
+  const { prepareNativeRunProviderHome } = await import('../lib/provider-runtime/run-provider-prepare.mjs');
+  const { agyTokenFingerprint, reconcileAgyRunCredential } = await import('../lib/provider-runtime/agy-credential-sync.mjs');
+  const prepareHome = prepareRunHomeImpl || prepareNativeRunProviderHome;
+  const registry = createNativeProviderRegistry({ configDir });
+  const secretStore = createSecretStore({ configDir });
+  const profiles = (await registry.listProviderProfiles().catch(() => []))
+    .filter(p => p.agentType === 'agy' && p.enabled !== false && (!selectedProviderProfile || p.id === selectedProviderProfile));
+  const catalogHomesRoot = join(configDir, 'provider-runtime-homes', 'catalog');
+  const results = await mapWithConcurrency(profiles, 2, async profile => {
+    const auth = await registry.getAuthProfile(profile.authProfileId).catch(() => null);
+    const secret = auth && await secretStore.resolveSecret(auth.storageRef).catch(() => null);
+    const credential = secret?.tokens?.tokenFile;
+    if (!secret?.ok || !credential) return { models: [], state: cliCatalogState(profile, { errorCode: 'auth_failed' }) };
+    const entry = await readCliCatalog({
+      tool: 'agy', configDir, profile, auth, credential, registry, secretStore, fast, force, epoch,
+      discover: async (current, onRenewed) => {
+        const runId = 'catalog-' + profile.id + '-' + randomUUID().slice(0, 8);
+        const lock = await acquireAgyAccountLock({ configDir, providerId: profile.id, runId });
+        if (!lock.ok) throw Object.assign(new Error('AgY account lock unavailable'), {
+          code: lock.reason === 'agy-account-busy' ? 'AGY_ACCOUNT_BUSY' : 'MODEL_LIST_UNAVAILABLE',
+        });
+        try {
+          if (!await current()) return null;
+          const prepared = await prepareHome(runId, {
+            tool: 'agy', runtimeFamily: 'agy-json',
+            options: { runtimeFamily: 'agy-json', providerProfile: profile.id },
+          }, { configDir, providerHomesRoot: catalogHomesRoot, externalOAuthOwnership: false });
+          if (!prepared?.ok || !prepared.agyHomeDir) return null;
+          try {
+            if (!await current()) return null;
+            return await discoverAgyModelsImpl({ agyHomeDir: prepared.agyHomeDir, providerProfile: profile.id });
+          } finally {
+            try {
+              const sourceFingerprint = agyTokenFingerprint(credential);
+              const token = await readFile(join(prepared.agyHomeDir, AGY_AUTH_RELATIVE_PATH), 'utf8').catch(() => '');
+              if (token.trim() && agyTokenFingerprint(token) !== sourceFingerprint && await current()) {
+                await writeFile(join(prepared.agyHomeDir, '.ragent-oauth-state.json'),
+                  JSON.stringify({ sourceFingerprint, agyAuthRevision: auth.revision, storageRef: auth.storageRef }), { mode: 0o600 });
+                const synced = await reconcileAgyRunCredential({
+                  run: { id: runId, tool: 'agy', runtimeFamily: 'agy-json',
+                    providerProfile: profile.id, agyProviderProfileId: profile.id },
+                  configDir, providerHomesRoot: catalogHomesRoot, runHomeDir: prepared.agyHomeDir,
+                  registry, secretStore, credentialLedger: createCredentialMutationLedger({ configDir }),
+                });
+                await onRenewed(token, synced);
+              }
+            } finally {
+              await rm(prepared.homeDir || prepared.agyHomeDir, { recursive: true, force: true }).catch(() => {});
+            }
+          }
+        } finally { await lock.release(); }
+      },
+    });
+    if (!entry) return null;
+    const stale = entry.fromDisk || entry.refreshing || entry.failedAt;
+    return {
+      state: cliCatalogState(profile, entry),
+      models: (entry.models || []).map(model => ({
+        ...model, id: model.id + '@' + profile.id,
+        label: (model.label || model.id) + ' · ' + (profile.displayName || profile.id),
+        catalogSource: stale ? 'stale-cache' : 'upstream',
+      })),
+    };
+  });
+  if (epoch !== generation('agy')) return buildAgyResponse([]);
+  const states = results.filter(Boolean).map(result => result.state);
+  return {
+    ...buildAgyResponse(results.flatMap(result => result?.models || []), { refreshing: states.some(s => s.refreshing) }),
+    officialCatalogStates: states,
+  };
 }
 
 export async function getToolModelCatalogs(toolId, providerProfile = '', { fast = false, force = false, snapshot = null, getModelsImpl = getModelsForTool } = {}) {
@@ -805,6 +964,10 @@ export async function getToolModelCatalogs(toolId, providerProfile = '', { fast 
   const selectedProviderProfile = String(providerProfile || '').trim();
   const cacheKey = `${tool}\u0000${selectedProviderProfile}`;
   const now = Date.now();
+  // Native catalogs have account-bound caches. A second projection cache
+  // would bypass binding checks and pin a cold or stale response.
+  const family = TOOL_HARNESS_ALIASES[tool] || tool;
+  const epoch = generation(family);
   let entry = snapshot || force ? null : cacheGet(toolCatalogCache, cacheKey);
   if (!entry || now - entry.at >= TOOL_CATALOG_CACHE_TTL_MS) {
     const result = snapshot ?? await getModelsImpl(tool, { providerProfile: selectedProviderProfile, fast, force });
@@ -831,15 +994,15 @@ export async function getToolModelCatalogs(toolId, providerProfile = '', { fast 
     }
     for (const [groupKey, entries] of providerGroups) {
       const official = officialStates.get(groupKey);
-      const discoveryError = official?.errorCode || (!official?.fetchedAt && official ? 'MODEL_LIST_UNAVAILABLE' : '');
-      const stale = Boolean(official?.fetchedAt && (official.failedAt || now - official.fetchedAt >= PROVIDER_MODEL_LIST_TTL_MS))
+      const discoveryError = official?.errorCode || (!official?.fetchedAt && official && !official.refreshing ? 'MODEL_LIST_UNAVAILABLE' : '');
+      const stale = Boolean(official?.fetchedAt && (official.refreshing || official.failedAt || now - official.fetchedAt >= PROVIDER_MODEL_LIST_TTL_MS))
         || providerOrigins.get(groupKey)?.includes('stale-cache')
         || (['claude', 'claude-bidi'].includes(tool) && providerOrigins.get(groupKey)?.every((origin) => origin === 'configured'));
       const projected = normalizeModelCatalog({
         providerProfileId: groupKey,
         entries,
-        ...(discoveryError ? { error: { code: discoveryError, message: 'Official Codex model discovery failed' } } : {}),
-        // The backing getModelsForTool caches (AgY TTL, codexModelsCache,
+        ...(discoveryError ? { error: { code: discoveryError, message: 'Provider model discovery failed' } } : {}),
+        // The backing getModelsForTool caches (AgY TTL, official Codex,
         // providerModelListCache) already carry freshness semantics; this
         // projection is 'discovered' when it came from provider enumeration
         // and static for tool-definition fallbacks.
@@ -852,8 +1015,11 @@ export async function getToolModelCatalogs(toolId, providerProfile = '', { fast 
         projected.refreshing = Boolean(official.refreshing);
         projected.checkedAt = official.failedAt || official.fetchedAt
           ? new Date(official.failedAt || official.fetchedAt).toISOString() : null;
-        if (official.refreshing) projected.retryAfterMs = 1000;
-        if (!entries.length && official.visibleCount && !discoveryError) {
+        if (official.refreshing) {
+          projected.retryAfterMs = 1000;
+          if (!entries.length) projected.status = 'unavailable';
+        }
+        if (!entries.length && official.visibleCount && !discoveryError && !official.refreshing) {
           projected.error = { code: 'MODEL_LIST_FILTERED' };
           projected.status = 'unavailable';
         }
@@ -861,11 +1027,12 @@ export async function getToolModelCatalogs(toolId, providerProfile = '', { fast 
       catalogs.set(groupKey, projected);
     }
     entry = { at: now, catalogs };
-    // Codex discovery has its own per-account freshness, retry and single-flight
-    // policy. A second projection cache can pin either builtin fallback or a
-    // stale upstream result after that underlying catalog has recovered.
-    // Always project Codex from the underlying cache on each request.
-    if (!snapshot && !fast && tool !== 'codex' && tool !== 'codex-cli') {
+    // Only a purely static, unscoped Claude projection may use this
+    // cache. No account state or in-flight catalog can be pinned here.
+    const staticClaude = family === 'claude' && catalogs.size === 1 && catalogs.has('')
+      && !officialStates.size && providerOrigins.get('')?.every(source => source === 'configured');
+    if (!snapshot && !fast && !officialStates.size && epoch === generation(family)
+        && !BRIDGED_HARNESS_IDS.has(family) && (staticClaude || !['codex', 'claude', 'agy'].includes(family))) {
       cacheSet(toolCatalogCache, cacheKey, entry);
     }
   }
@@ -917,7 +1084,7 @@ const OFFICIAL_CODEX_MODEL_CATALOG = [
 const PROVIDER_MODEL_LIST_TTL_MS = 120_000;
 const PROVIDER_MODEL_LIST_FETCH_TIMEOUT_MS = 8_000;
 const OFFICIAL_CODEX_DISCOVERY_TIMEOUT_MS = 20_000;
-const PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS = 60_000;
+const PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS = CLI_FAILURE_COOLDOWN_MS;
 const providerModelListCache = new Map();
 const providerModelListRefreshes = new Map();
 const officialCodexModelListCache = new Map();
@@ -1010,40 +1177,47 @@ function modelCapabilityExtension(data, model) {
 
 // key 行模型目录：GET {base_url}/models（Bearer key），TTL 缓存；失败 →
 // null（调用方回退到该行 config model）
-function refreshProviderModelListInBackground(provider, cacheKey) {
-  if (!providerModelListRefreshes.has(cacheKey)) {
-    const promise = fetchProviderModelList(provider, { allowNetwork: true })
-      .catch(() => null)
-      .finally(() => providerModelListRefreshes.delete(cacheKey));
-    providerModelListRefreshes.set(cacheKey, promise);
-    promise.catch(() => {});
-  }
-}
-
-async function fetchProviderModelList(provider, { allowNetwork = true } = {}) {
+async function fetchProviderModelList(provider, { allowNetwork = true, force = false } = {}) {
   const apiFormat = providerApiFormat(provider);
   if (!apiFormat || isOfficialRow(provider)) return null;
   const baseUrl = providerBaseUrl(provider);
   const apiKey = provider?.settingsConfig?.auth?.OPENAI_API_KEY
     || provider?.settingsConfig?.auth?.api_key;
-  if (!baseUrl || !apiKey) return null;
-  // Two accounts commonly share the same endpoint but may expose different
-  // model catalogs. Keep the short credential fingerprint in memory only so
-  // one account cannot reuse another account's /models result.
-  const cacheKey = `${baseUrl}\u0000${createHash('sha256').update(apiKey).digest('hex').slice(0, 16)}`;
+  if (!apiKey) return { errorCode: 'auth_failed' };
+  if (!baseUrl) return null;
+  // Two accounts sharing an endpoint can have different entitlements.
+  const cacheKey = createHash('sha256').update(JSON.stringify([
+    provider.id, provider.bindingRevision, apiFormat, baseUrl, apiKey,
+  ])).digest('hex');
   const now = Date.now();
-  const cached = cacheGet(providerModelListCache, cacheKey);
-  if (cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS && Array.isArray(cached.models)) {
-    return cached.models;
+  let cached = cacheGet(providerModelListCache, cacheKey);
+  if (cached?.at && now - cached.at > CATALOG_MAX_AGE_MS) {
+    cached = { ...cached, at: 0, models: null };
   }
-  if (cached?.failedAt && now - cached.failedAt < PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS) {
-    if (!allowNetwork) refreshProviderModelListInBackground(provider, cacheKey);
-    return null;
+  // A manual refresh must also respect an explicit upstream rate limit.
+  if (cached?.retryAt > now || (!force && (cached?.failedAt
+    ? now - cached.failedAt < PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS
+    : cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS))) return cached;
+  let job = providerModelListRefreshes.get(cacheKey);
+  if (!job) {
+    job = queryProviderModels(apiFormat, baseUrl, apiKey).then(result => {
+      if (providerModelListRefreshes.get(cacheKey) !== job) return null;
+      const entry = result?.models ? { at: Date.now(), models: result.models } : {
+        ...(result?.errorCode === 'auth_failed' ? {} : cached),
+        failedAt: Date.now(), errorCode: result?.errorCode || 'MODEL_LIST_UNAVAILABLE',
+        retryAt: result?.retryAt || 0,
+      };
+      return cacheSet(providerModelListCache, cacheKey, entry, provider.id);
+    }).finally(() => {
+      if (providerModelListRefreshes.get(cacheKey) === job) providerModelListRefreshes.delete(cacheKey);
+    });
+    catalogOwners.set(job, provider.id);
+    providerModelListRefreshes.set(cacheKey, job);
   }
-  if (!allowNetwork) {
-    refreshProviderModelListInBackground(provider, cacheKey);
-    return Array.isArray(cached?.models) ? cached.models : null;
-  }
+  return allowNetwork || force ? job : { ...cached, refreshing: true };
+}
+
+async function queryProviderModels(apiFormat, baseUrl, apiKey) {
   // OpenAI-convention endpoints serve `GET {base}/models`; anthropic-messages
   // gateways (z.ai, bigmodel, deepseek/anthropic) serve `GET {base}/v1/models`
   // and return 404 on the bare `/models` path.
@@ -1053,18 +1227,17 @@ async function fetchProviderModelList(provider, { allowNetwork = true } = {}) {
     : '/models';
   const url = `${normalizedBaseUrl}${listPath}`;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), PROVIDER_MODEL_LIST_FETCH_TIMEOUT_MS);
-    let res;
-    try {
-      res = await fetch(url, {
-        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(PROVIDER_MODEL_LIST_FETCH_TIMEOUT_MS),
+    });
+    if (res.status === 401) return { errorCode: 'auth_failed' };
+    if (res.status === 429 || (res.status === 503 && res.headers?.get?.('retry-after'))) {
+      const retry = res.headers?.get?.('retry-after') || '';
+      const retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+      return { errorCode: 'MODEL_LIST_RATE_LIMITED', retryAt: Number.isFinite(retryAt) ? retryAt : 0 };
     }
-    if (!res || !res.ok) throw new Error(`HTTP ${res?.status || 'error'}`);
+    if (!res.ok) return null;
     const data = await res.json();
     const rawModels = Array.isArray(data?.data)
       ? data.data
@@ -1087,10 +1260,8 @@ async function fetchProviderModelList(provider, { allowNetwork = true } = {}) {
         };
       });
     if (list.length === 0) throw new Error('empty-list');
-    cacheSet(providerModelListCache, cacheKey, { at: Date.now(), models: list });
-    return list;
+    return { models: list };
   } catch {
-    cacheSet(providerModelListCache, cacheKey, { at: Date.now(), failedAt: Date.now() });
     return null;
   }
 }
@@ -1161,23 +1332,34 @@ function refreshOfficialCodexCatalog(provider, cacheKey, staleEntry = null, { ba
   // the control-plane cgroup just to refresh the model picker.
   const existingBrokerOnly = background && process.platform === 'linux'
     && !!process.env.RAGENT_RUNNER_LIFECYCLE_SOCKET && !!staleModels?.length;
-  const promise = discoverOfficialCodexCatalog(provider, { existingBrokerOnly })
+  const epoch = generation('codex');
+  const startedAt = Date.now();
+  const current = async () => {
+    if (epoch !== generation('codex')) return false;
+    const [active] = await listProviderRowsForModelCatalog(provider.id);
+    return epoch === generation('codex') && !invalidatedJobs.has(promise) && active?.catalogAccountKey === cacheKey;
+  };
+  const promise = scheduleDiscovery.codex(async () => {
+    if (!await current()) return null;
+    return discoverOfficialCodexCatalog(provider, { existingBrokerOnly });
+  })
     .then(async (models) => {
-      const [active] = await listProviderRowsForModelCatalog(provider.id);
-      if (active?.catalogAccountKey !== cacheKey) {
-        throw Object.assign(new Error('Account changed during discovery'), { code: 'CODEX_ACCOUNT_UNVERIFIED' });
-      }
-      const entry = { at: Date.now(), models };
-      cacheSet(officialCodexModelListCache, cacheKey, entry);
-      await writePersistentCodexCatalog(CONFIG_DIR, cacheKey, entry);
-      return models;
+      if (!models || !await current()) return null;
+      let entry = { at: Date.now(), models };
+      entry = await publishCatalog(CONFIG_DIR, cacheKey, 'codex', provider.id, entry, startedAt, current).catch(() => entry);
+      if (!await current()) return null;
+      cacheSet(officialCodexModelListCache, cacheKey, entry, provider.id);
+      return entry.models;
     })
-    .catch((error) => {
+    .catch(async (error) => {
+      if (!await current().catch(() => false)) return null;
       const errorCode = classifyOfficialCodexDiscoveryFailure(error);
       console.warn(`[models] Official Codex discovery failed (${errorCode})`);
       const failedAt = Date.now();
-      if (/ACCOUNT|CREDENTIAL|BINDING|PROVIDER_DISABLED|ACCESS_DENIED/.test(errorCode)) {
-        cacheSet(officialCodexModelListCache, cacheKey, { failedAt, errorCode });
+      if (/auth_failed|ACCOUNT|CREDENTIAL|BINDING|PROVIDER_DISABLED|ACCESS_DENIED|IDENTITY|RUNNER_FILE_ACCESS/.test(errorCode)) {
+        await publishCatalog(CONFIG_DIR, cacheKey, 'codex', provider.id, null, startedAt, current).catch(() => {});
+        if (!await current() || officialCodexModelListRefreshes.get(cacheKey) !== promise) return null;
+        cacheSet(officialCodexModelListCache, cacheKey, { failedAt, errorCode }, provider.id);
         return null;
       }
       cacheSet(officialCodexModelListCache, cacheKey, {
@@ -1185,10 +1367,13 @@ function refreshOfficialCodexCatalog(provider, cacheKey, staleEntry = null, { ba
         ...(Array.isArray(staleModels) ? { models: staleModels } : {}),
         ...(Array.isArray(staleModels) ? { at: staleEntry?.at || 0 } : {}),
         failedAt,
-      });
+      }, provider.id);
       return Array.isArray(staleModels) ? staleModels : null;
     })
-    .finally(() => officialCodexModelListRefreshes.delete(cacheKey));
+    .finally(() => {
+      if (officialCodexModelListRefreshes.get(cacheKey) === promise) officialCodexModelListRefreshes.delete(cacheKey);
+    });
+  catalogOwners.set(promise, provider.id);
   officialCodexModelListRefreshes.set(cacheKey, promise);
   promise.catch(() => {});
   return promise;
@@ -1203,26 +1388,32 @@ async function readOfficialCodexCatalog(provider, { allowNetwork = true, force =
   const now = Date.now();
   let cached = cacheGet(officialCodexModelListCache, cacheKey);
   if (!cached) {
-    const persisted = await readPersistentCodexCatalog(CONFIG_DIR, cacheKey, now);
+    const epoch = generation('codex');
+    const persisted = await readPersistentCatalog(CONFIG_DIR, cacheKey, now, 'codex', catalogSlot('codex', provider.id));
+    if (epoch !== generation('codex')) return [];
     // A concurrent live refresh may already have installed a newer entry.
     cached = cacheGet(officialCodexModelListCache, cacheKey) || persisted;
-    if (cached) cacheSet(officialCodexModelListCache, cacheKey, cached);
+    if (cached) cacheSet(officialCodexModelListCache, cacheKey, cached, provider.id);
+  }
+  if (cached?.at && now - cached.at > CATALOG_MAX_AGE_MS) {
+    officialCodexModelListCache.delete(cacheKey);
+    cached = null;
   }
   const staleModels = Array.isArray(cached?.models) ? cached.models : null;
   if (!force) {
-    if (cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS && staleModels) {
+    if (!cached?.failedAt && cached?.at && now - cached.at < PROVIDER_MODEL_LIST_TTL_MS && staleModels) {
       return staleModels;
     }
     if (cached?.failedAt && now - cached.failedAt < PROVIDER_MODEL_LIST_FAIL_COOLDOWN_MS) {
       return staleModels || [];
     }
     if (!allowNetwork) {
-      if (staleModels?.length) void refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: true });
+      void refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: true });
       return staleModels || [];
     }
   }
   if (picker) {
-    const job = refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: !!staleModels?.length });
+    const job = refreshOfficialCodexCatalog(provider, cacheKey, cached, { background: !force && !!staleModels?.length });
     if (staleModels?.length) return staleModels;
     let timer;
     try {
@@ -1271,7 +1462,8 @@ async function listProviderRowsForModelCatalog(selected = '') {
     const authShape = authProfile.authType === 'oauth'
       ? { auth_mode: 'chatgpt' }
       : { OPENAI_API_KEY: apiKey };
-    const bindingRevision = [profile.revision, authProfile.revision, authProfile.createdAt];
+    const bindingRevision = [profile.revision, authProfile.revision, authProfile.createdAt,
+      ...(apiKey ? [createHash('sha256').update(apiKey).digest('hex')] : [])];
     rows.push({
       id: profile.id,
       bindingRevision,
@@ -1300,6 +1492,7 @@ async function listProviderRowsForModelCatalog(selected = '') {
 }
 
 async function getCodexModels(providerProfile = '', { allowNetwork = true, force = false, picker = false } = {}) {
+  const epoch = generation('codex');
   const rows = await listProviderRowsForModelCatalog(providerProfile);
   if (!Array.isArray(rows) || rows.length === 0) {
     return {
@@ -1314,25 +1507,9 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true, force
       },
     };
   }
-  const rowsFingerprint = rows.map((row) => [
-    row.id,
-    row.catalogAccountKey,
-    JSON.stringify(row.bindingRevision),
-    row.isCurrent ? 1 : 0,
-    isOfficialRow(row) ? 'oauth' : 'api',
-    providerApiFormat(row),
-    providerModelFromConfig(row),
-    providerBaseUrl(row),
-    JSON.stringify(row.settingsConfig?.models || []),
-  ].join(':')).join('|');
-  const cacheKey = rowsFingerprint;
-  const cached = force ? null : cacheGet(codexModelsCache, cacheKey);
-  if (!rows.some(isOfficialRow) && cached && Date.now() - cached.at < PROVIDER_MODEL_LIST_TTL_MS) {
-    return cached.result;
-  }
-
+  const relayStates = [];
   const merged = [];
-  const providerRows = [];
+  const providerRows = rows.filter(row => !isOfficialRow(row));
   const officialRows = rows.filter((row) => isOfficialRow(row));
   const officialCatalogs = await mapWithConcurrency(officialRows, 2, async (row) => ({
     row,
@@ -1341,30 +1518,11 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true, force
   const officialCatalogByProvider = new Map(
     officialCatalogs.map(({ row, catalog }) => [row.id, catalog]),
   );
-  for (const row of rows) {
-    if (isOfficialRow(row)) {
-      const officialCatalog = officialCatalogByProvider.get(row.id) || [];
-      for (const entry of officialCatalog) {
-        merged.push(buildCodexModelRecord({
-          id: `${entry.id}@${row.id}`,
-          label: `${stripTrailingProviderSuffix(entry.label)} · ${providerDisplayTag(row)}`,
-          effortLevels: entry.effortLevels,
-          defaultEffort: entry.defaultEffort,
-          catalogSource: entry.catalogSource,
-          serviceTiers: CODEX_SERVICE_TIER_OPTIONS,
-          capabilities: parseModelCapabilities({
-            ...entry,
-            serviceTiers: CODEX_SERVICE_TIER_OPTIONS,
-            supportsFast: true,
-          }, { source: entry.catalogSource === 'upstream' ? 'upstream' : 'builtin' }),
-        }));
-      }
-      continue;
-    }
-    providerRows.push(row);
-  }
   const providerModels = await mapWithConcurrency(providerRows, 4, async (row) => {
-    const list = await fetchProviderModelList(row, { allowNetwork });
+    const relay = await fetchProviderModelList(row, { allowNetwork, force });
+    if (relay) relayStates.push(cliCatalogState(row, relay));
+    if (relay?.errorCode === 'auth_failed') return [];
+    const list = relay?.models;
     const configuredModels = Array.isArray(row.settingsConfig?.models)
       ? row.settingsConfig.models
       : [];
@@ -1393,26 +1551,54 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true, force
           label: `${entry.label || entry.id} · ${providerDisplayTag(row)}`,
           serviceTiers: ['standard'],
           contextWindow: entry.contextWindow,
-          catalogSource: list && list.length > 0 ? 'upstream' : 'configured',
+          catalogSource: list?.length ? (relay.refreshing || relay.failedAt ? 'stale-cache' : 'upstream') : 'configured',
           capabilities,
         });
       });
   });
+
+  if (epoch !== generation('codex')) return { models: [], defaultModel: null };
+  const activeRows = await listProviderRowsForModelCatalog(providerProfile);
+  if (generation('codex') !== epoch || rows.length !== activeRows.length || rows.some((row, i) =>
+    row.id !== activeRows[i].id || row.catalogAccountKey !== activeRows[i].catalogAccountKey
+    || JSON.stringify(row.bindingRevision) !== JSON.stringify(activeRows[i].bindingRevision))) {
+    return { models: [], defaultModel: null };
+  }
+  for (const row of officialRows) {
+    // A cold background job can finish while the other rows are loading.
+    const latest = cacheGet(officialCodexModelListCache, row.catalogAccountKey);
+    const officialCatalog = latest ? latest.models || [] : officialCatalogByProvider.get(row.id) || [];
+    officialCatalogByProvider.set(row.id, officialCatalog);
+    for (const entry of officialCatalog) {
+      merged.push(buildCodexModelRecord({
+        id: `${entry.id}@${row.id}`,
+        label: `${stripTrailingProviderSuffix(entry.label)} · ${providerDisplayTag(row)}`,
+        effortLevels: entry.effortLevels,
+        defaultEffort: entry.defaultEffort,
+        catalogSource: entry.catalogSource,
+        serviceTiers: CODEX_SERVICE_TIER_OPTIONS,
+        capabilities: parseModelCapabilities({
+          ...entry,
+          serviceTiers: CODEX_SERVICE_TIER_OPTIONS,
+          supportsFast: true,
+        }, { source: entry.catalogSource === 'upstream' ? 'upstream' : 'builtin' }),
+      }));
+    }
+  }
   for (const records of providerModels) merged.push(...(Array.isArray(records) ? records : []));
 
-  // Persistent is a model-specific Codex mode. A tool-wide fallback would
-  // incorrectly offer it for unrelated models and accounts.
+  // Persistent is a model-specific Codex mode, not a tool-wide fallback.
   const effortLevels = [...new Set(merged.flatMap((m) => m.effortLevels || []))].filter((level) => level !== 'persistent');
   const result = {
     models: merged,
-    officialCatalogStates: officialRows.map((row) => {
+    officialCatalogStates: relayStates.concat(officialRows.map((row) => {
       const entry = cacheGet(officialCodexModelListCache, row.catalogAccountKey);
       return { providerProfileId: row.id, fetchedAt: entry?.at || 0,
         visibleCount: officialCatalogByProvider.get(row.id)?.length || 0,
         refreshing: officialCodexModelListRefreshes.has(row.catalogAccountKey),
         failedAt: entry?.failedAt || 0,
-        errorCode: !row.catalogAccountKey ? 'CODEX_ACCOUNT_UNVERIFIED' : entry?.errorCode || '' };
-    }),
+        errorCode: officialCodexModelListRefreshes.has(row.catalogAccountKey) ? '' : !row.catalogAccountKey ? 'CODEX_ACCOUNT_UNVERIFIED' : entry?.errorCode || '' };
+    })),
     effortLevels: effortLevels.length > 0 ? effortLevels : null,
     defaultModel: null,
     reasoning: effortLevels.length > 0
@@ -1424,10 +1610,6 @@ async function getCodexModels(providerProfile = '', { allowNetwork = true, force
       }
       : { kind: 'none', label: 'Thinking' },
   };
-  // A builtin or stale official catalog is a temporary fallback. Caching the
-  // merged result for the full TTL would hide a successful account refresh
-  // after the shorter failure cooldown has elapsed.
-  if (allowNetwork && !officialRows.length) cacheSet(codexModelsCache, cacheKey, { at: Date.now(), result });
   return result;
 }
 

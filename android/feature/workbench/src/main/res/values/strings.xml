@@ -662,4 +662,10 @@
     <string name="app_update_action_later">Later</string>
     <string name="app_update_error_permission_needed">Allow installing unknown apps to finish the update.</string>
     <string name="app_update_error_store_unavailable">Google Play Store is unavailable on this device.</string>
+    <string name="provider_auth_failed">Authentication failed · Sign in again</string>
+    <string name="provider_broker_not_running">Broker is not running · Run a session or retry</string>
+    <string name="provider_quota_identity">Account verification failed. Check the linked account.</string>
+    <string name="provider_quota_busy">Account busy or reconnecting. Retry later.</string>
+    <string name="provider_quota_network">Network error. Retry later.</string>
+    <string name="provider_quota_rpc">Broker request failed. Retry later.</string>
 </resources>

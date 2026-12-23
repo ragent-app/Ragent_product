@@ -1650,6 +1650,8 @@ class MainActivity : ComponentActivity() {
                     runtimeModelsLoading = chatState.runtimeModelsLoading,
                     runtimeModelsError = chatState.runtimeModelsError?.let { code ->
                         stringResource(when {
+                            code.equals("auth_failed", ignoreCase = true) -> WorkbenchR.string.provider_auth_failed
+                            code.equals("broker_not_running", ignoreCase = true) -> WorkbenchR.string.provider_broker_not_running
                             code.contains("ACCOUNT") || code.contains("CREDENTIAL") || code.contains("BINDING") -> WorkbenchR.string.sp_runtime_account
                             code == "MODEL_LIST_FILTERED" -> WorkbenchR.string.sp_runtime_filtered
                             else -> WorkbenchR.string.sp_runtime_failed

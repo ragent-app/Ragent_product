@@ -8,6 +8,7 @@ import { buildPlatformSpawnSpec, buildWin32SpawnSpec } from '../lib/executable-r
 import { acquireNativeOAuthLock } from '../lib/provider-runtime/oauth-lock.mjs';
 import { assertOrdinaryWindowsExecutionIdentity, readWindowsExecutionIdentity } from '../lib/windows-execution-identity.mjs';
 import { spawnManagedProviderProcess } from '../lib/windows-managed-spawn.mjs';
+import { getConfiguredProxyEnvironment, NETWORK_PROXY_ENV_KEYS, resolveRunnerProxyDetails } from '../lib/network-proxy.mjs';
 import {
   codexAppServerBrokerLockPath,
   codexAppServerBrokerSocketPath,
@@ -225,6 +226,24 @@ export async function createWindowsOwnerRunnerHostServer({
           return;
         }
 
+        if (msg.op === 'resolve_proxy') {
+          if (process.platform !== 'win32') throw Object.assign(new Error('Owner proxy requires Windows'), { code: 'OWNER_SESSION_UNAVAILABLE' });
+          await assertOrdinaryWindowsExecutionIdentity();
+          const details = await resolveRunnerProxyDetails(process.env, { discover: true, ownerHost: true });
+          const environment = Object.fromEntries(Object.entries(details.environment).filter(([key]) => NETWORK_PROXY_ENV_KEYS.includes(key)));
+          for (const [key, value] of Object.entries(environment)) {
+            if (typeof value !== 'string' || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Invalid owner proxy configuration');
+            if (key.toUpperCase() !== 'NO_PROXY') {
+              const url = new URL(value);
+              if (!['http:', 'https:', 'socks:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(url.protocol)
+                  || !url.hostname || url.username || url.password || !['', '/'].includes(url.pathname) || url.search || url.hash) throw new Error('Invalid owner proxy configuration');
+            }
+          }
+          sendLine(socket, { ok: true, environment, status: details.systemStatus === 'read_failed' ? 'read_failed' : details.status });
+          socket.end();
+          return;
+        }
+
         if (msg.op === 'resolve_command') {
           const mergedEnv = mergeOwnerEnv(msg.envOverrides, msg.removeEnvKeys);
           const spec = await resolveOwnerExecutableSpec(msg.command, Array.isArray(msg.args) ? msg.args : [], {
@@ -295,6 +314,18 @@ export async function createWindowsOwnerRunnerHostServer({
             RAGENT_CODEX_HOME_DIR: codexHome,
             ...(ownerHostScoped ? { RAGENT_CODEX_BROKER_OWNER_HOST_SCOPED: '1' } : {}),
           }, msg.removeEnvKeys);
+          // The control service can run under a different Windows identity.
+          // Resolve its owner's proxy in this host, not from service overrides.
+          const proxyKeys = new Set([...NETWORK_PROXY_ENV_KEYS, 'RAGENT_AUTO_PROXY_DISCOVERY', 'RAGENT_PROXY_HOST', 'RAGENT_PROXY_PORTS'].map(key => key.toUpperCase()));
+          for (const key of Object.keys(mergedEnv)) {
+            if (proxyKeys.has(key.toUpperCase())) delete mergedEnv[key];
+          }
+          for (const [key, value] of Object.entries(process.env)) {
+            if (proxyKeys.has(key.toUpperCase())) mergedEnv[key] = value;
+          }
+          const explicit = getConfiguredProxyEnvironment(msg.explicitProxy || {});
+          Object.assign(mergedEnv, Object.keys(explicit).length ? explicit
+            : (await resolveRunnerProxyDetails(process.env, { discover: true, ownerHost: true })).environment);
           await ensureWritableOwnerTempEnv(mergedEnv, [join(baseDataRoot, 'tmp')]);
           const workdir = msg.cwd || process.env.USERPROFILE || process.cwd();
           const baseArgs = Array.isArray(msg.args) ? [...msg.args] : ['app-server', '--stdio'];

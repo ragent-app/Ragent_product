@@ -6,6 +6,7 @@
 
 import { connect } from 'node:net';
 import { createInterface } from 'node:readline';
+import { verifyBrokerPeer } from './codex-broker-identity.mjs';
 
 function readSocketPath() {
   const index = process.argv.indexOf('--socket');
@@ -18,6 +19,11 @@ const expectedAccountDigest = accountIndex >= 0 ? String(process.argv[accountInd
 const policyIndex = process.argv.indexOf('--policy-digest');
 const expectedPolicyDigest = policyIndex >= 0 ? String(process.argv[policyIndex + 1] || '') : '';
 const expectedUid = process.platform === 'linux' ? process.getuid?.() ?? null : null;
+const requirePeerUid = process.argv.includes('--require-peer-uid');
+if (requirePeerUid && (process.platform !== 'linux' || !Number.isInteger(expectedUid))) {
+  console.error('Codex app-server broker peer identity is unavailable');
+  process.exit(1);
+}
 if (!socketPath) {
   console.error('Codex app-server proxy socket is required');
   process.exit(1);
@@ -32,6 +38,7 @@ if (policyIndex >= 0 && !/^[a-f0-9]{64}$/.test(expectedPolicyDigest)) {
 }
 
 const socket = connect(socketPath);
+socket.pause();
 let buffer = '';
 let connected = false;
 let verified = !expectedAccountDigest && !expectedPolicyDigest;
@@ -49,14 +56,25 @@ function failHandshake() {
   process.stdin.destroy();
 }
 
-socket.on('connect', () => {
+socket.on('connect', async () => {
   connected = true;
-  if (!expectedAccountDigest && !expectedPolicyDigest) {
-    process.stdin.resume();
-    return;
+  try {
+    if (requirePeerUid) await verifyBrokerPeer(socket, expectedUid);
+    if (socket.destroyed) return;
+    if (!expectedAccountDigest && !expectedPolicyDigest) {
+      socket.resume();
+      process.stdin.resume();
+      return;
+    }
+    handshakeTimer = setTimeout(failHandshake, 10_000);
+    socket.write(`${JSON.stringify({ type: 'ragent-codex-broker-ping', expectedAccountDigest })}\n`);
+    socket.resume();
+  } catch {
+    console.error('Codex app-server broker peer identity verification failed');
+    process.exitCode = 1;
+    socket.destroy();
+    process.stdin.destroy();
   }
-  handshakeTimer = setTimeout(failHandshake, 10_000);
-  socket.write(`${JSON.stringify({ type: 'ragent-codex-broker-ping', expectedAccountDigest })}\n`);
 });
 socket.on('error', (error) => {
   clearTimeout(handshakeTimer);

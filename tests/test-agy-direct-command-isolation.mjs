@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const root = await mkdtemp(join(tmpdir(), 'ragent-agy-direct-command-'));
 const home = join(root, 'home');
 const configDir = join(home, '.config', 'ragent');
-const command = join(root, 'agy');
+const harnessRoot = join(root, 'harnesses');
+const binDir = join(harnessRoot, 'agy', 'bin');
+const command = join(binDir, 'agy');
 const observedFile = join(root, 'observed-home');
 const terminalAgyHome = join(home, 'terminal-agy');
 const original = {
@@ -15,11 +17,12 @@ const original = {
   AGY_HOME: process.env.AGY_HOME,
   RAGENT_CONFIG_DIR: process.env.RAGENT_CONFIG_DIR,
   RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES: process.env.RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES,
-  RAGENT_AGY_COMMAND: process.env.RAGENT_AGY_COMMAND,
+  RAGENT_HARNESS_ROOT: process.env.RAGENT_HARNESS_ROOT,
   AGY_OBSERVED_HOME: process.env.AGY_OBSERVED_HOME,
 };
 
 try {
+  await mkdir(binDir, { recursive: true });
   await writeFile(command, `#!/bin/sh
 printf '%s' "$HOME" > "$AGY_OBSERVED_HOME"
 if [ "$1" = "models" ]; then
@@ -33,7 +36,7 @@ fi
   process.env.AGY_HOME = terminalAgyHome;
   process.env.RAGENT_CONFIG_DIR = configDir;
   process.env.RAGENT_ALLOW_EXTERNAL_TEST_INSTANCE_OVERRIDES = '1';
-  process.env.RAGENT_AGY_COMMAND = command;
+  process.env.RAGENT_HARNESS_ROOT = harnessRoot;
   process.env.AGY_OBSERVED_HOME = observedFile;
 
   const { createNativeProviderRegistry } = await import('../lib/provider-runtime/registry.mjs');

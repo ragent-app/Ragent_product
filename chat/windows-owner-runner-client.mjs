@@ -97,6 +97,22 @@ export async function probeOwnerHostIdentity(endpoint, options = {}) {
   return exchangeOwnerHostUnary(endpoint, { op: 'identity' }, options);
 }
 
+export async function resolveOwnerProxy(endpoint, options = {}) {
+  const response = await exchangeOwnerHostUnary(endpoint, { op: 'resolve_proxy' }, options);
+  const env = response.environment;
+  const keys = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy']);
+  if (!env || typeof env !== 'object' || Array.isArray(env) || Object.keys(env).some(key => !keys.has(key))) throw new Error('Invalid owner proxy response');
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string' || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Invalid owner proxy response');
+    if (key.toUpperCase() !== 'NO_PROXY') {
+      let url; try { url = new URL(value); } catch { throw new Error('Invalid owner proxy response'); }
+      if (!['http:', 'https:', 'socks:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(url.protocol)
+          || !url.hostname || url.username || url.password || !['', '/'].includes(url.pathname) || url.search || url.hash) throw new Error('Invalid owner proxy response');
+    }
+  }
+  return { environment: env, status: typeof response.status === 'string' ? response.status : 'unknown' };
+}
+
 export async function resolveOwnerCommand(endpoint, { command, args = [], cwd, envOverrides, removeEnvKeys } = {}, options = {}) {
   return exchangeOwnerHostUnary(endpoint, {
     op: 'resolve_command',

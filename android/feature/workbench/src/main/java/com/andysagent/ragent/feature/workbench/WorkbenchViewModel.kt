@@ -1520,7 +1520,8 @@ class ChatViewModel(
                 val selected = current.runtimeCatalog.tools.firstOrNull { it.id == current.runtimeTool }?.models
                     ?.firstOrNull { it.id == event.model && it.provider == current.runtimeProvider }
                 // A stale/foreign row cannot commit a same-ID model from another provider.
-                if (selected == null || current.runtimeModelsLoading || current.runtimeModelsError != null) return
+                if (selected == null || current.runtimeModelsLoading ||
+                    current.runtimeModelsError.equals("auth_failed", ignoreCase = true)) return
                 runtimeModelLoadJob?.cancel()
                 runtimeModelSelectionGeneration++
                 runtimePickerSnapshot = null
@@ -3843,7 +3844,13 @@ class ChatViewModel(
         updateRuntimeModels(toolId, emptyList())
         runtimeModelLoadJob = viewModelScope.launch {
             try {
-                val snapshot = fixed.runtimeModelSnapshot(toolId, normalizedProvider, retry)
+                val snapshot = fixed.observeRuntimeModelSnapshot(toolId, normalizedProvider, retry) { partial ->
+                    if (activeRepository() === fixed && selectionGeneration == runtimeModelSelectionGeneration &&
+                        mutableState.value.runtimeTool == toolId && mutableState.value.runtimeProvider == normalizedProvider) {
+                        updateRuntimeModels(toolId, partial.models)
+                        updateState { copy(runtimeStaleAt = partial.staleAt, runtimeModelsLoading = false) }
+                    }
+                }
                 val models = snapshot.models
                 if (activeRepository() !== fixed || selectionGeneration != runtimeModelSelectionGeneration
                     || mutableState.value.runtimeTool != toolId
@@ -3851,7 +3858,9 @@ class ChatViewModel(
                 ) return@launch
                 if (snapshot.errorCode != null) {
                     runtimeModelCache.remove(toolId to normalizedProvider)
-                    updateState { copy(runtimeModelsLoading = false, runtimeModelsError = snapshot.errorCode) }
+                    if (snapshot.errorCode.equals("auth_failed", ignoreCase = true)) updateRuntimeModels(toolId, emptyList())
+                    updateState { copy(runtimeModelsLoading = false, runtimeModelsError = snapshot.errorCode,
+                        runtimeStaleAt = snapshot.staleAt) }
                     return@launch
                 }
                 runtimeModelCache[toolId to normalizedProvider] = models

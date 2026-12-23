@@ -655,4 +655,10 @@
     <string name="app_update_action_later">稍后再说</string>
     <string name="app_update_error_permission_needed">请允许安装未知应用以完成更新。</string>
     <string name="app_update_error_store_unavailable">当前设备无法连接 Google Play 商店。</string>
+    <string name="provider_auth_failed">认证失效 · 请重新登录</string>
+    <string name="provider_broker_not_running">Broker 未启动 · 请先运行会话或重试</string>
+    <string name="provider_quota_identity">账号验证失败，请检查绑定</string>
+    <string name="provider_quota_busy">账号忙或正在重连，请稍后重试</string>
+    <string name="provider_quota_network">网络异常，请稍后重试</string>
+    <string name="provider_quota_rpc">Broker 请求失败，请稍后重试</string>
 </resources>

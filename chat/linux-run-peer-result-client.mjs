@@ -20,7 +20,8 @@ async function verifyExecutable(filename) {
   if (!info.isFile() || info.isSymbolicLink() || info.uid !== 0 || info.gid !== 0 || info.nlink !== 1 ||
       (info.mode & 0o022) || !(info.mode & 0o111)) throw unavailable();
 }
-async function serverPeer(socket, helper) {
+export async function readVerifiedLinuxPeer(socket, helper = '/usr/lib/ragent/privileged-peercred') {
+  await verifyExecutable(helper);
   const fd = socket?._handle?.fd;
   if (!Number.isInteger(fd) || fd < 0) throw unavailable();
   const output = await new Promise((resolve, reject) => {
@@ -34,8 +35,15 @@ async function serverPeer(socket, helper) {
     child.once('close', (code, signal) => code === 0 && !signal ? finish(null, text) : finish(unavailable()));
   });
   const peer = JSON.parse(output);
-  if (!peer || Object.keys(peer).sort().join(',') !== 'gid,pid,uid' || peer.uid !== 0 || peer.gid !== 0 ||
+  if (!peer || Object.keys(peer).sort().join(',') !== 'gid,pid,uid' || !Number.isSafeInteger(peer.uid) || peer.uid < 0 ||
+      !Number.isSafeInteger(peer.gid) || peer.gid < 0 ||
       !Number.isSafeInteger(peer.pid) || peer.pid <= 1) throw unavailable();
+  return peer;
+}
+
+async function serverPeer(socket, helper) {
+  const peer = await readVerifiedLinuxPeer(socket, helper);
+  if (peer.uid !== 0 || peer.gid !== 0) throw unavailable();
 }
 
 async function requestProtectedResult(request, { socketPath, peerHelper = '/usr/lib/ragent/privileged-peercred', timeoutMs = 15000 } = {}) {
@@ -48,7 +56,6 @@ async function requestProtectedResult(request, { socketPath, peerHelper = '/usr/
     await assertLinuxRootControlledDirectory(path.dirname(socketPath));
     const info = await lstat(socketPath);
     if (!info.isSocket() || info.uid !== 0 || info.gid !== 0 || (info.mode & 0o022) !== 0o022) throw unavailable();
-    await verifyExecutable(peerHelper);
     return await new Promise((resolve, reject) => {
       const socket = createConnection(socketPath);
       let done = false, authenticated = false, total = 0;

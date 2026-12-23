@@ -48,6 +48,7 @@ import { loadAccountPolicy, saveAccountPolicy } from '../lib/account-policy.mjs'
 import { loadMcpApprovalRules, removeMcpApprovalRule } from '../lib/mcp-approval-rules.mjs';
 import { backfillOwnerBootstrapSessions } from './bootstrap-sessions.mjs';
 import {
+  recoverNativeProviderCredentials,
   cancelNativeOAuthLogin,
   cleanupNativeOAuthLoginJobs,
   createNativeApiProvider,
@@ -349,10 +350,18 @@ function drainQuotaQueue() {
   }
 }
 
-async function readQuota(context, provider, { force, auto, single = false }) {
+async function prewarmAgyQuota(context, binding) {
+  if (process.env.RAGENT_AGY_QUOTA_PREWARM !== '1') return;
+  const provider = await context.registry.getProviderProfile(binding.providerId);
+  if (provider?.agentType !== 'agy' || provider.revision !== binding.revision || provider.enabled === false) return;
+  await readQuota(context, provider, { auto: true, prewarmInstance: binding.instanceId });
+}
+
+async function readQuota(context, provider, { force, auto, single = false, prewarmInstance = '' }) {
   const id = provider.id;
   if (provider.enabled === false) return null;
   const auth = await context.registry.getAuthProfile(provider.authProfileId);
+  if (prewarmInstance && (auth?.authType !== 'oauth' || auth.accountMetadata?.credentialInstanceId !== prewarmInstance)) return null;
   const empty = { providerId: id, windows: [], refreshing: false, canRefresh: false };
   if (!auth) return { ...empty, status: 'not_configured' };
   const official = (provider.agentType === 'codex' || provider.agentType === 'agy') && auth.authType === 'oauth';
@@ -361,18 +370,22 @@ async function readQuota(context, provider, { force, auto, single = false }) {
   if (!key) return { ...empty, status: 'not_configured' };
   const current = await context.quotaStore.get(id, key);
   if (provider.agentType === 'claude' && auth.authType === 'oauth-token') {
-    return current || { ...empty, status: 'unsupported', source: 'claude-code', error: { code: 'claude_usage_only' } };
+    return { ...(current || { ...empty, status: 'unsupported', source: 'claude-code', error: { code: 'claude_usage_only' } }),
+      runtimeOnly: true, canRefresh: false, refreshing: false };
   }
   if (!official && !manualApi) return { ...empty, status: 'unsupported' };
   const checked = Date.parse(current?.checkedAt);
   const age = Date.now() - checked;
   const due = !Number.isFinite(checked) || age < 0 || age >= (current?.status === 'ok' ? 300000 : 60000);
+  // Optional work must not queue ahead of interactive requests.
+  if (prewarmInstance && (activeQuotaJobs >= 3 || quotaQueue.length)) return null;
   const requested = official ? force || (auto && due) : single && force;
   if (requested && !quotaJobs.has(key) && (!current?.retryAfter || Date.parse(current.retryAfter) <= Date.now())) {
     quotaJobs.set(key, true);
     quotaQueue.push({ key, run: () => context.refreshProviderQuota({
       provider, authProfile: auth, secretStore: context.secretStore,
       quotaStore: context.quotaStore, configDir: CONFIG_DIR, expectedBinding: key,
+      prewarm: Boolean(prewarmInstance),
     }) });
     drainQuotaQueue();
   }
@@ -415,6 +428,14 @@ function getNativeProviderManagementContext() {
       }),
     };
   }));
+}
+
+export async function recoverProviderMutations() {
+  const context = await getNativeProviderManagementContext();
+  const result = await recoverNativeProviderCredentials(context);
+  if (result.synchronized) scheduleProviderSync(context);
+  if (result.pending) console.warn('[provider-recovery] pending records:', result.pending);
+  return result;
 }
 
 function scheduleProviderSync(context) {
@@ -1181,9 +1202,11 @@ export async function handleControlRoutes({
       }
       const payload = await readJsonRequestBody(req, 32 * 1024);
       const result = await createNativeApiProvider({ ...context, payload });
+
       writeJson(res, 201, {
         nativeRuntime: true,
         provider: result.provider,
+        syncPending: !!result.syncPending,
       });
       scheduleProviderSync(context);
     } catch (error) {
@@ -1298,7 +1321,8 @@ export async function handleControlRoutes({
       if (req.method === 'PATCH') {
         const payload = await readJsonRequestBody(req, 32 * 1024);
         const result = await updateNativeProvider({ ...context, providerId, payload });
-        writeJson(res, 200, { nativeRuntime: true, provider: result.provider });
+
+        writeJson(res, 200, { nativeRuntime: true, provider: result.provider, syncPending: !!result.syncPending });
         scheduleProviderSync(context);
       } else {
         const result = await deleteNativeProvider({ ...context, providerId });
@@ -1310,6 +1334,7 @@ export async function handleControlRoutes({
             : result.reason === 'credential-tombstoned' ? 410 : 400;
           writeJson(res, status, { error: result?.reason || 'Failed to delete provider' });
         } else {
+
           writeJson(res, 200, { ok: true });
           scheduleProviderSync(context);
         }
@@ -1334,6 +1359,7 @@ export async function handleControlRoutes({
       const job = await startNativeOAuthLogin({
         ...context,
         onProviderChanged: context.syncProviderSnapshotToAccountPeers,
+        onAgyCatalogReady: binding => prewarmAgyQuota(context, binding),
         agentType: payload?.agentType,
         displayName: payload?.displayName,
         providerId: payload?.providerId,
@@ -2834,9 +2860,8 @@ export async function handleControlRoutes({
     // Model-picker reads must stay responsive even when an upstream
     // /models endpoint is slow or offline. The fast path serves configured or
     // previously cached rows and lets models.mjs refresh upstream catalogs in
-    // the background. A provider-specific selection resolves the same catalog
-    // used by run admission before it is shown as selectable.
-    const fastCatalog = !refreshRequested && !providerProfileId;
+    // the background. CLI accounts may also return a pending scoped catalog.
+    const fastCatalog = !refreshRequested && (!providerProfileId || ['agy', 'claude', 'claude-bidi'].includes(toolId));
     const result = await getModelsForTool(toolId, {
       providerProfile: providerProfileId,
       picker: true,

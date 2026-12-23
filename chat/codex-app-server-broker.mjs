@@ -17,6 +17,7 @@ import { createInterface } from 'node:readline';
 import { connect, createServer } from 'node:net';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expectedBrokerUid, onBrokerConnect, separateBrokerOwner } from './codex-broker-identity.mjs';
 import { mkdir, chmod, readFile, readdir, lstat, realpath, rename, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
@@ -28,12 +29,19 @@ import { createCodexWindowsHookRouter } from './codex-windows-hook-router.mjs';
 import { MAC_CLEANUP_NOTIFICATION, MAC_CLEANUP_SPOOL_TYPE } from './macos-codex-cancellation.mjs';
 import { createCodexBrokerTurnActivity } from './codex-broker-turn-activity.mjs';
 import { secureWindowsCodexBrokerPipe } from './codex-windows-broker-pipe-security.mjs';
+import { NETWORK_PROXY_ENV_KEYS } from '../lib/network-proxy.mjs';
 
 const BROKER_PING = 'ragent-codex-broker-ping';
 const BROKER_PONG = 'ragent-codex-broker-pong';
 const BROKER_READY_TIMEOUT_MS = 30_000;
 const BROKER_LOCK_WAIT_MS = 15_000;
 const BROKER_INTERNAL_INITIALIZE_ID = -1;
+
+export function proxyDigest(env) {
+  const keys = process.platform === 'win32'
+    ? NETWORK_PROXY_ENV_KEYS.filter(key => key === key.toUpperCase()) : NETWORK_PROXY_ENV_KEYS;
+  return createHash('sha256').update(JSON.stringify(keys.map(key => [key, String(env?.[key] || '')]))).digest('hex');
+}
 
 export function codexBrokerAccountDigest(value) {
   const id = typeof value === 'string' ? value.trim() : '';
@@ -186,9 +194,12 @@ function writeLine(socket, value) {
   }
 }
 
-async function probeBroker(socketPath, timeoutMs = 1_500, { failOnAccessDenied = false, expectedPolicyDigest = '', expectedAccountDigest = '', expectedUid = null, requireConclusive = false, pendingMayWait = false } = {}) {
+async function probeBroker(socketPath, timeoutMs = 1_500, { failOnAccessDenied = false, expectedPolicyDigest = '', expectedAccountDigest = '', expectedUid = null, expectedProxyDigest = '', requireConclusive = false, pendingMayWait = false } = {}) {
   const normalized = normalizeSocketPath(socketPath);
   if (!normalized) return false;
+  if (separateBrokerOwner() || process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '1') {
+    expectedUid = await expectedBrokerUid();
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
     let buffer = '';
@@ -249,12 +260,41 @@ async function probeBroker(socketPath, timeoutMs = 1_500, { failOnAccessDenied =
               const error = new Error('The existing Codex broker does not match the required account, policy, or service identity. Verify its process and ensure no Runs are active before a controlled restart');
               error.code = 'CODEX_BROKER_BINDING_MISMATCH'; reject(error); return;
             }
+            if (expectedProxyDigest && message.proxyDigest !== expectedProxyDigest) {
+              settled = true; clearTimeout(timer); socket.destroy();
+              reject(Object.assign(new Error('Codex broker proxy configuration changed'), { code: 'CODEX_BROKER_PROXY_CHANGED' })); return;
+            }
             finish(true);
           }
         } catch {}
       }
     });
-    socket.once('connect', () => writeLine(socket, { type: BROKER_PING, ...(expectedAccountDigest ? { expectedAccountDigest } : {}) }));
+    onBrokerConnect(socket, expectedUid, () => writeLine(socket, { type: BROKER_PING, ...(expectedAccountDigest ? { expectedAccountDigest } : {}) }), uncertain);
+  });
+}
+
+async function retireForProxyChange(socketPath, expectedAccountDigest, timeoutMs) {
+  const uid = await expectedBrokerUid();
+  if (!expectedAccountDigest) throw Object.assign(new Error('Verified account required to update Codex broker proxy'), { code: 'CODEX_BROKER_PROXY_WAIT' });
+  await new Promise((resolve, reject) => {
+    const socket = connect(socketPath);
+    let done = false, buffer = '';
+    const finish = error => { if (done) return; done = true; clearTimeout(timer); socket.destroy(); error ? reject(error) : resolve(); };
+    const timer = setTimeout(() => finish(new Error('Codex broker retirement timed out')), Math.max(100, timeoutMs));
+    socket.once('error', finish);
+    socket.once('end', () => finish(new Error('Codex broker closed before retirement confirmation')));
+    onBrokerConnect(socket, uid, () => writeLine(socket, { type: 'ragent-codex-broker-retire', expectedAccountDigest, reason: 'proxy-change' }), finish);
+    socket.on('data', chunk => {
+      buffer += chunk.toString('utf8');
+      if (buffer.length > 65536) return finish(new Error('Invalid Codex broker retirement response'));
+      const end = buffer.indexOf('\n'); if (end < 0) return;
+      try {
+        const reply = JSON.parse(buffer.slice(0, end));
+        if (reply.type !== 'ragent-codex-broker-retire-result') return finish(new Error('Invalid Codex broker retirement response'));
+        if (!reply.accepted) return finish(Object.assign(new Error('Codex broker is busy; retry after active conversations finish'), { code: 'CODEX_BROKER_PROXY_WAIT' }));
+        finish();
+      } catch (error) { finish(error); }
+    });
   });
 }
 
@@ -389,7 +429,10 @@ export async function ensureCodexAppServerBroker({
   expectedAccountDigest = '',
   expectedUid = process.platform === 'linux' ? process.getuid?.() ?? null : null,
 } = {}) {
-  const binding = { expectedPolicyDigest, expectedAccountDigest, expectedUid };
+  if (separateBrokerOwner()) {
+    throw Object.assign(new Error('Only the separate runner may own this broker'), { code: 'BROKER_NOT_RUNNING' });
+  }
+  const binding = { expectedPolicyDigest, expectedAccountDigest, expectedUid, expectedProxyDigest: proxyDigest(env) };
   const normalizedSocket = normalizeSocketPath(socketPath);
   const file = trimString(upstreamFile);
   if (!normalizedSocket || !file || !Array.isArray(upstreamArgs)) {
@@ -403,6 +446,16 @@ export async function ensureCodexAppServerBroker({
       failOnAccessDenied: true, requireConclusive: true, pendingMayWait: !locked, ...binding,
     });
     try { return await probe(); } catch (error) {
+      if (error?.code === 'CODEX_BROKER_PROXY_CHANGED') {
+        if (!locked) return false;
+        if (assertLaunchBoundary) await assertLaunchBoundary();
+        await retireForProxyChange(normalizedSocket, expectedAccountDigest, waitMs);
+        const home = trimString(env.CODEX_HOME);
+        if (!home) throw Object.assign(new Error('Codex home is required for proxy handoff'), { code: 'CODEX_BROKER_PROXY_WAIT' });
+        const owner = await acquireNativeOAuthLock(nativeOAuthLockPath(dirname(home)), { waitMs });
+        await owner.release();
+        return false;
+      }
       const home = trimString(env.CODEX_HOME);
       if (process.platform !== 'linux' || error?.cause?.code !== 'ECONNREFUSED' || !home
           || lockPath !== codexAppServerBrokerLockPath(home)) throw error;
@@ -563,6 +616,9 @@ function runBroker() {
   let oauthLock = null;
   let accountDigest = '';
   let stopping = false;
+  let proxyRetirementRequested = false;
+  let proxyRetirementTimer = null;
+  let proxyRetirementClients = null;
 
   // Only close this broker's bound listener. Node removes its Unix socket
   // on close, so a failed bind never authorizes us to unlink a pathname.
@@ -887,16 +943,31 @@ function runBroker() {
     });
   };
 
+  const brokerIdle = (clientCount) => upstreamReady && !stopping && clients.size === clientCount
+    && turnActivity.isIdle() && pending.size === 0 && pendingServerRequests.size === 0
+    && pendingThreadReloads.size === 0 && pendingThreadClients.length === 0
+    && threadStartQueue.length === 0 && activeThreadRequestId === null
+    && pendingHookCalls.size === 0 && mcpOAuthOwners.size === 0;
+  const scheduleProxyRetirement = () => {
+    if (proxyRetirementTimer) return;
+    proxyRetirementTimer = setInterval(() => {
+      if (!brokerIdle(0)) return;
+      clearInterval(proxyRetirementTimer); proxyRetirementTimer = null;
+      stopping = true; closeListener(); void shutdown();
+    }, 500);
+    proxyRetirementTimer.unref?.();
+  };
   const handleClientMessage = (client, message) => {
     if (!message || typeof message !== 'object') return;
     if (message.type === 'ragent-codex-broker-retire') {
       const accountMatches = Boolean(accountDigest && message.expectedAccountDigest === accountDigest);
-      const idle = accountMatches && upstreamReady && !stopping && clients.size === 1
-        && turnActivity.isIdle() && pending.size === 0 && pendingServerRequests.size === 0
-        && pendingThreadReloads.size === 0 && pendingThreadClients.length === 0
-        && threadStartQueue.length === 0 && activeThreadRequestId === null
-        && pendingHookCalls.size === 0 && (typeof mcpOAuthOwners === 'undefined' || mcpOAuthOwners.size === 0);
+      const idle = accountMatches && brokerIdle(1);
       if (!idle) {
+        if (accountMatches && message.reason === 'proxy-change' && !stopping) {
+          if (!proxyRetirementRequested) proxyRetirementClients = new Set(clients);
+          proxyRetirementRequested = true;
+          scheduleProxyRetirement();
+        }
         sendClient(client, { type: 'ragent-codex-broker-retire-result', accepted: false });
         return;
       }
@@ -910,10 +981,15 @@ function runBroker() {
     }
     if (stopping) return;
     if (message.type === BROKER_PING) {
-      sendClient(client, { type: BROKER_PONG, ready: upstreamReady, policyDigest: codexBrokerPolicyBindingDigest(),
+      sendClient(client, { type: BROKER_PONG, ready: upstreamReady, policyDigest: codexBrokerPolicyBindingDigest(), proxyDigest: proxyDigest(process.env),
         uid: process.platform === 'linux' ? process.getuid?.() ?? null : null,
         ...(typeof message.expectedAccountDigest === 'string'
           ? { accountMatches: Boolean(accountDigest && message.expectedAccountDigest === accountDigest) } : {}) });
+      return;
+    }
+    if (proxyRetirementRequested && (!proxyRetirementClients?.has(client)
+        || ['thread/start', 'thread/resume', 'turn/start'].includes(message.method))) {
+      if (message.id !== undefined) sendClient(client, { id: message.id, error: { code: -32008, message: 'Codex broker is waiting to update its proxy configuration' } });
       return;
     }
     if (message.method === 'initialize') {

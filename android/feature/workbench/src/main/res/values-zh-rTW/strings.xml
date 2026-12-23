@@ -560,4 +560,10 @@
     <string name="settings_policy_apply_current_session">同時套用至目前工作階段（下一則生效）</string>
     <string name="settings_policy_current_session_synced">目前工作階段已使用此模式</string>
     <string name="settings_policy_current_session_locked">目前主機策略已鎖定為嚴格模式</string>
+    <string name="provider_auth_failed">認證失效 · 請重新登入</string>
+    <string name="provider_broker_not_running">Broker 未啟動 · 請先執行會話或重試</string>
+    <string name="provider_quota_identity">帳號驗證失敗，請檢查綁定</string>
+    <string name="provider_quota_busy">帳號忙碌或正在重新連線，請稍後重試</string>
+    <string name="provider_quota_network">網路異常，請稍後重試</string>
+    <string name="provider_quota_rpc">Broker 請求失敗，請稍後重試</string>
 </resources>

@@ -245,7 +245,7 @@
     <string name="sp_runtime_filtered">No models allowed in this workspace</string>
     <string name="sp_runtime_failed">Cannot load models. Select the account again to retry.</string>
     <string name="sp_runtime_unknown">Version unknown</string>
-    <string name="sp_runtime_claude">Check /usage in Claude Code</string>
+    <string name="sp_runtime_claude">Updated automatically during Claude runs</string>
     <string name="sp_runtime_count">Remaining</string>
     <string name="sp_runtime_checking">Checking…</string>
     <string name="sp_runtime_target">Target</string>

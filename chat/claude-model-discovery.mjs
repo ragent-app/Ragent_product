@@ -1,8 +1,9 @@
 import { StringDecoder } from 'node:string_decoder';
 import { spawnManagedProviderProcess, terminateProviderProcessTree } from '../lib/windows-managed-spawn.mjs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { tmpdir, homedir } from 'node:os';
+import { join, dirname, delimiter } from 'node:path';
+import { resolveRunnerProxyEnvironment } from '../lib/network-proxy.mjs';
 import { buildPlatformSpawnSpec, resolveExecutableCommandPathAsync } from '../lib/executable-resolution.mjs';
 import { buildClaudeBidiInitializeMessage, readClaudeBidiControlResponse } from './claude-bidi-protocol.mjs';
 
@@ -41,13 +42,17 @@ function modelsFromResponse(response) {
   return result.length ? result : null;
 }
 
-export function isolatedHarnessEnvironment(dir) {
+export function isolatedHarnessEnvironment(dir, executable = '') {
   const env = {};
   // PATH is needed by npm's CLI shim; never inherit provider credentials,
-  // proxy endpoints, plugin settings or Node startup options.
+  // plugin settings or Node startup options.
   for (const key of ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'ComSpec']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  const pathKey = process.platform === 'win32' && !env.PATH && env.Path ? 'Path' : 'PATH';
+  const pathDirs = [dirname(process.execPath), executable && dirname(executable), ...(env[pathKey] || '').split(delimiter)];
+  if (process.platform !== 'win32') pathDirs.push('/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local/bin'));
+  env[pathKey] = [...new Set(pathDirs.filter(Boolean))].join(delimiter);
   Object.assign(env, {
     HOME: dir, USERPROFILE: dir,
     APPDATA: join(dir, 'appdata'), LOCALAPPDATA: join(dir, 'localappdata'),
@@ -59,7 +64,7 @@ export function isolatedHarnessEnvironment(dir) {
 }
 
 /** Discover models using only the managed CLI's initialize request.
- * Returns null on unavailable CLI, unsupported version, auth/network failure,
+ * Throws auth_failed on explicit rejection. Returns null on unavailable CLI, unsupported version, network failure,
  * malformed output or timeout. Callers own cache and refresh policy.
  */
 export async function discoverClaudeSetupTokenModels({ token } = {}) {
@@ -71,7 +76,8 @@ export async function discoverClaudeSetupTokenModels({ token } = {}) {
     const tempRoot = tmpdir();
     await mkdir(tempRoot, { recursive: true });
     dir = await mkdtemp(join(tempRoot, 'ragent-claude-models-'));
-    const env = { ...isolatedHarnessEnvironment(dir), CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_OAUTH_TOKEN: token };
+    const proxy = await resolveRunnerProxyEnvironment();
+    const env = { ...isolatedHarnessEnvironment(dir, executable), ...proxy, CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_OAUTH_TOKEN: token };
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--safe-mode', '--no-session-persistence', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--setting-sources', '', '--settings', '{"enabledPlugins":{}}'];
@@ -79,7 +85,11 @@ export async function discoverClaudeSetupTokenModels({ token } = {}) {
     const child = await spawnManagedProviderProcess(spec, {
       stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32',
     });
-    return await new Promise((resolve) => {
+    let rejected = false;
+    const checkAuth = text => {
+      if (/invalid_grant|unauthorized|authentication failed|invalid (?:api key|token)|token (?:expired|revoked)|not logged in|\b401\b/i.test(text)) rejected = true;
+    };
+    const models = await new Promise((resolve) => {
       let finished = false;
       let output = '';
       let bytes = 0;
@@ -99,6 +109,7 @@ export async function discoverClaudeSetupTokenModels({ token } = {}) {
       child.stderr.on('error', () => finish(null));
       child.stdout.on('error', () => finish(null));
       child.stderr.on('data', (chunk) => {
+        checkAuth(chunk.toString('utf8').slice(0, 4096));
         bytes += chunk.length;
         if (bytes > MAX_OUTPUT_BYTES) finish(null);
       });
@@ -115,6 +126,7 @@ export async function discoverClaudeSetupTokenModels({ token } = {}) {
             try { message = JSON.parse(line); } catch { continue; }
             const control = readClaudeBidiControlResponse(message);
             if (control?.requestId === REQUEST_ID) {
+              if (!control.success) checkAuth(line);
               return finish(control.success ? modelsFromResponse(control.response) : null);
             }
           }
@@ -123,7 +135,10 @@ export async function discoverClaudeSetupTokenModels({ token } = {}) {
       try { child.stdin.write(`${JSON.stringify(buildClaudeBidiInitializeMessage(REQUEST_ID))}\n`); }
       catch { finish(null); }
     });
-  } catch {
+    if (!models && rejected) throw Object.assign(new Error('Claude authentication failed'), { code: 'auth_failed' });
+    return models;
+  } catch (error) {
+    if (error?.code === 'auth_failed') throw error;
     return null;
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});

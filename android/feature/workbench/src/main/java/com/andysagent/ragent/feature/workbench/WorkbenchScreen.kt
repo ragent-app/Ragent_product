@@ -3479,8 +3479,12 @@ private fun ChatSurface(
             if (showRuntimeRetryHint) {
                 ComposerRuntimeRetryHint(
                     label = stringResource(
-                        if (state.runtimeModelsError != null) R.string.runtime_retry_load_error
-                        else R.string.runtime_retry_missing_model,
+                        when {
+                            state.runtimeModelsError.equals("auth_failed", ignoreCase = true) -> R.string.provider_auth_failed
+                            state.runtimeModelsError.equals("broker_not_running", ignoreCase = true) -> R.string.provider_broker_not_running
+                            state.runtimeModelsError != null -> R.string.runtime_retry_load_error
+                            else -> R.string.runtime_retry_missing_model
+                        },
                     ),
                     isError = state.runtimeModelsError != null,
                     loading = state.runtimeModelsLoading,

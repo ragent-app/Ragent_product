@@ -3955,9 +3955,14 @@ class RoomSessionRepository(
     }
 
     override suspend fun runtimeModelSnapshot(tool: String, providerProfile: String, refresh: Boolean): RuntimeModelSnapshot {
+        return observeRuntimeModelSnapshot(tool, providerProfile, refresh) {}
+    }
+
+    override suspend fun observeRuntimeModelSnapshot(tool: String, providerProfile: String, refresh: Boolean,
+        onSnapshot: suspend (RuntimeModelSnapshot) -> Unit): RuntimeModelSnapshot {
         val url = "/api/models?tool=${encode(tool)}&provider=${encode(providerProfile)}"
         var force = refresh
-        return readRuntimeModelSnapshot(tool, providerProfile) {
+        return readRuntimeModelSnapshot(tool, providerProfile, onSnapshot = onSnapshot) {
             val request = ApiRequest("GET", if (force) "$url&refresh=1" else url)
             force = false
             codec.decode(serializer<JsonObject>(), execute(request).body)

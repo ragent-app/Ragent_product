@@ -78,7 +78,7 @@ internal fun runtimePickerPage(
     val choices = when (level) {
         RuntimePickerLevel.Tools -> catalog.tools.map { RuntimePickerChoice(it.id, it.label, disclosure = true) }
         RuntimePickerLevel.Providers -> tool?.providers.orEmpty().map { RuntimePickerChoice(it.id, it.label, disclosure = true) }
-        RuntimePickerLevel.Models -> if (loading || !error.isNullOrBlank()) emptyList() else tool?.models.orEmpty()
+        RuntimePickerLevel.Models -> if (loading) emptyList() else tool?.models.orEmpty()
             .filter { providerId.isNullOrBlank() || it.provider == providerId }
             .map { RuntimePickerChoice(it.id, it.label, selected = committedIdentity.matches(toolId, it.provider, it.id)) }
     }

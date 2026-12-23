@@ -5423,11 +5423,15 @@ async function recoverAgyAccountLock(providerId, owner = null) {
   if (inFlight) return inFlight;
   const promise = (async () => {
     const ownerRunId = trimString(owner?.runId);
+    // Probe process death does not prove its CLI child has exited. Reclaiming
+    // here could also race another process that has just acquired the slot.
+    if (!owner?.runId || owner?.kind === 'probe') return false;
     const ownerRun = ownerRunId ? await getRun(ownerRunId).catch(() => null) : null;
     if (!isRecoverableAgyAccountLockOwner(ownerRun, isTerminalRunState)) return false;
     const ownerProviderId = trimString(owner?.providerId);
     const released = await releaseAgyAccountLock(CONFIG_DIR, normalizedProviderId, {
       ...(ownerRunId ? { expectedRunId: ownerRunId } : {}),
+      ...(owner?.token ? { expectedToken: owner.token } : {}),
       ...(ownerProviderId === normalizedProviderId ? { expectedProviderId: normalizedProviderId } : {}),
     });
     if (released) {

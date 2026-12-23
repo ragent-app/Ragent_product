@@ -304,6 +304,8 @@ for (const dir of [MEMORY_DIR, join(MEMORY_DIR, 'tasks')]) {
   await ensureDir(dir);
 }
 
+const { recoverProviderMutations } = await import('./chat/router-control-routes.mjs');
+await recoverProviderMutations();
 await restartInterlock.clearRestartDrainAfterStartup();
 await apiRequestLog.initApiRequestLog();
 await usageLedger.initUsageLedger();

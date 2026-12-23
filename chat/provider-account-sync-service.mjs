@@ -66,7 +66,10 @@ function nextRetryDelay() {
 async function runSyncCycle() {
   if (!schedulerStarted) return;
   try {
-    const result = await syncAccountSyncFromAccountPeers(buildSyncContext());
+    const context = buildSyncContext();
+    const { recoverNativeProviderCredentials } = await import('./native-provider-management.mjs');
+    await recoverNativeProviderCredentials(context);
+    const result = await syncAccountSyncFromAccountPeers(context);
     const failedPeers = Array.isArray(result?.peers)
       ? result.peers.filter((peer) => peer?.ok === false).length
       : 0;

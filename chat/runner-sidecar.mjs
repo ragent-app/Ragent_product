@@ -6994,13 +6994,9 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
   }
   if (isCodexAppServerFamily && codexOAuthRuntime && !runSpecificCodexMcp
       && (!sandboxRequired || sharedSandboxCodex)) {
-    // The broker's application-level identity response is not kernel peer
-    // attestation. Separate-identity Runs must not infer a security boundary
-    // from a shared process whose provenance cannot be proven here.
-    if (process.platform === 'linux' && process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '1') {
-      throw Object.assign(new Error('Shared Codex broker cannot prove the required separate runner identity'), {
-        code: 'CODEX_BROKER_IDENTITY_UNVERIFIED',
-      });
+    if (process.platform === 'linux' && process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '1'
+        && !Number.isInteger(process.getuid?.())) {
+      throw Object.assign(new Error('The runner identity cannot be verified'), { code: 'CODEX_BROKER_IDENTITY_UNVERIFIED' });
     }
     const expectedAccountDigest = codexBrokerAccountDigest(codexRolloutAccountId(runtimeAuth));
     if (!expectedAccountDigest) {
@@ -7047,6 +7043,10 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
           upstreamWindowsVerbatimArguments: brokerCommand.windowsVerbatimArguments === true,
           cwd: resolvedFolder.cwd,
           env: { ...spawnEnv, CODEX_HOME: runnerCodexHomeDir, RAGENT_CODEX_BROKER_BASE_PATH: codexBrokerBasePath,
+            // Runner ownership comes from the sidecar's launch boundary, not
+            // tool overrides or a restored interactive shell environment.
+            ...(process.platform === 'linux' && process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '1'
+              ? { RAGENT_RUNNER_DISTINCT_IDENTITY: '1', RAGENT_RUNNER_SAME_USER: '0' } : {}),
             ...(WORKBENCH_EXECUTION_POLICY ? { RAGENT_WORKBENCH_EXECUTION_POLICY_FILE: process.env.RAGENT_WORKBENCH_EXECUTION_POLICY_FILE } : {}),
             RAGENT_CODEX_BROKER_SERVICE_MODE: process.platform === 'win32' && process.env.RAGENT_RUNNER_LAUNCH_MODE === 'runner-supervisor' ? '1' : '0' },
           scriptPath: CODEX_APP_SERVER_BROKER_SCRIPT,
@@ -7067,6 +7067,7 @@ const spawnEnv = await cleanEnv(manifest.tool, manifest, {
         '--socket',
         brokerSocketPath,
       ];
+      if (process.platform === 'linux' && process.env.RAGENT_RUNNER_DISTINCT_IDENTITY === '1') spawnArgs.push('--require-peer-uid');
       spawnArgs.push('--account-digest', expectedAccountDigest);
       spawnArgs.push('--policy-digest', codexBrokerPolicyBindingDigest(WORKBENCH_EXECUTION_POLICY));
       spawnShell = false;

@@ -160,7 +160,7 @@
     <string name="sp_runtime_filtered">工作區政策未允許任何模型</string>
     <string name="sp_runtime_failed">模型載入失敗，請重新選擇帳號重試。</string>
     <string name="sp_runtime_unknown">版本未知</string>
-    <string name="sp_runtime_claude">請在 Claude Code 內查看 /usage</string>
+    <string name="sp_runtime_claude">執行 Claude 時自動更新</string>
     <string name="sp_runtime_count">剩餘次數</string>
     <string name="sp_runtime_checking">偵測中…</string>
     <string name="sp_runtime_target">目標版本</string>

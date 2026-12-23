@@ -713,6 +713,10 @@ function normalizeComposerRuntimeModelCatalogState(data, providerProfileId = "")
     source: String(catalog?.source || "").trim(),
     catalogVersion: String(catalog?.catalogVersion || "").trim(),
     hasError: !!catalog?.error,
+    errorCode: String(catalog?.error?.code || ""),
+    refreshing: catalog?.refreshing === true || (!requestedProvider && !catalog && catalogs.some(item => item?.refreshing === true)),
+    retryAfterMs: Number(catalog?.retryAfterMs) || 1000,
+    fetchedAt: String(catalog?.fetchedAt || ""),
   };
 }
 
@@ -720,6 +724,13 @@ function getComposerRuntimeModelCatalogDisplayState() {
   const state = typeof currentToolCatalogState !== "undefined" && currentToolCatalogState
     ? currentToolCatalogState
     : { status: "unavailable", modelCount: 0, hasError: false };
+  if (state.errorCode?.toLowerCase() === "auth_failed") return "auth";
+  if (state.errorCode?.toLowerCase() === "model_list_filtered") return "filtered";
+  if (state.errorCode?.toLowerCase() === "broker_not_running") return "broker";
+  if (["agy_account_busy", "codex_broker_proxy_wait"].includes(state.errorCode?.toLowerCase())) return "busy";
+  if (state.errorCode === "MODEL_LIST_TIMEOUT") return "timeout";
+  if (state.refreshing && !state.modelCount) return "loading";
+  if (state.refreshing && state.modelCount) return "stale";
   if (state.status === "loading") return "loading";
   if (state.status === "unavailable" && state.hasError) return "error";
   if (Number(state.modelCount) <= 0) return state.status === "unavailable" ? "unavailable" : "empty";
@@ -728,6 +739,11 @@ function getComposerRuntimeModelCatalogDisplayState() {
 
 function getComposerRuntimeModelCatalogStatusMessage() {
   switch (getComposerRuntimeModelCatalogDisplayState()) {
+    case "auth": return t("compose.catalog.auth");
+    case "filtered": return t("compose.catalog.filtered");
+    case "broker": return t("compose.catalog.broker");
+    case "busy": return t("compose.catalog.busy");
+    case "timeout": return t("compose.catalog.timeout");
     case "loading": return t("compose.catalog.loading");
     case "stale": return t("compose.catalog.stale");
     case "empty": return t("compose.catalog.empty");
@@ -742,7 +758,8 @@ function renderComposerRuntimeModelStatus() {
   if (!statusElement) return;
   const displayState = getComposerRuntimeModelCatalogDisplayState();
   const message = getComposerRuntimeModelCatalogStatusMessage();
-  statusElement.textContent = message;
+  const fetchedAt = currentToolCatalogState?.fetchedAt;
+  statusElement.textContent = currentToolCatalogState?.status === "stale" && fetchedAt ? `${message} (${fetchedAt})` : message;
   statusElement.hidden = !message;
   statusElement.dataset.state = displayState;
 }
@@ -755,6 +772,9 @@ function setCurrentToolCatalogState(state = {}) {
     source: String(state.source || "").trim(),
     catalogVersion: String(state.catalogVersion || "").trim(),
     hasError: state.hasError === true,
+    errorCode: String(state.errorCode || ""),
+    refreshing: state.refreshing === true,
+    fetchedAt: String(state.fetchedAt || ""),
   };
   if (typeof renderComposerRuntimeModelStatus === "function") {
     renderComposerRuntimeModelStatus();
@@ -1485,7 +1505,17 @@ function setComposerRuntimeMenuOpen(open, { view = null } = {}) {
   const wasOpen = composerRuntimeMenuOpen;
   composerRuntimeMenuOpen = !!open;
   if (view) setComposerRuntimeView(view, wasOpen ? "forward" : "none");
-  if (!composerRuntimeMenuOpen) setComposerRuntimeView("tools");
+  if (!composerRuntimeMenuOpen) {
+    setComposerRuntimeView("tools");
+    if (wasOpen) {
+      modelCatalogResumeOnOpen = !!currentToolCatalogState?.refreshing;
+      clearTimeout(modelCatalogPollTimer);
+      modelCatalogLoadGeneration++;
+    }
+  } else if (!wasOpen && modelCatalogResumeOnOpen) {
+    modelCatalogResumeOnOpen = false;
+    void loadModelsForCurrentTool({ preserveCurrentSelection: true });
+  }
   syncComposerRuntimeUi();
   syncComposerPermissionUi();
   if (typeof syncComposerRiskModeUi === "function") {
@@ -1502,7 +1532,7 @@ window.RagentComposerRuntimeMenu = Object.freeze({
 function setComposerPermissionMenuOpen(open) {
   if (open) {
     composerRuntimeSpeedPanelOpen = false;
-    composerRuntimeMenuOpen = false;
+    if (composerRuntimeMenuOpen) setComposerRuntimeMenuOpen(false);
     syncComposerRuntimeMenuBackEntry(false);
     if (typeof composerRiskModeMenuOpen !== "undefined") {
       composerRiskModeMenuOpen = false;
@@ -2998,7 +3028,7 @@ window.ragentRefreshClaudeModelCatalog = function refreshClaudeModelCatalog(opti
   return refreshModelCatalogForToolConfigChange("claude-bidi", options);
 };
 
-async function fetchModelResponse(toolId, { refresh = false, providerProfile = "" } = {}) {
+async function fetchModelResponse(toolId, { refresh = false, providerProfile = "", bypassCache = false } = {}) {
   if (!toolId) {
     return {
       models: [],
@@ -3009,17 +3039,18 @@ async function fetchModelResponse(toolId, { refresh = false, providerProfile = "
   }
 
   const cacheKey = getModelResponseCacheKey(toolId, providerProfile);
-  if (!refresh && modelResponseCache.has(cacheKey)) {
+  if (refresh || bypassCache) modelResponseCache.delete(cacheKey);
+  if (!refresh && !bypassCache && modelResponseCache.has(cacheKey)) {
     return modelResponseCache.get(cacheKey);
   }
 
-  if (!refresh && pendingModelResponseRequests.has(cacheKey)) {
+  if (!refresh && !bypassCache && pendingModelResponseRequests.has(cacheKey)) {
     return pendingModelResponseRequests.get(cacheKey);
   }
 
   const cacheGeneration = modelResponseCacheGeneration;
-  const requestOptions = { revalidate: !refresh };
-  if (refresh) requestOptions.cache = "no-store";
+  const requestOptions = { revalidate: !refresh && !bypassCache };
+  if (refresh || bypassCache) requestOptions.cache = "no-store";
   let request = null;
   const providerQuery = String(providerProfile || "").trim()
     ? `&provider=${encodeURIComponent(String(providerProfile).trim())}`
@@ -3027,7 +3058,9 @@ async function fetchModelResponse(toolId, { refresh = false, providerProfile = "
   const refreshQuery = refresh ? "&refresh=1" : "";
   request = fetchJsonOrRedirect(`/api/models?tool=${encodeURIComponent(toolId)}${providerQuery}${refreshQuery}`, requestOptions)
     .then((data) => {
-      if (cacheGeneration === modelResponseCacheGeneration) {
+      // Bound catalogs own their TTL and error cooldown on the server.
+      if (cacheGeneration === modelResponseCacheGeneration && pendingModelResponseRequests.get(cacheKey) === request
+          && !data?.catalog && !data?.catalogs?.length) {
         modelResponseCache.set(cacheKey, data);
       }
       return data;
@@ -3284,12 +3317,22 @@ window.addEventListener("ragent:localechange", () => {
 });
 
 // ---- Model select ----
+let modelCatalogPollTimer = null;
+let modelCatalogResumeOnOpen = false;
+let modelCatalogLoadGeneration = 0;
+window.addEventListener("pagehide", () => {
+  clearTimeout(modelCatalogPollTimer);
+  modelCatalogLoadGeneration++;
+});
 async function loadModelsForCurrentTool({
   refresh = false,
   preserveCurrentSelection = false,
   ignoreSessionPreferences = false,
   ignoreStoredSelection = false,
+  pollDeadline = 0,
 } = {}) {
+  clearTimeout(modelCatalogPollTimer);
+  const generation = ++modelCatalogLoadGeneration;
   if (!canChangeRuntimeSelectionFromUi()) {
     currentToolModels = [];
     currentToolBaseReasoning = { kind: "none", label: t("tooling.thinking") };
@@ -3348,7 +3391,7 @@ async function loadModelsForCurrentTool({
     syncComposerModeUi();
     return;
   }
-  setCurrentToolCatalogState({ status: "loading" });
+  if (!pollDeadline) setCurrentToolCatalogState({ status: "loading" });
   try {
     const sessionPreferences = ignoreSessionPreferences ? null : getAttachedSessionToolPreferences(toolId);
     if (sessionPreferences?.providerProfile) {
@@ -3363,10 +3406,13 @@ async function loadModelsForCurrentTool({
       || (() => {
         try { return (localStorage.getItem(`selectedProvider_${toolId}`) || "").trim(); } catch { return ""; }
       })();
-    const data = await fetchModelResponse(toolId, { refresh, providerProfile: selectedProvider });
-    if (selectedTool !== toolId) return;
-    setCurrentToolCatalogState(normalizeComposerRuntimeModelCatalogState(data, selectedProvider));
-    currentToolModels = filterModelsForSessionProvider(toolId, data.models || [], sessionPreferences);
+    const data = await fetchModelResponse(toolId, { refresh, providerProfile: selectedProvider, bypassCache: !!pollDeadline });
+    if (selectedTool !== toolId || generation !== modelCatalogLoadGeneration) return;
+    const catalogState = normalizeComposerRuntimeModelCatalogState(data, selectedProvider);
+    setCurrentToolCatalogState(catalogState);
+    const authFailed = catalogState.errorCode.toLowerCase() === "auth_failed";
+    currentToolModels = authFailed ? [] : filterModelsForSessionProvider(toolId, data.models || [],
+      selectedProvider ? { ...sessionPreferences, providerProfile: selectedProvider } : sessionPreferences);
     // An inherited provider (session never pinned one) may resolve to zero
     // usable models — e.g. the provider was deleted, or its credential went
     // away. filterModelsForSessionProvider deliberately empties the list in
@@ -3374,7 +3420,7 @@ async function loadModelsForCurrentTool({
     // the wrong provider config); drop the inheritance so the composer falls
     // back to the unscoped catalog instead of locking the user out.
     if (
-      sessionPreferences?.inheritedProviderProfile
+      !authFailed && sessionPreferences?.inheritedProviderProfile
       && sessionPreferences.providerProfile
       && currentToolModels.length === 0
       && Array.isArray(data.models)
@@ -3458,7 +3504,22 @@ async function loadModelsForCurrentTool({
     applyCurrentToolPermissionModeUi({ sessionPreferences });
     syncComposerModeUi();
     queueRuntimeSelectionSync();
+    if (catalogState.refreshing && !authFailed) {
+      const deadline = pollDeadline || Date.now() + 35000;
+      const delay = Math.min(5000, Math.max(1000, catalogState.retryAfterMs));
+      if (Date.now() + delay < deadline) {
+        modelCatalogPollTimer = setTimeout(() => {
+          if (generation === modelCatalogLoadGeneration && selectedTool === toolId) {
+            void loadModelsForCurrentTool({ preserveCurrentSelection: true, pollDeadline: deadline });
+          }
+        }, delay);
+      } else {
+        setCurrentToolCatalogState({ ...catalogState, refreshing: false, hasError: true, errorCode: "MODEL_LIST_TIMEOUT",
+          status: catalogState.modelCount ? "stale" : "unavailable" });
+      }
+    }
   } catch {
+    if (generation !== modelCatalogLoadGeneration) return;
     currentToolModels = [];
     currentToolBaseReasoning = { kind: "none", label: t("tooling.thinking") };
     currentToolEffortLevels = null;

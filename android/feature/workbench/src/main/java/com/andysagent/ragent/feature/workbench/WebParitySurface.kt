@@ -907,9 +907,24 @@ internal fun ProviderQuotaSection(snapshot: JsonObject) {
         val details = listOfNotNull(quota.source, stamp).joinToString(" · ")
         if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall)
         if (quota.refreshing) Text(stringResource(R.string.sp_runtime_checking), style = MaterialTheme.typography.bodySmall)
-        if (quota.status != "ok" && quota.status != "stale") {
+        val reason = when (quota.errorCode) {
+            "broker_not_running" -> R.string.provider_broker_not_running
+            "broker_identity_unverified", "broker_binding_mismatch", "credential_conflict" -> R.string.provider_quota_identity
+            "account_busy", "account_lock_failed", "broker_proxy_wait" -> R.string.provider_quota_busy
+            "network", "timeout" -> R.string.provider_quota_network
+            "unsupported_method" -> R.string.sp_quota_unsupported
+            "rpc_error" -> R.string.provider_quota_rpc
+            else -> null
+        }
+        if (quota.status == "stale" && reason != null) Text(stringResource(reason), style = MaterialTheme.typography.bodySmall)
+        if (quota.source == "claude-code" && quota.errorCode != "claude_usage_only") {
+            Text(stringResource(R.string.sp_runtime_claude), style = MaterialTheme.typography.bodySmall)
+        }
+        if (quota.errorCode.equals("auth_failed", ignoreCase = true) || (quota.status != "ok" && quota.status != "stale")) {
             val fallback = when {
                 quota.errorCode == "claude_usage_only" -> R.string.sp_runtime_claude
+                quota.errorCode.equals("auth_failed", ignoreCase = true) -> R.string.provider_auth_failed
+                reason != null -> reason
                 quota.status == "unsupported" -> R.string.sp_quota_unsupported
                 else -> R.string.sp_quota_unavailable
             }

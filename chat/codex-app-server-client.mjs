@@ -1,6 +1,8 @@
+import { expectedBrokerUid, onBrokerConnect, separateBrokerOwner } from './codex-broker-identity.mjs';
 import { createInterface } from 'readline';
 import { connect } from 'net';
 import { buildToolProcessEnv } from '../lib/user-shell-env.mjs';
+import { getConfiguredProxyEnvironment, resolveRunnerProxyEnvironment } from '../lib/network-proxy.mjs';
 import {
   buildToolProcessEnvOverrides,
   getToolDefinitionAsync,
@@ -25,6 +27,7 @@ import {
   codexBrokerPolicyBindingDigest,
   ensureCodexAppServerBroker,
   isCodexAppServerBrokerReady,
+  proxyDigest,
 } from './codex-app-server-broker.mjs';
 import { buildSharedCodexWindowsHook } from './codex-shared-windows-hook.mjs';
 import { WORKBENCH_EXECUTION_POLICY } from '../lib/workbench-execution-policy.mjs';
@@ -66,6 +69,11 @@ function readErrorMessage(error) {
   }
 }
 
+function brokerConnectionError(error) {
+  if (error?.code !== 'ENOENT') return error;
+  return Object.assign(new Error('Codex broker is not running', { cause: error }), { code: 'BROKER_NOT_RUNNING' });
+}
+
 function writeJsonLine(proc, message) {
   if (!message || !proc?.stdin?.writable) return false;
   try {
@@ -87,10 +95,12 @@ async function resolveCodexToolInvocation(toolId = 'codex', { codexHomeDir = '' 
     buildToolProcessEnv(envOverrides),
     { runtimeFamily: 'codex-app-server-json' },
   );
+  const proxyEnvironment = await resolveRunnerProxyEnvironment(env, { discover: true });
   return {
     command: resolvedCommand,
     env: {
       ...env,
+      ...proxyEnvironment,
       ...(trimString(codexHomeDir) ? { CODEX_HOME: trimString(codexHomeDir) } : {}),
     },
   };
@@ -136,7 +146,12 @@ async function requestCodexModelListFromBroker(socketPath, {
   includeHidden = false,
   expectedAccountId = '',
   connectImpl = connect,
+  expectedProxyDigest = '',
 } = {}) {
+  const expectedUid = await expectedBrokerUid();
+  if (separateBrokerOwner() && !codexBrokerAccountDigest(expectedAccountId)) {
+    throw Object.assign(new Error('Codex account is required for the runner broker'), { code: 'CODEX_ACCOUNT_UNVERIFIED' });
+  }
   const expectedDigest = codexBrokerAccountDigest(expectedAccountId);
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -150,7 +165,6 @@ async function requestCodexModelListFromBroker(socketPath, {
     const initializeId = buildCodexAppServerInitializeMessage().id;
     const socket = connectImpl(socketPath);
     let checkingBinding = true;
-    const expectedUid = process.platform === 'linux' ? process.getuid?.() ?? null : null;
 
     const finish = (error, value = null) => {
       if (settled) return;
@@ -197,7 +211,7 @@ async function requestCodexModelListFromBroker(socketPath, {
     }, Math.max(1_000, timeoutMs));
     timer.unref?.();
 
-    socket.on('error', (error) => finish(error));
+    socket.on('error', (error) => finish(brokerConnectionError(error)));
     socket.on('end', () => {
       if (!settled) finish(new Error('Codex app-server broker closed before model/list completed'));
     });
@@ -220,6 +234,10 @@ async function requestCodexModelListFromBroker(socketPath, {
           continue;
         }
         if (checkingBinding) {
+          if (expectedProxyDigest && message?.proxyDigest !== expectedProxyDigest && message?.type === 'ragent-codex-broker-pong') {
+            finish(Object.assign(new Error('Codex broker is waiting to update its proxy configuration'), { code: 'CODEX_BROKER_PROXY_WAIT' }));
+            return;
+          }
           if (message?.type !== 'ragent-codex-broker-pong' || message.ready !== true
               || message.policyDigest !== codexBrokerPolicyBindingDigest()
               || (expectedDigest && message.accountMatches !== true)
@@ -277,10 +295,10 @@ async function requestCodexModelListFromBroker(socketPath, {
         finish(new Error(`Codex app-server response line exceeded ${MAX_APP_SERVER_JSON_LINE_BYTES} bytes`));
       }
     });
-    socket.once('connect', () => {
+    onBrokerConnect(socket, expectedUid, () => {
       writeMessage({ type: 'ragent-codex-broker-ping',
         ...(expectedDigest ? { expectedAccountDigest: expectedDigest } : {}) });
-    });
+    }, finish);
   });
 }
 
@@ -312,6 +330,11 @@ async function ensureCodexBrokerForClient({
   ensureBrokerImpl = ensureCodexAppServerBroker,
 } = {}) {
   const expectedAccountDigest = codexBrokerAccountDigest(expectedAccountId);
+  if (separateBrokerOwner()) {
+    throw Object.assign(new Error('Only the configured runner may start the broker'), { code: 'BROKER_NOT_RUNNING' });
+  }
+  const baseEnv = env || { ...process.env, CODEX_HOME: codexHomeDir };
+  env = { ...baseEnv, ...await resolveRunnerProxyEnvironment(baseEnv, { discover: true }) };
   if (isControlPlaneWindowsServiceMode() && ensureBrokerImpl === ensureCodexAppServerBroker) {
     const endpoint = await resolveWindowsOwnerHostEndpoint();
     if (!endpoint) {
@@ -329,6 +352,7 @@ async function ensureCodexBrokerForClient({
       includeSharedWindowsHook,
       cwd: trimString(cwd) || process.cwd(),
       envOverrides: env && typeof env === 'object' ? env : {},
+      explicitProxy: getConfiguredProxyEnvironment(process.env),
       expectedAccountDigest,
       waitMs: Math.max(1_000, timeoutMs),
     });
@@ -371,18 +395,22 @@ export async function ensureAssistantCodexBroker({
   // host. Its broker home differs from the control service staging directory.
   if (!isControlPlaneWindowsServiceMode()) {
     const socketPath = codexAppServerBrokerSocketPath(home);
-    const separateRunner = process.platform === 'linux' && String(process.env.RAGENT_RUNNER_SAME_USER).trim() === '0';
+    const separateRunner = separateBrokerOwner();
+    const currentEnv = { ...process.env, ...await resolveRunnerProxyEnvironment(process.env) };
     try {
       if (await isCodexAppServerBrokerReady(socketPath, Math.min(1500, timeoutMs), {
         expectedAccountDigest, expectedPolicyDigest: codexBrokerPolicyBindingDigest(),
-        expectedUid: process.platform === 'linux' && !separateRunner ? process.getuid?.() ?? null : null,
+        expectedProxyDigest: proxyDigest(currentEnv),
+        expectedUid: await expectedBrokerUid(),
         failOnAccessDenied: true, requireConclusive: true, pendingMayWait: !separateRunner,
       })) return socketPath;
     } catch (error) {
       // Only the locked single-owner startup below can verify a stale socket.
-      if (separateRunner || process.platform !== 'linux' || error?.cause?.code !== 'ECONNREFUSED') throw error;
+      if (error?.code === 'CODEX_BROKER_PROXY_CHANGED' && !separateRunner) { /* locked startup below performs retirement */ }
+      else if (error?.code === 'CODEX_BROKER_PROXY_CHANGED') throw Object.assign(new Error('The runner broker must update its proxy configuration'), { code: 'CODEX_BROKER_PROXY_WAIT', cause: error });
+      else if (separateRunner || process.platform !== 'linux' || error?.cause?.code !== 'ECONNREFUSED') throw error;
     }
-    if (separateRunner) throw new Error('The separate runner must own the Codex broker');
+    if (separateRunner) throw Object.assign(new Error('The separate runner must own the Codex broker'), { code: 'BROKER_NOT_RUNNING' });
   }
 
   // Use the very same account home and single-owner startup as model/list.
@@ -428,6 +456,7 @@ export async function listCodexAppServerModels({
   let env = environment && typeof environment === 'object'
     ? { ...environment, CODEX_HOME: home }
     : null;
+  existingBrokerOnly ||= separateBrokerOwner();
   if (!command && !existingBrokerOnly) {
     const invocation = await resolveCodexToolInvocation(toolId, { codexHomeDir: home });
     command = invocation.command;
@@ -455,6 +484,8 @@ export async function listCodexAppServerModels({
     includeHidden,
     expectedAccountId,
     connectImpl,
+    expectedProxyDigest: existingBrokerOnly && !isControlPlaneWindowsServiceMode()
+      ? proxyDigest({ ...(env || process.env), ...await resolveRunnerProxyEnvironment(env || process.env, { discover: true }) }) : '',
   });
 }
 
@@ -478,6 +509,7 @@ export async function readCodexAppServerRateLimits({
   let env = environment && typeof environment === 'object'
     ? { ...environment, CODEX_HOME: home }
     : null;
+  existingBrokerOnly ||= separateBrokerOwner();
   if (!command && !existingBrokerOnly) {
     const invocation = await resolveCodexToolInvocation(toolId, { codexHomeDir: home });
     command = invocation.command;
@@ -503,6 +535,8 @@ export async function readCodexAppServerRateLimits({
     timeoutMs: remainingMs,
     connectImpl,
     expectedAccountId,
+    expectedProxyDigest: existingBrokerOnly && !isControlPlaneWindowsServiceMode()
+      ? proxyDigest({ ...(env || process.env), ...await resolveRunnerProxyEnvironment(env || process.env, { discover: true }) }) : '',
   });
 }
 
@@ -517,7 +551,12 @@ async function requestCodexCapabilityCatalogFromBroker(socketPath, method, param
   timeoutMs = 10_000,
   connectImpl = connect,
   expectedAccountId = '',
+  expectedProxyDigest = '',
 } = {}) {
+  const expectedUid = await expectedBrokerUid();
+  if (separateBrokerOwner() && !codexBrokerAccountDigest(expectedAccountId)) {
+    throw Object.assign(new Error('Codex account is required for the runner broker'), { code: 'CODEX_ACCOUNT_UNVERIFIED' });
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
     let buffer = '';
@@ -526,7 +565,6 @@ async function requestCodexCapabilityCatalogFromBroker(socketPath, method, param
     const socket = connectImpl(socketPath);
     const expectedDigest = codexBrokerAccountDigest(expectedAccountId);
     let checkingAccount = true;
-    const expectedUid = process.platform === 'linux' ? process.getuid?.() ?? null : null;
     const finish = (error, value = null) => {
       if (settled) return;
       settled = true;
@@ -550,7 +588,7 @@ async function requestCodexCapabilityCatalogFromBroker(socketPath, method, param
     };
     const timer = setTimeout(() => finish(new Error(`Timed out waiting for Codex ${method}`)), Math.max(1_000, timeoutMs));
     timer.unref?.();
-    socket.on('error', (error) => finish(error));
+    socket.on('error', (error) => finish(brokerConnectionError(error)));
     socket.on('end', () => {
       if (!settled) finish(new Error(`Codex app-server broker closed before ${method} completed`));
     });
@@ -569,11 +607,16 @@ async function requestCodexCapabilityCatalogFromBroker(socketPath, method, param
         let message;
         try { message = JSON.parse(line); } catch { continue; }
         if (checkingAccount) {
+          if (expectedProxyDigest && message?.proxyDigest !== expectedProxyDigest && message?.type === 'ragent-codex-broker-pong') {
+            finish(Object.assign(new Error('Codex broker is waiting to update its proxy configuration'), { code: 'CODEX_BROKER_PROXY_WAIT' }));
+            return;
+          }
           if (message?.type !== 'ragent-codex-broker-pong' || message.ready !== true
               || (expectedDigest && message.accountMatches !== true)
               || message.policyDigest !== codexBrokerPolicyBindingDigest()
               || (expectedUid !== null && message.uid !== expectedUid)) {
-            finish(new Error('The Codex broker could not verify the selected account'));
+            finish(Object.assign(new Error('The Codex broker could not verify the selected account'),
+              { code: 'CODEX_BROKER_BINDING_MISMATCH' }));
             return;
           }
           checkingAccount = false;
@@ -600,8 +643,8 @@ async function requestCodexCapabilityCatalogFromBroker(socketPath, method, param
         finish(new Error(`Codex app-server response line exceeded ${MAX_APP_SERVER_JSON_LINE_BYTES} bytes`));
       }
     });
-    socket.once('connect', () => writeMessage({ type: 'ragent-codex-broker-ping',
-      ...(expectedDigest ? { expectedAccountDigest: expectedDigest } : {}) }));
+    onBrokerConnect(socket, expectedUid, () => writeMessage({ type: 'ragent-codex-broker-ping',
+      ...(expectedDigest ? { expectedAccountDigest: expectedDigest } : {}) }), finish);
   });
 }
 
@@ -634,6 +677,7 @@ export async function listCodexAppServerCapabilities({
   let env = environment && typeof environment === 'object'
     ? { ...environment, CODEX_HOME: home }
     : null;
+  existingBrokerOnly ||= separateBrokerOwner();
   if (!command && !existingBrokerOnly) {
     const invocation = await resolveCodexToolInvocation(toolId, { codexHomeDir: home });
     command = invocation.command;
@@ -655,6 +699,8 @@ export async function listCodexAppServerCapabilities({
     });
   }
   const entries = Object.entries(CODEX_CAPABILITY_METHODS);
+  const expectedProxyDigest = existingBrokerOnly && !isControlPlaneWindowsServiceMode()
+    ? proxyDigest({ ...(env || process.env), ...await resolveRunnerProxyEnvironment(env || process.env, { discover: true }) }) : '';
   const results = await Promise.all(entries.map(async ([key, spec]) => {
     try {
       let data;
@@ -666,7 +712,7 @@ export async function listCodexAppServerCapabilities({
         if (remainingMs <= 0) throw new Error(`Timed out waiting for Codex ${spec.method}`);
         const params = { ...spec.params(workingDirectory, refresh === true), ...(cursor ? { cursor } : {}) };
         const result = await requestCodexCapabilityCatalogFromBroker(socketPath, spec.method, params, {
-          timeoutMs: remainingMs, connectImpl, expectedAccountId,
+          timeoutMs: remainingMs, connectImpl, expectedAccountId, expectedProxyDigest,
         });
         if (!spec.paginated) { data = result; break; }
         const pageRows = Array.isArray(result.data) ? result.data : Array.isArray(result.servers) ? result.servers : null;
@@ -681,7 +727,8 @@ export async function listCodexAppServerCapabilities({
       }
       return [key, { ok: true, data }];
     } catch (error) {
-      return [key, { ok: false, error: readErrorMessage(error) }];
+      return [key, { ok: false, error: readErrorMessage(error),
+        ...(/^(?:CODEX_BROKER_[A-Z_]+|BROKER_NOT_RUNNING)$/.test(error?.code) ? { code: error.code } : {}) }];
     }
   }));
   // The current upstream documentation explicitly excludes plugin management

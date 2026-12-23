@@ -245,7 +245,7 @@
     <string name="sp_runtime_filtered">工作区策略未允许任何模型</string>
     <string name="sp_runtime_failed">模型加载失败，请重新选择账号重试。</string>
     <string name="sp_runtime_unknown">版本未知</string>
-    <string name="sp_runtime_claude">请在 Claude Code 内查看 /usage</string>
+    <string name="sp_runtime_claude">运行 Claude 时自动更新</string>
     <string name="sp_runtime_count">剩余次数</string>
     <string name="sp_runtime_checking">检测中…</string>
     <string name="sp_runtime_target">目标版本</string>

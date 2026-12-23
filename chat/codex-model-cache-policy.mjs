@@ -12,6 +12,8 @@ export function mayCacheMergedCodexCatalog(officialRows, readEntry, now, ttlMs) 
 // Never log a provider error verbatim: it may contain URLs or credentials.
 export function classifyOfficialCodexDiscoveryFailure(error) {
   const allowedCodes = new Set([
+    'BROKER_NOT_RUNNING', 'CODEX_BROKER_PROXY_WAIT', 'CODEX_BROKER_PROXY_CHANGED',
+    'CODEX_BROKER_IDENTITY_UNVERIFIED', 'RUNNER_FILE_ACCESS_INVALID',
     'CODEX_ACCOUNT_UNVERIFIED', 'CODEX_APP_SERVER_BROKER_ACCESS_DENIED',
     'CODEX_APP_SERVER_BROKER_UNAVAILABLE', 'CODEX_HANDOFF_UNAVAILABLE',
     'CODEX_BROKER_STATE_UNCERTAIN', 'CODEX_BROKER_BINDING_MISMATCH',
@@ -26,6 +28,7 @@ export function classifyOfficialCodexDiscoveryFailure(error) {
   if (allowedCodes.has(classified?.code)) return classified.code;
   if (['ENOENT', 'EACCES', 'EPERM', 'ECONNREFUSED', 'ECONNRESET'].includes(classified?.code)) return `MODEL_LIST_${classified.code}`;
   const message = typeof classified?.message === 'string' ? classified.message.toLowerCase() : '';
+  if (/invalid_grant|authentication failed|invalid token|token (?:expired|revoked)|\b401\b/.test(message)) return 'auth_failed';
   if (message.includes('timed out') || message.includes('timeout')) return 'MODEL_LIST_TIMEOUT';
   if (message.includes('no picker-visible models')) return 'MODEL_LIST_EMPTY';
   if (error?.discoveryStage === 'PREPARE_RETURN') return 'MODEL_LIST_PREPARE_RETURN_FAILED';

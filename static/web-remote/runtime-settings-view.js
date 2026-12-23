@@ -297,7 +297,19 @@ function parseProviderQuota(rawQuota) {
     .filter(Boolean);
   const planName = String(rawQuota.planName || '').trim();
   const status = String(rawQuota.status || '').trim();
-  const errorMessage = rawQuota.error?.code === 'claude_usage_only' ? t('runtime.claude') : '';
+  const code = rawQuota.error?.code;
+  const reason = code === 'auth_failed' ? 'auth'
+    : rawQuota.runtimeOnly || rawQuota.source === 'claude-code' || code === 'claude_usage_only' ? 'runtime'
+    : code === 'broker_not_running' ? 'firstRun'
+    : ['broker_identity_unverified', 'broker_binding_mismatch', 'credential_conflict'].includes(code) ? 'identity'
+    : ['account_busy', 'broker_proxy_wait'].includes(code) ? 'busy'
+    : ['network', 'timeout'].includes(code) ? 'network'
+    : code === 'unsupported_method' ? 'unsupported'
+    : code === 'rpc_error' ? 'rpc' : '';
+  const errorMessage = reason ? t('providers.quota.' + reason) : '';
+  if (reason === 'auth' || reason === 'identity') {
+    return { status: 'error', windows: [], balances: [], errorMessage, hideData: true };
+  }
   if (!planName && !windows.length && !balances.length && !status) return null;
   return { status, planName, windows, balances, errorMessage };
 }
@@ -310,7 +322,8 @@ export function renderQuotaBox(quotaRaw) {
   const info = [quotaRaw.source, quotaRaw.fetchedAt && new Date(quotaRaw.fetchedAt).toLocaleString(),
     quotaRaw.refreshing && t('providers.quota.refreshing')].filter(Boolean).join(' · ');
   if (info) box.append(view('small', 'provider-quota-status', info));
-  if (Number.isFinite(quotaRaw.extraUsage?.balance)) {
+  if (parsed.status === 'ok' && parsed.errorMessage) box.append(view('small', 'provider-quota-status', parsed.errorMessage));
+  if (!parsed.hideData && Number.isFinite(quotaRaw.extraUsage?.balance)) {
     box.append(view('span', 'provider-quota-balance', `${t('providers.quota.balance')} ${quotaRaw.extraUsage.balance}`));
   }
   if (parsed.planName) {
@@ -1059,7 +1072,7 @@ export function renderModelProvidersPage({
                 }
                 if (generation !== renderSeq || isMountStale()) return;
                 quotaById.set(provider.id, qRes?.quota || { status: 'unavailable' });
-                showToast(t(qRes?.quota?.status === 'ok' && !qRes.quota.refreshing ? 'providers.quota.updated' : 'providers.quota.unavailable'));
+                showToast(parseProviderQuota(qRes?.quota)?.errorMessage || t(qRes?.quota?.status === 'ok' && !qRes.quota.refreshing ? 'providers.quota.updated' : 'providers.quota.unavailable'));
                 } catch (err) {
                   showToast(err?.message || t('providers.action_failed'));
                 } finally {
