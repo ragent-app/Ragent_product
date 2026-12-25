@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-25，已为五个验收目标公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)，发布与更新复核见 §6.11。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
+> 状态：2026-12-25，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，客户端升级实测见 §6.13。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -361,3 +361,29 @@ GitHub 于 00:50:44 UTC 将 [v0.2.6](https://github.com/ragent-app/Ragent_produc
 **远端核对通过。** 五个安装包、五份独立校验文件、五份 BUILDINFO 和 [SHA256SUMS.txt](https://github.com/ragent-app/Ragent_product/releases/download/v0.2.6/SHA256SUMS.txt) 共 16 项，发布前后逐项核对名称、大小和 GitHub SHA-256，均与本地一致。五个公开下载地址跟随重定向后 HEAD 均返回 HTTP 200。未包含 RPM、PRoot 或 Google Play 构建。
 
 **更新验证边界。** 使用与 0.2.5 相同的桌面更新器读取线上 GitHub 列表，按四个桌面目标检查，均返回 `updateAvailable=true`，目标版本、构建、提交、摘要、大小和下载地址匹配。本轮未通过客户端自动安装或重启，Android 仅核对发布元数据。其他 Linux 组合未添加验证标记。§6.6 中专用账号及真实对话等未验收场景仍保留。
+
+### 6.12 Google Play 生产发布（2026-12-25）
+
+发布前查询到生产版本为 0.2.5（244），已上传 APK 和 AAB 的最高版本码为 244。按正式版授权，从干净提交 `5167090cdcd57e210af9080166a0198a8981c35c` 导出并构建 Play 渠道的 `bundlePlayRelease`。bundletool 校验通过，包名 `com.agentoncloud.android`，版本 0.2.6（245）。JAR 验签和 Play 上传证书指纹匹配。AAB 的 SHA-256 为 `2712c02e7247c05da88c69619d107877ff4fb5178a2770ff13876b8e82249246`。
+
+上传摘要匹配后，向 production 提交中英文说明并完成 validate、commit。另开 API 会话回读确认生产轨道为 0.2.6（245）、状态 `completed`，AAB 摘要一致。Alpha 和 internal 保持 165，beta 为空。北京时间 10:25 复查 [Google Play 美国区公开页](https://play.google.com/store/apps/details?id=com.agentoncloud.android&hl=en&gl=US)，中英文页面的版本字段均已从旧版切换为 0.2.6。其他地区与各设备的实际分发状态未核实。现有模拟器不含 Play 商店，未验证 Play 签名版本的应用内升级。
+
+### 6.13 客户端从 0.2.5 升级至 0.2.6（2026-12-25）
+
+使用公开旧版客户端发现更新、下载并交给系统安装。安装后核对版本、重启结果和健康状态。以下范围不含账号配对、真实 Provider 对话、整机重启或其他发行版。
+
+| 平台 | 客户端下载、校验与安装 | 重启与健康结论 |
+|---|---|---|
+| Windows 11 x64 | 原机 Machine 与 Desktop 均已回到 0.2.5 / 1.0.96。桌面发现并下载 0.2.6，缓存 Setup 共 307,985,408 字节，SHA-256 与公开包一致 | **自动交接未通过**。客户端启动的 PowerShell 退出码为 0，未发出 `RAGENT_READY`，结果记录为 `handoff-failed`。详见下文 |
+| macOS arm64 | 无阻塞 Run 并备份后回到 0.2.5。由桌面触发更新，交接日志出现 `RAGENT_READY`，记录摘要匹配公开 DMG，最终状态 `installed` | 通过。桌面和服务均为新进程，0.2.6 / 1.0.97、提交 `5167090c`，严格深度签名验证通过，`/healthz` HTTP 200 |
+| Ubuntu 24.04 x86_64 | 0.2.5 / 1.0.96 在 systemd 启动后重新安装以补齐会话配置。通过 SSH 转发访问 GitHub，保留 HTTPS 和产品校验。点击更新，安装前独立复算缓存 DEB 摘要与 GitHub 一致，polkit 一次性授权成功 | 通过。更新记录 `installed`，dpkg 为 1.0.97，控制面 PID 2115 → 4180，四项服务 active，健康端点 ready，重新打开的桌面显示 0.2.6 已是最新版 |
+| Ubuntu 24.04 arm64 | 从 0.2.5 / 1.0.96 点击更新，客户端完成下载及校验，pkexec 目标摘要匹配，polkit 认证安装成功。安装后缓存已清理，未另行复算 | 通过。dpkg 为 arm64 / 1.0.97，控制面 PID 1556 → 10193，健康端点 ready，重启后的桌面显示 0.2.6 已是最新版 |
+| Android GitHub | API 35 x86_64 独立模拟器从 244 点击更新，授权未知来源并确认系统安装。已安装 APK 摘要匹配公开包，apksigner 证书匹配 GitHub 渠道 | 通过。安装完成后手动点 OPEN，245 / 0.2.6 的 MainActivity 在前台，欢迎页正常，未见崩溃或 ANR。未验证物理设备或配对后的后端 |
+
+两种 Ubuntu 验收均使用隔离的 systemd 容器、Xvfb 和临时用户，放宽了容器运行限制，未覆盖默认沙箱策略或物理显示。Linux 验证标记范围保持不变。
+
+**Windows 本机基线与失败点。** 确认无活动 Run 并通过安装准入后，首次卸载因 `ManagedRemove` 失败自动回滚。经授权清理已核实的残留 Runner 进程后，标准卸载和旧包重装成功，保留原 Owner 身份与数据。两套组件的 0.2.5 / 1.0.96 标记一致。原版桌面四次尝试均在交接时失败，包括从资源管理器重新启动后重试。日志均为 `code=0 ready=false installing=false verified=false`，未进入 UAC。客户端正确报告失败，首次下载的 Setup 摘要为 `1a9067163525a9fa9253e0209dd4cbb53ff2707aa3350c0be6ad907e328f618a`。
+
+**Windows 分段恢复通过。** 手动启动随包更新脚本时，首次在校验阶段无法加载 `Get-FileHash`。仅对该次恢复进程限定 Windows PowerShell 系统模块路径后，脚本复核缓存包摘要并发出 `RAGENT_READY`。人工结束旧桌面进程，按本次授权由原生 UAC 确认安装。Desktop、Machine MSI 均返回 0，Machine 日志确认 `WIX_UPGRADE_DETECTED`。桌面自动重启，`last-update-result.json` 为 `installed` 且有 `verifiedAt`，两套组件均为 0.2.6 / 1.0.99 / `3eb04d38`。健康端点 HTTP 200，Owner 已监听，三项服务运行，Broker 四项特权与其余两服务各一项特权均符合要求。MSI 记录了待重启删除的临时回滚文件，本轮未重启宿主。手动启动时的模块错误不能解释原始零退出，自动交接根因仍待定位。
+
+**结论。** 五个 GitHub 目标中四个通过上述客户端验收。Windows 仅分段恢复成功，暂不宣称其无人干预自动更新通过。Play 生产发布与商店可见性已核对，设备端升级单独待验。脱敏截图、安装日志和预检记录保存在本地发布目录的 `client-acceptance` 子目录，不作为公开资产上传。
