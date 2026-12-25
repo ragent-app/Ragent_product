@@ -191,6 +191,9 @@ func (s *brokerIPCServer) Run(ctx context.Context) error {
 	// connection and execution workers to drain.
 	cancelExecution()
 	s.workers.Wait()
+	if err := stopInstalledOwnerSessionHost(); err != nil && firstErr == nil {
+		firstErr = err
+	}
 	_ = windows.CloseHandle(s.stopEvent)
 	return firstErr
 }
