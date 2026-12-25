@@ -219,7 +219,9 @@ try {
   }
 } finally {
   if (Test-Path -LiteralPath $Executable -PathType Leaf) {
-    try { Start-Process -FilePath $Executable | Out-Null } catch { Write-Log ('Relaunch failed: ' + $_.Exception.Message) }
+    # The desktop removes the update cache at startup. Inheriting that directory
+    # as its working directory would keep it locked for the entire session.
+    try { Start-Process -FilePath $Executable -WorkingDirectory ([IO.Path]::GetDirectoryName($Executable)) | Out-Null } catch { Write-Log ('Relaunch failed: ' + $_.Exception.Message) }
   }
   if ($script:Failed) { exit 1 }
 }
