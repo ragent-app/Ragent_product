@@ -157,7 +157,28 @@ function parseProtocolJson(line, prefix) {
   } catch { return {}; }
 }
 
-async function startInstaller({ file, directory, appRoot, executable, resultFile, packageSha256, servicePort = 7690, targetVersion = "", targetBuild = "", targetCommit = "", logFile = "", installerLogFile = "", onStatus = () => {}, onReadyToQuit = () => {}, platform = process.platform, spawnImpl = spawn }) {
+async function spawnInstaller(command, args, options) {
+  if (process.platform !== "win32") return spawn(command, args, options);
+  // A detached Windows PowerShell can exit before loading its script. A normal
+  // child belongs to Electron's kill-on-exit job. Detach a copy of our runtime
+  // instead, so neither MSI needs to replace an executable still in use.
+  const runtime = path.join(process.env.ProgramFiles || "C:\\Program Files", "Ragent", "payload", "node.exe");
+  const host = path.join(options.cwd, "update-host.exe");
+  await fs.copyFile(runtime, host);
+  const relay = `
+    const child = require("node:child_process").spawn(process.argv[1], process.argv.slice(2), {
+      windowsHide: true, stdio: ["pipe", "inherit", "inherit"]
+    });
+    child.stdin.end();
+    child.on("close", code => { process.exitCode = code ?? 1; });
+  `;
+  const env = { ...process.env };
+  delete env.NODE_OPTIONS;
+  delete env.NODE_PATH;
+  return spawn(host, ["-e", relay, "--", command, ...args], { ...options, env });
+}
+
+async function startInstaller({ file, directory, appRoot, executable, resultFile, packageSha256, servicePort = 7690, targetVersion = "", targetBuild = "", targetCommit = "", logFile = "", installerLogFile = "", onStatus = () => {}, onReadyToQuit = () => {}, platform = process.platform, spawnImpl = spawnInstaller }) {
   if (!/^[a-f0-9]{64}$/.test(packageSha256 || "")) throw Error("missing-verified-release-metadata");
   const script = platform === "win32" ? "update-windows.ps1" : platform === "darwin" ? "update-macos.sh" : "update-linux.sh";
   const resolvedLogFile = logFile || path.join(directory, "auto-update.log");
@@ -200,9 +221,16 @@ async function startInstaller({ file, directory, appRoot, executable, resultFile
 
   // Windows PowerShell needs valid standard handles during startup. Keep the
   // helper separate from the install directory and close stdin without input.
-  const child = spawnImpl(command, args, platform === "win32"
-    ? { cwd: directory, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
-    : { detached: platform === "darwin", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  let child;
+  try {
+    child = await spawnImpl(command, args, platform === "win32"
+      ? { cwd: directory, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+      : { detached: platform === "darwin", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    writeLog("error", error.message || String(error));
+    await closeLog();
+    throw error;
+  }
   if (platform === "win32") child.stdin?.end();
   let ready = false, installing = false, verified = false, verifiedInfo = null, structuredError = null;
   let stdoutBuffer = "", stderrTail = "";
