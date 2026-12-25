@@ -201,7 +201,7 @@ async function startInstaller({ file, directory, appRoot, executable, resultFile
   // Windows PowerShell needs valid standard handles during startup. Keep the
   // helper separate from the install directory and close stdin without input.
   const child = spawnImpl(command, args, platform === "win32"
-    ? { cwd: directory, detached: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+    ? { cwd: directory, detached: true, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
     : { detached: platform === "darwin", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   if (platform === "win32") child.stdin?.end();
   let ready = false, installing = false, verified = false, verifiedInfo = null, structuredError = null;

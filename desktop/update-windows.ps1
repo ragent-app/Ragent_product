@@ -32,7 +32,12 @@ function Write-Log([string]$Message) {
     $parent = Split-Path -Parent $LogPath
     if ($parent -and -not (Test-Path -LiteralPath $parent)) { [IO.Directory]::CreateDirectory($parent) | Out-Null }
     $line = ('[{0}] [{1}] {2}{3}' -f ([DateTime]::UtcNow.ToString('o')), $script:CurrentPhase, $Message, [Environment]::NewLine)
-    [IO.File]::AppendAllText($LogPath, $line, $utf8NoBom)
+    # Electron still has the log open for append until it exits on READY.
+    $stream = [IO.File]::Open($LogPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try {
+      $bytes = $utf8NoBom.GetBytes($line)
+      $stream.Write($bytes, 0, $bytes.Length)
+    } finally { $stream.Dispose() }
   } catch {}
 }
 
