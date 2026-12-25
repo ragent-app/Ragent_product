@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-23，P0、P1 已实施，P2 决策见 §6.4。源码集成见 §6.5，首轮候选验收见 §6.6。Windows 超时恢复见 §6.7，1.0.99 常驻监听见 §6.8，Linux ARM64 安装验收见 §6.9，发布复核见 §6.10。
+> 状态：2026-12-25，已为五个验收目标公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)，发布与更新复核见 §6.11。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -344,4 +344,20 @@ AgY 登录、模型、额度和 Run，Codex `resolveCodexToolInvocation` 及其�
 
 **暂缓全平台正式发布。** Ubuntu 24.04 x86_64 原位升级与 arm64 容器安装已有证据，发布说明应区分两者的覆盖范围。其他 Ubuntu 版本和 Debian 组合未完成本版安装验收，不得添加对应验证标记。§6.6 的专用账号与真实对话场景仍待验证。远端 Latest 为 `v0.2.5`，未发现 `v0.2.6` 标签。
 
-本轮授权范围为本地提交、候选构建、覆盖安装与验收。未推送、打标签或发布公开包。推送前仍须核对公开边界及核心回归结果，公开发布另需业主明确指令。
+截至 12 月 23 日验收结束，尚未推送、打标签或公开发布。后续获准按已验收范围发布，结果见下节。
+
+### 6.11 公开发布与自动更新复核（2026-12-25）
+
+GitHub 于 00:50:44 UTC 将 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6) 发布为 Latest。标签指向 `bc88eb3f9e272f219117936f27052b00d2b77400`。安装包各自的构建提交以 BUILDINFO 为准。发布前公开边界、桌面更新、发布标记、Windows Owner 服务与激活、HTTP 会话 Provider 隔离检查通过。
+
+| 公开资产 | 验收范围与限制 | 更新复核 |
+|---|---|---|
+| Windows 11 x64 Setup | 1.0.99，`3eb04d38`。覆盖升级、激活、过期、重启及 30 分钟空闲观察通过。未签名 | 0.2.5 可发现更新。发布说明保留 0.2.3、0.2.4 手动升级提示 |
+| macOS Apple silicon DMG | 1.0.97，`5167090c`。覆盖安装、签名完整性与服务恢复通过。临时签名，未公证 | 0.2.5 可发现更新 |
+| Ubuntu 24.04 x86_64 DEB | 1.0.97，`5167090c`。原位升级和服务检查通过 | 匹配 `ubuntu:24.04:x64` |
+| Ubuntu 24.04 ARM64 DEB | 1.0.97，`5167090c`。仅 §6.9 所述容器验收 | 匹配 `ubuntu:24.04:arm64` |
+| Android GitHub APK | versionCode 245，`5167090c`。GitHub 证书匹配，API 35 模拟器从 244 升级并启动 | Android 使用的公开发布列表包含正确的 APK 地址、摘要及版本码 245 |
+
+**远端核对通过。** 五个安装包、五份独立校验文件、五份 BUILDINFO 和 [SHA256SUMS.txt](https://github.com/ragent-app/Ragent_product/releases/download/v0.2.6/SHA256SUMS.txt) 共 16 项，发布前后逐项核对名称、大小和 GitHub SHA-256，均与本地一致。五个公开下载地址跟随重定向后 HEAD 均返回 HTTP 200。未包含 RPM、PRoot 或 Google Play 构建。
+
+**更新验证边界。** 使用与 0.2.5 相同的桌面更新器读取线上 GitHub 列表，按四个桌面目标检查，均返回 `updateAvailable=true`，目标版本、构建、提交、摘要、大小和下载地址匹配。本轮未通过客户端自动安装或重启，Android 仅核对发布元数据。其他 Linux 组合未添加验证标记。§6.6 中专用账号及真实对话等未验收场景仍保留。
