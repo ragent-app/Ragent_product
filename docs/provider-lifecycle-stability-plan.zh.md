@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-25，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 本机修复与回归见 §6.14。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
+> 状态：2026-12-25，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载与发布复核见 §6.15。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -411,3 +411,26 @@ GitHub 于 00:50:44 UTC 将 [v0.2.6](https://github.com/ragent-app/Ragent_produc
 **本机最终状态。** 自动升级验收完成后，另行通过管理员管道升级机器 MSI，并以普通用户升级桌面 MSI。两份 MSI 均为标准 MajorUpgrade，返回 0。机器和桌面均为 0.2.6 / 1.0.100 / `681f0a56`，关于页显示已是最新版。控制面 PID 291656，健康端点 HTTP 200，Owner 正常监听，原身份、三项服务和特权复核通过。MSI 日志记录了待系统重启删除的临时回滚文件，未重启 Windows。
 
 **结论。** 带修复的本机 0.2.5 客户端到公开 0.2.6 的完整升级链路通过，所需人工操作为点击更新和系统 UAC 确认。§6.13 原版 0.2.5 的失败记录仍有效。1.0.100 只在本机安装，GitHub 和 Play 公开包未变更。已受影响的客户端可手动运行经核验的 Setup 完成升级，获取本次修复仍需安装包含修复的新构建。验收证据保存在本地候选目录 `windows-0.2.6-1.0.100-681f0a56/acceptance`。
+
+### 6.15 Windows 卸载残留 Runner 与 ManagedRemove（2026-12-25）
+
+**定位。** 旧版 MSI 日志可确认 ManagedRemove 返回 1 并产生 1722 / 1603、随后回滚，未记录内部错误码。卸载脚本在移除服务前会拒绝仍有产品进程的状态。旧 Broker 通过 CreateProcessAsUser 创建独立的 Owner Runner，仅保存进程句柄。关闭句柄不会停止进程，Broker 停止后宿主和下游进程可能继续占用安装目录。本机升级后的进程记录证实了这一点。
+
+**修复。** 提交 `49e1a5df` 让 Broker 在创建宿主时通过 `PROC_THREAD_ATTRIBUTE_JOB_LIST` 将其原子地纳入专属、不可继承的匿名 Job。服务停止先等待 IPC 工作线程结束，再终止该 Job 并在 5 秒内核对活动进程数归零。启动失败、失效宿主替换也会回收 Job，异常退出由 `KILL_ON_JOB_CLOSE` 兜底。管道短时繁忙或无法确认会话时不销毁正在工作的宿主。保留原有卸载保护和回滚，不按映像名、命令行或路径批量终止进程。
+
+**旧版边界。** 新 Job 无法追溯管理升级前已经脱离 Broker 的进程。1.0.100 → 1.0.101 后，按既有授权逐一核实旧版 3 个宿主的所有者、创建时间、父进程消失、子树、空闲和连接状态，再一次性清理。未清理 1.0.101 的运行中宿主。存量机器若有同类遗留仍需单独核实，未知进程继续阻止卸载。
+
+| 实机检查 | 证据与结论 |
+|---|---|
+| 1.0.100 → 1.0.101 | 通过。机器和桌面版本及提交一致，健康端点 HTTP 200，Owner 正常监听 |
+| 1.0.101 完整卸载 | 通过。卸载前 Broker PID 311276、Runner PID 308080 仍在运行。12:00:51 进入 ManagedRemove，12:00:56 进入 DeleteServices。机器和桌面 MSI 首次均返回 0，未手动结束新版 Runner。卸载后产品服务和产品路径进程均为 0，旧 PID 已退出，机器 Node 和桌面可执行文件均移除，保留 ProgramData 用户数据 |
+| 1.0.101 重装 | 通过。两份 MSI 均返回 0，原 Owner 身份和数据布局验证通过，控制面 PID 311828，HTTP 200，Owner listening，Broker 四项特权，其余两项服务各仅 SeChangeNotifyPrivilege |
+| 带 Codex 子树再次卸载 | 通过。无活动 Run 时保留实际启动的 Runner 及后代共 9 个进程，含 Node、cmd、conhost、PowerShell 和 Codex。12:05:33 进入 ManagedRemove，12:05:38 进入 DeleteServices，两份 MSI 返回 0。Broker 与上述 9 个 PID 全部消失，产品服务及安装路径进程均为 0，未手工清理新版进程 |
+| 再次重装与 1.0.101 → 1.0.102 | 通过。重装后 HTTP 200，Owner listening。随后按管理员管道执行机器 MajorUpgrade，桌面 MSI 以普通用户执行。两份升级 MSI 返回 0，未使用 REINSTALL=ALL。旧 Broker 155712 和含 Codex 的 9 个进程全部退出，新 Broker 302484 创建 Runner 313076 和新子树 |
+| 最终状态 | 通过。机器与桌面均为 0.2.6 / 1.0.102 / `49e1a5df`，关于页显示已是最新版。控制面 PID 311892，HTTP 200，Owner 已监听，原身份及数据布局核对通过，三项服务运行，权限仍为 4 / 1 / 1 |
+
+**范围。** 在本机 Windows 11 x64、无活动 Run 下，通过分离的机器和桌面 MSI 完成上述验收。未对 1.0.102 的 Setup 交互界面、异常杀死 Broker、活动任务中断或跨 Broker 重启的任务恢复做实机验收。Broker 生命周期结束会回收其 Job 内所有后代，不能据此承诺活动任务跨 Broker 重启存活。
+
+**公开发包复核。** 本机安装回归通过，暂不放行公开替换。1.0.102 的 Setup SHA-256 为 `3c872aeed6d0a23defa1dcdcb551028d554ee1e0222f4f053d342006c1ef5d03`，已按现有 Windows 资产格式生成校验文件和构建标记。Setup 与 MSI 未做 Authenticode 签名。两版机器及桌面负载扫描无发现，安装包预检、公开边界、桌面更新、发布标记、会话隔离、Owner IPC、Node/Go Owner 互操作、Runner、Job 和受管 MSI 检查通过。
+
+干净提交的 Broker 全套检查仍有 `TestApprovalContractGoldenVectors`、`TestMSIInstallGrantJSONMatchesControlPlane`、`TestServiceControlGrantBindsExactOperation` 三项失败。共享工作树另有前后两项的并发测试修改，未纳入候选。中间一项在修复前 `e42246a4` 也能复现，JS 的 `test-windows-msi-auto-install.mjs` 与 Go 输出一致但均与旧断言不同。品牌切换提交 `05dc1de0` 同步更改过两端前缀。本轮未修改预期摘要。发布前需独立核对并解决这些检查，在拟发布提交上重跑。GitHub 公开 Windows 包仍为 1.0.99，未变更 GitHub 或 Play。证据位于本地候选目录 `windows-0.2.6-1.0.101-49e1a5df/acceptance` 与 `windows-0.2.6-1.0.102-49e1a5df/acceptance`。
