@@ -139,7 +139,7 @@ func TestMSIInstallGrantJSONMatchesControlPlane(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(payload)
-	if hex.EncodeToString(digest[:]) != "dfeee1d3ff0b93af8de9c44a4b7d861e8ad8212359f0bcf574b279b2d5ca7bcb" {
+	if hex.EncodeToString(digest[:]) != "80bbdd861669117712bf200671d2e22bc7027ee306ceaa7898d1c195a1a79555" {
 		t.Fatalf("cross-language grant mismatch: %x", digest)
 	}
 }

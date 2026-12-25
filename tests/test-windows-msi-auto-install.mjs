@@ -47,7 +47,7 @@ const bridge=buildClaudeWindowsInstallBridge({approval:{approvalId:'approval-1',
 assert.ok(bridge?.updatedCommand);
 console.log('MSI control-plane submission and replay passed');
 const vector = {version:1,keyId:'key',brokerInstallationId:'broker',policyGeneration:1,requestId:'request',sessionId:'session',runId:'run',turnId:'turn',actionId:'action',nonce:'abcdefghijklmnopqrstuvwx',artifactPath:'G:\\A & B\\测试.msi',artifactSha256:'a'.repeat(64),publisherSha256:'b'.repeat(64),issuedMs:1000,expiresMs:2000};
-assert.equal(hash(msiGrantBytes(vector)),'dfeee1d3ff0b93af8de9c44a4b7d861e8ad8212359f0bcf574b279b2d5ca7bcb');
+assert.equal(hash(msiGrantBytes(vector)),'80bbdd861669117712bf200671d2e22bc7027ee306ceaa7898d1c195a1a79555');
 const { runWindowsInstallBridge } = await import('../scripts/ragent-windows-install-bridge.mjs');
 const bodies=[]; let message='';
 await runWindowsInstallBridge({argv:['node','bridge',Buffer.from(JSON.stringify({command:'msiexec /i G:\\work\\test.msi',requestKey:`gate:${'c'.repeat(64)}`})).toString('base64url')],

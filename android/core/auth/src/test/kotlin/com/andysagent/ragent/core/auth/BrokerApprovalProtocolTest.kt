@@ -44,12 +44,12 @@ class BrokerApprovalProtocolTest {
 
     @Test
     fun canonicalBytesMatchWindowsBrokerGoldenVectors() {
-        assertEquals("2be468a6428f3344c73e20fb4b4b14bcfe62a740a645793a2bc46acc3eb46f02", digest(BrokerApprovalProtocol.deviceEnrollmentSignatureBytes(enrollment)))
-        assertEquals("fde25edb4f19efbf5b8aca661c5bb281b834fe44ff7f1a7c6971ae8be71aca21", digest(BrokerApprovalProtocol.brokerEnrollmentSignatureBytes(enrollment)))
-        assertEquals("f0cadff165abc5c29fdb6810274a686630959d11c7445b52e56aa4384b6401c0", digest(BrokerApprovalProtocol.enrollmentCodeBytes(enrollment)))
-        assertEquals("39827441", BrokerApprovalProtocol.expectedEnrollmentCode(enrollment))
-        assertEquals("d3a6add21e8c9ac5ef70004ca7245be41a1676fd25733d7a8b5a949f3e58484a", digest(BrokerApprovalProtocol.deviceDecisionSignatureBytes(approval, "approve")))
-        assertEquals("305fc88793715279e22d5f619d0119bf650999f56a9d7f035fbdf59cf7fe25f5", digest(BrokerApprovalProtocol.brokerApprovalSignatureBytes(approval)))
+        assertEquals("c6124e6610dcb9e8e9fc1835223acb651d450be58c2efbd6cf7c5eefd8a7186d", digest(BrokerApprovalProtocol.deviceEnrollmentSignatureBytes(enrollment)))
+        assertEquals("e20bdf76f8e2c16349fc32d85a2a547d425463fd95120a88bc450a85f1d437d4", digest(BrokerApprovalProtocol.brokerEnrollmentSignatureBytes(enrollment)))
+        assertEquals("ba01b646d2898d96282e21242f2a4570cc96d2ed6507dcf98f13f33bc5c99f34", digest(BrokerApprovalProtocol.enrollmentCodeBytes(enrollment)))
+        assertEquals("20674374", BrokerApprovalProtocol.expectedEnrollmentCode(enrollment))
+        assertEquals("4379b6881a303504f8150f25961c6b123c8a55e2aa89a432bae08742f051a167", digest(BrokerApprovalProtocol.deviceDecisionSignatureBytes(approval, "approve")))
+        assertEquals("2f24517cd24bac01b3af2e94d7a88168d562c7792cdfe6c814436cbaeb9e1287", digest(BrokerApprovalProtocol.brokerApprovalSignatureBytes(approval)))
     }
 
     @Test

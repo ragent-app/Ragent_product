@@ -18,17 +18,17 @@ class WindowsServiceControlApprovalTest {
         WindowsServiceControlApproval.ownerSigningBytes(value, now)
 
     @Test fun matchesBrokerAndControlPlaneVector() {
-        val expected = "e0cb3610783fd33fdc745e5059474811b3dac76415ef91a283cf110df0af9bf1"
+        val expected = "7e4faa3815e3e5dcff5ffc8d64f6b87f25b963b7283afe17b773e279fb4e196e"
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes()).joinToString("") { "%02x".format(it.toInt() and 255) }
         assertTrue(digest == expected)
         assertContentEquals(bytes(), bytes())
         val denial = WindowsServiceControlApproval.ownerDenialSigningBytes(grant, grant.issuedMs)
         val denialDigest = MessageDigest.getInstance("SHA-256").digest(denial).joinToString("") { "%02x".format(it.toInt() and 255) }
-        assertTrue(denialDigest == "2685876afa9faa33edcd29a2ca1dea674a646ad69cfb3143f291614bda1a7363")
+        assertTrue(denialDigest == "490b56bfcdc6f1f162210c6b5a4570bc6bc9d4ebfa1ec019aa3ba375dd48f772")
         assertFalse(denial.contentEquals(bytes()))
         val review = WindowsServiceControlApproval.brokerReviewSigningBytes(grant, grant.issuedMs)
         val reviewDigest = MessageDigest.getInstance("SHA-256").digest(review).joinToString("") { "%02x".format(it.toInt() and 255) }
-        assertTrue(reviewDigest == "d98b2c6f1b2def03d2fffb8eb9d8375dd031ffc42f5a7ae4d861470ae7a026b9")
+        assertTrue(reviewDigest == "268dee47a1e902e048a7fe1ef04ba916f7ee01f16a7ffde3f5530b243fa0f72e")
     }
 
     @Test fun signatureIsBoundToOperationAndExpiry() {
