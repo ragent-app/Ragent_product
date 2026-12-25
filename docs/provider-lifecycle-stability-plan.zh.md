@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-25，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载与发布复核见 §6.15。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
+> 状态：2026-12-25，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载见 §6.15，Broker 授权回归及最新发布结论见 §6.16。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -434,3 +434,19 @@ GitHub 于 00:50:44 UTC 将 [v0.2.6](https://github.com/ragent-app/Ragent_produc
 **公开发包复核。** 本机安装回归通过，暂不放行公开替换。1.0.102 的 Setup SHA-256 为 `3c872aeed6d0a23defa1dcdcb551028d554ee1e0222f4f053d342006c1ef5d03`，已按现有 Windows 资产格式生成校验文件和构建标记。Setup 与 MSI 未做 Authenticode 签名。两版机器及桌面负载扫描无发现，安装包预检、公开边界、桌面更新、发布标记、会话隔离、Owner IPC、Node/Go Owner 互操作、Runner、Job 和受管 MSI 检查通过。
 
 干净提交的 Broker 全套检查仍有 `TestApprovalContractGoldenVectors`、`TestMSIInstallGrantJSONMatchesControlPlane`、`TestServiceControlGrantBindsExactOperation` 三项失败。共享工作树另有前后两项的并发测试修改，未纳入候选。中间一项在修复前 `e42246a4` 也能复现，JS 的 `test-windows-msi-auto-install.mjs` 与 Go 输出一致但均与旧断言不同。品牌切换提交 `05dc1de0` 同步更改过两端前缀。本轮未修改预期摘要。发布前需独立核对并解决这些检查，在拟发布提交上重跑。GitHub 公开 Windows 包仍为 1.0.99，未变更 GitHub 或 Play。证据位于本地候选目录 `windows-0.2.6-1.0.101-49e1a5df/acceptance` 与 `windows-0.2.6-1.0.102-49e1a5df/acceptance`。
+
+### 6.16 Broker 授权向量与 Windows 发包复核（2026-12-25）
+
+**定位及修正。** 品牌切换 `05dc1de0` 更新了注册、审批、服务控制和 MSI 安装签名使用的域前缀及相关 QA 目标名称，部分固定测试向量仍沿用旧值。提交 `f2d599fe` 仅更新六份测试中的 21 个预期值，包含经授权合入的四份重叠测试修改。未改生产签名逻辑、测试输入、字段顺序、过期与拒绝规则。前节记录的三项失败在该提交上全部解除。
+
+| 既有回归 | 核对依据与结果 |
+|---|---|
+| `TestApprovalContractGoldenVectors` | 通过。Go 与 Android 的设备及 Broker 注册、注册码、双方审批共 5 个摘要和 1 个固定验证码一致 |
+| `TestServiceControlGrantBindsExactOperation` | 通过。Go 的 4 个预期摘要与已提交的 JS 向量一致，Android 对应审批断言通过；保留操作绑定、篡改和时效检查 |
+| `TestMSIInstallGrantJSONMatchesControlPlane` | 通过。Go 与 JS 在同一既有向量上得到相同摘要，包含中文路径和特殊字符的序列化检查及后续状态查询、重放检查通过 |
+| Broker 完整回归 | Windows 从提交导出运行 `go test -count=1 -v ./...`，126 项通过、23 项条件跳过、0 项失败。跳过项包括需要专用系统身份、服务、安装夹具或在线目录的检查 |
+| 相关 Node 脚本 | 17 个脚本中 16 个通过，`test-windows-broker-pipe-server-identity.mjs` 因需隔离服务宿主跳过。另在提交导出中复跑 MSI 与服务授权脚本，均通过 |
+| Android 认证模块 | 提交态 Broker 协议、远端审批和服务控制 3 个测试类共 13 项通过。完整模块 161 项中 153 项通过，临时访问 5 项与临时配对 3 项在签名验证时失败。只替换并发任务中的两份临时访问、配对签名夹具后对照运行 161 项通过。两份夹具未纳入本次提交，对照结果不作为提交态全绿证据 |
+| 其他门禁 | `npm run test:approval-gates` 成功，含 Claude 与 Codex sidecar 决策。POSIX 专属检查及两个需显式启用的本地集成检查跳过。公开边界及其测试、桌面更新、发布构建标记、HTTP 会话 Provider 隔离均通过 |
+
+**发包结论。** Windows 1.0.102 候选的三项 Broker 阻塞已解除，可进入 Windows 单平台发布审批。与候选源码 `49e1a5df` 相比只有测试和文档差异，未重建、未改写产物来源。沿用 §6.15 的两次真实卸载、重装和覆盖升级证据。本轮复核安装标记一致、HTTP 200、Owner ready，Setup 与 MSI 摘要及包身份检查通过。仍须披露未做 Authenticode 签名、旧版遗留进程需要单独核实、旧客户端交接限制及未覆盖的实机场景。当前不作跨平台整体放行，Android 临时访问及配对夹具需由对应任务独立合入并回归。GitHub Windows 公开包摘要仍与 1.0.99 一致，本轮未推送、打标签或替换资产。脱敏结果保存在候选目录 `windows-0.2.6-1.0.102-49e1a5df/acceptance/broker-f2d599fe`。
