@@ -94,6 +94,12 @@ function Test-ActiveRuns([int]$ServicePort) {
 Write-Log ('Starting Windows updater ps=' + $PSVersionTable.PSVersion + ' pid=' + $PID + ' parent=' + $ParentId + ' port=' + $Port + ' targetVersion=' + $TargetVersion + ' targetBuild=' + $TargetBuild)
 
 try {
+  # An Electron parent launched from pwsh can inherit PS7 module paths.
+  # Load the Windows PowerShell modules by absolute path, without changing
+  # the environment inherited by Setup or the relaunched desktop.
+  $script:CurrentPhase = 'load-modules'
+  Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
+  Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
   $script:CurrentPhase = 'verify-package'
   if ($Digest -cnotmatch '^[a-f0-9]{64}$') {
     $script:ErrorCode = 'invalid-digest'

@@ -198,7 +198,12 @@ async function startInstaller({ file, directory, appRoot, executable, resultFile
   });
   writeLog("start", `platform=${platform} command=${command} targetVersion=${targetVersion} targetBuild=${targetBuild} targetCommit=${targetCommit}`);
 
-  const child = spawnImpl(command, args, { detached: platform !== "linux", windowsHide: platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+  // Windows PowerShell needs valid standard handles during startup. Keep the
+  // helper separate from the install directory and close stdin without input.
+  const child = spawnImpl(command, args, platform === "win32"
+    ? { cwd: directory, detached: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+    : { detached: platform === "darwin", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  if (platform === "win32") child.stdin?.end();
   let ready = false, installing = false, verified = false, verifiedInfo = null, structuredError = null;
   let stdoutBuffer = "", stderrTail = "";
   const handleStdoutLine = (rawLine) => {
@@ -206,7 +211,12 @@ async function startInstaller({ file, directory, appRoot, executable, resultFile
     if (!line) return;
     if (line === "RAGENT_WAITING") { onStatus("waiting"); return; }
     if (line === "RAGENT_INSTALLING") { installing = true; onStatus("installing"); return; }
-    if (line === "RAGENT_READY") { ready = true; onStatus("installing"); onReadyToQuit(); return; }
+    if (line === "RAGENT_READY" && !ready && platform !== "linux") {
+      ready = true;
+      onStatus("installing");
+      onReadyToQuit();
+      return;
+    }
     if (line === "RAGENT_VERIFIED" || line.startsWith("RAGENT_VERIFIED:")) {
       verified = true;
       verifiedInfo = line.startsWith("RAGENT_VERIFIED:") ? parseProtocolJson(line, "RAGENT_VERIFIED:") : {};
@@ -258,7 +268,8 @@ async function startInstaller({ file, directory, appRoot, executable, resultFile
       if (resolvedInstallerLogFile) error.installerLogFile = resolvedInstallerLogFile;
       reject(error);
     });
-    child.once("exit", async (code, signal) => {
+    // 'exit' can precede the final bytes on the diagnostic and protocol pipes.
+    child.once(platform === "win32" ? "close" : "exit", async (code, signal) => {
       if (settled) return;
       settled = true;
       if (stdoutBuffer.trim()) handleStdoutLine(stdoutBuffer);

@@ -43,7 +43,7 @@ const { downloadPackage, startInstaller, clearCachedPackage, verifyInstalledIden
       const mockSpawn = (c, a) => {
         command = c; args = a;
         const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-        process.nextTick(() => { child.stdout.write(platform === "linux" ? 'RAGENT_WAITING\nRAGENT_INSTALLING\nRAGENT_VERIFIED:{"version":"0.0.1"}\n' : "RAGENT_READY\n"); child.emit("exit", 0); });
+        process.nextTick(() => { child.stdout.write(platform === "linux" ? 'RAGENT_WAITING\nRAGENT_INSTALLING\nRAGENT_VERIFIED:{"version":"0.0.1"}\n' : "RAGENT_READY\n"); child.emit("exit", 0); child.emit("close", 0); });
         return child;
       };
       const result = await startInstaller({ ...file, platform, appRoot: root, executable: "app", resultFile: path.join(root, "result"), packageSha256: info.packageSha256,
@@ -63,7 +63,7 @@ const { downloadPackage, startInstaller, clearCachedPackage, verifyInstalledIden
       let quit = false;
       const earlyExitSpawn = () => {
         const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-        process.nextTick(() => { child.stderr.write("early helper boom\n"); child.emit("exit", 0); });
+        process.nextTick(() => { child.stderr.write("early helper boom\n"); child.emit("exit", 0); child.emit("close", 0); });
         return child;
       };
       await assert.rejects(
@@ -75,7 +75,7 @@ const { downloadPackage, startInstaller, clearCachedPackage, verifyInstalledIden
       const failLog = path.join(root, `fail-${platform}.log`);
       const nonZeroSpawn = () => {
         const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-        process.nextTick(() => { child.stderr.write("stderr-detail-line\n"); child.emit("exit", 7); });
+        process.nextTick(() => { child.stderr.write("stderr-detail-line\n"); child.emit("exit", 7); child.emit("close", 7); });
         return child;
       };
       await assert.rejects(
@@ -86,7 +86,7 @@ const { downloadPackage, startInstaller, clearCachedPackage, verifyInstalledIden
     }
     const linuxUnverifiedSpawn = () => {
       const child = new EventEmitter(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
-      process.nextTick(() => { child.stdout.write("RAGENT_INSTALLING\n"); child.emit("exit", 0); });
+      process.nextTick(() => { child.stdout.write("RAGENT_INSTALLING\n"); child.emit("exit", 0); child.emit("close", 0); });
       return child;
     };
     await assert.rejects(
