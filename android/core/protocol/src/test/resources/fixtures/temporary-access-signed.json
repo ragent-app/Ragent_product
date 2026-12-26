@@ -5,7 +5,7 @@
       "version": 1,
       "invitationId": "rti_DY29_jl_RcThycUcx9N-DlBouz12xrUP",
       "instanceId": "inst_dhWwubFw-NYA2vtKlnL8Fygb3f5gP-R9",
-      "instanceKeyFingerprint": "d6a476880e5d554dc470665eefb3cd8e159fc2d6fb46aef9841279000ea3b4f3",
+      "instanceKeyFingerprint": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
       "secretHash": "1a1b19218b111105fb3ed93b29d6bdae3bd1208a00cc70cbf006ee8d916d8efa",
       "createdAt": 1800000000000,
       "claimExpiresAt": 1800000120000,
@@ -20,17 +20,17 @@
       ],
       "sessionScope": "created-sessions"
     },
-    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA1lh1xZDWvFaklqrTsPiiY3z9JC392DyEoqi47VCVehU=\n-----END PUBLIC KEY-----\n",
-    "signature": "krQE6J3fLR6wHq3fUalkI9FR7-egwJpZq8e7rQsCaIw74Ny96Lp8pGKmW0hcNBQQf48cLDFy2waii1aRvT7MDg"
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n",
+    "signature": "dhClmU8IHYAvFhXcXkdFHrXQqZlwKMJQHPsGZnHzt6qlfveIRKFm0myQJnOc_76VQTnZYdFrQtXnbUxrIqCXBQ"
   },
   "claim": {
     "instanceId": "inst_dhWwubFw-NYA2vtKlnL8Fygb3f5gP-R9",
     "invitationId": "rti_DY29_jl_RcThycUcx9N-DlBouz12xrUP",
-    "invitationDigest": "f3f55fab3146153418182cfc9edde7e2af252328b02f137354d6667b56407d34",
+    "invitationDigest": "bfa8262b8600786e6a936f6135d4460d8fc05c1153eec7f68c6207dd10e2041d",
     "requestId": "rtr_78m6qSH1OwyZdxlg5-Z0cq8zWFtgWE1m",
     "devicePublicKey": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDVyXge85Szw6mY5WUKCSDFtOzKoa\n/5/zfA97GEretJrE91P3y8+jsp50NBx3fBqVNtojm3WepEA2wnxj9jN05A==\n-----END PUBLIC KEY-----\n",
     "token": "rtt_64kCm71QbezpiDn01hNZAaTYk1h6_Ttg",
-    "signature": "MEQCICLT8gxgzHVmA-a7aMsp2mxI_CRF8dc5e_OYKIP04az4AiBQaCKsVlMtkf6AayuTjfo2Pc0058D2xj0vvarcqR7_zw"
+    "signature": "MEQCIBG9_nnBkw28JDSTAAwYTEpwRKHHEx504rlVVwQlrhznAiBfwo3W1AhLQYYr94RwZTKx5RoB-6kWIDJ9qC42jfgTOw"
   },
   "completion": {
     "instanceId": "inst_dhWwubFw-NYA2vtKlnL8Fygb3f5gP-R9",
@@ -49,11 +49,11 @@
       },
       "accessCredential": {
         "token_type": "DPoP",
-        "access_token": "eyJ0eXAiOiJhZ2VudG9jLXRlbXBvcmFyeS1hY2Nlc3Mrand0IiwiYWxnIjoiRWREU0EiLCJraWQiOiJkNmE0NzY4ODBlNWQ1NTRkYzQ3MDY2NWVlZmIzY2Q4ZTE1OWZjMmQ2ZmI0NmFlZjk4NDEyNzkwMDBlYTNiNGYzIn0.eyJpc3MiOiJpbnN0X2RoV3d1YkZ3LU5ZQTJ2dEtsbkw4RnlnYjNmNWdQLVI5IiwiYXVkIjoiYWdlbnRvYy10ZW1wb3JhcnktZGV2aWNlLWFjY2VzcyIsInN1YiI6InJkZXZfblNXS0dGb1NuZTVKTVJmVjMwaHE1anRYaXZkSUNTNkIiLCJqdGkiOiJydGdfclZoT1lvdnBGR2prU0MwMm1FX2tMMHBpTjl4WHBWdWYiLCJpbnZpdGF0aW9uSWQiOiJydGlfRFkyOV9qbF9SY1RoeWNVY3g5Ti1EbEJvdXoxMnhyVVAiLCJyZXF1ZXN0SWQiOiJydHJfNzhtNnFTSDFPd3laZHhsZzUtWjBjcTh6V0Z0Z1dFMW0iLCJkZXZpY2VLZXlGaW5nZXJwcmludCI6ImM0ODgzMWYwYjc3YTQyN2M5MTUwYmIzZGI4NzA3ZDhhNGFjYWIwMDM4ZDUxNWE4Zjc0N2E0YmI3ZTZkZTE0YmUiLCJzY29wZSI6ImZpbGUuZG93bmxvYWQgZmlsZS51cGxvYWQgdGFzay5jYW5jZWwgdGFzay5jcmVhdGUgdGFzay5yZWFkIHRhc2suc3VibWl0Iiwic2Vzc2lvblNjb3BlIjoiY3JlYXRlZC1zZXNzaW9ucyIsImlhdCI6MTgwMDAwMDAxMCwiZXhwIjoxODAwMDAwNjAwLCJjbmYiOnsiamt0IjoiX04wWE9Pd2ZFcGItVng0ZnNyY1pERUhCbFp2aTZzQlhFNWRkSllBbWlCcyJ9fQ.KBN4sRpcm_HrxPI2_3z36cgI0x_MWuCRA31-kA_YM_kWP7I2HW794uQfiS82HW2W7K8ElrhYxTF4msJzyj_cAA",
+        "access_token": "eyJ0eXAiOiJyYWdlbnQtdGVtcG9yYXJ5LWFjY2Vzcytqd3QiLCJhbGciOiJFZERTQSIsImtpZCI6IjA2ZTNmZDhmZGEyOWJiNjBhYjU5NTU3ZGU2MWVkYjBhZWNkYjIzMTEzNGJlMzBlNzViNDU1ZjhlMWI3OTJmYTkifQ.eyJpc3MiOiJpbnN0X2RoV3d1YkZ3LU5ZQTJ2dEtsbkw4RnlnYjNmNWdQLVI5IiwiYXVkIjoicmFnZW50LXRlbXBvcmFyeS1kZXZpY2UtYWNjZXNzIiwic3ViIjoicmRldl9uU1dLR0ZvU25lNUpNUmZWMzBocTVqdFhpdmRJQ1M2QiIsImp0aSI6InJ0Z19yVmhPWW92cEZHamtTQzAybUVfa0wwcGlOOXhYcFZ1ZiIsImludml0YXRpb25JZCI6InJ0aV9EWTI5X2psX1JjVGh5Y1VjeDlOLURsQm91ejEyeHJVUCIsInJlcXVlc3RJZCI6InJ0cl83OG02cVNIMU93eVpkeGxnNS1aMGNxOHpXRnRnV0UxbSIsImRldmljZUtleUZpbmdlcnByaW50IjoiYzQ4ODMxZjBiNzdhNDI3YzkxNTBiYjNkYjg3MDdkOGE0YWNhYjAwMzhkNTE1YThmNzQ3YTRiYjdlNmRlMTRiZSIsInNjb3BlIjoiZmlsZS5kb3dubG9hZCBmaWxlLnVwbG9hZCB0YXNrLmNhbmNlbCB0YXNrLmNyZWF0ZSB0YXNrLnJlYWQgdGFzay5zdWJtaXQiLCJzZXNzaW9uU2NvcGUiOiJjcmVhdGVkLXNlc3Npb25zIiwiaWF0IjoxODAwMDAwMDEwLCJleHAiOjE4MDAwMDA2MDAsImNuZiI6eyJqa3QiOiJfTjBYT093ZkVwYi1WeDRmc3JjWkRFSEJsWnZpNnNCWEU1ZGRKWUFtaUJzIn19.eFC182tdDJCNeiLR9SrOHX_NMzB0bWJmczyjjKQ1M9Il_4f_Uh-wfRs783LrQDNdKrIB83-rHHfHhqIU2iGLCA",
         "expires_at": 1800000600000
       }
     },
-    "signature": "w3YjOiCGi-b9OlYrm6vBP3IdSw7oeIXJB30J_UW8yfmYL5qH6g7ExgEZ6ik0dOhZ2fYowUwW_MyX4RIZ-VaXBQ"
+    "signature": "PYPUS1VnCSWIZikHdsfxRDZkLRoXe-ibCMff5882pOQ_rUDaK6DEmCnjb2vknflMcbQjN4l7OsLeRSIjkEF-Cg"
   },
   "testOnlyDevicePrivateKeyPkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSSLongeRFkFdXqULEg8Z2OVYymExfw8OQqkFt6khZgmhRANCAAQNXJeB7zlLPDqZjlZQoJIMW07Mqhr/n/N8D3sYSt60msT3U/fLz6OynnQ0HHd8GpU22iObdZ6kQDbCfGP2M3Tk",
   "resultProofMessage": "[\"ragent-temporary-broker-v1\",\"result\",\"inst_dhWwubFw-NYA2vtKlnL8Fygb3f5gP-R9\",\"rti_DY29_jl_RcThycUcx9N-DlBouz12xrUP\",\"rtr_78m6qSH1OwyZdxlg5-Z0cq8zWFtgWE1m\",1800000012000,\"rtn_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\"]",
@@ -114,7 +114,7 @@
             }
           },
           {
-            "id": "cand_101950cca4cc0c127de3e35e",
+            "id": "cand_47e9518de29c66b8fd2476e1",
             "kind": "webrtc",
             "provider": "core_p2p",
             "endpoint": "https://signal.example.test/",
@@ -122,7 +122,7 @@
             "expiresAt": "2027-01-15T08:05:00.000Z",
             "requiresUserConsent": false,
             "metadata": {
-              "roomId": "1e0a5aa8d2d0f37439e138c71c7f171dfe47b8d7",
+              "roomId": "fba2d717c0355327f50f312ff60d471191c91801",
               "turnAllowed": true
             }
           }
@@ -178,20 +178,20 @@
         "fallback": null,
         "signature": {
           "algorithm": "ed25519",
-          "keyId": "d6a476880e5d554dc470665eefb3cd8e159fc2d6fb46aef9841279000ea3b4f3",
+          "keyId": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
           "signedAt": "2027-01-15T08:00:20.000Z",
-          "value": "40icui_6heyjDtHks9WAOnQfYEPqkZhCs63GDoH-YL2va9Mm1eDmMHmWeRBRc5MwkBUGdKjszaPw0mnXf5h2Ag"
+          "value": "okAhvgoz5HcwaeOidSoi5N7v9_n5VYlczss1dt5EijnQtUjptF-ZCDiQIN4QL-t2fBI4Lful5H6C5_frC2WPDQ"
         }
       },
       "p2p": {
-        "roomId": "1e0a5aa8d2d0f37439e138c71c7f171dfe47b8d7",
+        "roomId": "fba2d717c0355327f50f312ff60d471191c91801",
         "secret": "2ae7d40ba848c62eaf958fd91fd7f57441f189bd8af93def1e1ed328174c85fe",
         "signalingEndpoint": "https://signal.example.test/"
       },
       "carrierReady": true,
       "businessAccessReady": true
     },
-    "signature": "bLipsmWc-Rt2XPILTC0-1ZbCdGpeelKjM8fgIQX0sTbub_-qS041Wgr5t1ZfZPgoDHwomLn6XX2p1bD1oyZmBQ"
+    "signature": "Uy4uS0j3B1fj0HPu8Al-4Won1ayL8E0Uox36ohluuHn2i1K80LxiS5u3FCxFJ1PQ8PFwB5kpBnfe8yQSmOT7DA"
   },
   "unavailableDelivery": {
     "instanceId": "inst_dhWwubFw-NYA2vtKlnL8Fygb3f5gP-R9",
@@ -249,7 +249,7 @@
             }
           },
           {
-            "id": "cand_101950cca4cc0c127de3e35e",
+            "id": "cand_47e9518de29c66b8fd2476e1",
             "kind": "webrtc",
             "provider": "core_p2p",
             "endpoint": "https://signal.example.test/",
@@ -257,7 +257,7 @@
             "expiresAt": "2027-01-15T08:05:00.000Z",
             "requiresUserConsent": false,
             "metadata": {
-              "roomId": "1e0a5aa8d2d0f37439e138c71c7f171dfe47b8d7",
+              "roomId": "fba2d717c0355327f50f312ff60d471191c91801",
               "turnAllowed": true
             }
           }
@@ -313,19 +313,19 @@
         "fallback": null,
         "signature": {
           "algorithm": "ed25519",
-          "keyId": "d6a476880e5d554dc470665eefb3cd8e159fc2d6fb46aef9841279000ea3b4f3",
+          "keyId": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
           "signedAt": "2027-01-15T08:00:20.000Z",
-          "value": "40icui_6heyjDtHks9WAOnQfYEPqkZhCs63GDoH-YL2va9Mm1eDmMHmWeRBRc5MwkBUGdKjszaPw0mnXf5h2Ag"
+          "value": "okAhvgoz5HcwaeOidSoi5N7v9_n5VYlczss1dt5EijnQtUjptF-ZCDiQIN4QL-t2fBI4Lful5H6C5_frC2WPDQ"
         }
       },
       "p2p": {
-        "roomId": "1e0a5aa8d2d0f37439e138c71c7f171dfe47b8d7",
+        "roomId": "fba2d717c0355327f50f312ff60d471191c91801",
         "secret": "2ae7d40ba848c62eaf958fd91fd7f57441f189bd8af93def1e1ed328174c85fe",
         "signalingEndpoint": "https://signal.example.test/"
       },
       "carrierReady": true,
       "businessAccessReady": false
     },
-    "signature": "dFYECgM4GuEt_Qy32WoXemfx-vBpIh9OTgAI9inl5L86Zp1Jv9LyaGJxZzm96WBgErw2E972PquadU8mHI5LCg"
+    "signature": "N-Ywale1aMBDOKXSPAms2KYLXbCG0YqCDnwe0UrdFj0j_Qw9Mvr0J4G5qaKNto1JcBA8ThLZKaUiBhf4OJRgBw"
   }
 }

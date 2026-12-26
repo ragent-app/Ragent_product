@@ -1,5 +1,5 @@
 {
-  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEACvozuPqWqiAyHlBOA9b72EeF3iHIS0S5tfsm9f2nErs=\n-----END PUBLIC KEY-----\n",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA6RN0koe2IYSFynHteUTtNPlRxpi7n68vAK+4XxAfXfo=\n-----END PUBLIC KEY-----\n",
   "contract": {
     "contractVersion": 2,
     "instanceId": "rli_fixture_001",
@@ -81,7 +81,7 @@
       "algorithm": "ed25519",
       "keyId": "fixture-key",
       "signedAt": "2026-09-02T00:00:01.000Z",
-      "value": "0MoHaUXGjSqgaUMHRfXiwR8tPgnDFJbdw_YFGE7ND3Ok0TxvbdmN9Rq6WSQUymtIpsEGydWnjjrdA8MAGemgAQ"
+      "value": "PxTCOly0dk2eB-2SxFn2eqU5_p8x3fpTtFaRY7jhVUEZQyk9qNLm8YRfOd-Fh5bkt1sqqUPAbE8l7JpSmO3pBw"
     }
   }
 }

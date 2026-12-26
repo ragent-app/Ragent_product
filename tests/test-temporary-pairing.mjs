@@ -55,6 +55,7 @@ test('signed fixed-deadline invitation carries no account binding or transport e
 });
 
 test('Android shared fixture verifies both PC invitation and phone claim signatures', async () => {
+  // Offline fixture keys: RFC 8032 section 7.1 test 1 (Ed25519) and P-256 test scalar 1; SPKI DER fingerprints.
   const fixture = JSON.parse(await readFile(new URL('../android/core/protocol/src/test/resources/fixtures/temporary-pairing-signed.json', import.meta.url), 'utf8'));
   const i = fixture.envelope.invitation;
   verifyTemporaryInvitation(fixture.envelope, { instanceId: i.instanceId, keyFingerprint: i.instanceKeyFingerprint });

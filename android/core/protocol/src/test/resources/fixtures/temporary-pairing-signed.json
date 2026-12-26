@@ -3,8 +3,8 @@
     "invitation": {
       "version": 1,
       "invitationId": "rti_0123456789abcdefghijklmnopqrstuv",
-      "instanceId": "inst_b397ffbd4c855cc4af1d7133e0efbead",
-      "instanceKeyFingerprint": "b397ffbd4c855cc4af1d7133e0efbead19085fc791080ca97a2138c885e14b9e",
+      "instanceId": "inst_06e3fd8fda29bb60ab59557de61edb0a",
+      "instanceKeyFingerprint": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9",
       "secretHash": "075e976729e074021ee128f8c48485c2b676652d9bd7e75d784a1560b4815151",
       "createdAt": 1800000000000,
       "claimExpiresAt": 1800000120000,
@@ -15,17 +15,17 @@
       ],
       "sessionScope": "created-sessions"
     },
-    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAyUlwyVkU0gbzhQ7YRcg1cFa1UMSuBYAx19bulTu6RX8=\n-----END PUBLIC KEY-----\n",
-    "signature": "Xrt2ehOtw_LsRDFwt5SXOZBLUnbO2_5GB7WAyoYUjLcqKpgxwUlmcJZfDtycnBiVQg7kGSNylTRzVnim0XvBDQ"
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n",
+    "signature": "9zSZxRliAudwA92W-O20wWSe3eQ5Vt6GCsJYPxUsQsh3Z7G3gcbnE17qG0tg8ae9AAVaIedyQ5aEWGDDrSeYCA"
   },
-  "invitationMessage": "[\"ragent-temporary-invitation-v1\",\"rti_0123456789abcdefghijklmnopqrstuv\",\"inst_b397ffbd4c855cc4af1d7133e0efbead\",\"b397ffbd4c855cc4af1d7133e0efbead19085fc791080ca97a2138c885e14b9e\",\"075e976729e074021ee128f8c48485c2b676652d9bd7e75d784a1560b4815151\",1800000000000,1800000120000,1800000600000,[\"file.download\",\"task.read\"],\"created-sessions\"]",
+  "invitationMessage": "[\"ragent-temporary-invitation-v1\",\"rti_0123456789abcdefghijklmnopqrstuv\",\"inst_06e3fd8fda29bb60ab59557de61edb0a\",\"06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9\",\"075e976729e074021ee128f8c48485c2b676652d9bd7e75d784a1560b4815151\",1800000000000,1800000120000,1800000600000,[\"file.download\",\"task.read\"],\"created-sessions\"]",
   "claim": {
-    "instanceId": "inst_b397ffbd4c855cc4af1d7133e0efbead",
+    "instanceId": "inst_06e3fd8fda29bb60ab59557de61edb0a",
     "invitationId": "rti_0123456789abcdefghijklmnopqrstuv",
-    "invitationDigest": "830e920f62a9c1eced985f3c9a464ab2bd1b471cb2e79af66a678f3b46f92a04",
+    "invitationDigest": "9b6cfdbf4caf151ccecd2bdc539db20df153296d4b79f09a34e85b99d0ac124f",
     "requestId": "rtr_0123456789abcdefghijklmnopqrstuv",
-    "devicePublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEyu1nWuP2j6soyQBlt/jeJg1yTciSSTXBsZEK0GX/GlP8NnNnSahV6qQ+P9SCPvmHbCd63M4vpp/5RgULxOYLlA==",
-    "signature": "MEUCIGh_f-3YTwYpaPVZ4ntIMVvwJH3ljTNurH3y0GNd2WomAiEArqfqeKry3q7pKP_cuDvizKc5xeAPj_c4jTXGmGybyFA"
+    "devicePublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q==",
+    "signature": "MEYCIQDwepb6AsMa8TVEdmLJaMS_owUp1_wGcVjTAP5yweye0wIhANSHfz9I2yz_E7I-sJrCQM3QiUX3EK5JQ1xw4lG5KGYu"
   },
-  "claimMessage": "[\"ragent-temporary-claim-v1\",\"inst_b397ffbd4c855cc4af1d7133e0efbead\",\"rti_0123456789abcdefghijklmnopqrstuv\",\"830e920f62a9c1eced985f3c9a464ab2bd1b471cb2e79af66a678f3b46f92a04\",\"rtr_0123456789abcdefghijklmnopqrstuv\",\"b2b5a5a548f74bdb237019a33b23851cc9a07f7ec2d1d208768b4c144b252122\"]"
+  "claimMessage": "[\"ragent-temporary-claim-v1\",\"inst_06e3fd8fda29bb60ab59557de61edb0a\",\"rti_0123456789abcdefghijklmnopqrstuv\",\"9b6cfdbf4caf151ccecd2bdc539db20df153296d4b79f09a34e85b99d0ac124f\",\"rtr_0123456789abcdefghijklmnopqrstuv\",\"5cd252fb0ce8932436faf8ccd1040981b89ee4ad6b9fe9e2a2b7e71aacb27cd3\"]"
 }
