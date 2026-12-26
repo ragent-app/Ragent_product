@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-25，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载见 §6.15，Broker 授权回归及最新发布结论见 §6.16。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
+> 状态：2026-12-26，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载见 §6.15，Broker 授权回归见 §6.16，签名夹具与最新发布复核见 §6.17。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -450,3 +450,18 @@ GitHub 于 00:50:44 UTC 将 [v0.2.6](https://github.com/ragent-app/Ragent_produc
 | 其他门禁 | `npm run test:approval-gates` 成功，含 Claude 与 Codex sidecar 决策。POSIX 专属检查及两个需显式启用的本地集成检查跳过。公开边界及其测试、桌面更新、发布构建标记、HTTP 会话 Provider 隔离均通过 |
 
 **发包结论。** Windows 1.0.102 候选的三项 Broker 阻塞已解除，可进入 Windows 单平台发布审批。与候选源码 `49e1a5df` 相比只有测试和文档差异，未重建、未改写产物来源。沿用 §6.15 的两次真实卸载、重装和覆盖升级证据。本轮复核安装标记一致、HTTP 200、Owner ready，Setup 与 MSI 摘要及包身份检查通过。仍须披露未做 Authenticode 签名、旧版遗留进程需要单独核实、旧客户端交接限制及未覆盖的实机场景。当前不作跨平台整体放行，Android 临时访问及配对夹具需由对应任务独立合入并回归。GitHub Windows 公开包摘要仍与 1.0.99 一致，本轮未推送、打标签或替换资产。脱敏结果保存在候选目录 `windows-0.2.6-1.0.102-49e1a5df/acceptance/broker-f2d599fe`。
+
+### 6.17 Android 签名夹具与发布复核（2026-12-26）
+
+**实施。** 经授权，提交 `6cb17580` 仅合入连接引导、临时访问、临时配对三份既有离线签名夹具和配对测试的一行来源说明。生产代码、验证条件及测试断言不变。
+
+| 既有测试 | 原提交 2738d780 | 修正后 6cb17580 |
+|---|---|---|
+| Android `:core:auth:testDebugUnitTest` | 161 项中 8 项失败，涉及临时访问和配对 | 161 项全部通过 |
+| Android `:core:protocol:testDebugUnitTest` | 58 项中 11 项失败，其中连接引导 2 项、临时访问 1 项、临时连接 3 项、临时配对 5 项 | 58 项全部通过，含连接引导 4 项 |
+
+两个 Android 模块在同一隔离导出中切换上述四个文件做对照，并从提交恢复文件后复跑。219 项无跳过。Node 的临时配对、临时连接及交付三个脚本在主工作树复跑，40 项全部通过。§6.16 记录的 Android 夹具问题已解除。
+
+**未覆盖项。** 独立的 `tests/test-connection-bootstrap.mjs` 启动时找不到 `docs/ragent-android-core-contract.schema.json`，尚未运行契约断言。当前仓库及可见历史未找到该文件，未生成替代契约。需恢复权威文件后再复核这项检查，不能用 Android 签名测试代替。
+
+**发布复核。** Windows 0.2.6 / 1.0.102 候选仍可进入单平台审批。相对构建提交 `49e1a5df` 仅测试及文档有变化。产物校验、MSI 身份、本机安装一致性、HTTP 200 和 Owner 就绪均通过，保留 §6.16 的签名及旧客户端限制。未重建、推送或替换公开包。GitHub Windows 公开摘要仍对应 1.0.99。本轮不作跨平台整体放行。脱敏结果见本地 `public-0.2.6/client-acceptance/pairing-20261226`。
