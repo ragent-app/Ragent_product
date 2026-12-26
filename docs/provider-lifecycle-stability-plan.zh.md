@@ -1,6 +1,6 @@
 # 官方账号与模型提供商全链路稳定性方案（Windows / Linux / macOS）
 
-> 状态：2026-12-26，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载见 §6.15，Broker 授权回归见 §6.16，签名夹具与最新发布复核见 §6.17。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
+> 状态：2026-12-26，已公开发布 [v0.2.6](https://github.com/ragent-app/Ragent_product/releases/tag/v0.2.6)。GitHub 发布见 §6.11，Google Play 生产轨道见 §6.12，原版客户端升级实测见 §6.13，Windows 自动更新修复见 §6.14，Runner 卸载见 §6.15，Broker 授权回归见 §6.16，签名夹具见 §6.17，连接契约与最新发布复核见 §6.18。P0、P1 已实施，P2 决策见 §6.4。源码集成和候选验收见 §6.5–6.6，Windows 专项见 §6.7–6.8，Linux ARM64 安装见 §6.9，发布前复核见 §6.10。
 > 范围：AgY、Codex、Claude Code 的官方账号及适用的 API Key 中转站。运行平台为 Windows x64、Linux x86_64 / arm64、macOS arm64，客户端包括桌面端与 Android。
 
 ## 1. 目标与现状
@@ -465,3 +465,18 @@ GitHub 于 00:50:44 UTC 将 [v0.2.6](https://github.com/ragent-app/Ragent_produc
 **未覆盖项。** 独立的 `tests/test-connection-bootstrap.mjs` 启动时找不到 `docs/ragent-android-core-contract.schema.json`，尚未运行契约断言。当前仓库及可见历史未找到该文件，未生成替代契约。需恢复权威文件后再复核这项检查，不能用 Android 签名测试代替。
 
 **发布复核。** Windows 0.2.6 / 1.0.102 候选仍可进入单平台审批。相对构建提交 `49e1a5df` 仅测试及文档有变化。产物校验、MSI 身份、本机安装一致性、HTTP 200 和 Owner 就绪均通过，保留 §6.16 的签名及旧客户端限制。未重建、推送或替换公开包。GitHub Windows 公开摘要仍对应 1.0.99。本轮不作跨平台整体放行。脱敏结果见本地 `public-0.2.6/client-acceptance/pairing-20261226`。
+
+### 6.18 Android 连接引导契约与发布复核（2026-12-26）
+
+**来源与实施。** 初始公开提交已引用缺失的契约文件，新旧路径的可见 Git 历史中均未找到原件。经授权，提交 `62554e10` 依据现行服务端 v2 构造及上报逻辑、Android DTO 与验签器补写 [JSON Schema](./ragent-android-core-contract.schema.json)。该文件是现行协议的结构说明，不是找回的历史原件。未改生产逻辑、原测试样例或断言。
+
+根级校验面向账号设备的签名契约。首个候选必须为 TURN，后续可有一个 WebRTC 候选；初始承载必须为 TURN，fallback 必须为空。回执区分首次写入和重复上报。签名真实性、密钥绑定、初始承载与候选 ID 的一致性、时效和配额仍由运行时代码检查。
+
+| 既有验证 | 结果 |
+|---|---|
+| `test-android-core-contract-schema.mjs` | 通过。覆盖契约、候选、初始承载、公钥、回执及不支持的模式、候选、回退和传输 |
+| `test-connection-bootstrap.mjs` | 8 项通过，0 项失败。覆盖签名篡改、TURN 凭据和配额、缺失 TURN 时拒绝、鉴权引导、迁移上报及幂等性 |
+| `test-connection-bootstrap-direct-ice.mjs` | 全部断言通过 |
+| 公开边界 | 扫描和规则回归均通过 |
+
+**结论。** §6.17 的 Schema 缺失项已关闭，沿用该节 Android 219 项及 Node 40 项通过的证据。该结果仅覆盖本轮契约和既有回归，未重新验收各平台分发或 Play 设备端升级。Windows 1.0.102 的运行时代码未变，仍可单独进入发布审批，保留 §6.16 的签名、旧版交接与实机范围限制。本轮没有推送源码或更换公开包。检查摘要保存在本地 `public-0.2.6/client-acceptance/pairing-20261226`。
