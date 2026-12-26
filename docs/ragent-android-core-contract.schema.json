@@ -1,0 +1,198 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://agentoncloud.com/schemas/ragent-android-core-contract.schema.json",
+  "title": "Ragent Android account connection bootstrap v2",
+  "$comment": "Documented from lib/connection-bootstrap-contract.mjs, chat/connection-bootstrap-service.mjs, chat/connectivity-state.mjs and Android ProtocolDtos.kt and ConnectionBootstrapVerifier.kt. The root validates a signed contract. Select other messages by reference. Signature verification, key pinning, candidate ID binding and time checks remain runtime responsibilities.",
+  "allOf": [{ "$ref": "#/definitions/connectionBootstrapContract" }],
+  "definitions": {
+    "nonBlank": { "type": "string", "pattern": "\\S" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "keyId": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "count": { "type": "integer", "minimum": 0 },
+    "turnEndpoint": { "type": "string", "pattern": "^turns?:[^\\s]+$" },
+    "connectionBootstrapPublicKey": {
+      "type": "object",
+      "required": ["algorithm", "keyId", "publicKeyPem"],
+      "properties": {
+        "algorithm": { "const": "ed25519" },
+        "keyId": { "$ref": "#/definitions/keyId" },
+        "publicKeyPem": {
+          "type": "string",
+          "pattern": "^-----BEGIN PUBLIC KEY-----\\r?\\n[A-Za-z0-9+/=\\r\\n]+\\r?\\n-----END PUBLIC KEY-----\\r?\\n?$"
+        }
+      }
+    },
+    "connectionBootstrapSignature": {
+      "type": "object",
+      "required": ["algorithm", "keyId", "signedAt", "value"],
+      "properties": {
+        "algorithm": { "const": "ed25519" },
+        "keyId": { "$ref": "#/definitions/keyId" },
+        "signedAt": { "$ref": "#/definitions/timestamp" },
+        "value": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }
+      }
+    },
+    "connectionBootstrapIceServer": {
+      "type": "object",
+      "required": ["urls", "username", "password"],
+      "properties": {
+        "urls": { "$ref": "#/definitions/turnEndpoint" },
+        "username": { "$ref": "#/definitions/nonBlank" },
+        "password": { "$ref": "#/definitions/nonBlank" }
+      }
+    },
+    "connectionBootstrapTurnAuthorization": {
+      "type": "object",
+      "required": ["policyVersion", "authorized", "status", "reasonCode", "plan", "maxDevices", "activeDeviceCount"],
+      "properties": {
+        "policyVersion": { "const": "turn-account-quota-v1" },
+        "authorized": { "const": true },
+        "status": { "const": "authorized" },
+        "reasonCode": { "$ref": "#/definitions/nonBlank" },
+        "plan": { "$ref": "#/definitions/nonBlank" },
+        "maxDevices": { "type": "integer", "minimum": 1 },
+        "activeDeviceCount": { "$ref": "#/definitions/count" },
+        "connectionId": { "$ref": "#/definitions/nonBlank" },
+        "deviceKind": { "enum": ["phone", "computer"] },
+        "activePhones": { "$ref": "#/definitions/count" },
+        "activeComputers": { "$ref": "#/definitions/count" },
+        "limits": {
+          "type": "object",
+          "required": ["phones", "computers"],
+          "properties": {
+            "phones": { "$ref": "#/definitions/count" },
+            "computers": { "$ref": "#/definitions/count" },
+            "unlimited": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "connectionBootstrapTurn": {
+      "type": "object",
+      "required": ["provider", "endpoint", "iceServers", "expiresAt", "transport", "appTrafficOnly", "credentialScope", "source"],
+      "properties": {
+        "provider": { "const": "cloudflare-realtime" },
+        "endpoint": { "$ref": "#/definitions/turnEndpoint" },
+        "iceServers": {
+          "type": "array", "minItems": 1,
+          "items": { "$ref": "#/definitions/connectionBootstrapIceServer" }
+        },
+        "expiresAt": { "$ref": "#/definitions/timestamp" },
+        "transport": { "const": "turn" },
+        "appTrafficOnly": { "const": true },
+        "credentialScope": { "const": "device-access" },
+        "source": { "const": "turn-broker" },
+        "connectionId": { "$ref": "#/definitions/nonBlank" },
+        "authorization": { "$ref": "#/definitions/connectionBootstrapTurnAuthorization" }
+      }
+    },
+    "turnCarrier": {
+      "type": "object",
+      "required": ["kind", "provider", "endpoint"],
+      "properties": {
+        "kind": { "const": "turn" },
+        "provider": { "const": "cloudflare-realtime" },
+        "endpoint": { "$ref": "#/definitions/turnEndpoint" }
+      }
+    },
+    "connectionBootstrapCandidate": {
+      "type": "object",
+      "required": ["id", "kind", "provider", "endpoint", "priority", "expiresAt", "requiresUserConsent"],
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "endpoint": { "$ref": "#/definitions/nonBlank" },
+        "priority": { "type": "integer" },
+        "expiresAt": { "$ref": "#/definitions/timestamp" },
+        "requiresUserConsent": { "type": "boolean" },
+        "metadata": { "type": "object" }
+      },
+      "oneOf": [
+        { "$ref": "#/definitions/turnCarrier" },
+        { "properties": { "kind": { "const": "webrtc" }, "provider": { "const": "core_p2p" } } }
+      ]
+    },
+    "connectionBootstrapInitialCarrier": {
+      "allOf": [{ "$ref": "#/definitions/turnCarrier" }],
+      "type": "object",
+      "required": ["candidateId"],
+      "properties": { "candidateId": { "$ref": "#/definitions/nonBlank" } }
+    },
+    "connectionBootstrapContract": {
+      "type": "object",
+      "required": ["contractVersion", "instanceId", "deviceId", "enrollmentKind", "connectionMode", "issuedAt", "expiresAt", "candidates", "initialCarrier", "turn", "upgrade", "fallback", "signature"],
+      "properties": {
+        "contractVersion": { "const": 2 },
+        "instanceId": { "$ref": "#/definitions/nonBlank" },
+        "deviceId": { "$ref": "#/definitions/nonBlank" },
+        "enrollmentKind": { "enum": ["account-claim", "account-join"] },
+        "connectionMode": { "const": "turn-first" },
+        "allowDirectIce": { "type": "boolean", "default": false },
+        "issuedAt": { "$ref": "#/definitions/timestamp" },
+        "expiresAt": { "$ref": "#/definitions/timestamp" },
+        "candidates": {
+          "type": "array", "minItems": 1, "maxItems": 2,
+          "items": [
+            { "allOf": [{ "$ref": "#/definitions/connectionBootstrapCandidate" }, { "$ref": "#/definitions/turnCarrier" }] },
+            { "allOf": [{ "$ref": "#/definitions/connectionBootstrapCandidate" }, { "properties": { "kind": { "const": "webrtc" } } }] }
+          ]
+        },
+        "initialCarrier": { "$ref": "#/definitions/connectionBootstrapInitialCarrier" },
+        "turn": { "$ref": "#/definitions/connectionBootstrapTurn" },
+        "turnAuthorization": {
+          "anyOf": [{ "$ref": "#/definitions/connectionBootstrapTurnAuthorization" }, { "type": "null" }]
+        },
+        "upgrade": {
+          "type": "object",
+          "required": ["strategy", "targets", "retainCurrentWhenNoP2PPath"],
+          "properties": {
+            "strategy": { "const": "probe-after-bootstrap" },
+            "targets": { "const": ["webrtc"] },
+            "retainCurrentWhenNoP2PPath": { "const": true }
+          }
+        },
+        "fallback": { "type": "null" },
+        "signature": { "$ref": "#/definitions/connectionBootstrapSignature" }
+      }
+    },
+    "connectionBootstrapReport": {
+      "type": "object",
+      "required": ["deviceId", "requestId", "phase", "recordedAt"],
+      "properties": {
+        "deviceId": { "$ref": "#/definitions/nonBlank" },
+        "requestId": { "type": "string", "pattern": "\\S", "maxLength": 128 },
+        "phase": { "enum": ["selected", "connected", "migrated", "failed", "rejected-consent", "recovered"] },
+        "candidateId": { "type": "string" },
+        "transport": { "enum": ["", "turn", "webrtc"] },
+        "connectionMode": { "enum": ["", "turn-first"] },
+        "connectionId": { "type": "string" },
+        "errorCode": { "type": "string" },
+        "detail": { "type": "string", "maxLength": 512 },
+        "recordedAt": { "$ref": "#/definitions/timestamp" }
+      }
+    },
+    "connectionBootstrapReportAck": {
+      "type": "object",
+      "required": ["recorded", "duplicate", "report"],
+      "properties": {
+        "recorded": { "type": "boolean" },
+        "duplicate": { "type": "boolean" },
+        "report": { "$ref": "#/definitions/connectionBootstrapReport" }
+      },
+      "oneOf": [
+        { "properties": { "recorded": { "const": true }, "duplicate": { "const": false } } },
+        { "properties": { "recorded": { "const": false }, "duplicate": { "const": true } } }
+      ]
+    },
+    "connectionState": {
+      "type": "object",
+      "required": ["state", "transport", "reachable", "authenticated", "updatedAt"],
+      "properties": {
+        "state": { "$ref": "#/definitions/nonBlank" },
+        "transport": { "enum": ["none", "turn", "webrtc"] },
+        "reachable": { "type": "boolean" },
+        "authenticated": { "type": "boolean" },
+        "updatedAt": { "$ref": "#/definitions/timestamp" }
+      }
+    }
+  }
+}
