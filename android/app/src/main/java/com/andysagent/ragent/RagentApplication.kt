@@ -2801,8 +2801,9 @@ class AndroidRuntimeGraph internal constructor(
             }
         }
         guard.persist(runtime.instanceId) { }
+        val phone = configStore.accountSession.first()?.takeIf { it.deviceId == deviceId }
         com.andysagent.ragent.core.auth.DeviceCredentialRenewal(identityStore, credentialStore, p2pSecretStore)
-            .renewViaCarrier(runtime.instanceId, deviceId, runtime.transport, guard)
+            .renewViaCarrier(runtime.instanceId, deviceId, runtime.transport, guard, phone?.identityKeyScope)
     }
 
     private fun createTargetRuntime(target: LinkedComputer, childScope: CoroutineScope): TargetRuntime {

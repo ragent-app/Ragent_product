@@ -87,6 +87,7 @@ import com.andysagent.ragent.core.auth.encodeBrowserSignInRecovery
 import com.andysagent.ragent.core.auth.restoreBrowserSignInRecovery
 import com.andysagent.ragent.core.auth.AccountSessionChallenge
 import com.andysagent.ragent.core.auth.AccountSessionException
+import com.andysagent.ragent.core.auth.isComputerAuthorizationRefusal
 import com.andysagent.ragent.core.auth.TemporaryClaimConflictException
 import com.andysagent.ragent.core.domain.AccountsRepositoryException
 import com.andysagent.ragent.core.protocol.parsePairingUri
@@ -244,9 +245,9 @@ internal fun shouldWaitForAccountSessionMetadataBeforePairing(
 
 internal fun isAccountReauthorizationFailure(error: Throwable): Boolean = when (error) {
     is AccountSessionException -> error.statusCode == 401 ||
-        (error.statusCode == 403 && error.code !in setOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked"))
+        (error.statusCode == 403 && !isComputerAuthorizationRefusal(error.code))
     is AccountsRepositoryException -> error.statusCode == 401 ||
-        (error.statusCode == 403 && error.code !in setOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked"))
+        (error.statusCode == 403 && !isComputerAuthorizationRefusal(error.code))
     else -> false
 }
 
@@ -258,7 +259,7 @@ internal fun connectionErrorMessage(error: Throwable): ConnectionErrorCopy {
         is AccountsRepositoryException -> error.code
         else -> null
     }
-    if (code in setOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked")) {
+    if (isComputerAuthorizationRefusal(code)) {
         return ConnectionErrorCopy(R.string.computer_connection_unavailable)
     }
     if (code in setOf("turn_connection_quota_exceeded", "turn_quota_exceeded")) {

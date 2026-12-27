@@ -29,16 +29,18 @@ class DeviceCredentialRenewal(
     }
 
     /** Uses an already verified, target-bound carrier without owning or closing it. */
-    suspend fun renewViaCarrier(instanceId: String, deviceId: String, transport: RagentTransport, writeGuard: PairingWriteGuard) {
+    suspend fun renewViaCarrier(instanceId: String, deviceId: String, transport: RagentTransport,
+        writeGuard: PairingWriteGuard, identityKeyScope: String? = null) {
         require(instanceId.isNotBlank() && isRenewableEnrollmentId(deviceId))
-        renewUsing(instanceId, deviceId, transport, writeGuard)
+        renewUsing(instanceId, deviceId, transport, writeGuard, identityKeyScope)
     }
 
-    private suspend fun renewUsing(instanceId: String, expectedDeviceId: String?, transport: RagentTransport, writeGuard: PairingWriteGuard) {
+    private suspend fun renewUsing(instanceId: String, expectedDeviceId: String?, transport: RagentTransport,
+        writeGuard: PairingWriteGuard, identityKeyScope: String? = null) {
         val scope = credentials.read(instanceId)?.scope
         val challenge = codec.decode(CreateDeviceChallengeResponse.serializer(), transport.execute(ApiRequest(
             "POST", "/api/device-auth/challenges", codec.encode(CreateDeviceChallengeRequest.serializer(),
-                CreateDeviceChallengeRequest(devicePublicKey = identity.publicKeyEncoded(), audience = AUDIENCE)),
+                CreateDeviceChallengeRequest(devicePublicKey = identity.publicKeyEncoded(identityKeyScope), audience = AUDIENCE)),
             isolateCredentialFailure = true,
         )).body).challenge
         val issued = Instant.parse(challenge.issuedAt)
@@ -56,7 +58,8 @@ class DeviceCredentialRenewal(
         require(challenge.message == transcript) { "Device challenge transcript differs" }
         val verifyResponse = try {
             transport.execute(ApiRequest("POST", "/api/device-auth/verify", codec.encode(VerifyDeviceChallengeRequest.serializer(),
-                VerifyDeviceChallengeRequest(challenge.deviceId, challenge.challengeId, challenge.nonce, identity.sign(transcript))),
+                VerifyDeviceChallengeRequest(challenge.deviceId, challenge.challengeId, challenge.nonce,
+                    identity.sign(transcript, identityKeyScope))),
                 isolateCredentialFailure = true))
         } catch (error: ApiException) {
             if (error.statusCode == 401 && error.code in UPGRADE_CODES) throw DeviceAuthorityUpgradeRequired(challenge.deviceId, error)

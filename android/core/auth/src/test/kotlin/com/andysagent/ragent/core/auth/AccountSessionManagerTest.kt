@@ -394,6 +394,45 @@ class AccountSessionManagerTest {
         assertEquals(3, anonymous.requests.size)
         assertFailsWith<AccountSessionException> { session.signInDemoAccount("review-fixture", "fixture-password-long", "Fixture phone") }
         assertEquals(3, anonymous.requests.size)
+        // Reopen the persisted session and exercise the restricted demo presentation refresh.
+        val scope = "demo:$demoOpaqueId"
+        val publicKey = identity.publicKeyEncoded(scope)
+        val fingerprint = devicePublicKeyFingerprint(publicKey)
+        val refresh = RecordingTransport { request ->
+            assertEquals("/v1/owner-auth/native/session/refresh", request.path)
+            ApiResponse(200, """{"demoAccessMode":"restricted","credential":{"type":"Bearer","token":"rac_demo_fixture","credentialId":"cred_demo_fixture","scope":"account-directory","expiresAt":"2099-01-01T00:00:00Z"}}""")
+        }
+        var rejectJoin = true
+        val target = RecordingTransport { request ->
+            val body = Json.parseToJsonElement(requireNotNull(request.body)).jsonObject
+            when {
+                request.path == "/v1/owner-auth/rendezvous" -> {
+                    val device = body["device"]!!.jsonObject
+                    assertEquals(boundDeviceId, device["deviceId"]!!.jsonPrimitive.content)
+                    assertEquals(publicKey, device["publicKey"]!!.jsonPrimitive.content)
+                    assertEquals(fingerprint, device["devicePublicKeyFingerprint"]!!.jsonPrimitive.content)
+                    ApiResponse(201, """{"intent":{"intentId":"rji_atomic","instanceId":"inst_target","deviceId":"$boundDeviceId","devicePublicKeyFingerprint":"$fingerprint","nonce":"rnonce","issuedAt":"2026-08-25T00:00:00Z","expiresAt":"2099-01-01T00:00:00Z"}}""")
+                }
+                request.path.endsWith("/authorize") -> {
+                    verifySignature(identity, buildAccountJoinIntentMessage(
+                        instanceId = "inst_target", intentId = "rji_atomic", deviceId = boundDeviceId,
+                        devicePublicKeyFingerprint = fingerprint, nonce = "rnonce", issuedAt = "2026-08-25T00:00:00Z",
+                    ), body["deviceSignature"]!!.jsonPrimitive.content, accountScope = scope)
+                    if (rejectJoin) throw ApiException(403, "owner_auth_account_join_mismatch", "Denied", retryable = false)
+                    ApiResponse(200, """{"accountJoinGrant":"raj_atomic","expiresAt":"2099-01-01T00:00:00Z","intentId":"rji_atomic","instanceId":"inst_target","deviceId":"$boundDeviceId","rendezvousGrantSubmitted":true}""")
+                }
+                request.path.endsWith("/result") -> ApiResponse(200, """{"result":{"ready":true}}""")
+                else -> error("Unexpected request: ${request.path}")
+            }
+        }
+        val reopened = manager(refresh, target, identity, credentials, metadata)
+        val refusal = assertFailsWith<AccountSessionException> { reopened.rendezvous("inst_target", "Fixture phone") }
+        assertEquals("owner_auth_account_join_mismatch", refusal.code)
+        assertEquals("rac_demo_fixture", credentials.token)
+        assertEquals(scope, metadata.accountSession.value?.identityKeyScope)
+        rejectJoin = false
+        val handoff = reopened.rendezvous("inst_target", "Fixture phone")
+        assertEquals(boundDeviceId, handoff.intent.deviceId)
         session.clearLocalSession()
         val googleChallenge = session.createGoogleChallenge("Normal phone")
         assertTrue(googleChallenge.verifyOnly)
@@ -591,7 +630,8 @@ class AccountSessionManagerTest {
 
     @Test
     fun `target binding refusal retains phone login while account revocation clears it`() = runBlocking {
-        for (code in listOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked", "owner_auth_account_device_revoked")) {
+        for (code in listOf("owner_auth_binding_mismatch", "owner_auth_binding_revoked",
+            "owner_auth_account_join_mismatch", "owner_auth_account_device_revoked")) {
             val identity = FakeDeviceIdentityStore()
             val credentials = FakeAccountCredentialStore("rac_active")
             val metadata = FakeAccountSessionMetadataStore("adev_test",

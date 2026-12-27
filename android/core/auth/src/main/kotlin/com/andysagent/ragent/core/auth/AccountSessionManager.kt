@@ -99,6 +99,7 @@ data class AccountSessionCredential(
     val scope: String,
     val expiresAt: String,
     val demoAccessMode: String? = null,
+    val identityKeyScope: String? = null,
 )
 
 /** Result of establishing an account session, including browser-handoff identity. */
@@ -212,10 +213,13 @@ class AccountSessionException(
     val recoveryAction: String? = null,
 ) : RuntimeException(message, cause)
 
+fun isComputerAuthorizationRefusal(code: String?): Boolean = when (code) {
+    "owner_auth_binding_mismatch", "owner_auth_binding_revoked", "owner_auth_account_join_mismatch" -> true
+    else -> false
+}
+
 private fun AccountSessionException.rejectsAccountCredential(): Boolean =
-    statusCode == 401 || (statusCode == 403 && code !in setOf(
-        "owner_auth_binding_mismatch", "owner_auth_binding_revoked",
-    ))
+    statusCode == 401 || (statusCode == 403 && !isComputerAuthorizationRefusal(code))
 
 private fun isRendezvousRateLimit(error: AccountSessionException): Boolean =
     error.statusCode == 429 && error.code !in setOf("turn_connection_quota_exceeded", "turn_quota_exceeded")
@@ -985,19 +989,25 @@ class AccountSessionManager(
     override suspend fun authorizeAccountJoin(
         intent: AccountJoinIntentDto,
         proof: AccountJoinAuthorizationProof,
-    ): AccountJoinGrant = authorizeAccountJoinGrant(intent, proof, rendezvous = false)
+    ): AccountJoinGrant = authorizeAccountJoinGrant(intent, proof)
 
     override suspend fun authorizeExistingEnrollment(intent: AccountJoinIntentDto, proof: AccountJoinAuthorizationProof): AccountJoinGrant =
-        authorizeAccountJoinGrant(intent, proof, rendezvous = false, existingEnrollment = true)
+        authorizeAccountJoinGrant(intent, proof, existingEnrollment = true)
 
     private suspend fun authorizeAccountJoinGrant(
         intent: AccountJoinIntentDto,
         proof: AccountJoinAuthorizationProof,
-        rendezvous: Boolean,
+        rendezvousCredential: AccountSessionCredential? = null,
         existingEnrollment: Boolean = false,
         remainingMillis: (() -> Long)? = null,
     ): AccountJoinGrant {
         val accountSession = ensureActiveCredential()
+        val rendezvous = rendezvousCredential != null
+        if (rendezvousCredential != null && (rendezvousCredential.accountId != accountSession.accountId ||
+                rendezvousCredential.deviceId != accountSession.deviceId ||
+                rendezvousCredential.identityKeyScope != accountSession.identityKeyScope)) {
+            throw AccountSessionException(400, "account_join_device_scope_invalid", "The active phone changed during rendezvous.")
+        }
         validateCanonicalField("intentId", intent.intentId)
         validateCanonicalField("instanceId", intent.instanceId)
         // New direct account-intent joins are target-device scoped (`rdev_`). An
@@ -1005,10 +1015,9 @@ class AccountSessionManager(
         // carries the requesting phone's `adev_`, while the computer is
         // identified by the signed instance identity. An existing-enrollment
         // upgrade may keep only this phone's own adev_ and installation key.
-        val sessionMeta = metadataStore.accountSession.first()
         val ownPhoneEnrollment = existingEnrollment && intent.deviceId == accountSession.deviceId
         if (rendezvous || ownPhoneEnrollment) validateAccountDeviceId(intent.deviceId) else validateTargetDeviceId(intent.deviceId)
-        val expectedKeyScope = if (ownPhoneEnrollment) sessionMeta?.identityKeyScope else null
+        val expectedKeyScope = if (ownPhoneEnrollment) accountSession.identityKeyScope else null
         if (existingEnrollment && intent.devicePublicKeyFingerprint != devicePublicKeyFingerprint(identity.publicKeyEncoded(expectedKeyScope))) {
             throw AccountSessionException(400, "account_join_device_scope_invalid", "Existing enrollment must use this installation key.")
         }
@@ -1103,7 +1112,9 @@ class AccountSessionManager(
         }
         val requestId = UUID.randomUUID().toString()
         val deviceId = accountCredential.deviceId
-        val publicKey = identity.publicKeyEncoded()
+        // Pin both proofs to the phone key used at bind, including legacy unscoped sessions.
+        val keyScope = accountCredential.identityKeyScope
+        val publicKey = identity.publicKeyEncoded(keyScope)
         val fingerprint = devicePublicKeyFingerprint(publicKey)
         // A pending intent grants nothing: Accounts will not put it in the
         // computer's inbox until authorization supplies the device signature.
@@ -1143,7 +1154,8 @@ class AccountSessionManager(
             onRateLimited = { traceRendezvous(targetInstanceId, "intent-create-rate-limited") },
         ).let { decode<CreateAccountRendezvousResponse>(it).intent }
         traceRendezvous(targetInstanceId, "intent-create-ready")
-        require(intent.instanceId == targetInstanceId && intent.devicePublicKeyFingerprint == fingerprint) {
+        require(intent.instanceId == targetInstanceId && intent.deviceId == deviceId &&
+            intent.devicePublicKeyFingerprint == fingerprint) {
             "Accounts returned an invalid rendezvous intent"
         }
         val intentDeadlineMs = runCatching { Instant.parse(intent.expiresAt).toEpochMilli() }.getOrElse {
@@ -1177,13 +1189,14 @@ class AccountSessionManager(
                 nonce = intent.nonce,
                 issuedAt = intent.issuedAt,
             ),
+            accountScope = keyScope,
         )
         traceRendezvous(targetInstanceId, "grant-authorize-start")
         val grant = withTimeoutOrNull(remainingBudget()) {
             authorizeAccountJoinGrant(
                 intent,
                 AccountJoinAuthorizationProof(requestId, intent.nonce, intent.issuedAt, deviceSignature),
-                rendezvous = true,
+                rendezvousCredential = accountCredential,
                 remainingMillis = ::remainingPollMs,
             )
         } ?: timedOut()
@@ -1660,6 +1673,7 @@ class AccountSessionManager(
             scope = credential.scope,
             expiresAt = credential.expiresAt,
             demoAccessMode = verifiedDemoAccessMode,
+            identityKeyScope = identityKeyScope,
         )
     }
 
@@ -1769,6 +1783,7 @@ class AccountSessionManager(
         scope = scope,
         expiresAt = expiresAt,
         demoAccessMode = demoAccessMode,
+        identityKeyScope = identityKeyScope,
     )
 
     private fun hasSufficientLifetime(expiresAt: String): Boolean = runCatching {

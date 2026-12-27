@@ -121,6 +121,12 @@ class StartupAccountSessionGateTest {
 
     @Test
     fun `only account authorization failures request Google sign in`() {
+        val mismatch = "owner_auth_account_join_mismatch"
+        for (error in listOf(AccountSessionException(403, mismatch, "forbidden"),
+            AccountsRepositoryException(403, mismatch, "forbidden", retryable = false))) {
+            assertFalse(isAccountReauthorizationFailure(error))
+            assertEquals(ConnectionErrorCopy(R.string.computer_connection_unavailable), connectionErrorMessage(error))
+        }
         assertTrue(
             isAccountReauthorizationFailure(
                 AccountSessionException(401, "account_session_expired", "expired"),
